@@ -259,7 +259,7 @@ async function _runSearchPopulation(population) {
         return {};
     }
     const inputs = population.inputs || {};
-    const url = `/api/v1/searches/${searchId}/execute`;
+    const url = `/api/tap_grid/searches/${searchId}/execute`;
     const csrfToken = _readCsrfToken();
     const headers = {"Content-Type": "application/json"};
     if (csrfToken) headers["X-CSRFToken"] = csrfToken;

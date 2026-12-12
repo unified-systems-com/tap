@@ -77,6 +77,70 @@ def _unchanged(record: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
+_RUN_CONFIGURATION_5_DROPS = (
+    "receiver_limits",
+    "desired_state",
+    "activated_receiver_version",
+    "activated_source_hash",
+    "activated_history_id",
+    "activated_version",
+    "activated_secret_ref",
+    "activated_dependencies",
+    "activated_dependencies_digest",
+    "activated_tools_digest",
+)
+
+
+def _run_configuration_5(record: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in record.items() if k not in _RUN_CONFIGURATION_5_DROPS}
+
+
+_RECEIVER_3_DROPS = (
+    "receiver_registry",
+    "protocol",
+    "protocol_config",
+    "authenticator",
+    "role",
+    "receiver_version",
+    "actor_username",
+    "observed_health",
+    "health_reason",
+    "health_checked_at",
+    "pending_reload",
+    "pending_changes",
+    "last_self_test",
+)
+
+
+def _receiver_3(record: dict[str, Any]) -> dict[str, Any]:
+    raise RecordRefused(
+        "a receiver recorded before receivers became tap_api routes names no route; reload the grid, and boot's "
+        "reconcile writes one node per switched route"
+    )
+
+
+_RECEPTION_JOB_2_DROPS = (
+    "receiver_registry",
+    "receiver_version",
+    "source_hash",
+    "plugin_slug",
+    "plugin_release",
+    "plugin_commit",
+    "run_configuration_id",
+    "run_configuration_history_id",
+    "run_configuration_version",
+    "principal_kind",
+    "delegator",
+    "external_principal",
+)
+
+
+def _reception_job_2(record: dict[str, Any]) -> dict[str, Any]:
+    raise RecordRefused(
+        "a reception recorded before receivers became tap_api routes names no credential kind; reload the grid"
+    )
+
+
 LINKS: dict[str, TypeLinks] = {
     # 2: keyed on collector_registry, and the inbound CONFIGURES edge (req-tap-cares-collector-model-13,
     # req-tap-cares-runconfig-edge).
@@ -102,12 +166,25 @@ LINKS: dict[str, TypeLinks] = {
             # (req-tap-cares-collector-parallel rule 20). A vocabulary widened; no stored value
             # changes, so a version-5 record is already a version-6 record.
             6: Step(_unchanged),
+            # 7: `request_provenance`, the credential provenance of the request that started the run
+            # (owner ruling 2026-12-06, Q13c). A record stated below 7 names none, and nothing is
+            # derived for it: the field defaults to {}, a run no credentialed request started.
+            7: Step(_unchanged),
+            # 8: `instance_kind`, `instance_name`, `instance_id` (owner ruling IR5). A record stated below 8
+            # confirmed no instance, and nothing is derived for it: the fields stay null.
+            8: Step(_unchanged),
         },
         oldest=3,
     ),
     # 2: the run report's conclusion and report fields on RunMixin (req-tap-cares-run-report).
+    # 3: `request_provenance` (owner ruling 2026-12-06, Q13c), as collection_job 7.
     "emission_job": TypeLinks(
-        {2: Step(_emission_job_2, derived={"conclusion": "status", "conclusion_reason": "failure_kind"})},
+        {
+            2: Step(_emission_job_2, derived={"conclusion": "status", "conclusion_reason": "failure_kind"}),
+            3: Step(_unchanged),
+            # 4: the confirmed instance (owner ruling IR5), as collection_job 8.
+            4: Step(_unchanged),
+        },
         oldest=1,
     ),
     # 3: a schedule targets one run configuration (req-tap-cares-runconfig-selection-1).
@@ -126,13 +203,52 @@ LINKS: dict[str, TypeLinks] = {
     # `receiver_limits`, `desired_state` and the activation binding (req-tap-cares-receiver-activation).
     # A record stated below 4 sets none of them, and nothing is derived: the fields stay unset, which
     # leaves a configuration inactive with no limits, as a receiver installs.
-    "run_configuration": TypeLinks({2: Step(_unchanged), 3: Step(_unchanged), 4: Step(_unchanged)}, oldest=1),
+    # 5: receivers became tap_api routes (ruling l1, tap#1766): `receiver_limits`, `desired_state` and
+    # the activation binding are dropped; nothing else of a configuration changes.
+    "run_configuration": TypeLinks(
+        {
+            2: Step(_unchanged),
+            3: Step(_unchanged),
+            4: Step(_unchanged),
+            5: Step(_run_configuration_5, drops=_RUN_CONFIGURATION_5_DROPS),
+        },
+        oldest=1,
+    ),
     # 2: the observed health, `pending_reload` and `last_self_test` (req-tap-cares-receiver-activation).
     # A version-1 record has observed nothing, and nothing is derived for it: the fields stay unset.
-    "receiver": TypeLinks({2: Step(_unchanged)}, oldest=1),
+    # 3: receivers became tap_api routes (ruling l1, tap#1766). The node is keyed by its route's app
+    # label, which a stored receiver never named; every protocol, code and health field is dropped.
+    # No value is backfilled (pre-users, owner note 2026-11-13): every stored receiver is refused, and a
+    # grid holding one is reloaded, after which boot's reconcile writes one node per switched route.
+    "receiver": TypeLinks(
+        {
+            2: Step(_unchanged),
+            3: Step(
+                _receiver_3,
+                drops=_RECEIVER_3_DROPS,
+                may_refuse="every record: a receiver before l1 names no route",
+                key_refused="a receiver before l1 is keyed by a registry key, which names no route",
+            ),
+        },
+        oldest=1,
+    ),
+    # 2: receivers became tap_api routes (ruling l1, tap#1766). A reception recorded before then was
+    # judged by a receiver authenticator, not a tap_auth credential, so it names no credential kind and
+    # none can be derived: every such record is refused, and a grid holding one is reloaded (pre-users).
+    "reception_job": TypeLinks(
+        {
+            2: Step(
+                _reception_job_2,
+                drops=_RECEPTION_JOB_2_DROPS,
+                may_refuse="every record: a reception before l1 names no credential kind",
+            ),
+        },
+        oldest=1,
+    ),
     # 2: `effects`, the list of announced effects (req-tap-cares-action-context-8). A record stated at
     # version 1 names no effect, and nothing is derived for it: the field stays unsent.
-    "action_job": TypeLinks({2: Step(_unchanged)}, oldest=1),
+    # 3: `request_provenance` (owner ruling 2026-12-06, Q13c), as collection_job 7.
+    "action_job": TypeLinks({2: Step(_unchanged), 3: Step(_unchanged)}, oldest=1),
     # 2: the target may also be an action (req-tap-cares-runconfig-action). The endpoint rule widened
     # (no live edge is refused by it) and the edge carries no properties.
     # 3: the target may also be a receiver (req-tap-cares-receiver-amendments). The endpoint rule

@@ -109,6 +109,7 @@
             }
           },
           "data_directory": { "$ref": "#/$defs/data_directory" },
+          "scratch": { "$ref": "#/$defs/scratch" },
           "dependencies": {
             "description": "The cross-plugin CODE dependency graph, BOTH directions on every row (consolidated so humans never hunt across rows). Does NOT include runtime-DATA dependencies (collector-produced nodes) — those stay profile-explicit and invisible to the import graph by design (req-tap-plugin-arch-dependencies-3).",
             "type": "object",
@@ -192,6 +193,19 @@
           }
         }
       ]
+    },
+    "scratch": {
+      "description": "The plugin's per-run scratch, owned by core and needing no declaration (req-tap-plugin-datadir-scratch): where it lives, how many run directories exist now, their measured size, and the optional `[scratch] peak_bytes` sizing hint, which is reported and never enforced (req-tap-plugin-datadir-scratch-hint).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["location", "path", "runs", "measurement", "peak_bytes"],
+      "properties": {
+        "location": { "description": "`volume` or `ephemeral` (no plugin data volume enabled); null when an enabled volume fails its test.", "enum": ["volume", "ephemeral", null] },
+        "path": { "description": "`<scratch root>/<slug>`, or null when no root can be used.", "type": ["string", "null"] },
+        "runs": { "description": "Run directories present now: running runs, and any a sweep has not yet removed.", "type": "integer", "minimum": 0 },
+        "measurement": { "$ref": "#/$defs/measurement" },
+        "peak_bytes": { "description": "The manifest's `[scratch] peak_bytes`, or null when the plugin states none.", "type": ["integer", "null"], "minimum": 1 }
+      }
     },
     "measurement": {
       "description": "A bounded walk's figures. The walk does not follow links or leave the root's device, sums allocated blocks and counts a hard-linked file once. Every figure carries the time it was taken; `complete` false means the time budget ran out and the figures are partial.",

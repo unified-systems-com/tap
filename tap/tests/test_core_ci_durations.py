@@ -1,0 +1,67 @@
+"""The core_ci lane times every test and keeps the times (req-dev-validation-product-line-lanes-14, tap#1677)."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "core-ci.yml"
+
+
+def _line_steps() -> list[dict[str, Any]]:
+    data: dict[str, Any] = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps: list[dict[str, Any]] = data["jobs"]["line"]["steps"]
+    return steps
+
+
+def _step(name: str) -> dict[str, Any]:
+    matches = [s for s in _line_steps() if s.get("name") == name]
+    assert len(matches) == 1, f"expected one step named {name!r} in core-ci.yml's line job"
+    return matches[0]
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-14")
+def test_the_lane_stores_every_tests_duration() -> None:
+    run = _step("Test lane — core_ci")["run"]
+    assert "--store-durations --durations-path /tmp/test-durations.json" in run
+    # Never PYTEST_ADDOPTS: a pytest a test starts itself would inherit it (PR# 1809 - tap).
+    assert "export PYTEST_ADDOPTS" not in run
+    # tap.lane_run refuses a path argument that does not exist, so the file is created first.
+    assert run.index("/tmp/test-durations.json") < run.index("tap.lane_run") < run.index("--store-durations")
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-14")
+def test_the_durations_are_kept_as_an_artifact_red_or_green() -> None:
+    copy = _step("Copy out the per-test durations")
+    keep = _step("Keep the per-test durations")
+    for step in (copy, keep):
+        assert step["if"] == "${{ !cancelled() }}", "a red lane's times are evidence too"
+    assert "/tmp/test-durations.json" in copy["run"]
+    # A copy that fails and a map with no timings are both said, never silent.
+    assert copy["run"].count("::warning::") == 2
+    assert keep["uses"].startswith("actions/upload-artifact@")
+    assert keep["with"]["name"] == "test-durations"
+    names = [s.get("name") for s in _line_steps()]
+    assert (
+        names.index("Test lane — core_ci")
+        < names.index("Copy out the per-test durations")
+        < names.index("Keep the per-test durations")
+    )
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-14")
+def test_no_quote_breaks_a_container_script() -> None:
+    """A single quote inside `sh -c '...'` closes the quote early and runs the rest on the runner.
+
+    That happened on PR# 1809 - tap: a comment's apostrophe ("test's") ended the container script,
+    and `uv` then ran on the host and failed with exit 127.
+    """
+    data: dict[str, Any] = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    for job_id, job in data["jobs"].items():
+        for step in job.get("steps", []):
+            for body in re.findall(r"sh -c '(.*?)\n\s*'", step.get("run") or "", re.S):
+                assert "'" not in body, f"{job_id} / {step.get('name')}: a quote inside its sh -c script"

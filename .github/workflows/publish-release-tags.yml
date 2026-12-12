@@ -388,7 +388,7 @@ jobs:
           name: trivy-release-${{ matrix.image }}
       - name: Upload SARIF to code scanning
         if: steps.report.outcome == 'success'
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           sarif_file: trivy-release-${{ matrix.image }}.sarif
           category: trivy-release-${{ matrix.image }}
@@ -585,6 +585,17 @@ jobs:
           before="$(tag_commit)" || die "could not ask the forge whether ${TAG} exists"
           if [ -n "$before" ] && [ "$before" != "$COMMIT" ]; then
             die "${TAG} already names ${before}, not the gated ${COMMIT}; nothing published"
+          fi
+          # Re-read the release PR's label now, not the one release-commit saw: the Recovery
+          # procedure above abandons a version by taking `autorelease: pending` off its PR, and a
+          # later "re-run failed jobs" of that run must not then tag and publish it as latest. The
+          # tag ruleset would make that mistake permanent (tap#1782). This is checked whether or not
+          # the tag exists: a run can make the tag and fail before the release, and that version can
+          # still be abandoned. `autorelease: tagged` is a re-run of a release that went through.
+          labels="$(gh api --paginate "repos/${REPO}/issues/${PR}/labels" --jq '.[].name')" \
+            || die "could not read the labels of #${PR}"
+          if ! grep -qxF 'autorelease: pending' <<< "$labels" && ! grep -qxF 'autorelease: tagged' <<< "$labels"; then
+            die "#${PR} is neither 'autorelease: pending' nor 'autorelease: tagged' (an abandoned release); ${TAG} is not tagged or published"
           fi
           # The tag first, as its own ref at COMMIT, and read back, so the release below can only
           # ever be published on a tag already verified to name the gated commit. Letting the

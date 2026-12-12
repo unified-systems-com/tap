@@ -254,8 +254,7 @@ The instance carries:
 - **A container engine** (`docker` and `containerd` from the distribution's repositories) and the
   Docker Compose plugin, installed by the playbook ([`req-tap-aws-runtime`](#the-staging-runtime)).
 - **Packages the stock image may leave out and the box needs**, installed by the playbook:
-  `amazon-ssm-agent` where the `ssm` channel is declared, the EC2 Instance Connect package for its
-  short-lived keys, `screen` (Session Manager logging on Linux), and the CloudWatch agent. Which of
+  `amazon-ssm-agent` where the `ssm` channel is declared, `screen` (Session Manager logging on Linux), and the CloudWatch agent. Which of
   these each release's image already carries is checked by the playbook, not assumed.
 - **Host tools**: the systemd units, the declaration validator, the backup and probe scripts, and
   the scripts behind the allow-listed operations, all installed by the playbook from the pinned deploy
@@ -295,8 +294,8 @@ One Terraform module, in the deploy repository ([`req-tap-aws-repos`](#three-rep
 every AWS object a box needs and nothing on the instance:
 
 - the instance (with `http_tokens = required` and the declared hop limit,
-  [`req-tap-aws-imds`](#imdsv2-only-hop-limit-declared)), its root volume and the data volume, both
-  encrypted with the declared key, and a minimal user-data bootstrap;
+  [`req-tap-aws-imds`](#imdsv2-only-hop-limit-declared)), its root volume, the data volume and the
+  plugin data volume, all three encrypted with the declared key, and a minimal user-data bootstrap;
 - the internal ALB, its listener and target group, the ACM certificate request, and the hostname's
   record in a Route 53 private hosted zone ([`req-tap-aws-tls`](#tls-modes));
 - the security groups ([`req-tap-aws-network`](#ingress-and-egress));
@@ -304,17 +303,22 @@ every AWS object a box needs and nothing on the instance:
   ([`req-tap-aws-iam`](#narrow-roles)); the pipeline's OIDC roles live in the environment's account
   set-up, not in the module, because they must exist before the first apply;
 - the installation's KMS key, or a reference to the customer's;
-- **empty** Secrets Manager entries under the declared prefix for the secrets the box itself owns
-  (the first-admin link's slot), with their resource policies;
+- Secrets Manager entries under the declared prefix, with their resource policies, each given its
+  value by the apply through a write-only argument (below);
 - the CloudWatch log groups, metric filters and alarms ([`req-tap-aws-health-metrics`](#health-metrics-and-alarms) (deferred, Issue# 1524 - tap));
 - the AWS Backup vault (with Vault Lock), plan and selection, and the account-level block on public
   EBS snapshot sharing ([`req-tap-aws-backup`](#a-local-dump-and-locked-snapshots)).
 
-**Terraform never writes a secret value (ruled 2026-12-03).** A value set with `secret_string` sits in
-plaintext in the state file. So the module creates entries without values; an operator puts each value
-in through the console or CLI, or through a write-only argument (`secret_string_wo`, Terraform 1.11+),
-which is not stored in state. A check in the pipeline fails a plan or a state that carries a value the
-credential-pattern scanner flags.
+**No secret value is ever in Terraform state or a plan (ruled 2026-12-03; how values arrive ruled
+2026-12-06, aws-box Q123).** A value set with `secret_string` sits in plaintext in the state file, so
+the module never uses it. The apply writes each entry's value through the write-only argument
+`secret_string_wo` (Terraform 1.11+), which Terraform sends to AWS and does not record in state or
+the plan. Each entry is declared, with no default, as either generated (Terraform makes the value from
+an ephemeral `random_password`, as for the Django `SECRET_KEY`) or input (its JSON object arrives in an
+ephemeral input variable, from the operator's environment or the CI system's secret store). A value is
+written when the entry is created and again only when its declared write version is raised, which is
+how it rotates. Nobody puts a value in through the console. A check in the pipeline fails a plan or a
+state that carries a value the credential-pattern scanner flags.
 
 **State is the environment's concern (ruled 2026-12-03).** The module declares no backend and
 prescribes none. The environment repository's root configuration declares its own backend (any
@@ -343,10 +347,12 @@ bootstrap.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-aws-provision-1 | Applies Clean | Proposed | One pipeline run of `apply` from an empty account set-up reaches a signed-in first admin in each declared partition, on AL2027 and AL2023, with no manual step other than putting secret values into their entries. | The sandbox end-to-end; X1 is its first run |
+| req-tap-aws-provision-1 | Applies Clean | Proposed | One pipeline run of `apply` from an empty account set-up reaches a signed-in first admin in each declared partition, on AL2027 and AL2023, with no manual step: the apply writes every secret value (aws-box Q123). The instance launches only after every secret value is written, so first boot never reads an empty entry. | The sandbox end-to-end; X1 is its first run |
 | req-tap-aws-provision-2 | No Value In State | Proposed | With every secret entry filled, a scan of the Terraform plan, the state and the rendered user-data finds no secret value, and the pipeline's check fails a plan seeded with one. | |
 | req-tap-aws-provision-3 | No Backend In The Module | Proposed | The module declares no `backend` block; an environment configuration that declares none, or one without locking, is refused by the CLI before `init`. | |
 | req-tap-aws-provision-4 | User-Data Change Is Inert | Proposed | Changing the deploy commit or the declaration that user-data embeds yields a plan with no stop, start or replacement of the instance, and the change reaches the host only through the next pushed play. | Plan inspected in the sandbox end-to-end |
+| req-tap-aws-provision-5 | Every Secret Has A Write | Proposed | A plan whose secret writes do not declare exactly the declared secret entries fails, naming the mismatch; a warning is not enough. | Code review of tap-deploy-aws PR 2, 2026-12-07: a `check` block only warned |
+| req-tap-aws-provision-6 | Names Fit Before Apply | Proposed | A name prefix that would make any resource name exceed its AWS limit (the load balancer and target group names, capped at 32 characters) is refused at plan, before any resource is created. | Code review, 2026-12-07: the prefix is capped at 28 |
 
 ### Configured On The Host By Ansible
 ----
@@ -363,9 +369,11 @@ playbook in the deploy repository, run two ways (ruled 2026-12-03):
   engine, Compose and the host tools, pulls the images, clones the tap checkout onto the data volume
   ([`req-tap-aws-runtime`](#the-staging-runtime)), fetches and verifies the boot record, and starts the
   stack ([`req-tap-aws-first-boot`](#first-boot-mints-everything)).
-- **Every later change, pushed by the pipeline.** The CLI runs `ansible-playbook` from the pipeline's
-  runner over the declared channel ([`req-tap-aws-access`](#declared-access-channels)): the same
-  playbook, at a new pinned commit, with the play for the operation asked for. Ansible is idempotent,
+- **Every later change, started by the pipeline.** Over `ssh` or `teleport` the CLI runs
+  `ansible-playbook` from the pipeline's runner over the declared channel; over `ssm` the CLI hands
+  the box its inputs through Run Command and the box runs the play locally, as at first boot
+  ([`req-tap-aws-access`](#declared-access-channels)). Either way it is the same playbook, at a new
+  pinned commit, with the play for the operation asked for. Ansible is idempotent,
   so a re-run converges the box to what the environment repository says rather than drifting it.
 
 **One play at a time on the host.** Every play, first-boot `ansible-pull` included, takes an exclusive
@@ -464,7 +472,22 @@ is what TAP's own testing uses; the Jenkinsfile follows (ruled 2026-12-03).
 - **Approval binds every input.** What the reviewer approves is not only a Terraform plan. The approval
   record names the environment commit, the deploy-code commit, the digest of the rendered Ansible inputs
   (the declaration and play variables), the boot record's digest, the image references and the target
-  installation, and the run refuses to proceed if any of them differs from what was approved.
+  installation, and the run refuses to proceed if any of them differs from what was approved. The
+  approval binds when a secret is written, not its value. A value is written only by an approved plan
+  that either creates the entry (the first apply, or a plan that recreates a missing one) or raises
+  its write version, which is among the rendered inputs. A plan that does neither writes nothing.
+  An input secret's value is deliberately not in the approval record: a value, or a digest of one, in
+  a durable record is a leak. Terraform needs an ephemeral input at plan time as well as at apply, but
+  never saves it in the plan file, and a write-only argument's value has no effect on what the plan
+  shows. So only the apply job reads real values, from a protected CI environment no other job can
+  use. Every plan, the one that is approved and any plan for a pull request, supplies placeholder
+  values of the same shape, and no plan job can read the secret store. That a saved plan made with
+  placeholders applies with the real values is checked when the pipeline is built (X2), and the
+  pipeline is not used until it passes. Between approval and apply, the real value is guarded by the
+  CI system's own access control, which the approval does not replace. Anyone the CI system lets edit that environment's secrets (on GitHub,
+  repository administrators, whether or not they are its required reviewers) can change what an
+  approved write sends. They are as trusted as the people who can change the workflow itself. A generated
+  secret has no outside source at all.
 - **Drift.** A scheduled `deploy drift` runs `terraform plan -detailed-exitcode` and the playbook in
   `--check` mode, and fails loudly when the account or the box differs from git.
 - **Testing the deploy code.** The deploy repository's own CI lints every pull request (`terraform
@@ -473,8 +496,10 @@ is what TAP's own testing uses; the Jenkinsfile follows (ruled 2026-12-03).
   signs in through the test IdP and that no secret is in state, user-data or the run's logs, run an
   update, destroy. It runs on AL2027 and AL2023.
 
-Secret values never pass through the pipeline: it creates empty entries, an operator fills them, and
-TAP reads them into memory ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)).
+Secret values cross the pipeline only in the apply job's memory: generated by Terraform or taken from
+the CI system's secret store, written write-only, and never in state, the plan or the run's logs. Plan
+jobs see placeholders only. TAP reads
+them into memory ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)).
 
 #### Acceptance Criteria
 
@@ -525,7 +550,10 @@ Status: `Proposed`
 Harbor, Artifactory and the like). Images are always named by digest, and mirroring with `crane` or
 `skopeo` keeps digests identical, so one release runs from either registry. Credentials: none for a
 public GHCR image; ECR through the instance profile; any other private registry through a Secrets
-Manager name declared beside the registry, resolved on the host and never written to disk. A box that
+Manager name declared beside the registry, resolved on the host and never written to disk. **Phase 1
+does not log in to a registry yet**, so it refuses a declared credential
+([`req-tap-aws-registry-4`](#images-from-a-declared-registry)); the private non-ECR road and
+`req-tap-aws-registry-3` arrive with that login. A box that
 cannot reach a public registry uses the customer's mirror; there is no image-bundle road (ruled
 2026-12-03).
 
@@ -540,7 +568,8 @@ The usage instructions state that as the customer's obligation for a private reg
 | --- | --- | :---: | --- | --- |
 | req-tap-aws-registry-1 | Registry Required | Proposed | A declaration without `image_registry` is refused, naming the field. | |
 | req-tap-aws-registry-2 | Same Digests Anywhere | Proposed | A release pulled from GHCR and from a mirror runs the same digests, and a digest that differs from the release manifest's is refused after the pull. | |
-| req-tap-aws-registry-3 | No Credential On Disk | Proposed | With a private non-ECR registry, no file on the host holds the registry credential after a pull. | |
+| req-tap-aws-registry-3 | No Credential On Disk | Proposed | With a private non-ECR registry, no file on the host holds the registry credential after a pull. | After registry login exists; phase 1 refuses the credential (`-4`) |
+| req-tap-aws-registry-4 | Credential Refused Until Login Exists | Proposed | Phase 1: a declaration naming `image_registry.credential` is refused, naming the field, because no role logs in to a registry yet; a declared credential is never silently ignored. | Code review of tap-deploy-aws PR 2, 2026-12-07 |
 
 ### The Image Is The Only TAP Artifact
 ----
@@ -925,6 +954,7 @@ the crypto inventory records it as out of boundary for that reason.
 | req-tap-aws-runtime-10 | Checkout At The Declared Release | Proposed | The deploy release pins the core tag AND the full commit it names, as images are pinned by digest. After first boot, `src/tap/` is a git checkout whose `HEAD` is that pinned commit; a tag that now names a different commit is refused before anything starts, naming both; and the update journal records the commit. | PR 1668 review: a moved tag must not change what a box runs under the same release |
 | req-tap-aws-runtime-11 | Volumes Follow The Image | Proposed | On the box, starting `web` on a new image digest empties and re-seeds the venv and uv cache volumes by the development stack's stamp rules, and pre-boot reinstalls the record's plugins before TAP serves. | `req-dev-multisession-volumes-one-image` on the box |
 | req-tap-aws-runtime-8 | Queue Starts In Stages | Proposed | Until stage 3 is fired, no scheduler tick and no `default`-queue job runs, even with jobs pending, while a collector self-test completes on the `preflight` queue; on a development host stage 3 fires in the entrypoint, before boot, with no host action; on the box a `--collections defer` boot runs the preflight and fires no collection, and `--collections only` after stage 3 fires them. | Seed a pending job before start. Core mechanism built (tap#1488); the box's proof is the proving run |
+| req-tap-aws-runtime-12 | Workers Return Without A Play | Proposed | When the stack starts with no play holding the host execution lock (a reboot or a manual restart), the stack's unit fires stage 3 once `web` is ready and is not reported started until stage 3 is confirmed, within the plays' health-gate budget; when a play holds the lock, the unit leaves stage 3 to the play, which fires it after its record boot and health gate. | A x1 reboot came back with no scheduler or default workers (2026-12-07). Proved on x1 by reboot after the fix |
 
 ### Working On The Staging Box
 ----
@@ -1024,6 +1054,9 @@ requires every field in the first table, and none has a default:
 | `imds` | Whether containers may reach the instance metadata service | [`req-tap-aws-imds`](#imdsv2-only-hop-limit-declared) |
 | `fips` | Whether the host runs in FIPS mode | [`req-tap-aws-fips`](#fips-on-the-box) |
 | `updates` | The host patch window, the reboot policy and live patching | [`req-tap-aws-os-update`](#updating-the-host) |
+| `postgres` | `max_connections` and `max_locks_per_transaction`, the two server settings the box starts `tap-db` with | [`req-tap-aws-postgres`](#postgres-in-the-shipped-container) |
+| `login_url` | Where TAP sends a visitor who is not signed in, and where logout lands | [`req-tap-aws-idp`](#identity-provider-at-first-boot) |
+| `ingress` | Who may reach the HTTPS front door: `"internal"`, a non-empty list of IPv4 CIDRs, or `"any"` | [`req-tap-aws-network`](#ingress-and-egress) |
 
 Fields that belong to deferred requirements are **not accepted** in the first pass: the schema refuses
 them, naming the issue, rather than requiring them. They arrive with their feature:
@@ -1067,7 +1100,8 @@ Status: `Proposed`
 
 The data volume is a separate EBS volume, encrypted with the installation's KMS key
 ([`req-tap-aws-kms`](#encryption-keys-are-declared)), mounted by filesystem label at
-`/var/lib/tap`. Its layout is fixed:
+`/var/lib/tap`. Its layout is fixed. One row, `plugin-data/`, is not a directory of this volume: it is
+the mount point of the plugin data volume (below), which the containers bind like any other row.
 
 | Path | Holds | Mounted as |
 | --- | --- | --- |
@@ -1104,8 +1138,8 @@ also refuses when the volume's grid id differs from one the declaration names is
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-aws-data-volume-1 | Not On Root | Proposed | With the data volume detached, the stack does not start, and the box logs that `/var/lib/tap` is not a separate mount. | |
-| req-tap-aws-data-volume-2 | Layout Fixed | Proposed | Every container state path in the table is a bind mount of its row's directory, and no state path is a named volume in the engine's store; the venv and uv cache, which every start rebuilds from the image, the checkout and the record, are the only named volumes. | Phase 1 staging adds the checkout row and the two volumes |
-| req-tap-aws-data-volume-3 | Encrypted | Proposed | The Terraform module creates the data volume encrypted with the installation's KMS key and refuses a customer-supplied unencrypted volume. | |
+| req-tap-aws-data-volume-2 | Layout Fixed | Proposed | Every container state path in the table is a bind mount of its row's path on the host (for `plugin-data/`, the plugin data volume's mount point), and no state path is a named volume in the engine's store; the venv and uv cache, which every start rebuilds from the image, the checkout and the record, are the only named volumes. | Phase 1 staging adds the checkout row and the two volumes |
+| req-tap-aws-data-volume-3 | Encrypted | Proposed | The Terraform module creates the data volume and the plugin data volume encrypted with the installation's KMS key, and refuses a customer-supplied unencrypted volume for either. | Plugin data volume added 2026-12-06 (tap#1765) |
 | req-tap-aws-data-volume-4 | Plugin Data Separate | Proposed | `/var/lib/tap/plugin-data` is a mount of the plugin data volume, not a directory of the data volume; with it detached the stack does not start. The Terraform module creates it encrypted with the installation's KMS key, at a size the declaration sets. | aws-box ruling 2026-12-06 |
 
 ### First Boot Mints Everything
@@ -1219,6 +1253,29 @@ A passkey enrolled on the box, through break-glass or later by an admin, is boun
 declaration's `hostname` is a field the box refuses to change once a passkey exists
 ([`req-tap-aws-declaration`](#the-box-declaration)).
 
+**A box with no identity provider (George, Q135 a, 2026-12-07; Backlog: no deployment needs it yet).**
+A box may run with passkeys only: the boot record's `auth` section declares no provider and
+`local_password_enabled: false`, and the declaration's `login_url` names TAP's passkey page
+(`/auth/passkey/login/`). TAP closes self-registration on every install (`is_open_for_signup` is false),
+so on such a box a person gets an account only from a one-time passkey invitation.
+
+The first admin's road is then a declared choice, never inferred from the record: when this is built,
+the declaration gains a required `first_admin`, with no default (it is not in the first-pass schema and
+not in the field table above until then), which is `idp` (the first admin comes from the identity
+provider, as above) or `operator-link`. With `operator-link`, the box still declares
+`TAP_FIRST_ADMIN_LINK=none`, so no link is ever printed to a log. After first boot an operator opens a
+native Session Manager shell and runs `manage.py enroll_admin --email <them> --if-admin-exists refuse
+--print-token` inside `web`. The person opens the printed one-time link on the declared hostname,
+registers a passkey and lands as admin. `--if-admin-exists add` mints further admins the same way. The
+link is single-use and short-lived, and it appears in that session's transcript, accepted on the same
+reasoning as break-glass: by the time anyone could read it, it is used or expired. The pipeline does not
+mint it: `TAP-EnrollFirstAdmin` stays retired, because its output would carry the link.
+
+What is missing before this is useful beyond admins: TAP has the gated invitation mint
+(`tap_auth.invitations.mint_invitation`, behind `auth.manage_users`) but nothing calls it, so an admin
+cannot yet invite a non-admin user. That is a TAP feature (an admin's "Invite user" with a chosen role),
+not a deployment change, and it is not filed while no deployment needs it.
+
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
@@ -1231,6 +1288,9 @@ declaration's `hostname` is a field the box refuses to change once a passkey exi
 | req-tap-aws-first-admin-7 | First Admin Only | Retired | Retired 2026-12-03 with `TAP-EnrollFirstAdmin`; break-glass uses `--if-admin-exists add` deliberately. | |
 | req-tap-aws-first-admin-8 | Break-Glass Works | Proposed | With the IdP made unreachable, an operator in a native Session Manager shell mints a link with `enroll_admin --if-admin-exists add --print-token`, enrols a passkey on the declared hostname, and lands as an admin; a second use of the same link is refused. | |
 | req-tap-aws-first-admin-4 | Hostname Locked | Proposed | An apply refuses a changed `hostname` on an installation that has any enrolled passkey, naming the consequence. | |
+| req-tap-aws-first-admin-9 | First-Admin Road Declared | Backlog | A declaration without `first_admin`, or with a value other than `idp` or `operator-link`, is refused, naming the field. `idp` with a boot record that declares no provider, or `operator-link` with one whose `login_url` is not the passkey page, is refused at first boot, naming both. | Q135 a |
+| req-tap-aws-first-admin-10 | Operator Link Stays Out Of Logs | Backlog | On an `operator-link` box, after first boot no enrolment token appears in the container log, the journal, the pipeline run's log or the Run Command history; the only link is the one an operator mints in a native Session Manager shell, and a second use of it is refused. | |
+| req-tap-aws-first-admin-11 | Passkey Box Signs In | Backlog | On a box with no provider, an anonymous request to `/` lands on the passkey page, the operator-minted link enrols a passkey bound to the declared hostname, and that person signs in as admin with no password path offered. | |
 
 ### Identity Provider At First Boot
 ----
@@ -1262,10 +1322,17 @@ Terraform module outputs the exact redirect URI to register at the IdP, derived 
 ([`req-tap-aws-network`](#ingress-and-egress)). The provider's boot self-test runs with
 `critical_for_boot`, so a misconfigured IdP stops boot rather than the first login.
 
+**The login page is declared (George, 2026-12-06).** The declaration's `login_url` is required, with no
+default, and reaches `web` as `TAP_LOGIN_URL`, which sets both where the login wall sends a visitor and
+where logout lands (`tap/settings.py`). A box whose only sign-in is the IdP names the provider's start
+page, for example `/auth/oidc/okta/login/`, so nobody is offered TAP's passkey page, which such a box does
+not use. The provider page keeps its one Continue click: TAP starts external sign-ins on POST only
+(`SOCIALACCOUNT_LOGIN_ON_GET=False`), which guards against login forgery.
+
 **Okta first.** X1 is proved against an Okta Workforce Identity org (ruled 2026-12-03): the customer's
 recipe is an OIDC web application with the printed redirect URI, user or group assignments, and a groups
 claim. The pipeline's unattended sign-in uses a dedicated test user whose password is a CI secret and
-whose MFA is exempted by an Okta policy for that user only. A Cognito user pool, which each run can
+who is in `tap-viewers` only and keeps MFA on, with a TOTP factor whose seed is a CI secret (aws-box Q128b, 2026-12-06). A Cognito user pool, which each run can
 create and destroy, is added for ongoing CI only after Okta is demonstrated.
 
 #### Acceptance Criteria
@@ -1276,6 +1343,7 @@ create and destroy, is added for ongoing CI only after Okta is demonstrated.
 | req-tap-aws-idp-2 | Redirect URI Printed | Proposed | The module's output names the redirect URI, and it is the one allauth expects for the declared hostname and provider id. | |
 | req-tap-aws-idp-3 | Bad IdP Stops Boot | Proposed | A record whose `server_url` does not answer discovery, or whose client credential is missing, stops boot with the provider named. | |
 | req-tap-aws-idp-4 | Group Removal Takes Effect | Proposed | Removing the test user from the mapped admin group in the IdP removes the admin role at that user's next sign-in. | |
+| req-tap-aws-idp-5 | Login Page Declared | Proposed | A declaration without `login_url`, or with one that is not a local path (one or more non-empty segments, each ending in `/`, with no scheme, no host and no `//`), is refused, so the login wall can never redirect off the box; on a box that declares the IdP's start page, an anonymous request to `/` redirects there, and so does logout. | Proved on x1 2026-12-07 |
 
 ### Declared Access Channels
 ----
@@ -1286,12 +1354,15 @@ Status: `Proposed`
 How the pipeline and people reach the box is a declared list, `access.channels`, drawn from `ssm`,
 `ssh` and `teleport`, with no default (ruled 2026-12-03). At least one is required, several may be
 enabled together (a common pair is `teleport` for people and `ssm` for the pipeline), and each refuses
-to apply without its settings. **All three are SSH**: Ansible and a break-glass shell use one connection
-type, and only the proxy in front of it differs (ruled 2026-12-03):
+to apply without its settings. `ssh` and `teleport` are SSH, and Ansible runs over them as a pushed
+play (ruled 2026-12-03). **`ssm` is not SSH (aws-box Q131, 2026-12-07):** the CLI sends the play's
+inputs through SSM Run Command and the play runs **on the box**, as first boot does. The first build
+pushed over SSH tunnelled through `AWS-StartSSHSession` with an EC2 Instance Connect key, and on AL2027
+SELinux refuses the Instance Connect helper inside sshd, so every login failed (Issue# 1802 - tap):
 
 | Channel | How SSH reaches the box | Keys | Box side | Needs |
 | --- | --- | --- | --- | --- |
-| `ssm` | Tunnelled through Session Manager with `AWS-StartSSHSession` as the SSH `ProxyCommand` | A public key pushed per run through EC2 Instance Connect, valid for 60 seconds | sshd listening on localhost only; the SSM agent; no security-group rule for 22 | IAM only: `ssm:StartSession` on the document and the instance, `ec2-instance-connect:SendSSHPublicKey`; no network path from the runner |
+| `ssm` | No SSH: SSM Run Command (`AWS-RunShellScript`) hands the box the declaration and the pinned deploy commit, and the box runs the play locally; the CLI follows the run's log to its recap | None: no key is pushed and none persists | The SSM agent; unless `ssh` is also declared, sshd (if present) listens on localhost only and there is no security-group rule for 22 | IAM only: `ssm:SendCommand` with `AWS-RunShellScript` on the instance and `ssm:GetCommandInvocation`; no network path from the runner |
 | `ssh` | Direct to port 22 | Short-lived certificates signed by a declared user CA (`TrustedUserCAKeys`), or declared authorized keys; passwords off | sshd on 22, open only to declared source CIDRs | A runner or bastion inside the network: a hosted runner cannot reach an internal box |
 | `teleport` | Through the customer's Teleport proxy, with the SSH configuration Machine ID (`tbot`) writes | Short-lived certificates from the cluster; the pipeline's `tbot` joins through Teleport's GitHub OIDC join method | A pinned Teleport agent, checked against its hash, joining with the IAM join method (no static join token), carrying declared labels; sshd stays off, since Teleport brings its own SSH service | The proxy address, the join token's name, the agent version and the labels |
 
@@ -1325,10 +1396,26 @@ This table bounds what the pipeline *asks* the box to do. It does not bound what
 once it holds a session: that role is a privileged host administrator, and its protections are the ones
 [`req-tap-aws-pipeline`](#driven-by-a-pipeline) names, around the session rather than inside it.
 
-**What is recorded, honestly (ruled 2026-12-03).** Session Manager cannot transcribe an
-SSH session tunnelled through it: it carries encrypted bytes. So the `ssm` channel's guarantee for
-automation is narrower: Session Manager records each session's start, end and principal, and the play's
-own output is kept in the pipeline run's log. No transcript of the SSH payload is promised.
+**What is recorded, honestly (ruled 2026-12-03; `ssm` revised 2026-12-07).** On the `ssm` channel,
+Systems Manager records each Run Command invocation, its principal and the commands it ran; the play
+writes its full output to a per-run log on the box (`/var/log/tap-deploy-update-<run>.log`), and the CLI
+prints each task and the recap into the pipeline run's log. `AWS-RunShellScript` runs any shell, so the
+apply role is a privileged host administrator on this channel exactly as on the others
+([`req-tap-aws-pipeline`](#driven-by-a-pipeline)).
+
+**What the command carries.** The Run Command's script is built by the CLI only from validated values:
+the 40-hex deploy commit, the declaration after schema validation (sent base64-encoded, with its
+sha256), and fixed paths. No operator-supplied text reaches the shell
+([`req-tap-aws-access-3`](#declared-access-channels)).
+
+**Preparing an update takes the host lock.** Before the play starts, the CLI's Run Command writes the
+declaration under review and checks out the pinned deploy commit, both under a non-blocking hold of the
+host execution lock ([`req-tap-aws-host-config-4`](#configured-on-the-host-by-ansible)). If a play already holds the
+lock the command changes nothing and refuses, so no running play has its checkout or declaration swapped.
+The lock is released between that preparation and the play taking it, so the play closes the gap: under
+the lock, before anything else, it refuses unless the pushed declaration has the sha256 the CLI sent and
+the checkout is at the pinned commit. Of two overlapping updates, at most one proceeds, on its own
+inputs.
 
 **A shell for a person** uses a separate role or Teleport role, assumed through a logged path the
 customer controls (for example MFA and a ticket). On a phase 1 staging box it is the ordinary way people
@@ -1347,12 +1434,14 @@ road: a passkey enrolled through it is bound to `localhost`, not to the declared
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-aws-access-1 | Nothing On 22 Unless Declared | Proposed | On a box without `ssh` declared, a port scan from outside the instance finds nothing on TCP 22, and sshd (where the `ssm` channel runs it) listens on loopback only. | |
-| req-tap-aws-access-2 | Shell Only For Pipeline And Break-Glass | Proposed | Only the pipeline's apply role and the break-glass role may start a session or push a key to the box; every other role the module or account set-up creates is denied `ssm:StartSession` and `ec2-instance-connect:SendSSHPublicKey` on it. | IAM policy simulator |
+| req-tap-aws-access-2 | Shell Only For Pipeline And Break-Glass | Proposed | Only the pipeline's apply role and the break-glass role may start a session, send a command or push a key to the box; every other role the module or account set-up creates is denied `ssm:StartSession`, `ssm:SendCommand` and `ec2-instance-connect:SendSSHPublicKey` on it. | IAM policy simulator |
 | req-tap-aws-access-3 | Typed Parameters | Proposed | Every operation's parameters carry a pattern or an allowed list; a parameter containing a shell metacharacter is rejected by the CLI before any play runs. | |
-| req-tap-aws-access-4 | Sessions Logged | Proposed | A native Session Manager break-glass shell's transcript (`ssm`) or a recording (`teleport`) lands in the declared destination; an SSH-over-SSM automation session's start, end and principal are recorded and its play output is in the run log; an `ssh` login's authentication record reaches the shipped logs. | No transcript is claimed for SSH over SSM |
+| req-tap-aws-access-4 | Sessions Logged | Proposed | A native Session Manager break-glass shell's transcript (`ssm`) or a recording (`teleport`) lands in the declared destination; an `ssm` update's Run Command invocation and principal are recorded, its play output is in the per-run log on the box, and its tasks and recap are in the pipeline run's log; an `ssh` login's authentication record reaches the shipped logs. | No transcript is claimed for an `ssm` update beyond the Run Command record and the play's own output |
 | req-tap-aws-access-5 | Table Is The CLI | Proposed | The CLI's state-changing subcommands are exactly the operations in this table. | A test compares the CLI with the table |
 | req-tap-aws-access-6 | Channel Declared | Proposed | A declaration without `access.channels`, with an unknown channel, or with a channel missing its settings is refused, naming what is missing. | |
-| req-tap-aws-access-7 | No Standing Key | Proposed | On an `ssm` or `teleport` box, no `authorized_keys` entry persists after a pipeline run, and a key pushed through Instance Connect stops working after its validity. | |
+| req-tap-aws-access-7 | No Standing Key | Proposed | On an `ssm` or `teleport` box, no `authorized_keys` entry persists after a pipeline run; an `ssm` update pushes no key at all. | |
+| req-tap-aws-access-8 | SSM Update Runs On The Box | Proposed | On an `ssm` box, `deploy update-tap` opens no SSH connection and needs only `terraform` and the AWS CLI on the runner; it exits with the play's result, read from the recap; it fails when the play ends without one, when the recap shows a failed or unreachable host, or when any of its Run Command invocations ends in a status other than success. | aws-box Q131; Issue# 1802 - tap. Proved on x1 2026-12-07 (`ok=83 failed=0`) |
+| req-tap-aws-access-9 | Overlapping Updates Do Not Mix | Proposed | An `ssm` update sent while a play holds the host execution lock changes neither the deploy checkout nor the pushed declaration, and refuses naming the lock; of two updates submitted back to back, a play whose prepared declaration or checkout was replaced before it took the lock refuses before any other task, naming which. | Code review of tap-deploy-aws PR 2, 2026-12-07 |
 
 ### Narrow Roles
 ----
@@ -1367,7 +1456,7 @@ tags and its installation's resources:
 | --- | --- | --- |
 | **Instance profile** | SSM core where the `ssm` channel is declared; write to its own log groups; `kms:GenerateDataKey`/`Decrypt` on the declared key where `kms: customer`; ECR pull on the release's repositories when `image_registry` is ECR, or `GetSecretValue` on the one registry-credential name otherwise; for the ACM mode, `acm:ExportCertificate` on its one certificate; for the Route 53 mode, change rights on its one record | `ec2:CreateSnapshot`, `ec2:DeleteSnapshot` or any backup API, IAM, `GetSecretValue` on anything else |
 | **Pipeline plan role** | Read everything the module manages, for `plan` and `drift`; trusted only by the declared OIDC subject | Any write |
-| **Pipeline apply role** | A privileged host administrator once it holds a session ([`req-tap-aws-pipeline`](#driven-by-a-pipeline)). Create and change the module's resources; `ssm:StartSession` with `AWS-StartSSHSession` and `ec2-instance-connect:SendSSHPublicKey` on instances tagged with this installation; trusted only by the declared OIDC subject on the protected environment | `GetSecretValue` on any secret, delete on recovery points, KMS key policy changes |
+| **Pipeline apply role** | A privileged host administrator once it holds a session ([`req-tap-aws-pipeline`](#driven-by-a-pipeline)). Create and change the module's resources; on the `ssm` channel, `ssm:SendCommand` with `AWS-RunShellScript` and `ssm:GetCommandInvocation` on instances tagged with this installation (aws-box Q131); `ssm:GetCommandInvocation` is not scoped to an instance here: it reads command output only; trusted only by the declared OIDC subject on the protected environment | `GetSecretValue` on any secret, delete on recovery points, KMS key policy changes |
 | **Break-glass role** | Start a session to the box over a declared channel, which carries `sudo`; assumed only through a separate, logged path the customer controls. On a phase 1 staging box it is also the role people use to work on the box ([`req-tap-aws-staging`](#working-on-the-staging-box)) | Anything else; outside staging it is not used for routine operation |
 | **App secrets role** | `secretsmanager:GetSecretValue` on the declared prefix, and nothing else; assumed only by the host's container-credentials service, which the instance profile may `sts:AssumeRole` into ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)) | Every other AWS action, including any write |
 | **Restore-test profile** | The scratch box's instance profile ([`req-tap-aws-restore-test`](#restores-are-tested-on-a-schedule) (deferred, Issue# 1525 - tap)): SSM core for the pipeline's channel, and image pulls from the declared registry | CloudWatch Logs write, any Secrets Manager secret, any snapshot or backup API |
@@ -1388,7 +1477,7 @@ per the standing rule, and obtains AWS credentials by role.
 | --- | --- | :---: | --- | --- |
 | req-tap-aws-iam-1 | Instance Cannot Delete Backups | Proposed | The instance profile is denied `ec2:DeleteSnapshot`, `ec2:CreateSnapshot` and `backup:*`. | Policy simulator |
 | req-tap-aws-iam-2 | Agent Reads No Secret | Retired | Retired 2026-12-03 with agent operation (`req-tap-aws-agent`); there is no agent role. | |
-| req-tap-aws-iam-3 | Tag Scoped | Proposed | The pipeline apply role cannot start a session to, push a key to, or attach a volume on an instance not tagged with its installation. | |
+| req-tap-aws-iam-3 | Tag Scoped | Proposed | The pipeline apply role cannot start a session to, push a key to, send a command to (`ssm:SendCommand`), or attach a volume on an instance not tagged with its installation. | `SendCommand` added with the Run Command channel (AI review of tap PR 1819) |
 | req-tap-aws-iam-4 | Shell Only By Break-Glass | Retired | Retired 2026-12-03: the pipeline's apply role now holds a session by design; `req-tap-aws-access-2` states the rule. | |
 | req-tap-aws-iam-5 | Updates Only Through Runbooks | Retired | Retired 2026-12-03 with SSM Automation; updates run only behind the pipeline's gate (`req-tap-aws-pipeline-3`). | |
 | req-tap-aws-iam-6 | Instance Cannot Write The Journal | Retired | Retired 2026-12-03 with the backup bucket; the journal's off-volume copy is on the root volume and in the pipeline run (`req-tap-aws-app-update`). | |
@@ -1481,6 +1570,35 @@ lists instead, and TCP 22 is opened only from the `ssh` channel's declared sourc
 channel is declared ([`req-tap-aws-access`](#declared-access-channels)). Nothing else. The box sits in
 a private subnet with no public address.
 
+**Front-door exposure is declared (George, aws-box Q138b and Q140, 2026-12-07).** The declaration's
+`ingress` is required and has no default, so a box is never exposed by omission. It governs the
+module-created ALB of the `terraform-alb` terminator, the only terminator the first pass accepts; a later
+TLS mode that has users reach the box directly brings its own ingress rule. It is one of three things:
+
+| `ingress` | The front door |
+| --- | --- |
+| `"internal"` | An internal-scheme ALB, reached from inside the VPC (`network.alb_client_cidrs`) or through an SSM port forward |
+| A non-empty list of IPv4 CIDRs | An internet-facing ALB in public subnets that admits only those ranges on 443 |
+| `"any"` | An internet-facing ALB open to every address |
+
+**Upgrading an existing declaration.** `ingress` is required from the deploy release that introduces it, and
+the release before it refuses an unknown field, so the field and the new deploy commit move together in one
+environment change: add `"ingress": "internal"` in the same commit that moves the deploy pin. `"internal"`
+reproduces the earlier behaviour exactly (no change to the ALB, its security group or DNS); choose another
+value deliberately afterwards.
+
+A single open-to-all range is always the word `"any"`, never a `/0` in a list, so writing it is deliberate
+and searchable. That is a syntactic marker, not a coverage bound: a list can still cover every address (for
+example `0.0.0.0/1` plus `128.0.0.0/1`), and no lower bound on prefix length is imposed (George, Q142), so a
+review of exposure reads the list, not only a search for `"any"`. A list entry must be canonical (no host bits
+set). On a public ALB
+the declared ranges are the only ones admitted: the in-VPC client ranges no longer apply, because a public
+ALB's name resolves to public addresses even inside the VPC, so in-VPC traffic arrives from the NAT's public
+address. Either way the box itself stays in a private subnet with no public address, and `ingress` never opens 22:
+TCP 22 is reachable only from the `ssh` channel's declared sources when that channel is declared
+([`req-tap-aws-access-1`](#declared-access-channels)). Switching an existing box between internal and public replaces its ALB (AWS cannot change a scheme in
+place): a short outage and a new ALB DNS name for the public record.
+
 **Egress.** Outbound is TCP 443 only, to any destination: git, the image registries, the identity
 provider, SSM, Secrets Manager, KMS and the Amazon Linux repositories all use HTTPS. DNS and time go
 through the VPC's own resolver and Amazon Time Sync, which a security group does not need to open.
@@ -1492,7 +1610,7 @@ destinations, so no allow-list is derived from the boot record; per-plugin decla
 strict-egress mode (VPC endpoints only, no NAT) are deferred to Issue# 1528 - tap. That work consumes
 [`req-tap-plugin-manifest-capability-declaration`](../tap_plugins/specs/spec-tap-plugin-manifest-v0.md#capability-declaration-binaries-and-network)
 (Backlog, tap#859). The box's own outbound needs, which any egress rule must allow, are: the SSM,
-EC2 messages, SSM messages and EC2 Instance Connect endpoints (for the `ssm` channel), STS, KMS and
+EC2 messages and SSM messages endpoints (for the `ssm` channel), STS, KMS and
 Secrets Manager, the Amazon Linux package repositories, the declared image registry, the deploy
 repository's git host, the identity provider ([`req-tap-aws-idp`](#identity-provider-at-first-boot)),
 and the boot record's sources: its git host and the git hosts and package index its plugins install
@@ -1504,6 +1622,10 @@ from ([`req-tap-aws-boot-record`](#booting-a-customer-record)).
 | --- | --- | :---: | --- | --- |
 | req-tap-aws-network-1 | One Port In | Proposed | A port scan from outside the box's security group finds nothing open, and from the ALB's security group finds only 443; 22 opens only with the `ssh` channel declared, from its declared sources. | |
 | req-tap-aws-network-4 | Outbound 443 Only | Proposed | The box's security group allows outbound TCP 443 only, and a connection from the box to another port (for example outbound 22 or 25) fails, while HTTPS to the image registry and the identity provider succeeds. | |
+| req-tap-aws-network-5 | Exposure Declared | Proposed | A declaration without `ingress`, with an empty list, with a `/0` in any spelling inside a list, with a non-canonical CIDR, or with any value other than `"internal"`, `"any"` or a CIDR list is refused, naming the field. | Q138b |
+| req-tap-aws-network-6 | Only The Declared Ranges | Proposed | On a box whose `ingress` is a CIDR list, the ALB is internet-facing and its security group admits 443 from exactly those ranges and nothing else; a request from an address outside them gets no answer. | Observed on x1 2026-12-07: the ALB security group's rules read back as exactly one ingress (TCP 443 from 99.123.5.224/32) and one egress (443 to the box's group); 99.123.5.224 answered and the NAT's 3.32.92.86 got no answer |
+| req-tap-aws-network-7 | Public Needs Public Subnets | Proposed | A plan that makes the ALB internet-facing on a subnet with no default route to an internet gateway is refused before anything is created. | |
+| req-tap-aws-network-8 | Exposure Switch Does Not Deadlock | Proposed | Switching an existing box between internal and public completes in one apply: the ALB's security group is created before the old one is destroyed. | x1's first switch stalled on the box rule that referenced the old group (2026-12-07) |
 | req-tap-aws-network-2 | Egress Disclosed | Backlog | Deferred 2026-12-03 with per-plugin declared egress; see Issue# 1528 - tap. | |
 | req-tap-aws-network-3 | Strict Works | Backlog | Deferred 2026-12-03 with the strict-egress mode; see Issue# 1528 - tap. | |
 
@@ -1526,7 +1648,7 @@ fallback that would teach users to click through a warning.
 | `customer-supplied` | The customer puts a certificate and key in AWS Secrets Manager under a declared name; `TAP-InstallCertificate` installs it | The customer's, by updating the secret and running the operation | Nothing from the box | Enterprise PKI, wildcard certificates, any CA |
 | `acm-exportable` | An ACM public certificate requested as exportable; `TAP-InstallCertificate` calls `ExportCertificate` with a passphrase it generates and discards, and installs the result | ACM renews ahead of expiry; an EventBridge rule on the renewal event raises an alarm, and the pipeline runs `TAP-InstallCertificate` | The certificate's ARN; `acm:ExportCertificate` on it | Customers who want ACM to own validation and renewal |
 | `private-ca` | A private certificate issued through ACM by AWS Private CA, exported the same way | As `acm-exportable` | A Private CA the customer runs | No public DNS at all; internal-only names; GovCloud enclaves |
-| `external-terminator` | A load balancer in front of the box terminates TLS and forwards to it over a declared backend hop: an internal ALB the Terraform module creates with an ACM certificate (`tls.terminator: terraform-alb`), or the customer's own (`customer`) | ACM's, on the ALB, for `terraform-alb`; the customer's otherwise | The terminator's security group, which becomes the only allowed ingress and the only trusted proxy; a declared `tls.terminator` and `tls.backend` | The recommended way in for internal boxes (`terraform-alb`), and customers who already front everything with their own load balancer |
+| `external-terminator` | A load balancer in front of the box terminates TLS and forwards to it over a declared backend hop: an ALB the Terraform module creates with an ACM certificate (`tls.terminator: terraform-alb`), internal or internet-facing as `ingress` declares, or the customer's own (`customer`) | ACM's, on the ALB, for `terraform-alb`; the customer's otherwise | The terminator's security group, which becomes the only allowed ingress and the only trusted proxy; a declared `tls.terminator` and `tls.backend` | The recommended way in for internal boxes (`terraform-alb`), and customers who already front everything with their own load balancer |
 
 The brief that commissioned this spec assumed ACM certificates cannot reach an instance without an
 ALB, NLB or CloudFront. That was true until 2025-06-17. ACM now issues **exportable** public
@@ -1537,12 +1659,18 @@ Nitro Enclaves remains the other road to an ACM key on an instance, but it rewri
 Apache configuration and does not fit a terminator that runs in a container. Sources are in
 Development.
 
-**The recommended way in: an internal ALB (ruled 2026-12-02).** For a box on an internal VPC, the
-Terraform module creates an internal-scheme ALB in two of the customer's subnets, with an HTTPS listener
+**The recommended way in: an internal ALB (ruled 2026-12-02; `ingress` may make it public, 2026-12-07).** For a box on an internal VPC, the
+Terraform module creates an ALB in two of the customer's subnets, internal-scheme unless `ingress` declares
+the front door public (then internet-facing, in public subnets), with an HTTPS listener
 holding an ACM certificate: a public certificate validated by one DNS record under a domain the
 customer controls, or one issued by the customer's AWS Private CA. Nothing is exported and nothing is
 installed on the box; ACM renews the certificate on the ALB. The hostname's alias to the ALB lives in a
-Route 53 private hosted zone attached to the VPC, so it resolves only inside it. The listener uses an
+Route 53 private hosted zone attached to the VPC, so it resolves only inside it. **When `ingress` makes the
+ALB internet-facing** (2026-12-07), clients outside the VPC also need a public record for the hostname: the
+operator's CNAME to the module's `alb_dns_name` output, in whatever public DNS holds the domain, which the
+operator updates if the ALB is ever replaced (as an exposure switch does). Module-managed public DNS is a
+separate change with its own requirements (tap-deploy-aws PR 5). The private zone stays for in-VPC
+resolution. The listener uses an
 ALB FIPS security policy when `fips` is declared, which terminates TLS in AWS-LC, AWS's FIPS 140-3
 validated module, in commercial regions and GovCloud. This is the industry's standard shape:
 GitLab's AWS guide, Atlassian's Data Center deployment and Mattermost's reference architecture all
@@ -1770,10 +1898,14 @@ shape. No container mounts `box/backups/`, so only a host process writes a dump.
 Postgres major-version change and a move to another installation, and is the portable copy a snapshot
 cannot give.
 
-**Layer 1: AWS Backup snapshots of the data volume, under Vault Lock.** An AWS Backup plan snapshots
-the data volume on a declared cadence, timed after the dump, into a vault with Vault Lock and the
-installation's KMS key. A snapshot is point-in-time for the whole volume, so it carries Postgres's data
-directory, the file store, plugin data, the installation's identity and the latest dump, all at once:
+**Layer 1: AWS Backup snapshots of the data volume and the plugin data volume, under Vault Lock.** An
+AWS Backup plan snapshots both volumes on a declared cadence, timed after the dump, into a vault with
+Vault Lock and the installation's KMS key. The plugin data volume is included because the plugins that
+use it declare their data `durability=state` (grype and vuln_mosaic), and nothing on it is excluded
+from backup. Each snapshot is point-in-time for its own volume. The two volumes are not one point in
+time, so plugin data restores as of its own snapshot, and nothing newer than that snapshot is promised
+(see the failure model). The data volume's snapshot carries Postgres's data directory, the file store, the
+installation's identity and the latest dump, all at once:
 the live database crash-consistent, and the dump application-consistent. Postgres with `fsync` on (which
 [`req-tap-aws-runtime`](#the-staging-runtime) guarantees) recovers from a crash-consistent copy the
 way it recovers from a power cut. AWS Backup offers application-consistent snapshots only for Windows
@@ -2239,16 +2371,16 @@ RID: `req-tap-aws-postgres`
 
 Status: `Proposed`
 
-The box runs Postgres in the shipped `tap-db` container with the configuration that image ships, its data directory on the data volume ([`req-tap-aws-data-volume`](#the-data-volume)). The deployment adds no box-specific tuning: no derived connection budget, no memory settings computed from the instance, no lock-table override, and no `postgres` override field. Changing the database's configuration is a change to the `tap-db` image, released like any other.
+The box runs Postgres in the shipped `tap-db` container with the configuration that image ships, its data directory on the data volume ([`req-tap-aws-data-volume`](#the-data-volume)). The deployment adds no box-specific tuning **except two declared settings** (George, 2026-12-06): `postgres.max_connections` and `postgres.max_locks_per_transaction`, both required in the declaration with no default and passed to `tap-db` as server options. The lock table is declared because building the schema for a record's whole plugin set runs in one transaction, and the default of 64 ran out of shared memory on x1's 15-plugin record; x1 declares 512. `max_connections` must cover TAP's production connection budget plus import workers and admin sessions; x1 declares 150. Nothing is derived from the instance and no memory setting is computed; any other change to the database's configuration is a change to the `tap-db` image, released like any other.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-aws-postgres-1 | Shipped Container As Shipped | Proposed | The box's `db` service runs the release's `tap-db` image digest with no tuning parameter added by the deployment (only the credentials and data path the runtime always sets), and `SHOW fsync`, `SHOW synchronous_commit` and `SHOW full_page_writes` return `on`. | |
+| req-tap-aws-postgres-1 | Shipped Container As Shipped | Proposed | The box's `db` service runs the release's `tap-db` image digest with no tuning parameter added by the deployment except the two the declaration's `postgres` names (beyond the credentials and data path the runtime always sets); `SHOW max_connections` and `SHOW max_locks_per_transaction` return the declared values, and `SHOW fsync`, `SHOW synchronous_commit` and `SHOW full_page_writes` return `on`. | |
 | req-tap-aws-postgres-2 | Budget Derived | Retired | Retired 2026-12-03: the box uses the shipped `tap-db` configuration with no box-specific tuning. | |
 | req-tap-aws-postgres-3 | Follows A Resize | Retired | Retired 2026-12-03: the box uses the shipped `tap-db` configuration with no box-specific tuning. | |
-| req-tap-aws-postgres-4 | Lock Pressure Visible | Retired | Retired 2026-12-03: the box uses the shipped `tap-db` configuration with no box-specific tuning. | |
+| req-tap-aws-postgres-4 | Lock Pressure Visible | Retired | Retired 2026-12-03: the box uses the shipped `tap-db` configuration with no box-specific tuning. The lock table became a declared setting on 2026-12-06 (above); visibility stays retired. | |
 | req-tap-aws-postgres-5 | Override Recorded | Retired | Retired 2026-12-03: the box uses the shipped `tap-db` configuration with no box-specific tuning. | |
 
 ### Sizing And Vertical Scaling
@@ -2257,8 +2389,8 @@ RID: `req-tap-aws-sizing`
 
 Status: `Proposed`
 
-The deploy repository publishes a small set of **presets**, each an instance type, a data volume size and gp3
-performance, and each with a stated, measured capacity: the record's full boot time, collection
+The deploy repository publishes a small set of **presets**, each an instance type, the root, data and
+plugin data volume sizes, and gp3 performance, and each with a stated, measured capacity: the record's full boot time, collection
 throughput for a stated workload, and page latency under a stated number of concurrent users. No
 preset is published from estimates; each is measured on the release it ships with, the way
 [`req-tap-bake-launch-budget`](spec-tap-baked-instance.md#the-launch-is-timed) times a launch. Which
@@ -2270,11 +2402,12 @@ them in; a declaration without a preset states each one.
 
 The box scales **vertically** only:
 
-- **Compute**: stop the box, change the instance type, start it. Derived settings (Postgres memory,
-  connection budget) follow at start; the gunicorn worker count is a declared value
+- **Compute**: stop the box, change the instance type, start it. Postgres's two settings are
+  declared, not derived ([`req-tap-aws-postgres`](#postgres-in-the-shipped-container)), so a resize that
+  needs more connections or locks changes the declaration with it; the gunicorn worker count is a declared value
   (`TAP_WEB_WORKERS`, `tap/serving.py`) because it is an input to the connection budget.
-- **Storage**: grow the data volume online (EBS elastic volumes) and grow the filesystem, through `TAP-GrowVolume`, an
-  allow-listed operation. gp3 IOPS and throughput change independently of size.
+- **Storage**: grow the data volume or the plugin data volume online (EBS elastic volumes) and grow its
+  filesystem, through `TAP-GrowVolume`, an allow-listed operation that names which volume. gp3 IOPS and throughput change independently of size.
 
 Horizontal scale is the HA tier's (Future).
 
@@ -2284,7 +2417,7 @@ Horizontal scale is the HA tier's (Future).
 | --- | --- | :---: | --- | --- |
 | req-tap-aws-sizing-1 | Presets Measured | Proposed | Each published preset cites a measurement run on the release it ships with. | |
 | req-tap-aws-sizing-2 | Resize Keeps The Installation | Proposed | A stop, type change and start keeps the grid id and passes readiness. | |
-| req-tap-aws-sizing-3 | Grow Online | Proposed | Growing the data volume through its document completes without stopping the stack. | |
+| req-tap-aws-sizing-3 | Grow Online | Proposed | Growing the data volume, and separately the plugin data volume, through its document completes without stopping the stack, and grows only the volume named. | Plugin data volume added 2026-12-06 (tap#1765) |
 
 ### The Single-Host Failure Model
 ----
@@ -2302,6 +2435,7 @@ for ones it has:
 | The instance is impaired | EC2's automatic recovery or reboot | None |
 | A bad update | Rollback ([`req-tap-aws-app-update`](#updating-tap-on-the-box)) | None if rolled back at once |
 | The data volume is lost or corrupt | A new volume from the latest snapshot, through Terraform, as the update rollback does; the one-time snapshot-restore test ([`req-tap-aws-backup`](#a-local-dump-and-locked-snapshots)) is the proof | Since the last snapshot |
+| The plugin data volume is lost or corrupt | The stack refuses to start without its mount ([`req-tap-aws-data-volume-4`](#the-data-volume)). Terraform makes a new volume from that volume's latest snapshot, independently of the data volume | Plugin data since its last snapshot, and nothing more is promised. A plugin whose data is a corpus it can download again may refresh it; reconciling older plugin data with a newer database is each plugin's own concern. The installation's own state is unaffected |
 
 Future capabilities, not promised by this pass: recovery in another Availability Zone or region and from
 the cross-account copy (with instance replacement, Issue# 1526 - tap); restore times measured on a
@@ -2394,7 +2528,7 @@ Status: `Proposed`
 A buyer needs a cost breakdown before the first apply. Each deploy release publishes, per preset and per
 region (GovCloud included), the monthly cost of what the Terraform module creates, computed from the AWS Price List API at release time, not from memory:
 
-- the instance; the root and data volumes (gp3 size, IOPS and throughput above the baseline of 3,000
+- the instance; the root, data and plugin data volumes (gp3 size, IOPS and throughput above the baseline of 3,000
   IOPS and 125 MiB/s);
 - snapshot storage at the declared retention, and cross-region and cross-account copies;
 - CloudWatch Logs ingestion and storage at a measured log volume per preset, custom metrics and
@@ -2477,7 +2611,11 @@ it could not be confirmed and must be checked before anything depends on it.
 - Ansible's `aws_ssm` connection requires an S3 bucket for file transfer, verified:
   https://docs.ansible.com/ansible/latest/collections/amazon/aws/aws_ssm_connection.html. SSH through
   Session Manager with `AWS-StartSSHSession` opens no inbound port, verified:
-  https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-getting-started-enable-ssh-connections.html
+  https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-getting-started-enable-ssh-connections.html.
+  **Superseded for `ssm` (2026-12-07):** on AL2027 with SELinux enforcing, sshd's session domain
+  (`sshd_session_t`) is denied `execute` on `ssh-keygen` and `setpgid`, which the EC2 Instance Connect
+  helper needs, so every Instance Connect login fails (audit log on x1, `ec2-instance-connect-1.1-1.amzn2027`).
+  Issue# 1802 - tap; the channel now uses Run Command.
 - GitHub Actions OIDC to AWS, verified:
   https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/configuring-openid-connect-in-amazon-web-services.
   **Unverified** in the GovCloud sandbox until X2 runs it.
@@ -2514,8 +2652,8 @@ it could not be confirmed and must be checked before anything depends on it.
   `ec2 describe-images`, and an `al2027-preview` SSM public parameter beside the AL2023 ones.
 - AL2027 FIPS mode: the `fips=1` kernel argument through `grubby`, no `fips-mode-setup`; no validated
   modules in the preview, promised before GA, verified: https://docs.aws.amazon.com/linux/al2027/ug/fips-mode.html.
-  Whether AL2027's repositories carry `docker` and the EC2 Instance Connect package is **unverified**;
-  the OS role checks it.
+  AL2027's repositories carry `docker` and the EC2 Instance Connect package (`ec2-instance-connect-1.1-1.amzn2027`),
+  observed on x1 on 2026-12-07; Instance Connect does not work under AL2027's SELinux policy (above).
 - Versioned repositories, `--releasever`, the update SNS topic, verified:
   https://docs.aws.amazon.com/linux/al2023/ug/deterministic-upgrades.html,
   https://docs.aws.amazon.com/linux/al2023/ug/managing-repos-os-updates.html

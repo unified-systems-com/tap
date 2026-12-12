@@ -6,7 +6,7 @@
  * additional graph data at runtime.
  */
 
-const EXECUTE_URL = (searchId) => `/api/v1/searches/${searchId}/execute`;
+const EXECUTE_URL = (searchId) => `/api/tap_grid/searches/${searchId}/execute`;
 
 function getCsrfToken() {
     // base.html's meta tag, not the cookie: its name is per stack (tap#773).

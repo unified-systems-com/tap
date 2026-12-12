@@ -127,11 +127,15 @@ def run_emission(
             ctx = replace(ctx, batch_id=batch_id)
             # A self-test takes no slot and is never refused (-concurrency-13, aws-box Q77a).
             refusal = None if self_test_only else check_admission(emitter, configuration)
+            from tap_cares.run_provenance import current_request_provenance
+
             payload: dict[str, Any] = {
                 "name": f"{label} {now.isoformat()}",
                 "description": description,
                 "enqueued_at": now.isoformat(),
                 "dry_run": dry_run,
+                # The opened run and a refused one both record it (Q13c).
+                "request_provenance": current_request_provenance(),
                 "dry_run_reason": "self_test_only" if self_test_only else ("requested" if dry_run else ""),
                 "run_mode": "self_test_only" if self_test_only else "full",
                 "manual_run": manual_run,

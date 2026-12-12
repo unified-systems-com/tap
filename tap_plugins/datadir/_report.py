@@ -54,6 +54,18 @@ def plugin_section(slug: str, declaration: Any, *, budget_s: float = _facts.WALK
     return section
 
 
+def scratch_section(slug: str, declaration: Any, *, budget_s: float = _facts.WALK_BUDGET_S) -> dict[str, Any]:
+    """The report's ``scratch`` object for one plugin (req-tap-plugin-datadir-scratch, -scratch-hint).
+
+    The stated peak is shown beside what scratch measures now, and nothing compares them.
+    """
+    from tap_plugins.datadir._scratch import scratch_facts
+
+    section = dict(scratch_facts(slug, budget_s=budget_s))
+    section["peak_bytes"] = getattr(declaration, "peak_bytes", None) if declaration is not None else None
+    return section
+
+
 def instance_section(declared: set[str]) -> dict[str, Any]:
     """The report's top-level ``plugin_data`` object."""
     root = _placement.volume_root()
@@ -80,4 +92,4 @@ def instance_section(declared: set[str]) -> dict[str, Any]:
     }
 
 
-__all__ = ["instance_section", "plugin_section"]
+__all__ = ["instance_section", "plugin_section", "scratch_section"]

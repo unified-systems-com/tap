@@ -8,7 +8,7 @@
 #     fail_on_findings=false — hunts NEW bugs off the promote path, reports don't block.
 #
 # Both boot a dedicated `core_dev` stack (fast, secrets-free), fetch the live
-# /api/v1/openapi.json (Django Ninja generates it), and run two passes with the same
+# /api/openapi.json (Django Ninja generates it; fetched with a session, since Q9 made it non-public), and run two passes with the same
 # two checks: no input may 5xx, and every response must match its declared schema.
 # Unauthenticated = the auth wall must reject, never crash. Authenticated = a throwaway
 # admin minted through the real boot auth phase + a DB session + CSRF pair reaches BEHIND
@@ -100,24 +100,45 @@ jobs:
             -e DJANGO_SUPERUSER_EMAIL=admin@ci-fuzz.tap.localhost \
             web sh -c 'cd /app && uv run python manage.py boot --profile core_dev'
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - name: Schemathesis — unauthenticated surface
+      - name: Mint a session and fetch the schema
+        # The API description is not public (req-tap-api-route-shape-4, owner ruling Q9): an
+        # anonymous GET of /api/openapi.json answers 401. So the schema is fetched once, with a
+        # session, into a file, and both passes fuzz that file against the live base URL; the
+        # unauthenticated pass still sends no credential to any operation.
+        # Auth carrier: a real DB session minted by the DEBUG-fail-closed
+        # tap_web/skills/drive-browser/mint_session.py, plus the csrftoken cookie from the
+        # login page — the session auth checks CSRF, so without the pair every write op
+        # collapses to 403 and the authenticated pass is authenticated in name only.
         run: |
           base="http://localhost:${WEB_PORT:-8000}"
-          schema="$base/api/v1/openapi.json"
           # `manage.py health` probes the backends in-process, NOT the HTTP server — the
           # web server may still be warming when health first goes green (connection-reset
           # observed 2026-08-10 under runserver; gunicorn forks its workers after the
-          # arbiter binds, so the same window exists). Poll HTTP itself.
+          # arbiter binds, so the same window exists). Poll HTTP itself, on the public root.
           ok=0
           for _ in $(seq 1 60); do
-            curl -fsS "$schema" -o /dev/null 2>/dev/null && { ok=1; break; }
+            curl -fsS "$base/api/" -o /dev/null 2>/dev/null && { ok=1; break; }
             sleep 3
           done
           if [ "$ok" != 1 ]; then
-            echo "::error::could not fetch $schema after 3 min"
+            echo "::error::could not fetch $base/api/ after 3 min"
             docker compose --env-file .env logs web | tail -80
             exit 1
           fi
+          key="$(docker compose --env-file .env exec -T web sh -c 'cd /app && uv run python manage.py shell' \
+            < tap_web/skills/drive-browser/mint_session.py | sed -n 's/^SESSIONKEY=//p')"
+          [ -n "$key" ] || { echo "::error::session mint failed (no SESSIONKEY in shell output)"; exit 1; }
+          echo "::add-mask::$key"
+          tok="$(curl -fsS -c - -o /dev/null "$base/auth/passkey/login/" | awk '$6 == "csrftoken" { print $7 }')"
+          [ -n "$tok" ] || { echo "::error::no csrftoken cookie from $base/auth/passkey/login/"; exit 1; }
+          echo "::add-mask::$tok"
+          anon="$(curl -s -o /dev/null -w '%{http_code}' "$base/api/openapi.json")"
+          [ "$anon" = "401" ] || { echo "::error::anonymous GET /api/openapi.json returned $anon, not 401"; exit 1; }
+          curl -fsS -H "Cookie: sessionid=$key" "$base/api/openapi.json" -o openapi.json
+          { echo "FUZZ_SESSION_KEY=$key"; echo "FUZZ_CSRF_TOKEN=$tok"; } >> "$GITHUB_ENV"
+      - name: Schemathesis — unauthenticated surface
+        run: |
+          base="http://localhost:${WEB_PORT:-8000}"
           # Version pinned (supply-chain). --seed present only when the caller pins one
           # (deterministic gate); empty => schemathesis draws a random seed (exploration).
           seed_args=(); [ -n "$FUZZ_SEED" ] && seed_args=(--seed "$FUZZ_SEED")
@@ -129,7 +150,9 @@ jobs:
           # locally 2026-08-21: 4.24.3+0.50.0 red (13 errors), 4.25.0+0.50.0 green, same
           # seed. The pin stays because 4.25.0's own bound (<0.51.0) still floats patch
           # versions: a pinned tool with floating transitives is not pinned.
-          uvx --with jsonschema-rs==0.50.0 schemathesis@4.25.0 run "$schema" \
+          # The minted session is in this job's environment for the next step; this pass runs without it.
+          env -u FUZZ_SESSION_KEY -u FUZZ_CSRF_TOKEN \
+            uvx --with jsonschema-rs==0.50.0 schemathesis@4.25.0 run openapi.json --url "$base" \
             --checks not_a_server_error,response_schema_conformance \
             --max-examples "$FUZZ_MAX_EXAMPLES" --workers 2 "${seed_args[@]}" 2>&1 | tee schemathesis.log
           rc=${PIPESTATUS[0]}
@@ -139,28 +162,19 @@ jobs:
             echo "::warning::unauthenticated fuzz found issues (exploration lane, report-only) — see the schemathesis-log artifact"
           fi
       - name: Schemathesis — authenticated surface
-        # Auth carrier: a real DB session minted by the DEBUG-fail-closed
-        # tap_web/skills/drive-browser/mint_session.py, plus the csrftoken cookie from the
-        # login page — ninja's django_auth is APIKeyCookie(csrf=True), so without the CSRF
-        # pair every write op collapses to 403 and the pass is authenticated in name only.
-        # The canary makes that failure mode loud instead of silent.
+        # The session and CSRF pair come from the fetch step. The canary makes a silent
+        # 401 surface loud.
         run: |
           base="http://localhost:${WEB_PORT:-8000}"
-          schema="$base/api/v1/openapi.json"
-          key="$(docker compose --env-file .env exec -T web sh -c 'cd /app && uv run python manage.py shell' \
-            < tap_web/skills/drive-browser/mint_session.py | sed -n 's/^SESSIONKEY=//p')"
-          [ -n "$key" ] || { echo "::error::session mint failed (no SESSIONKEY in shell output)"; exit 1; }
-          echo "::add-mask::$key"
-          tok="$(curl -fsS -c - -o /dev/null "$base/auth/passkey/login/" | awk '$6 == "csrftoken" { print $7 }')"
-          [ -n "$tok" ] || { echo "::error::no csrftoken cookie from $base/auth/passkey/login/"; exit 1; }
-          code="$(curl -s -o /dev/null -w '%{http_code}' -H "Cookie: sessionid=$key" "$base/api/v1/entity-types/")"
+          key="$FUZZ_SESSION_KEY"; tok="$FUZZ_CSRF_TOKEN"
+          code="$(curl -s -o /dev/null -w '%{http_code}' -H "Cookie: sessionid=$key" "$base/api/tap_grid/entity-types/")"
           if [ "$code" != "200" ]; then
-            echo "::error::authenticated canary GET /api/v1/entity-types/ returned $code, not 200 — refusing to fuzz what would silently be the 401 surface"
+            echo "::error::authenticated canary GET /api/tap_grid/entity-types/ returned $code, not 200 — refusing to fuzz what would silently be the 401 surface"
             exit 1
           fi
           seed_args=(); [ -n "$FUZZ_SEED" ] && seed_args=(--seed "$FUZZ_SEED")
           set +e
-          uvx --with jsonschema-rs==0.50.0 schemathesis@4.25.0 run "$schema" \
+          uvx --with jsonschema-rs==0.50.0 schemathesis@4.25.0 run openapi.json --url "$base" \
             --checks not_a_server_error,response_schema_conformance \
             --max-examples "$FUZZ_MAX_EXAMPLES" --workers 2 "${seed_args[@]}" \
             -H "Cookie: sessionid=$key; csrftoken=$tok" \

@@ -45,6 +45,7 @@ from tap_cares.models import EmissionJob, EmissionOutcome, EmissionRunMode, RunC
 from tap_cares.queue_boundary import QueueBoundary, at_queue_boundary
 from tap_cares.run_context import RunContext
 from tap_cares.run_lifecycle import RunHandle
+from tap_cares.run_provenance import carries_request_provenance
 from tap_cares.run_report import (
     REASON_NOT_READY,
     Sealed,
@@ -415,6 +416,14 @@ class EmissionContext(RunContext):
         # The envelope data, masked wherever it appears in the sealed report; never stored.
         self._secret_data: dict[str, Any] = dict(secret_data or {})
 
+    def _scratch_run_id(self) -> Any:
+        return self.job_id or None
+
+    def _scratch_run_model(self) -> Any:
+        from tap_cares.models import EmissionJob
+
+        return EmissionJob
+
     def delivery_outcome(self) -> str:
         """The job's delivery outcome as its attempts and conclusion stand now (req-tap-cares-v0-emitter-9).
 
@@ -471,6 +480,61 @@ class EmissionContext(RunContext):
                 ),
             )
             raise EmissionAccountMismatch(failure)
+
+    def confirm_instance(self, vendor_id: str) -> None:
+        """Say which install of the vendor this run reached, by the id the vendor reports (owner ruling IR5).
+
+        The counterpart of `CollectionContext.confirm_instance`, before the first send. Owner ruling ID6 (a):
+        any id other than the one the instance's records hold closes the run `failed` / `misconfigured` and
+        raises `InstanceIdMismatchError`; another name recording the same id is a warning. The confirmed
+        instance is recorded on the job.
+        """
+        from tap_cares.instance_identity import (
+            DUPLICATE_ID_CODE,
+            MISCONFIGURED,
+            InstanceIdMismatchError,
+            check_instance_id,
+            mismatch_message,
+            outcome,
+            run_envelope_instance,
+        )
+
+        vendor_id = str(vendor_id)
+        if not vendor_id:
+            raise ValueError("confirm_instance needs the id the vendor reported for its install")
+        problem = printable_problem(vendor_id)
+        if problem:
+            raise ValueError(f"the instance id is not printable: {problem}")
+        with transaction.atomic():
+            job = _locked(self.job_id)
+            if job.status != RunStatus.RUNNING.value:
+                raise SendRefused(f"emission {self.job_id} is {job.status}; its instance is no longer confirmed")
+            if job.recorded_effects():
+                raise ValueError("confirm_instance must be called before the first send (owner ruling IR5)")
+            kind, name = run_envelope_instance(job.secret_ref or "")
+            check = check_instance_id(kind, name, vendor_id, job.run_configuration_id)
+            _patch(self.job_id, {"instance_kind": kind, "instance_name": name, "instance_id": vendor_id})
+        if outcome(check) == MISCONFIGURED:
+            failure = mismatch_message(kind, name, vendor_id, check)
+            close_sealed(
+                self.job_id,
+                seal(
+                    self.report,
+                    raised=True,
+                    raised_kind=FAILURE_MISCONFIGURED,
+                    failure=failure,
+                    extra_values=[self._secret_data],
+                ),
+            )
+            raise InstanceIdMismatchError(failure)
+        if check.shared_with:
+            self.report.core(
+                "warn",
+                "c4e4",
+                DUPLICATE_ID_CODE,
+                f"{kind} instance {name!r} reports id {vendor_id!r}, which runs of {', '.join(map(repr, check.shared_with))} "
+                "also recorded: two names may be one install (owner ruling IR5)",
+            )
 
     def record_send(self, operation: str, idempotency_key: str | None = None) -> SendPermit:
         """Commit an attempt record before the attempt's first byte, and return its permit.
@@ -679,6 +743,7 @@ def _emitter_scope(job_entity_id: str, batch_id: str | None) -> Iterator[None]:
 
 
 @task()
+@carries_request_provenance(EmissionJob, "emission_job_entity_id")
 def run_emitter(emitter_entity_id: str, emission_job_entity_id: str, lifecycle_batch_entity_id: str = "") -> None:
     """Execute one emitter run as the `tap_cares.emitter` program actor (req-tap-cares-v0-emitter-11).
 

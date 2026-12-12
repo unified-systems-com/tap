@@ -62,9 +62,16 @@ def pointer_envelopes(record: Mapping[str, Any], *, prefix: str) -> list[dict[st
 
     Refuses (req-tap-aws-secrets-2) any ``secret_id`` that is missing, is an ARN, or lies
     outside ``prefix``. ``prefix`` is required and non-empty: there is no "anywhere" default.
+
+    ``prefix`` is a path segment boundary, not a string prefix: ``tap/acme`` and ``tap/acme/``
+    both confine to names under ``tap/acme/``, so ``tap/acme-other/x`` is outside either. The
+    deployment schema already ends the prefix in ``/``; this does not rely on its caller (tap#1782).
     """
-    if not prefix or not prefix.strip():
+    if not prefix or not prefix.strip().strip("/"):
         raise SecretPointerError("a Secrets Manager prefix is required (the deployment's secrets.prefix)")
+    if "" in (prefix[:-1] if prefix.endswith("/") else prefix).split("/"):
+        raise SecretPointerError(f"the prefix {prefix!r} has an empty path segment")
+    under = prefix.rstrip("/") + "/"
     envelopes = []
     for entry in _entries(record):
         if entry.get("source") != AWS_SOURCE:
@@ -76,8 +83,8 @@ def pointer_envelopes(record: Mapping[str, Any], *, prefix: str) -> list[dict[st
         secret_id = entry.get("secret_id")
         if not isinstance(secret_id, str) or not _SECRET_ID.match(secret_id):
             raise SecretPointerError(f"secret {ref}: secret_id must be a Secrets Manager name, not an ARN")
-        if not secret_id.startswith(prefix):
-            raise SecretPointerError(f"secret {ref}: secret_id {secret_id!r} lies outside the prefix {prefix!r}")
+        if not secret_id.startswith(under):
+            raise SecretPointerError(f"secret {ref}: secret_id {secret_id!r} lies outside the prefix {under!r}")
         envelopes.append(
             {
                 "scope": entry["scope"],
@@ -130,25 +137,41 @@ def write_pointer_envelopes(envelopes: Iterable[Mapping[str, Any]], out: Path) -
     from ``disk`` means removing its old envelope first."""
     out.mkdir(parents=True, exist_ok=True)
     root = out.resolve()
-    planned: list[tuple[Path, Mapping[str, Any]]] = []
+    planned: list[tuple[Path, Mapping[str, Any], bool]] = []
+    occupied: list[str] = []
     for env in envelopes:
         scope, key = str(env["scope"]), str(env["key"])
         if not (_SCOPE.match(scope) and _KEY.match(key)):
             raise SecretPointerError("a pointer's scope or key is not a plain name")
-        path = (root / scope / f"{key}{SECRET_SUFFIX}").resolve()
-        if not path.is_relative_to(root):
+        path = root / scope / f"{key}{SECRET_SUFFIX}"
+        # Never follow a link: a symlinked scope directory or file would redirect the write
+        # to whatever it names (tap#1782).
+        if path.parent.is_symlink() or path.is_symlink():
+            raise SecretPointerError(f"the pointer for {scope}:{key} would be written through a symlink")
+        if not path.resolve().is_relative_to(root):
             raise SecretPointerError("a pointer would land outside the secrets root")
-        planned.append((path, env))
+        # The identity check below only sees envelopes that declare this scope and key. A file
+        # already at the destination that this module did not generate is replaced by nothing,
+        # whatever it declares: overwriting it would destroy a provisioned credential.
+        existed = path.exists()
+        if existed and not _generated(path):
+            occupied.append(f"{scope}:{key}")
+        planned.append((path, env, existed))
     clashes = sorted(
-        f"{s}:{k}" for s, k in _hand_made_identities(root) & {(str(e["scope"]), str(e["key"])) for _, e in planned}
+        f"{s}:{k}" for s, k in _hand_made_identities(root) & {(str(e["scope"]), str(e["key"])) for _, e, _ in planned}
     )
     if clashes:
         raise SecretPointerError(
             f"{len(clashes)} pointer(s) would replace or be shadowed by a hand-made envelope; remove the "
             "old envelope(s) before switching those entries to aws_secrets_manager"
         )
+    if occupied:
+        raise SecretPointerError(
+            f"{len(occupied)} pointer(s) would replace a hand-made file at its destination "
+            f"({', '.join(sorted(occupied))}); move or remove those files first"
+        )
     wanted: list[Path] = []
-    for path, env in planned:
+    for path, env, existed in planned:
         path.parent.mkdir(parents=True, exist_ok=True)
         # A unique, exclusively created staging file: always 0600, and never an existing file
         # or a symlink someone else placed.
@@ -157,7 +180,19 @@ def write_pointer_envelopes(envelopes: Iterable[Mapping[str, Any]], out: Path) -
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump(env, fh, indent=2, sort_keys=True)
                 fh.write("\n")
-            os.replace(tmp, path)
+            if existed:
+                os.replace(tmp, path)  # replaces a pointer this module generated, checked above
+            else:
+                # Nothing was there at planning. Link, never replace, so a credential someone
+                # creates at this path in the meantime is refused and kept, not overwritten.
+                try:
+                    os.link(tmp, path)
+                except FileExistsError:
+                    raise SecretPointerError(
+                        f"a file appeared at {path.relative_to(root)} while pointers were written; "
+                        "it is kept, and nothing replaced it"
+                    ) from None
+                Path(tmp).unlink()
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise

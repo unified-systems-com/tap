@@ -372,6 +372,7 @@ exit 0
 _GH = r"""#!/bin/sh
 echo "gh $*" >> "$STUB_DIR/calls"
 case "$*" in
+  *"/labels --jq"*) printf '%s\n' "${STUB_LABELS-autorelease: pending}"; exit 0 ;;
   *"-X POST repos/"*"/git/refs"*) [ "${STUB_REF_RC:-0}" = 0 ] && exit 0; echo "gh: Reference already exists (HTTP ${STUB_REF_HTTP:-422})" >&2; exit 1 ;;
   *"-X POST repos/"*"/releases -f"*) exit "${STUB_CREATE_RC:-0}" ;;
   *"/releases/tags/"*) [ "$STUB_RELEASE" = yes ] && { echo "$STUB_TAG"; exit 0; }; echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
@@ -435,6 +436,25 @@ def test_a_rerun_with_tag_and_release_in_place_creates_nothing(tmp_path: Path) -
     assert "already exists" in done.stdout
     assert "/releases -f" not in calls
     assert "/git/refs" not in calls, "a tag already naming the commit is not made again"
+
+
+@pytest.mark.parametrize("labels", ["", "bug"])
+@pytest.mark.parametrize("tag_made", [False, True])
+def test_an_abandoned_release_is_neither_tagged_nor_published(tmp_path: Path, labels: str, tag_made: bool) -> None:
+    # tap#1782: Recovery abandons a version by removing `autorelease: pending`; a later re-run of
+    # the failed jobs must not then tag it or publish it as latest. That holds when an earlier run
+    # made the tag and failed before the release, too.
+    env = {"STUB_LABELS": labels, **({"STUB_TAG_1": _COMMIT} if tag_made else {})}
+    done, calls = _publish(tmp_path, **env)
+    assert done.returncode == 1 and "is neither 'autorelease: pending' nor" in done.stdout, done.stdout + done.stderr
+    assert "/git/refs" not in calls and "/releases -f" not in calls and "autorelease: tagged" not in calls
+
+
+def test_a_rerun_after_a_finished_release_carries_on(tmp_path: Path) -> None:
+    done, calls = _publish(
+        tmp_path, STUB_TAG_1=_COMMIT, STUB_RELEASE="yes", STUB_PENDING="no", STUB_LABELS="autorelease: tagged"
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 @pytest.mark.spec("req-boot-release-tagged-last-2")

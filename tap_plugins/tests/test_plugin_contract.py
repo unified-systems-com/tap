@@ -207,13 +207,15 @@ def test_grift_bundles_import_and_a_typed_node_reads_back(plugin: TapPluginConfi
 
 @pytest.mark.spec("req-dev-validation-product-line-lanes-13")
 def test_api_router_is_mounted_under_the_plugin_prefix(plugin: TapPluginConfig) -> None:
-    """A plugin that exposes a router is mounted at /api/v1/plugins/<label>/ and nowhere else."""
-    from tap_api.api import api
+    """A plugin that exposes a router is mounted at /api/<label>/ (req-tap-api-route-shape-1)."""
+    from tap_api.api import build_api
+
+    api = build_api()
 
     router = plugin.get_api_router()
     if router is None:
         pytest.skip(f"{plugin.label} exposes no API router")
-    prefix = f"/api/v1/plugins/{plugin.label}/"
+    prefix = f"/api/{plugin.label}/"
     paths = list(api.get_openapi_schema().get("paths", {}))
     assert any(
         p.startswith(prefix) for p in paths

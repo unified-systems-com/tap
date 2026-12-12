@@ -1,3 +1,5 @@
+from typing import Any
+
 from django.apps import AppConfig
 
 
@@ -5,6 +7,15 @@ class TapCoreConfig(AppConfig):
     default_auto_field = "django.db.models.BigAutoField"
     name = "tap_grid"
     verbose_name = "TAP Core"
+
+    def get_api_router(self) -> Any:
+        """tap_grid's graph reads, mounted at ``/api/tap_grid/`` (req-tap-api-core-routes, req-tap-api-router-hook).
+
+        Imported here, not at module load, so loading tap_grid never imports Ninja (req-tap-api-router-hook-3).
+        """
+        from tap_grid.api import build_router
+
+        return build_router()
 
     def ready(self) -> None:
         # Registers the deployment-configuration checks by import (no DB access here —

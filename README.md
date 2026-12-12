@@ -239,8 +239,8 @@ repository in the organization, this one included.
 Each of TAP's external interfaces carries reference documentation:
 
 - **HTTP API** — the interactive OpenAPI reference is generated from the code and
-  served by every running instance at `/api/v1/docs` (machine-readable spec at
-  `/api/v1/openapi.json`).
+  served by every running instance at `/api/docs` to a signed-in user or a valid instance token (machine-readable spec at
+  `/api/openapi.json`).
 - **GRIFT**, the JSON graph exchange format — defined by its JSON Schema,
   [`tap_grid/schemas/grift-document.schema.json`](tap_grid/schemas/grift-document.schema.json),
   with behavior contracts in `tap_grid/specs/spec-grift-*.md`.

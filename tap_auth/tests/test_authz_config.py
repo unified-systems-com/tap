@@ -58,6 +58,7 @@ def test_expected_roles_present():
     assert set(roles.ROLES) == {
         "tap_admin",
         "tap_viewer",
+        "tap_agent_reader",
         "tap_bootloader",
         "tap_cares.collector",
         "tap_cares.action",

@@ -213,6 +213,9 @@ def build_report() -> dict[str, Any]:
                 "data_directory": datadir_report.plugin_section(
                     slug, getattr(manifest, "data_directory", None) if manifest is not None else None
                 ),
+                "scratch": datadir_report.scratch_section(
+                    slug, getattr(manifest, "scratch", None) if manifest is not None else None
+                ),
                 "dependencies": {
                     "depends_on": depends_on,
                     "required_by": sorted(required_by.get(slug, [])),

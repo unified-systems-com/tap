@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 # NO dedicated program actor, unlike the bootloader/scheduler/collector groups.
 GROUP_ADMIN = roles.ADMIN_ROLE
 GROUP_VIEWER = "tap_viewer"
+# The human role an agent's delegator holds (req-tap-auth-oauth-agent-role).
+GROUP_AGENT_READER = "tap_agent_reader"
 GROUP_BOOTLOADER = "tap_bootloader"
 GROUP_SCHEDULER = "tap_cares.scheduler"
 GROUP_COLLECTOR = "tap_cares.collector"
@@ -107,6 +109,7 @@ _GROUP_BUNDLES: dict[str, tuple[str, ...]] = {
     for key in (
         GROUP_ADMIN,
         GROUP_VIEWER,
+        GROUP_AGENT_READER,
         GROUP_BOOTLOADER,
         GROUP_SCHEDULER,
         GROUP_COLLECTOR,

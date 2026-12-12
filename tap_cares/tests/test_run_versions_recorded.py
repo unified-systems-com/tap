@@ -380,6 +380,7 @@ def test_a_grid_created_at_the_declared_versions_is_left_alone(historical: Any, 
     flip = _row(job_id).flip_map
     with transaction.atomic():
         RECORDED.forwards(historical, None)
-    assert model_version.applied_version("collection_job") == 6
+    # The declared version, whatever it has since become: nothing carries a grid already there.
+    assert model_version.applied_version("collection_job") == CollectionJob.MODEL_VERSION
     assert _row(job_id).flip_map == flip, "a grid already past the version has nothing carried"
     assert not BatchEvent.objects.filter(entity_id=job_id, metadata__reason=version_migration.REASON).exists()

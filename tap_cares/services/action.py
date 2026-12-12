@@ -26,6 +26,7 @@ from tap_auth.capabilities import READ_CAPABILITY, WRITE_CAPABILITY
 from tap_auth.enforcement import authorized, requires_capability
 from tap_cares.action_run import LIFECYCLE_BATCH_SOURCE, run_action_job, seal_action_batch
 from tap_cares.models import Action, ActionJob, ActionRunMode, RunConfiguration
+from tap_cares.run_provenance import current_request_provenance
 from tap_cares.run_report import core_report
 from tap_cares.runs import ClosedBy, RunStatus
 from tap_grid.batch import create_batch
@@ -98,7 +99,7 @@ def run_action(
     `self_test_only=True` runs only the action's self-test: it takes no slot, and it is refused for
     an action that declares `SELF_TEST = NO_SELF_TEST`, which has nothing to run.
 
-    TAP-IMPLEMENTS: req-tap-cares-action-entry@90c504e4ad09/41616ca2df46 (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-action-entry@90c504e4ad09/68205987a6ac (derivation) —
         the one start of every action run: the capability gate, the requester, the configuration,
         admission, and the job, its edge and its task written in one transaction.
     """
@@ -162,6 +163,7 @@ def run_action(
                 "manual_run": manual_run,
                 "manual_run_source": manual_run_source,
                 "requested_by": requested_by,
+                "request_provenance": current_request_provenance(),  # Q13c
                 "run_configuration_id": str(configuration.entity_id),
                 "idempotency_key": idempotency_key,
             }

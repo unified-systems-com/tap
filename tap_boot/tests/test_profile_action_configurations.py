@@ -199,7 +199,7 @@ class TestOfflinePreflight:
         real = Receiver.objects.filter
 
         def lookup(*args: Any, **kwargs: Any) -> Any:
-            return SimpleNamespace(exists=lambda: True) if kwargs.get("receiver_registry") == CONF else real(*args, **kwargs)
+            return SimpleNamespace(exists=lambda: True) if kwargs.get("api_label") == CONF else real(*args, **kwargs)
 
         profile = _profile(_entry())
         with pytest.MonkeyPatch.context() as patch:

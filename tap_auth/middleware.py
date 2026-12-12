@@ -25,11 +25,12 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import requests
 from django.conf import settings
 from django.contrib.auth.middleware import LoginRequiredMiddleware
+from django.core.exceptions import RequestDataTooBig, TooManyFieldsSent, TooManyFilesSent
 from django.http import (
     HttpRequest,
     HttpResponse,
@@ -40,7 +41,7 @@ from django.http import (
 from django.shortcuts import render
 
 from tap.crypto_errors import explain_crypto_error
-from tap_auth.errors import AuthzError
+from tap_auth.errors import AuthzError, ScopeDenied
 from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
 
 if TYPE_CHECKING:
@@ -79,7 +80,7 @@ class CallerContextMiddleware:
         authed = getattr(request.user, "is_authenticated", False)
         user = cast("AbstractUser | None", request.user if authed else None)
         prior = get_caller_context()
-        set_caller_context(CallerContext(user=user))
+        set_caller_context(CallerContext(user=user, scope_ceiling=_scope_ceiling(request)))
         try:
             return self.get_response(request)
         finally:
@@ -115,6 +116,11 @@ class CallerContextMiddleware:
         crypto error) from any non-auth view likewise stays a 500 (a real
         defect): only the login flow, the one place TAP makes outbound IdP calls
         and verifies IdP-signed tokens inside a request, is rescued."""
+        if isinstance(exception, ScopeDenied):
+            logger.warning("[a6b8] web authz denied: reason=%s path=%s", exception.reason, request.path)
+            forbidden = HttpResponseForbidden(b"")
+            forbidden["WWW-Authenticate"] = insufficient_scope_challenge(exception.capability)
+            return forbidden
         if isinstance(exception, AuthzError):
             logger.warning("[a6b7] web authz denied: reason=%s path=%s", exception.reason, request.path)
             return HttpResponseForbidden(f"Forbidden ({exception.reason}). You do not have access to this resource.")
@@ -147,6 +153,19 @@ class CallerContextMiddleware:
         return None
 
 
+def _scope_ceiling(request: HttpRequest) -> frozenset[str] | None:
+    """The token's scopes for an OAuth bearer request; ``None`` for a session or a signed request (Q7a)."""
+    credential = getattr(request, "tap_credential", None)
+    if credential is None or credential.kind != "oauth_bearer":
+        return None
+    return frozenset(credential.scopes)
+
+
+def insufficient_scope_challenge(capability: str) -> str:
+    """The ``WWW-Authenticate`` value for a token that lacks ``capability`` (RFC 6750 §3.1)."""
+    return f'Bearer error="insufficient_scope", scope="{capability}"'
+
+
 class TapLoginRequiredMiddleware(LoginRequiredMiddleware):
     """Default-deny login wall (req-tap-auth-service-boundary).
 
@@ -171,14 +190,191 @@ class TapLoginRequiredMiddleware(LoginRequiredMiddleware):
         view_kwargs: dict[str, object],
     ) -> HttpResponseBase | None:
         path = request.path_info
-        # A serving CARES receiver's path is exempt unless it authenticates by session
-        # (req-tap-cares-receiver-node, owner ruling 2026-12-04, Q45). Read from the snapshot the
-        # receiver gate took at the request's entry, never from the live registry, and never from a
-        # list fixed at settings import.
-        snapshot = getattr(request, "tap_reception_snapshot", None)
-        if snapshot is not None and snapshot.login_exempt:
-            return None
         for prefix in getattr(settings, "TAP_LOGIN_EXEMPT_PREFIXES", ()):
             if path.startswith(prefix):
                 return None
         return super().process_view(request, view_func, view_args, view_kwargs)
+
+
+def _refusal(status: int, challenge: str | None) -> HttpResponse:
+    """A refusal with no detail in its body. Only a 401 carries a challenge."""
+    response = HttpResponse(b"", status=status, content_type="text/plain")
+    if challenge:
+        response["WWW-Authenticate"] = challenge
+    return response
+
+
+class CredentialMiddleware:
+    """Resolve an explicit credential before anything reads the session user (contract #2 section 2).
+
+    Directly after ``AuthenticationMiddleware`` and before ``CallerContextMiddleware``. On a path under a
+    registered mount that is serving:
+
+    - no explicit credential: nothing happens; the request continues on the session path (cookies, CSRF);
+    - a kind the mount does not accept: 401 ``Bearer error="invalid_token"``, audited ``kind_not_accepted``;
+    - a credential that fails: 400 (``malformed`` bearer), 401, or 413 (an oversize signed body), with the
+      resolver's challenge, audited; no view runs;
+    - a credential that succeeds: ``request.user`` is its principal, the session cookie is ignored for the
+      request, CSRF is not enforced, and ``request.tap_credential`` is set.
+
+    On any other path, or a mount that is off, it does nothing at all: ``Accepts`` answers those.
+    An infrastructure fault answers a sanitized 500 and logs only the exception's class.
+    """
+
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponse:
+        try:
+            refused = self._resolve(request)
+        except (TooManyFieldsSent, TooManyFilesSent):
+            # A request Django itself refuses to parse is the client's error, answered 400 as Django would,
+            # not an authentication fault. A credential its headers already show is audited.
+            _audit_unjudged(request, reason="malformed", status=400)
+            return _refusal(400, None)
+        except RequestDataTooBig:
+            # The body is over Django's in-memory limit (DATA_UPLOAD_MAX_MEMORY_SIZE): refused, not a fault.
+            # A credential its headers already show is audited (req-tap-auth-oauth-middleware-6).
+            _audit_unjudged(request, reason="body_too_large", status=413)
+            return _refusal(413, None)
+        except Exception as exc:  # an infrastructure fault: never a request outcome
+            logger.error("[c7d0] authentication infrastructure fault: %s", type(exc).__name__)
+            _audit_unjudged(request, reason="resolver_error", status=500)
+            return _refusal(500, None)
+        if refused is not None:
+            return refused
+        credential = getattr(request, "tap_credential", None)
+        if credential is None:
+            return self.get_response(request)
+        from tap_auth.apps import CREDENTIAL_PROVENANCE_KEY
+        from tap_auth.audit import request_id
+        from tap_grid.batch_provenance import batch_provenance
+
+        # Every batch this request creates records which credential made it (owner rulings Q13a, Q13b).
+        provenance = {
+            "kind": credential.kind,
+            "mount": credential.mount,
+            "client_id": credential.client_id,
+            "credential_handle": credential.credential_handle,
+            "request_id": request_id(request),
+        }
+        with batch_provenance("tap_auth", CREDENTIAL_PROVENANCE_KEY, provenance):
+            return self.get_response(request)
+
+    def _resolve(self, request: HttpRequest) -> HttpResponse | None:
+        from tap_auth.audit import record_auth_failure
+        from tap_auth.route_credentials import explicit_kind, mount_for_path
+
+        mount = mount_for_path(request.path_info)
+        if mount is None or not mount.is_serving():
+            return None
+        kind = explicit_kind(request, mount)
+        if kind is None:
+            return None
+        if kind not in mount.kinds:
+            record_auth_failure(
+                request, kind=kind, reason="kind_not_accepted", credential_handle="", mount=mount.mount, status=401
+            )
+            return _refusal(401, 'Bearer error="invalid_token"')
+        if kind == "oauth_bearer":
+            return self._bearer(request, mount)
+        return self._signed(request, mount)
+
+    def _bearer(self, request: HttpRequest, mount: Any) -> HttpResponse | None:
+        from tap_auth.agent_tokens import instance_audience, validate_access_token
+        from tap_auth.audit import record_auth_failure
+        from tap_auth.origin import canonical_origin
+        from tap_auth.route_credentials import ResolvedCredential, token_outside_header
+
+        verdict = validate_access_token(
+            request.META.get("HTTP_AUTHORIZATION"),
+            resource=instance_audience(),
+            metadata_resource=canonical_origin() + mount.mount,
+            query_has_token=token_outside_header(request, mount),
+        )
+        if not verdict.ok:
+            status = 400 if verdict.reason == "malformed" else 401
+            record_auth_failure(
+                request,
+                kind="oauth_bearer",
+                reason=verdict.reason,
+                credential_handle=verdict.credential_handle,
+                mount=mount.mount,
+                status=status,
+            )
+            return _refusal(status, verdict.challenge)
+        _bind(
+            request,
+            ResolvedCredential(
+                kind="oauth_bearer",
+                mount=mount.mount,
+                user=verdict.user,
+                client_id=verdict.client_id,
+                scopes=verdict.scopes,
+                credential_handle=verdict.credential_handle,
+            ),
+        )
+        return None
+
+    def _signed(self, request: HttpRequest, mount: Any) -> HttpResponse | None:
+        from tap_auth.audit import record_auth_failure
+        from tap_auth.route_credentials import ResolvedCredential
+        from tap_auth.signed_request import verify
+
+        scheme = mount.signed_request
+        verdict = verify(request, scheme)
+        if not verdict.ok:
+            record_auth_failure(
+                request,
+                kind="signed_request",
+                reason=verdict.reason,
+                credential_handle=verdict.credential_handle,
+                mount=mount.mount,
+                status=verdict.status,
+            )
+            return _refusal(verdict.status, scheme.challenge if verdict.status == 401 else None)
+        _bind(
+            request,
+            ResolvedCredential(
+                kind="signed_request",
+                mount=mount.mount,
+                user=verdict.user,
+                client_id="",
+                scopes=(),
+                credential_handle=verdict.credential_handle,
+            ),
+        )
+        return None
+
+
+def _audit_unjudged(request: HttpRequest, *, reason: str, status: int) -> None:
+    """Best effort: the audit record for a credential refused before it could be judged.
+
+    The kind comes from the headers and query only (:func:`header_kind`), never the body, which may be
+    the very thing that could not be read.
+    """
+    from tap_auth.audit import record_auth_failure
+    from tap_auth.route_credentials import header_kind, mount_for_path
+
+    try:
+        mount = mount_for_path(request.path_info)
+        kind = header_kind(request, mount) if mount is not None else None
+        if mount is not None and kind is not None:
+            record_auth_failure(
+                request, kind=kind, reason=reason, credential_handle="", mount=mount.mount, status=status
+            )
+    except Exception as exc:  # the audit must not turn a sanitized 500 into an unhandled one
+        logger.error("[c7d1] the audit of an authentication fault failed: %s", type(exc).__name__)
+
+
+def _bind(request: HttpRequest, credential: Any) -> None:
+    """Make the credential's principal the request's user, replacing the lazy session user unevaluated."""
+    user = credential.user
+
+    async def auser() -> Any:
+        return user
+
+    request.user = user
+    request.auser = auser
+    request._dont_enforce_csrf_checks = True  # type: ignore[attr-defined]
+    request.tap_credential = credential  # type: ignore[attr-defined]

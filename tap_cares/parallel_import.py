@@ -9,6 +9,9 @@ This module holds the outcome types and the inline engine: with ``import_workers
 runs in the run's own process and thread, through the same import a serial ``submit_grift`` uses
 (rule 10). Worker processes are not built yet (Issue# 1588 - tap), so a configuration that
 declares more than one worker is refused, loudly, instead of being run on one.
+Worker processes, when built, must carry the run's open batch provenance (`tap_grid.batch_provenance`,
+owner ruling 2026-12-06, Q13c) into each worker, as `tap_cares.run_provenance` does for the run's task:
+a new thread or process inherits no ContextVar.
 
 **The run's count.** Each document's batch raises the job's ``results_written`` by the rows it
 landed, through ``grift_import``'s ``on_landing`` inside the batch's own transaction (owner ruling

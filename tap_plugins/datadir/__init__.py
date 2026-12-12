@@ -11,12 +11,28 @@ Plugins import the accessor from ``tap_plugins`` itself; everything else here is
 
 from tap_plugins.datadir._api import PluginDataGateError, data_dir, data_dir_is_ephemeral, on_plugin_loaded, run_gate
 from tap_plugins.datadir._placement import PluginDataDirectoryError
+from tap_plugins.datadir._scratch import (
+    ScratchUnavailable,
+    data_dir_stage,
+    remove_run_scratch,
+    run_scratch_dir,
+    scratch_env,
+    sweep_scratch,
+    sweep_staging,
+)
 
 __all__ = [
     "PluginDataDirectoryError",
     "PluginDataGateError",
+    "ScratchUnavailable",
     "data_dir",
     "data_dir_is_ephemeral",
+    "data_dir_stage",
     "on_plugin_loaded",
+    "remove_run_scratch",
     "run_gate",
+    "run_scratch_dir",
+    "scratch_env",
+    "sweep_scratch",
+    "sweep_staging",
 ]

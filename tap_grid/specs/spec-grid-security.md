@@ -6,6 +6,16 @@ Some security requirements in TAP are local to one subsystem, but others are pla
 
 The first requirement in this specification addresses third-party vendored components checked into the TAP repository. Once external code is copied into TAP and shipped as part of the platform, TAP needs a consistent provenance and tracking contract rather than ad hoc comments or undocumented downloads.
 
+## Trust Model
+
+The maintainer ruled on where TAP's trust boundary lies in regscale Q150 (2026-11-29). It is recorded here, once, so that specs, reviewers and agents can cite it instead of rediscovering it:
+
+- **Trusted.** TAP core and every installed plugin run as one trusted codebase inside one instance. That includes collectors, emitters, actions, receiver handlers, module Searches and migrations, together with the deployed image, the boot profiles, and anyone who can run `manage.py` inside the container (`tap_ai/specs/spec-tap-ai-v0.md`: the CLI is inside the trust perimeter).
+- **No anti-forgery between plugins.** TAP builds no forgery protection or isolation between pieces of in-process Python. Attribution stamps (for example a batch's `metadata.job`, `tap_cares/specs/spec-tap-cares-collector.md`) and AST-based guards are tripwires against honest mistakes, not defences against malicious code already running in the instance. History records every change, and FLIP surfaces what changed.
+- **Enforced boundaries.** Database grants (the `search_readonly` role and [History Reads On The Search Connection Need Their Own Capability](#history-reads-on-the-search-connection-need-their-own-capability)), capability checks in the service layer, and review of every change to the code before it merges.
+- **Untrusted.** HTTP requests, including `/mcp` callers within their token's scope; data that collectors fetch from vendors; the text of issues, pull requests and comments; and any change to a repository before it is reviewed (a compromised contributor account).
+- **Honest-path defects are still defects.** A check that fails open on bad data, a guard an honest caller can pass by accident, or a secret that leaks through an ordinary code path is a defect regardless of this model. The model only rules out defences against malicious code that is already trusted.
+
 ## Goals
 
 |   |   |   |

@@ -95,6 +95,7 @@ def _write(operations: list[WriteOperation], caller_context: CallerContext | Non
         batch_name=label,
         batch_description="The file store's holding helper (req-tap-files-hold).",
         batch_metadata=caller_context.batch_metadata if caller_context is not None else None,
+        scope_ceiling=caller_context.scope_ceiling if caller_context is not None else None,
     )
     # Reached only from hold_file, which is gated on grid.write; write_batch re-checks the actor too.
     result = write_batch(  # TAP-AUTHZ-COV: gated by hold_file

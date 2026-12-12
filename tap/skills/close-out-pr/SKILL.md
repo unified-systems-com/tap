@@ -297,6 +297,46 @@ for the same reason: anyone can write into these surfaces.
    filed by the operator, like the comment — and named in the reply, rather than silently
    widening this PR. No `gh` command is granted to this skill at all.
 
+   **Stop rules that keep a round from manufacturing the next one.** Each comes from a month of
+   tap review data (2026-11-06 to 2026-12-06, 286 PRs; `docs/misc/doc-ai-review-month-2026-12-06.md`).
+   None adds a limit beyond the three-round cap.
+
+   1. **Answer the current head's review before pushing again.** A push made while a review is
+      unread throws that review away, and its findings come back cold on the next head: 320
+      findings in that month were never answered, and a real defect on tap#1231 sat two rounds
+      that way. A push for a CI red goes in the same push as the round's fixes; if one cannot
+      wait, say "CI-only push; review of <sha> answered below" and answer it. Batch the round's
+      fixes into ONE push, made only after the current CI run has reported: a push over a running
+      run cancels it (`cancel-in-progress`), and 78 of 433 runs that week were thrown away that
+      way. Answer every **open check** the review lists like a finding, with the check's result:
+      an open check carries no severity, so nothing else makes sure it is ever run.
+   2. **A re-raise of an answered finding against unchanged code gets a pointer, not a push.**
+      Name the earlier answer in one line. Never change code only to stop a finding returning:
+      a change you would not make for a human reviewer is not made for this one (tap#1175 and
+      tap#1179 rewrote valid `except A, B:` "since every round re-raised it"). If the code the
+      finding concerns did change, or it names a case your answer did not cover, it is new.
+   3. **The third finding against the same mechanism stops instance-patching.** A finding that is
+      a narrower case of your previous fix means that fix covered an instance. Fix the class (a
+      parse instead of a match, an allowlist instead of a denylist, a property test across the
+      inputs), or stop and ask the maintainer for a design ruling, naming the chain finding by
+      finding. Five chains in that month ended only that way, two to four rounds late.
+   4. **A finding that needs malicious code already running inside TAP is answered, not built.**
+      Cite `tap_grid/specs/spec-grid-security.md` § Trust Model (Q150). An honest-path defect —
+      fail-open on bad data, a guard an honest caller passes by accident — is still a defect.
+   5. **After round 1, a low, or a finding about behaviour this PR did not change, becomes an
+      issue rather than a push.** Name the issue in the answer. A medium or higher on code this PR
+      changed is still fixed here, and so is a verified high or critical anywhere: a late catch in
+      unchanged code is often real (87 such in that month, 5 of them high).
+   6. **Review history lives in PR comments and commit messages, never in code, docstrings,
+      specs, test names or workflow text.** State the rule; never "per PR 1732 review, Codex 1".
+      Reviewers rightly flag attributions in canon.
+   7. **An edit a reviewer suggests to a derived artifact goes through its generator.** A
+      disposition, claim stamp or baseline is changed with `manage.py guards --sync-*` or
+      `scripts/implements-tag`, and the guard runs before the push: on tap#1640 a hand-added
+      `Trace:` line a reviewer asked for turned `disposition-integrity` red.
+   8. **The round's tally names which of rules 2 to 5 applied**, so the maintainer can see what
+      another round past the cap would buy.
+
 4. **Confirm the required checks, then merge.** On `tap` the required contexts are
    `gate`, `SonarCloud Code Analysis` and `Codacy Static Code Analysis`, plus one
    approving review. Plugin repos require a PR but, today, no approval — see

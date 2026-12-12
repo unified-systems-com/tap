@@ -192,3 +192,17 @@ class TestApply:
         self._make_admin(human=False)
         with pytest.raises(AuthBootError):
             apply_auth_boot_section(_section(), deploy=False, echo=_NOOP)
+
+
+def test_an_enabled_agent_server_with_no_usable_key_fails_boot(settings, tmp_path):
+    """PR #1796 review (Codex): the signing key is checked at boot, not at the first token request."""
+    import pytest
+
+    from tap_auth.boot import AuthBootError, _validate_agent_oauth_signing_key
+
+    settings.TAP_SECRETS_ROOT = str(tmp_path)
+    block = {"agent_oauth": {"enabled": True, "signing_key_secret": "agent-oauth-dev"}}
+    with pytest.raises(AuthBootError, match="mint_dev_oidc_signing_key"):
+        _validate_agent_oauth_signing_key(block, echo=lambda _line: None)
+    _validate_agent_oauth_signing_key({"agent_oauth": {"enabled": False}}, echo=lambda _line: None)
+    _validate_agent_oauth_signing_key({}, echo=lambda _line: None)

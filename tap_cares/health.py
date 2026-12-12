@@ -43,4 +43,26 @@ def probe_secrets() -> ProbeResult:
     return ProbeResult.healthy()
 
 
-__all__ = ["probe_secrets"]
+def probe_instance_agreement() -> ProbeResult:
+    """Report loaded envelopes that name one instance but disagree on its address or settings (IR5).
+
+    Not critical: only the runs using a disagreeing envelope are refused, at their start. The envelopes and
+    field names ride in the structured ``context``; no value is reported.
+    """
+    from tap_cares.instance_identity import all_conflicts
+
+    conflicts = all_conflicts()
+    if not conflicts:
+        return ProbeResult.healthy()
+    return ProbeResult.degraded(
+        "secrets.instance_conflict",
+        detail=f"{len(conflicts)} pair(s) of envelopes name one instance but disagree; their runs are refused",
+        context={
+            "conflicts": [
+                {"envelopes": [c.first, c.second], "kind": c.kind, "fields": list(c.fields)} for c in conflicts
+            ]
+        },
+    )
+
+
+__all__ = ["probe_instance_agreement", "probe_secrets"]

@@ -38,7 +38,7 @@ class ProfileResolutionGuard(Guard):
         assert profile_ids(), "no shipped boot profiles discovered — the guard would cover nothing"  # nosec B101
 
         # Install-aware via the shared filter: a focused session holds a plugin subset
-        # (core_dev = just grid_fixtures), so a profile referencing an absent plugin
+        # (core_dev = core plus the core-suite fixtures), so a profile referencing an absent plugin
         # (samsite → administrivia/…) is SKIPPED here, not failed — the all-plugins CI
         # lane resolves the full set and owns full-set truth. The `needs <= installed`
         # logic lives once in tap_boot.profile.installable_profile_ids so this guard, the

@@ -92,10 +92,6 @@ __all__ = [
     # Emitter ops (defined in services/emission.py, re-exported below)
     "run_emission",
     "arm_emitter",
-    # Receiver activation ops (defined in services/reception.py, re-exported below)
-    "activate_receiver",
-    "deactivate_receiver",
-    "reload_receiver",
     # Action ops (defined in services/action.py, re-exported below)
     "run_action",
     # Scheduler ops (defined in services/scheduler.py, re-exported below)
@@ -719,16 +715,20 @@ def run_collection(
             # one of them lands in it, including the worker's (req-tap-cares-collector-run-collection-10).
             lifecycle_batch = _open_lifecycle_batch(collector_label, now, ctx, reconcile=_reconcile_config(collector))
             lifecycle_batch_entity_id = str(lifecycle_batch.entity_id)
-            ctx = CallerContext(user=ctx.user, batch_id=lifecycle_batch_entity_id)
+            ctx = CallerContext(user=ctx.user, batch_id=lifecycle_batch_entity_id, scope_ceiling=ctx.scope_ceiling)
 
             # A self-test takes no slot and is never refused (-concurrency-13, aws-box Q77a).
             refusal = (
                 None if run_mode == CollectionJobRunMode.SELF_TEST_ONLY else check_admission(collector, configuration)
             )
+            from tap_cares.run_provenance import current_request_provenance
+
             payload: dict[str, Any] = {
                 "name": f"{collector_label} {now.isoformat()}",
                 "description": description,
                 "run_mode": run_mode,
+                # The opened run and a refused one both record it (Q13c).
+                "request_provenance": current_request_provenance(),
                 "enqueued_at": now.isoformat(),
                 "manual_run": manual_run,
                 "manual_run_source": manual_run_source,
@@ -891,11 +891,6 @@ def fire_collector_and_await(
 # `run_collection` import resolves against a fully-initialized package.
 from tap_cares.services.action import run_action  # noqa: E402
 from tap_cares.services.emission import arm_emitter, run_emission  # noqa: E402
-from tap_cares.services.reception import (  # noqa: E402
-    activate_receiver,
-    deactivate_receiver,
-    reload_receiver,
-)
 from tap_cares.services.run_configuration import (  # noqa: E402
     create_run_configuration,
     delete_run_configuration,

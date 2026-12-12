@@ -129,15 +129,19 @@ def test_allow_empty_standup_writes_no_collector_node():
 
 @requires_plugins("validation_sample")  # seeds the fixture's GRIFT bundle — needs it installed
 @pytest.mark.django_db
-def test_seed_population_runs_and_is_idempotent():
+def test_seed_population_runs_and_is_idempotent(django_capture_on_commit_callbacks: Any):
     from tap_grid.models import Entity
 
     profile = _profile(SeedPluginStep(plugin="validation_sample", enabled=True))
-    run_boot(profile)
+    # Callbacks registered with transaction.on_commit run here, as on a real boot; the test's
+    # transaction never commits, so they would otherwise run nowhere.
+    with django_capture_on_commit_callbacks(execute=True):
+        run_boot(profile)
     after_first = Entity.objects.count()
     assert after_first > 0
     # Re-applying converges declared state without error (req-boot-idempotent).
-    run_boot(profile)
+    with django_capture_on_commit_callbacks(execute=True):
+        run_boot(profile)
     assert Entity.objects.count() == after_first
 
 

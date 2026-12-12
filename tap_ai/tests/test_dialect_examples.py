@@ -166,7 +166,7 @@ def _call(inputs: dict[str, Any]) -> dict[str, Any]:
 
     caller = get_caller_context()
     assert caller is not None
-    return registry.call(HELP.name, inputs, caller=caller, adapter="test")
+    return registry.call(HELP.name, inputs, caller=caller, adapter="test", listed=None)
 
 
 @pytest.mark.django_db

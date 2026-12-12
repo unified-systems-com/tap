@@ -93,8 +93,8 @@ class TapCaresConfig(AppConfig):
             },
         },
         {
-            # The receiver's lifecycle edge (req-tap-cares-receiver-record): internal-only and keyless,
-            # written as the shared receiver actor on the reception's own lifecycle batch.
+            # An opt-in reception job's lifecycle edge (req-tap-cares-receiver-record): internal-only and
+            # keyless, written as the shared receiver actor on the reception's own lifecycle batch.
             "slug": "HAS_RECEPTION_JOB",
             "internal_only": True,
             "sources": [{"type": "receiver"}],
@@ -209,7 +209,7 @@ class TapCaresConfig(AppConfig):
         from tap_grid.caller_context import reserve_batch_metadata_keys
 
         reserve_batch_metadata_keys(BATCH_KEYS_OWNER, RESERVED_BATCH_KEYS)
-        from tap_cares.health import probe_secrets
+        from tap_cares.health import probe_instance_agreement, probe_secrets
 
         # Register the secrets health probe from tap_cares's own boundary so the
         # dependency runs tap_cares -> tap_health (not core importing up into
@@ -222,6 +222,10 @@ class TapCaresConfig(AppConfig):
         # reports `unhealthy` for a required-for-boot failure and `degraded`
         # otherwise (req-tap-health-probes-6).
         register_health_probe("secrets", probe_secrets, sets=(READINESS,), group="tap_cares", critical=True)
+        # Envelopes naming one instance must agree (owner ruling IR5); only their own runs are refused.
+        register_health_probe(
+            "secrets.instance_agreement", probe_instance_agreement, sets=(READINESS,), group="tap_cares", critical=False
+        )
 
         # Register tap_cares-owned edge types. Plugins use the manifest path
         # (tap-plugin.toml + edges/*.edge.json); first-party apps declare an
@@ -239,23 +243,9 @@ class TapCaresConfig(AppConfig):
 
         register_batch_check("tap_cares.run_configuration", check_run_configurations)
         register_batch_check("tap_cares.schedules", check_schedule_writes)
+        from tap_cares.instance_identity import check_acknowledgement_writes
 
-        # Core's one protocol handler, `https`, registered the way a plugin registers its own
-        # (req-tap-cares-receiver-protocol). Writes no grid node.
-        from tap_cares.receivers.https import PROTOCOL_NAME, HttpsHandler
-        from tap_cares.receivers.protocols import register_protocol_handler
-
-        register_protocol_handler(
-            PROTOCOL_NAME,
-            HttpsHandler,
-            scope="tap_cares",
-            description="HTTP receivers, mounted on TAP's existing web service (gunicorn, sync workers).",
-        )
-        # Every registered receiver's path is reserved, serving or not (req-tap-cares-receiver-node):
-        # derived from the receiver registry at the time it is asked, never listed by hand.
-        from tap_cares.receivers.registry import RegisteredReceiverPaths
-
-        self.reserved_url_prefixes = RegisteredReceiverPaths()
+        register_batch_check("tap_cares.instance_acknowledgement", check_acknowledgement_writes)
 
         # The one typed editor for every component's run configurations, drawn from its
         # CONFIG_SCHEMA (req-tap-cares-runconfig-web-2). tap_cares owns the type, so it registers

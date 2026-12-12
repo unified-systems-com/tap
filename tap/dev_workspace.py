@@ -41,14 +41,19 @@ from tap.secrets_root import for_host_tool as host_tool_secrets_root
 #: checkouts — the "nested first-cut" decision (spec-dev-plugin-workspace.md).
 DEV_PLUGINS_DIR = "_dev-plugins"
 
-#: The profile that DECLARES the baseline fixture vocabulary — which plugins the core
-#: suite builds its fixtures from, and the url/rev to get them. `core_dev` is core plus
-#: exactly that vocabulary, so its install list *is* the declaration; this module reads it
-#: rather than restating the pins (`req-dev-workspace-spawn-9`). The in-container half of
-#: the same fact is `tap.plugin_testing.BASELINE_PLUGIN_SLUGS` — a separate statement only
+#: The profile that carries the baseline fixture vocabulary's pins — the url/rev of each
+#: plugin the core suite builds its fixtures from. This module reads them from its install
+#: list rather than restating them (`req-dev-workspace-spawn-9`). `core_dev` also installs
+#: fixtures the core suites test but plugin workspaces do not need (gryphon_playground,
+#: validation_sample; tap#1753), so WHICH entries count as the baseline is
+#: :data:`BASELINE_SLUGS`, not the whole list.
+BASELINE_PROFILE_ID = "core_dev"
+
+#: Which of the baseline profile's entries are the baseline vocabulary. The in-container half
+#: of the same fact is `tap.plugin_testing.BASELINE_PLUGIN_SLUGS` — a separate statement only
 #: because this module is host-runnable stdlib-only and cannot import that one; the two are
 #: held together by `test_baseline_declarations_agree`.
-BASELINE_PROFILE_ID = "core_dev"
+BASELINE_SLUGS: tuple[str, ...] = ("grid_fixtures",)
 
 
 class DevWorkspaceError(Exception):
@@ -66,12 +71,11 @@ class CloneSpec:
 
 
 def baseline_entries(boot_dir: Path) -> list[dict[str, Any]]:
-    """The baseline fixture-vocabulary install entries, read from the declaring profile.
+    """The baseline fixture-vocabulary install entries, read from the profile that pins them.
 
-    ``core_dev`` is core plus exactly the vocabulary the core suites build fixtures from, so
-    its install list is the single declaration of both *which* plugins and *where they come
-    from*. Reading it here keeps the pin stated once: bumping the fixture version stays a
-    one-line edit to that profile. A missing/unreadable profile yields no entries rather than
+    Only the :data:`BASELINE_SLUGS` entries count: ``core_dev`` installs more fixtures than a
+    plugin workspace needs. Reading the entries here keeps each pin stated once: bumping the
+    fixture version stays a one-line edit to that profile. A missing/unreadable profile yields no entries rather than
     raising — a workspace is still usable without the core suite, and the collection-time gate
     (``req-dev-validation-baseline-vocabulary``) is what says so out loud.
     """
@@ -81,7 +85,7 @@ def baseline_entries(boot_dir: Path) -> list[dict[str, Any]]:
     except (OSError, ValueError):
         return []
     entries = declared.get("install", {}).get("plugins", [])
-    return [e for e in entries if isinstance(e, dict) and e.get("slug")]
+    return [e for e in entries if isinstance(e, dict) and e.get("slug") in BASELINE_SLUGS]
 
 
 def derive_profile(

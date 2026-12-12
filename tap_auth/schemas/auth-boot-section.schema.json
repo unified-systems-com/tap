@@ -5,7 +5,9 @@
   "description": "The reusable 'auth' section of a TAP boot profile (req-tap-auth-boot). tap_auth OWNS this fragment; the bootloader composes it rather than copying auth schema into the monolithic boot schema. It declares the external login providers, the initial-admin emails, the local-password toggle, and the admin-lockout break-glass. Secrets are NEVER here — providers reference an auth-scoped *.secret.json by key (req-tap-auth-providers-3). Boot validates this section, runs provider self-tests (live for a deploy profile), enforces the last-admin invariant, and gates on the Django deploy posture before serving.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["description"],
+  "required": [
+    "description"
+  ],
   "properties": {
     "description": {
       "description": "What this auth configuration is and why (mandatory — config that grants login authority explains itself).",
@@ -18,7 +20,12 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "type", "display_name", "description"],
+        "required": [
+          "id",
+          "type",
+          "display_name",
+          "description"
+        ],
         "properties": {
           "id": {
             "description": "Stable provider natural key, also the secret key by default (e.g. 'example-google', 'robco-google'). Lowercase with hyphens.",
@@ -28,7 +35,10 @@
           "type": {
             "description": "Provider type. 'openid_connect' (any OpenID Connect IdP — Google Workspace, Okta, Entra ID, Keycloak, Cognito — on allauth's stock openid_connect app) or 'github_oauth' (GitHub, plain OAuth 2.0 — GitHub publishes no OpenID discovery document for user login). Unknown types fail boot immediately (req-tap-auth-providers). Each type reads a DIFFERENT set of the config fields below; the allOf branches at the end of this section enforce that, so a field belonging to the other type is rejected rather than accepted and ignored.",
             "type": "string",
-            "enum": ["openid_connect", "github_oauth"]
+            "enum": [
+              "openid_connect",
+              "github_oauth"
+            ]
           },
           "display_name": {
             "description": "Human-facing provider name on the login page (distinct from id).",
@@ -56,17 +66,26 @@
           "allowed_domains": {
             "description": "openid_connect: domains permitted to log in, read from the declared domain_source (req-tap-auth-google-oidc). Required and non-empty — there is no 'any account' login.",
             "type": "array",
-            "items": {"type": "string", "minLength": 1}
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
           },
           "allowed_emails": {
             "description": "openid_connect: optional allowlist of individual verified emails within allowed_domains (e.g. pin an example.com provider to a single operator). Absent/empty ⇒ domain-only.",
             "type": "array",
-            "items": {"type": "string", "format": "email"}
+            "items": {
+              "type": "string",
+              "format": "email"
+            }
           },
           "domain_source": {
             "description": "openid_connect: where the domain checked against allowed_domains is read from, declared because no IdP is assumed. 'hd': the RETURNED Google Workspace hosted-domain claim (never the request-side hint); a login with no hd is denied. 'email': the domain of the provider-asserted VERIFIED email (Okta, Entra ID, Keycloak, Cognito send no hd). email_verified is required either way.",
             "type": "string",
-            "enum": ["hd", "email"]
+            "enum": [
+              "hd",
+              "email"
+            ]
           },
           "groups_claim": {
             "description": "openid_connect: the NAME of the token claim that carries the user's IdP group memberships (req-tap-auth-idp-groups). Declared, never assumed: Okta sends 'groups' when the app is configured to; Auth0, Entra ID and others use other names. Required whenever required_groups or group_roles is set. A token without the claim has no groups.",
@@ -78,18 +97,29 @@
             "type": "array",
             "minItems": 1,
             "uniqueItems": true,
-            "items": {"type": "string", "pattern": "\\S"}
+            "items": {
+              "type": "string",
+              "pattern": "\\S"
+            }
           },
           "group_roles": {
             "description": "openid_connect: IdP group name -> the TAP roles members of that group hold (req-tap-auth-idp-groups). Reconciled on EVERY login: a mapped role the token indicates is added; a role this mapping granted earlier and the token no longer indicates is removed. Roles from initial_admins / initial_grants / an administrator are never removed by it. Human-assignable roles only (the same enum as initial_grants).",
             "type": "object",
             "minProperties": 1,
-            "propertyNames": {"pattern": "\\S"},
+            "propertyNames": {
+              "pattern": "\\S"
+            },
             "additionalProperties": {
               "type": "array",
               "minItems": 1,
               "uniqueItems": true,
-              "items": {"enum": ["tap_admin", "tap_viewer"]}
+              "items": {
+                "enum": [
+                  "tap_admin",
+                  "tap_viewer",
+                  "tap_agent_reader"
+                ]
+              }
             }
           },
           "scopes": {
@@ -97,8 +127,16 @@
             "type": "array",
             "minItems": 1,
             "uniqueItems": true,
-            "items": {"type": "string", "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]+$", "not": {"pattern": "\\s"}},
-            "contains": {"const": "openid"}
+            "items": {
+              "type": "string",
+              "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]+$",
+              "not": {
+                "pattern": "\\s"
+              }
+            },
+            "contains": {
+              "const": "openid"
+            }
           },
           "server_url": {
             "description": "openid_connect: the OIDC issuer base URL, required — there is no default IdP (Google: https://accounts.google.com; Okta: https://<org>.okta.com or https://<org>.okta.com/oauth2/<server>). The issuer is the tenant boundary. NOT available for github_oauth — allauth's GitHub adapter reads its GITHUB_URL at class-definition time, so a GitHub Enterprise Server base URL is process-global and cannot be expressed per provider entry.",
@@ -109,7 +147,10 @@
           "allowed_user_ids": {
             "description": "github_oauth: GitHub NUMERIC user ids permitted to log in. The rename-proof form and the one to prefer when the account is known: a user id is immutable and never reissued, so an allowlist written this way cannot be defeated by a handle change.",
             "type": "array",
-            "items": {"type": "integer", "minimum": 1}
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
           },
           "device_flow": {
             "description": "github_oauth: authenticate by GitHub's DEVICE flow instead of the redirect flow (req-tap-auth-github-device-flow). For a deployment whose hostname is generated per instance — a Codespace forwards its port on an unpredictable *.app.github.dev host — the redirect flow cannot register a callback, and covering it would need wildcard matching against a domain we do not own PLUS a client_secret shipped in a public template. Device flow has no callback and needs no secret: GitHub's contract is client_id + device_code + grant_type. The client is therefore PUBLIC and declares its `client_id` here rather than resolving a secret, so a profile using it needs no required_secrets entry. Identity and access policy are unchanged — a device login passes the same evaluate_access gate, on the same numeric user id, as a redirect login.",
@@ -128,12 +169,35 @@
         "allOf": [
           {
             "description": "openid_connect reads the declared issuer and the domain/email policy; the GitHub allowlist fields are not its vocabulary and must not be accepted-then-ignored (a config that exists and does nothing is worse than one that is rejected).",
-            "if": {"properties": {"type": {"const": "openid_connect"}}, "required": ["type"]},
-            "then": {
-              "required": ["allowed_domains", "server_url", "domain_source", "scopes"],
-              "dependentRequired": {"required_groups": ["groups_claim"], "group_roles": ["groups_claim"]},
+            "if": {
               "properties": {
-                "allowed_domains": {"minItems": 1},
+                "type": {
+                  "const": "openid_connect"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "required": [
+                "allowed_domains",
+                "server_url",
+                "domain_source",
+                "scopes"
+              ],
+              "dependentRequired": {
+                "required_groups": [
+                  "groups_claim"
+                ],
+                "group_roles": [
+                  "groups_claim"
+                ]
+              },
+              "properties": {
+                "allowed_domains": {
+                  "minItems": 1
+                },
                 "allowed_user_ids": false,
                 "owner_only": false
               }
@@ -141,11 +205,38 @@
           },
           {
             "description": "github_oauth reads the account allowlist and requires at least one clause of it — there is no 'any GitHub account' login, the same rule as openid_connect's mandatory allowed_domains. Every clause names a NUMERIC user id: there is deliberately no allowlist-by-login, because a handle admits whoever holds it at login time rather than a durable account. The OIDC-only fields are refused.",
-            "if": {"properties": {"type": {"const": "github_oauth"}}, "required": ["type"]},
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "github_oauth"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
             "then": {
               "anyOf": [
-                {"properties": {"allowed_user_ids": {"minItems": 1}}, "required": ["allowed_user_ids"]},
-                {"properties": {"owner_only": {"const": true}}, "required": ["owner_only"]}
+                {
+                  "properties": {
+                    "allowed_user_ids": {
+                      "minItems": 1
+                    }
+                  },
+                  "required": [
+                    "allowed_user_ids"
+                  ]
+                },
+                {
+                  "properties": {
+                    "owner_only": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "owner_only"
+                  ]
+                }
               ],
               "properties": {
                 "allowed_domains": false,
@@ -165,18 +256,29 @@
     "initial_admins": {
       "description": "Verified emails granted tap_admin on first login (req-tap-auth-boot). Add/update-only — a typo cannot revoke admin. Operator-controlled; never sourced from a plugin. Sugar for `initial_grants` with role ['tap_admin']; boot folds the two into one effective grant map.",
       "type": "array",
-      "items": {"type": "string", "format": "email"}
+      "items": {
+        "type": "string",
+        "format": "email"
+      }
     },
     "initial_grants": {
       "description": "Verified email -> the human-assignable roles granted to that person on each login (req-tap-auth-boot), generalizing initial_admins beyond tap_admin. Add/update-only and idempotent — applied on login, never reconciles or revokes (a typo or de-listing cannot silently drop access; de-provisioning is a separate explicit action). The role enum is the HUMAN-assignable set only; program-actor roles (tap_bootloader, tap_cares.*) are not grantable to a person here — the load-bearing security edge. Operator-controlled; never sourced from a plugin.",
       "type": "object",
-      "propertyNames": {"format": "email"},
+      "propertyNames": {
+        "format": "email"
+      },
       "additionalProperties": {
         "description": "The roles granted to this email on login. Human-assignable roles only; held in sync with tap_auth.roles.HUMAN_ASSIGNABLE_ROLES by a guard test.",
         "type": "array",
         "minItems": 1,
         "uniqueItems": true,
-        "items": {"enum": ["tap_admin", "tap_viewer"]}
+        "items": {
+          "enum": [
+            "tap_admin",
+            "tap_viewer",
+            "tap_agent_reader"
+          ]
+        }
       }
     },
     "local_password_enabled": {
@@ -186,6 +288,58 @@
     "allow_admin_lockout": {
       "description": "Break-glass (req-tap-auth-boot last-admin invariant). false (default): boot fails loud if applying this profile would leave no active human tap_admin. true: a secure admin-lockout standup is permitted by design (recovery via the out-of-band management/shell floor). Satellite/headless only.",
       "type": "boolean"
+    },
+    "agent_oauth": {
+      "description": "TAP as an OAuth authorization server for agents (allauth.idp.oidc; spec-tap-auth-agent-oauth-v0, req-tap-auth-oauth-server). Omitted: this install has no authorization server and no agent endpoint (req-tap-auth-oauth-server-1). Present: 'enabled' is stated either way, and when true both lifetimes and the signing key are stated too; nothing is defaulted (owner ruling 2026-12-06, Q3a).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "description",
+        "enabled"
+      ],
+      "properties": {
+        "description": {
+          "description": "Why this install runs (or declares off) the agent authorization server.",
+          "type": "string",
+          "minLength": 1
+        },
+        "enabled": {
+          "description": "true: allauth.idp.oidc is installed and serves agent tokens. false: declared off.",
+          "type": "boolean"
+        },
+        "access_token_lifetime_seconds": {
+          "description": "Access-token lifetime, set per install for its compliance regime (req-tap-auth-oauth-lifetimes; owner ruling 2026-12-06, Q3a). TAP's documented convention is 3600 (Q3b); there is no code default.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "refresh_token_lifetime_seconds": {
+          "description": "Refresh-token lifetime. Refresh tokens rotate on every use (req-tap-auth-oauth-grants), so a client that refreshes within this window keeps its grant (req-tap-auth-oauth-lifetimes; Q3a). TAP's documented convention is 2592000, 30 days (Q3b); there is no code default.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "signing_key_secret": {
+          "description": "Key, in the 'auth' secret scope, of the install secret holding the RSA private key that signs ID tokens (kind 'oidc_signing_key', at least 2048 bits). Never in a profile or settings file (req-tap-auth-oauth-server).",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*$"
+        }
+      },
+      "if": {
+        "properties": {
+          "enabled": {
+            "const": true
+          }
+        },
+        "required": [
+          "enabled"
+        ]
+      },
+      "then": {
+        "required": [
+          "access_token_lifetime_seconds",
+          "refresh_token_lifetime_seconds",
+          "signing_key_secret"
+        ]
+      }
     }
   }
 }

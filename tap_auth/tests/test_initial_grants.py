@@ -30,8 +30,8 @@ _SCHEMA = Path(roles.__file__).resolve().parent / "schemas" / "auth-boot-section
 
 
 class TestRoleAssignmentModel:
-    def test_human_assignable_is_admin_and_viewer(self):
-        assert roles.HUMAN_ASSIGNABLE_ROLES == frozenset({"tap_admin", "tap_viewer"})
+    def test_human_assignable_is_admin_viewer_and_agent_reader(self):
+        assert roles.HUMAN_ASSIGNABLE_ROLES == frozenset({"tap_admin", "tap_viewer", "tap_agent_reader"})
 
     def test_program_assignable_excludes_viewer_includes_actors(self):
         assert roles.PROGRAM_ASSIGNABLE_ROLES == frozenset(

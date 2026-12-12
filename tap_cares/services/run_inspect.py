@@ -86,19 +86,17 @@ def _pinned_revision(run: Any) -> tuple[int | None, int | None]:
     """The configuration revision `run` pinned: `(history_id, version)` as its job row holds them.
 
     A collection job, an emission job and an action job each record the revision they read at
-    worker start, and a reception job the revision its receiver's activation bound; each kind is
-    read by name. Any other run type (a plugin's own run node) pins no revision and reads as
-    `(None, None)`, as does a job that never bound one.
+    worker start; each kind is read by name. A reception job pins none (a route reads its settings
+    live, req-tap-api-route-switch-5), and neither does any other run type (a plugin's own run node):
+    each reads as `(None, None)`.
     """
-    from tap_cares.models import ActionJob, CollectionJob, EmissionJob, ReceptionJob
+    from tap_cares.models import ActionJob, CollectionJob, EmissionJob
 
     if isinstance(run, CollectionJob):
         return run.run_configuration_history_id, run.run_configuration_version
     if isinstance(run, EmissionJob):
         return run.run_configuration_history_id, run.run_configuration_version
     if isinstance(run, ActionJob):
-        return run.run_configuration_history_id, run.run_configuration_version
-    if isinstance(run, ReceptionJob):
         return run.run_configuration_history_id, run.run_configuration_version
     return None, None
 
@@ -186,7 +184,7 @@ def inspect_runs(
 ) -> list[RunInspection]:
     """The selected runs' stored reports, pinned revisions and the nodes each minted (req-tap-ai-run-inspect).
 
-    TAP-IMPLEMENTS: req-tap-ai-run-inspect@0bb06d363ee7/16b767fb5709 (derivation) —
+    TAP-IMPLEMENTS: req-tap-ai-run-inspect@24be88302665/16b767fb5709 (derivation) —
         the one gated read: selection by run, job or configuration, the report as stored, minted nodes by run_id.
 
     Exactly one selector:

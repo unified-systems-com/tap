@@ -5,7 +5,7 @@ and identities, never content: no query literal, no returned value, and no hash 
 Gryphon parameters can hold low-entropy values an unkeyed hash would let anyone holding the log
 confirm by guessing (req-tap-ai-audit-2).
 
-TAP-IMPLEMENTS: req-tap-ai-audit@e2902bdf6029/d0a28caa9c77 (enforcement) —
+TAP-IMPLEMENTS: req-tap-ai-audit@e31f67ef38c1/d0a28caa9c77 (enforcement) —
     the one writer of tool-call records: registry.call logs every call it sees, and
     log_refused_before_call logs a call an adapter refused before it, so each call writes exactly one.
 """

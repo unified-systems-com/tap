@@ -36,7 +36,7 @@ from tap.installation_secret import resolve_secret_key
 # tap_auth owns the declaration of allauth's INSTALLED_APPS entries (the
 # django-oscar pattern); settings spreads it below. Import-safe: a bare list
 # constant, no Django access at module top.
-from tap_auth.installed import ALLAUTH_APPS
+from tap_auth.installed import AGENT_OAUTH_APP, ALLAUTH_APPS
 
 # =============================================================================
 # Paths
@@ -506,9 +506,6 @@ INSTALLED_APPS = [
     # and the once-per-minute scheduler tick (via @recurring). See
     # tap_cares/specs/spec-tap-cares-task-backend.md.
     "steady_queue",
-    # Last, so its ready() runs after every other app's: it gives each log handler a library
-    # attached the scrubbing formatter (req-tap-cares-secrets-masker-7).
-    "tap_cares.logscrub.apps.LogScrubConfig",
 ]
 
 # =============================================================================
@@ -523,9 +520,11 @@ from tap.logging import build_logging_config  # noqa: E402
 
 LOGGING = build_logging_config(INSTALLED_APPS)
 
-# An uncaught exception's traceback is scrubbed like a log line (req-tap-cares-secrets-masker-2).
-from tap.secret_masker import install_excepthooks  # noqa: E402
+# Every log record is masked as it is made, whatever handler writes it (req-tap-cares-secrets-
+# masker-7), and an uncaught exception's traceback is scrubbed like a log line (-2).
+from tap.secret_masker import install_excepthooks, install_record_masking  # noqa: E402
 
+install_record_masking()
 install_excepthooks()
 
 MIDDLEWARE = [
@@ -547,11 +546,11 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
-    # The CARES receiver gate (req-tap-cares-receiver-gate): after AuthenticationMiddleware (whose
-    # lazy session user it replaces, unevaluated, for a non-session receiver) and before
-    # CallerContextMiddleware. It does nothing on a path no receiver owns; it answers a serving
-    # receiver's request itself, so no inner middleware or view runs for it.
-    "tap_cares.receivers.gate.ReceiverGateMiddleware",
+    # Explicit credentials (OAuth bearer, signed request) on a serving /api mount, resolved before
+    # anything evaluates the lazy session user: a success replaces it and switches CSRF off for the
+    # request; a failure is answered and audited here (tap_auth, contract #2 on tap#1766). It does
+    # nothing on any other path or on a mount that is off.
+    "tap_auth.middleware.CredentialMiddleware",
     # Bind a TAP CallerContext from request.user (after AuthenticationMiddleware
     # populates it) so the service boundary can authorize the request actor
     # (req-tap-auth-service-boundary). Must precede any view that reads the grid.
@@ -573,6 +572,12 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
+
+# The bound on what a view reads through request.body and non-file form data (req-tap-api-body-bound):
+# 2,621,440 bytes, Django's own default, stated so it is a declaration and not a silent default. nginx's
+# client_max_body_size (docker/nginx/entrypoint.sh) bounds the total body at the same value. A tighter
+# per-route bound needs measured traffic and the owner's approval.
+DATA_UPLOAD_MAX_MEMORY_SIZE = 2621440
 
 # The upload gate goes FIRST, ahead of Django's own two handlers: CSRF parses a multipart body before
 # the login wall runs, and the gate refuses a file part before either handler stores a byte of it,
@@ -899,6 +904,7 @@ ACCOUNT_USER_DISPLAY = "tap_auth.adapter.user_display"
 _TAP_BOOT_PROFILE = os.environ.get("TAP_BOOT_PROFILE", "").strip()
 
 from tap_auth.boot import (  # noqa: E402
+    agent_oauth_for_settings,
     initial_admins_for_settings,
     initial_grants_for_settings,
     local_password_enabled_from_profile,
@@ -939,6 +945,17 @@ TAP_PASSKEY_ORIGIN = os.environ.get("TAP_PASSKEY_ORIGIN", "")
 from tap_web.boot import landing_for_settings  # noqa: E402
 
 TAP_WEB_LANDING = landing_for_settings(_TAP_BOOT_PROFILE)
+
+# The agent tool bounds from the boot profile's `ai.bounds` block (req-boot-ai-section,
+# req-tap-ai-bounds; owner ruling 2026-12-07): each on the boot-variable ladder, env
+# TAP_BOOT_AI__BOUNDS__<NAME> over the profile, and absent when neither sets it, never a
+# default. TAP_AI_BOUNDS holds only the bounds that are set (None when none is), and
+# tap_ai.bounds.configured() validates it; the provenance of each bound sits beside it.
+from tap_ai.boot import bounds_for_settings  # noqa: E402
+
+_TAP_AI_BOUNDS_RESOLVED = bounds_for_settings(_TAP_BOOT_PROFILE)
+TAP_AI_BOUNDS = _TAP_AI_BOUNDS_RESOLVED["bounds"] or None
+TAP_AI_BOUNDS_SOURCE = _TAP_AI_BOUNDS_RESOLVED["source"]
 
 # The account that owns this instance, for a provider declaring an "only the account
 # that stood this up" policy (`github_oauth`'s `owner_only` — req-tap-auth-github-oauth).
@@ -997,6 +1014,22 @@ TAP_LOCAL_PASSWORD_ENABLED = (
     if _env_local is not None
     else local_password_enabled_from_profile(_TAP_BOOT_PROFILE)
 )
+
+# TAP as an OAuth authorization server for agents (spec-tap-auth-agent-oauth-v0;
+# owner rulings 2026-12-06, Q2 and Q3a). On only when the boot profile's auth.agent_oauth
+# enables it; then allauth.idp.oidc is installed and its lifetimes are the profile's stated
+# values, never a default here. Refresh tokens rotate on every use; dynamic client
+# registration and CIMD stay off (Q5b: CIMD is step 3).
+TAP_AGENT_OAUTH = agent_oauth_for_settings(_TAP_BOOT_PROFILE)
+if TAP_AGENT_OAUTH:
+    INSTALLED_APPS.append(AGENT_OAUTH_APP)
+    IDP_OIDC_ADAPTER = "tap_auth.idp_adapter.TapOIDCAdapter"
+    IDP_OIDC_ACCESS_TOKEN_EXPIRES_IN = TAP_AGENT_OAUTH["access_token_lifetime_seconds"]
+    IDP_OIDC_REFRESH_TOKEN_EXPIRES_IN = TAP_AGENT_OAUTH["refresh_token_lifetime_seconds"]
+    IDP_OIDC_ROTATE_REFRESH_TOKEN = True
+    IDP_OIDC_DCR_ENABLED = False
+    IDP_OIDC_CIMD_ENABLED = False
+    IDP_OIDC_INTROSPECTION_ENABLED = False
 
 # Local account behavior (dev + recovery). Email optional/unverified locally;
 # external IdP login is the customer path (req-tap-auth-local).

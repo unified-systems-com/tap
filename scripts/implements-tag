@@ -34,116 +34,31 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-scripts/py - "$@" <<'PY'
-import sys
-from pathlib import Path
+# The code hash is a digest of the AST, and the AST differs between Python minors: a check
+# or a stamp made on the host's 3.13 disagrees with CI's 3.14 (tap#1409, PR# 1816 - tap). So
+# this tool runs on exactly CI's minor, never on whatever `scripts/py` would accept: first a
+# `python3.14` on PATH that IS that minor, else `uv run --python` (which may download that
+# minor, as scripts/py's own fallback does), else it refuses. It never names a bare `python3`:
+# only scripts/py may (test_no_shell_host_source_calls_bare_python3), and a python3 that is
+# 3.14 always has a python3.14 beside it.
+# The minor is restated here, so the wrapper can choose an interpreter before any Python
+# runs (it would need one to parse pyproject.toml); a test holds the two equal
+# (req-tap-traceability-minting-4).
+_ci_python=3.14    # == the lower bound of requires-python in pyproject.toml
+_run=()
+_cand="python$_ci_python"
+if command -v "$_cand" >/dev/null 2>&1 &&
+    [ "$("$_cand" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)" = "$_ci_python" ]; then
+    _run=("$_cand")
+fi
+if [ "${#_run[@]}" -eq 0 ]; then
+    if command -v uv >/dev/null 2>&1; then
+        _run=(uv run --no-project --quiet --python "$_ci_python" -- python)
+    else
+        echo "implements-tag: needs Python $_ci_python, the version CI hashes claims with; another" >&2
+        echo "  minor hashes them differently. Install python$_ci_python or uv, or run it in the stack." >&2
+        exit 2
+    fi
+fi
 
-sys.path.insert(0, str(Path.cwd()))
-
-from tap.spec_trace import (  # noqa: E402
-    CLAIM_ROLES,
-    CODE_HASH_PLACEHOLDER,
-    collect_claims,
-    drifted_claims,
-    invalid_claims,
-    load_corpus,
-    malformed_claims,
-    python_scan_roots,
-    stale_claims,
-)
-
-repo_root = Path.cwd()
-args = sys.argv[1:]
-
-if not args:
-    print("usage: scripts/implements-tag <rid> [role] | --check | --resync <path>", file=sys.stderr)
-    sys.exit(2)
-
-# --- --check -------------------------------------------------------------------------
-if args[0] == "--check":
-    problems = 0
-    for m in malformed_claims(repo_root):
-        print(f"MALFORMED  {m.where(repo_root)}  |  {m.text}")
-        problems += 1
-    for claim, why in invalid_claims(repo_root):
-        print(f"INVALID    {claim.where(repo_root)}  |  {claim.rid} — {why}")
-        problems += 1
-    for claim, expected in stale_claims(repo_root):
-        print(f"OUTDATED   {claim.where(repo_root)}  |  {claim.rid} @{claim.recorded_hash} -> @{expected}")
-        problems += 1
-    for claim in drifted_claims(repo_root):
-        if claim.unstamped:
-            print(f"UNSTAMPED  {claim.where(repo_root)}  |  {claim.rid} — minted, never resynced; run --resync")
-        else:
-            print(
-                f"DRIFTED    {claim.where(repo_root)}  |  {claim.rid} code @{claim.recorded_code_hash} "
-                f"-> @{claim.code_hash}"
-            )
-        problems += 1
-    if problems == 0:
-        claims, _ = collect_claims(repo_root, python_scan_roots(repo_root))
-        print(f"{len(claims)} claim(s), all well-formed, resolving and current.")
-    sys.exit(1 if problems else 0)
-
-# --- --resync ------------------------------------------------------------------------
-if args[0] == "--resync":
-    if len(args) < 2:
-        print("--resync needs a path", file=sys.stderr)
-        sys.exit(2)
-    target = Path(args[1]).resolve()
-    corpus = load_corpus(repo_root)
-    claims, _ = collect_claims(repo_root, python_scan_roots(repo_root))
-    # Line-addressed, not whole-file replace: two scopes in one file can carry byte-identical
-    # claim strings (same rid, both unstamped) while needing DIFFERENT code hashes, and a
-    # global replace would stamp both sites with the first scope's digest.
-    lines = target.read_text(encoding="utf-8").splitlines(keepends=True)
-    rewritten = 0
-    for claim in claims:
-        if claim.path.resolve() != target:
-            continue
-        requirement = corpus.requirements.get(claim.rid)
-        # An unresolvable rid is invalid_claims' finding; keep its spec hash as recorded.
-        spec_hash = requirement.content_hash if requirement is not None else claim.recorded_hash
-        old = f"{claim.rid}@{claim.recorded_hash}/{claim.recorded_code_hash}"
-        new = f"{claim.rid}@{spec_hash}/{claim.code_hash}"
-        index = claim.lineno - 1
-        if old == new or not (0 <= index < len(lines)) or old not in lines[index]:
-            continue
-        lines[index] = lines[index].replace(old, new)
-        rewritten += 1
-        print(
-            f"resynced {claim.rid} ({claim.qualname}): "
-            f"@{claim.recorded_hash}/{claim.recorded_code_hash} -> @{spec_hash}/{claim.code_hash}"
-        )
-    if rewritten:
-        target.write_text("".join(lines), encoding="utf-8")
-        print(f"\n{rewritten} claim(s) re-stamped in {args[1]}.")
-        print("Re-verify the implementation against the requirement text before committing —")
-        print("the re-stamp records that you checked, it does not check for you.")
-    else:
-        print(f"no stale, drifted or unstamped claims in {args[1]}")
-    sys.exit(0)
-
-# --- mint ----------------------------------------------------------------------------
-rid = args[0]
-role = args[1] if len(args) > 1 else "derivation"
-
-if role not in CLAIM_ROLES:
-    print(f"unknown role {role!r} — must be one of {', '.join(sorted(CLAIM_ROLES))}", file=sys.stderr)
-    sys.exit(2)
-
-corpus = load_corpus(repo_root)
-requirement = corpus.requirements.get(rid)
-if requirement is None:
-    if rid in corpus.defined:
-        print(f"{rid} is an acceptance criterion, not a requirement — claim its parent.", file=sys.stderr)
-    else:
-        print(f"{rid} is not defined in any spec.", file=sys.stderr)
-    sys.exit(2)
-
-print(f"TAP-IMPLEMENTS: {rid}@{requirement.content_hash}/{CODE_HASH_PLACEHOLDER} ({role}) — <why this is the one derivation>")
-print(
-    "after pasting into the docstring, stamp the code hash:  scripts/implements-tag --resync <file>",
-    file=sys.stderr,
-)
-PY
+exec "${_run[@]}" -m tap.implements_tag "$@"

@@ -19,7 +19,7 @@ from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core.management import call_command
 
-from tap_ai import audit, registry
+from tap_ai import audit, bounds, registry
 from tap_ai.errors import ErrorCode, ToolError
 from tap_auth import capabilities as caps
 from tap_auth.models import Capability
@@ -57,7 +57,7 @@ def reader() -> CallerContext:
 
 
 def _call(inputs: dict[str, Any], caller: CallerContext) -> dict[str, Any]:
-    return registry.call(TOOL, inputs, caller=caller, adapter="cli")
+    return registry.call(TOOL, inputs, caller=caller, adapter="cli", listed=None)
 
 
 def _refusal(inputs: dict[str, Any], caller: CallerContext) -> ToolError:
@@ -134,8 +134,8 @@ def test_through_the_cli(viewer: CallerContext) -> None:
 @pytest.mark.spec("req-tap-ai-registry-3")
 def test_listed_only_under_the_history_capability(viewer: CallerContext, reader: CallerContext) -> None:
     assert registry.get_tool(TOOL).capability == caps.READ_HISTORY_CAPABILITY
-    assert TOOL in [t.name for t in registry.list_tools(viewer)]
-    listed = [t.name for t in registry.list_tools(reader)]
+    assert TOOL in [t.name for t in registry.list_tools(viewer, listed=None)]
+    listed = [t.name for t in registry.list_tools(reader, listed=None)]
     assert TOOL not in listed and "grid.query" in listed
     entity_id = _create("guarded")
     err = _refusal({"subject": str(entity_id)}, reader)
@@ -238,13 +238,17 @@ def test_an_internal_lookup_fault_is_not_reported_as_missing(
 
 
 @pytest.mark.spec("req-tap-ai-bounds-3")
-def test_over_the_row_bound_refused_whole(viewer: CallerContext, settings: Any) -> None:
+def test_over_the_byte_backstop_refused_whole(viewer: CallerContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Over the byte backstop the timeline is refused whole, and the remedy (a fields filter) gets under it."""
     entity_id = _subject()
-    settings.TAP_AI_BOUNDS = {"rows_per_result": 3}
+    whole = registry.encoded_size(_call({"subject": str(entity_id)}, viewer))
+    narrowed = _call({"subject": str(entity_id), "fields": ["severity_score"]}, viewer)
+    assert len(narrowed["entries"]) == 3 and registry.encoded_size(narrowed) < whole - 1, "vacuous: no narrower answer"
+    monkeypatch.setattr(bounds, "BYTES_PER_RESPONSE_BACKSTOP", whole - 1)
     err = _refusal({"subject": str(entity_id)}, viewer)
-    assert (err.code, err.details["produced"], err.details["limit"]) == (ErrorCode.RESULT_TOO_LARGE, 4, 3)
+    assert (err.code, err.details["produced"], err.details["limit"]) == (ErrorCode.RESULT_TOO_LARGE, whole, whole - 1)
     assert "fields" in err.message
-    assert len(_call({"subject": str(entity_id), "fields": ["severity_score"]}, viewer)["entries"]) == 3
+    assert _call({"subject": str(entity_id), "fields": ["severity_score"]}, viewer) == narrowed
 
 
 @pytest.mark.spec("req-tap-ai-audit-1")

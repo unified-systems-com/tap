@@ -196,7 +196,12 @@ def test_the_test_profile_seeds_the_samples_configuration_and_no_schedule(sample
 
 @pytest.mark.spec("req-tap-cares-action-sample-2")
 def test_no_profile_but_a_developers_own_installs_the_fixture_plugin_or_configures_the_sample() -> None:
-    """Only `core_ci`, a `dev_local` profile, carries the sample; no deploy or customer profile does."""
+    """Only `dev_local` profiles carry the sample, and only `core_ci` configures it; no deploy or customer profile does.
+
+    The requirement forbids production profiles, and a profile not marked `dev_local` counts as
+    production. `core_dev` installs the fixture plugin too, install-only, so pre-boot reinstalls it
+    on every start (tap#1753); it configures nothing.
+    """
     carrying = []
     for path in sorted(BOOT_DIR.glob("*.boot.json")):
         document = json.loads(path.read_text(encoding="utf-8"))
@@ -206,7 +211,9 @@ def test_no_profile_but_a_developers_own_installs_the_fixture_plugin_or_configur
         )
         if installs or configures or "validation_sample" in path.read_text(encoding="utf-8"):
             carrying.append((path.name, document.get("profile_kind"), installs, configures))
-    assert carrying == [(f"{PROFILE}.boot.json", "dev_local", True, True)]
+    assert all(kind == "dev_local" for _, kind, _, _ in carrying), carrying
+    assert [name for name, _, _, configures in carrying if configures] == [f"{PROFILE}.boot.json"]
+    assert (f"{PROFILE}.boot.json", "dev_local", True, True) in carrying
 
 
 # ---------------------------------------------------------------------------

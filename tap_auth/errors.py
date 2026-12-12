@@ -30,6 +30,21 @@ class AuthzError(Exception):
         super().__init__(message or self.reason)
 
 
+class ScopeDenied(AuthzError):
+    """The actor holds the capability, but the OAuth token the request came in on does not grant it.
+
+    A bearer request's scopes are a ceiling on its human's capabilities (req-tap-auth-oauth-scopes;
+    owner ruling 2026-12-06, Q7a). A web or API layer answers ``403`` with
+    ``WWW-Authenticate: Bearer error="insufficient_scope", scope="<capability>"``.
+    """
+
+    reason = "insufficient_scope"
+
+    def __init__(self, message: str = "", *, capability: str) -> None:
+        super().__init__(message)
+        self.capability = capability
+
+
 class MissingActor(AuthzError):
     """No named actor on the CallerContext at a point that requires one.
 

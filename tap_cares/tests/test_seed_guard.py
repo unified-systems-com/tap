@@ -127,3 +127,31 @@ def test_a_bundle_schedule_on_an_emitter_configuration_fails(tmp_path):
     plugin = _plugin(tmp_path, nodes=[_config(cid)], edges=[_configures(cid, **endpoint), _schedule(cid)])
     problems = seed_problems([plugin], registered=[emitter_key])
     assert any("emitter's run configuration" in p and cid in p for p in problems)
+
+
+@pytest.mark.spec("req-tap-cares-runconfig-seed-guard-2")
+def test_a_route_is_judged_for_its_own_plugin_when_its_label_is_not_the_slug(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1807 review round 3: a route is owned by the plugin whose app mounts it, not by a label that
+    happens to equal a slug. A configurable route's settings are an operator's, so a seed is refused."""
+    from tap_cares.receivers import nodes
+
+    label = "sgroute"  # deliberately not SLUG
+
+    class _Settings:
+        CONFIG_SCHEMA = {
+            "$id": "https://tap.example/tap_cares/tests/sgroute.schema.json",
+            "type": "object",
+            "properties": {},
+        }
+        CONFIG_SCHEMA_VERSION = 1
+
+    cid = str(uuid.uuid7())
+    endpoint = {"to_key": {"entity_type": "receiver", "key": {"api_label": label}}}
+    plugin = _plugin(tmp_path, nodes=[_config(cid, "configurable")], edges=[_configures(cid, **endpoint)])
+    plugin.label = label  # the app's label, which mounts /api/sgroute/; its manifest slug is SLUG
+    plugin.api_route_settings = lambda: _Settings
+    monkeypatch.setattr(nodes, "switched_mounts", lambda: [SimpleNamespace(label=label, app_config=plugin)])
+    problems = seed_problems([plugin])
+    assert any(label in p and "is configurable" in p for p in problems), problems

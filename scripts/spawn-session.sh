@@ -281,8 +281,8 @@ Spawn a new isolated TAP dev session. The positional args, in order, are:
                   If omitted, the script prompts for it interactively.
   <boot-profile>  which boot/<profile>.boot.json \`manage.py boot\` applies to
                   this session (e.g. \`core_ci\`). Optional — omit it and the
-                  session boots the \`core_dev\` profile (core + grid_fixtures,
-                  the minimal inner-loop baseline). What a profile declares and
+                  session boots the \`core_dev\` profile (core + the core-suite
+                  test fixtures, the inner-loop baseline). What a profile declares and
                   how boot applies it lives in spec-tap-boot-v0.md, not here.
 The launch target (cli|codex|vscode) is recognized by value, so it may sit
 anywhere among the positionals; the two free-form words are <name> then
@@ -987,7 +987,7 @@ PY
 )"
 # TAP_BOOT_PROFILE names which boot/<id>.boot.json `manage.py boot` applies in Step 6.
 # It is chosen explicitly per spawn via `--boot <profile>`; a plain spawn (no profile
-# given) resolves to the minimal `core_dev` profile (core + grid_fixtures) — the lean
+# given) resolves to the `core_dev` profile (core + the core-suite fixtures) — the lean
 # inner-loop baseline that reaches out to nothing.
 # We write that RESOLVED id, never an empty value, so every session's config states
 # what it actually runs and the container-side fallback never fires in normal

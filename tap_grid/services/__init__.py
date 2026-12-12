@@ -389,6 +389,9 @@ def write_batch(
     results: list[WriteResult] = []
     batch_errors: list[ServiceError] = []
     rename_refused: _JoinedBatchRenameRefused | None = None
+    from tap_grid.batch_provenance import ForeignBatchJoinError
+
+    foreign_join: ForeignBatchJoinError | None = None
 
     try:
         with transaction.atomic():
@@ -431,6 +434,14 @@ def write_batch(
             # one. Nothing has been written by an operation yet.
             if batch_name is not None or batch_description is not None:
                 _refuse_renaming_an_existing_batch(effective_batch_id, batch_name, batch_description)
+
+            # A credentialed request writes only into batches it creates (owner ruling Q13b). Checked,
+            # like the label above, AFTER _ensure_batch and against whatever row now exists, under a row
+            # lock: a batch this request minted carries its provenance by construction, and one another
+            # writer created first, or concurrently, is refused.
+            from tap_grid.batch_provenance import refuse_foreign_join
+
+            refuse_foreign_join(effective_batch_id)  # raises ForeignBatchJoinError, handled below
 
             with (
                 batch_operations_scope(operations),
@@ -488,6 +499,8 @@ def write_batch(
         batch_errors.append(ServiceError(code="batch_label_required", message=str(unlabelled)))
     except _JoinedBatchRenameRefused as refused:
         rename_refused = refused  # atomic() rolled back; nothing was written.
+    except ForeignBatchJoinError as refused:
+        foreign_join = refused  # atomic() rolled back; nothing was written (Q13b).
     except _DryRunRollback:
         pass  # Expected; DB changes rolled back; results already collected.
     except _BailOut:
@@ -514,6 +527,9 @@ def write_batch(
     if rename_refused is not None:
         # A usage error, like an empty batch: raised, not folded into the result.
         raise ValueError(str(rename_refused)) from None
+    if foreign_join is not None:
+        # Refused, like a rename: raised once the transaction has rolled back, never an internal error.
+        raise foreign_join
 
     overall_success = not batch_errors and all(r.success for r in results)
     return BatchWriteResult(
