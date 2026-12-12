@@ -128,7 +128,10 @@ class TestEveryCoreTypeHasDeclared:
         # (req-tap-cares-action-node-3); its id is assigned, not derived.
         # receiver: keyed on api_label, its route's app label, so a seed or a profile entry can name the
         # route a configuration configures (req-tap-cares-receiver-node; receivers are routes, ruling l1).
-        assert keyed == {"page", "panel", "collector", "emitter", "action", "receiver"}, (
+        # instance_id_acknowledgement: keyed on (secret_kind, instance_name), the instance an operator
+        # names in its envelopes (owner rulings IR1, ID6; req-tap-cares-secrets-instance-8). One node per
+        # instance, updated by each acknowledgement, so the instance is how it is found.
+        assert keyed == {"page", "panel", "collector", "emitter", "action", "receiver", "instance_id_acknowledgement"}, (
             f"Expected only page and panel to be keyed in core; got {sorted(keyed)}. "
             "If a new core type is genuinely observed rather than authored, update "
             "this test deliberately and say why in the commit."

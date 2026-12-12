@@ -754,6 +754,44 @@
           "landing_entity_id"
         ]
       }
+    },
+    "ai": {
+      "description": "The ai section (req-boot-ai-section): tap_ai OWNS it, the bootloader carries it. v0 holds the agent tool bounds of req-tap-ai-bounds (owner ruling 2026-12-07: set in the boot profile, on the boot-variable ladder). Omit it and every bound is unset: there is no default, and a network adapter (`manage.py api_route on mcp`) refuses while any bound is unset. Each key rides the boot-variable env ladder (TAP_BOOT_AI__BOUNDS__<NAME>, empty string = absent). There is no row or byte bound to set (owner ruling 2026-12-07, Q21).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "description": "Free-text note on why these bounds are what they are; read by reviewers, ignored by the boot.",
+          "type": "string"
+        },
+        "bounds": {
+          "description": "The four agent tool bounds, each a positive integer chosen by the owner from a measurement; none has a default.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "requests_per_window": {
+              "description": "Tool calls one delegator (the human) and client may make in each window of window_seconds before a call is refused with a retry time (req-tap-ai-bounds-4). Through /api/mcp/ only; the in-container CLI is not bounded by it.",
+              "type": "integer",
+              "minimum": 1
+            },
+            "window_seconds": {
+              "description": "The length in seconds of the window requests_per_window counts over.",
+              "type": "integer",
+              "minimum": 1
+            },
+            "concurrent_calls": {
+              "description": "Tool calls one delegator and client may have running at once; a call over it is refused with a retry time (req-tap-ai-bounds-4).",
+              "type": "integer",
+              "minimum": 1
+            },
+            "statement_timeout_ms": {
+              "description": "Gryphon statement time for one tool call, set as statement_timeout on the read-only connection for that call alone (req-tap-ai-bounds-5).",
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
     }
   }
 }

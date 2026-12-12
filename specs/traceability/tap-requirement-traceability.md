@@ -19,7 +19,7 @@
 | `req-tap-traceability-disposition` | Implemented | Verified | `<module>`, `_parse_disposition` | `req-tap-traceability-disposition-6` |
 | `req-tap-traceability-disputed` | Implemented | Implemented | `disputed` | — |
 | `req-tap-traceability-fragments` | Implemented | Verified | `render_traceability_fragments`, `sync_traceability_fragments`, `fragment_drift` | `req-tap-traceability-fragments-1`, `req-tap-traceability-fragments-2`, `req-tap-traceability-fragments-3`, `req-tap-traceability-fragments-4` |
-| `req-tap-traceability-minting` | Implemented | Tested | — | `req-tap-traceability-minting-4` |
+| `req-tap-traceability-minting` | Implemented | Tested | — | `req-tap-traceability-minting-4`, `req-tap-traceability-minting-5` |
 | `req-tap-traceability-roles` | Implemented | Implemented | `<module>` | — |
 | `req-tap-traceability-staleness` | Implemented | Implemented | `<module>`, `stale_claims` | — |
 | `req-tap-traceability-status` | Implemented | Implemented | `<module>`, `collect_evidence`, `render_evidence_markdown` | — |

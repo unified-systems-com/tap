@@ -11,7 +11,7 @@ The tool holds no health logic and no projection: what a caller sees is decided 
 ``agent_view()`` in ``tap_health.results``, and the registry authorizes ``health.read`` before
 the body runs.
 
-TAP-IMPLEMENTS: req-tap-health-agent-tool@9892594d8b3e/a6c3c8a4d9c8 (surface) —
+TAP-IMPLEMENTS: req-tap-health-agent-tool@57d0e3f4cfb3/a6c3c8a4d9c8 (surface) —
     health.report's declaration and body: run_health(selection) projected by agent_view(), failures typed.
 """
 

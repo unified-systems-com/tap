@@ -355,8 +355,9 @@ Status: `Implemented`
 
 #### Implementation
 
-- The shape is `scripts/log-site-id`'s exactly: bash plus inline stdlib `python3`, anchored at the
-  git toplevel, bare copy-pasteable output, a header naming its RID and spec.
+- The shape: a bash wrapper anchored at the git toplevel that only chooses CI's Python minor
+  (`-4`), and one importable body, `tap.implements_tag`, which the wrapper and the stack both run
+  with `python -m` (`-5`). Bare copy-pasteable output, and a header naming its RID and spec.
 - Modes: emit a claim for a RID and role (spec hash current, code hash as the mint placeholder —
   see `req-tap-traceability-code-staleness-3`); `--check` to list malformed, dangling, stale,
   drifted and unstamped claims; `--resync` to re-stamp both hashes after a reviewed spec or code
@@ -377,6 +378,7 @@ Status: `Implemented`
 | req-tap-traceability-minting-2 | Re-stamp is one command | Implemented | `--resync` updates a claim's spec and code hashes after review — stale, drifted and unstamped alike. | Friction belongs in the review, not the mechanics. |
 | req-tap-traceability-minting-3 | Advertised to agents | Implemented | The tool is listed in the developer-token-tools block of `CLAUDE.md` and `AGENTS.md`. | Named tools get used; unnamed ones do not. |
 | req-tap-traceability-minting-4 | Runs on CI's interpreter minor | Implemented | `scripts/implements-tag` runs on exactly the lower bound of `requires-python`: a `python3.14` on PATH of that minor (never a bare `python3`, which only `scripts/py` may name); else `uv run --python <minor>`, which uses a 3.14 uv finds or downloads one, exactly as `scripts/py`'s own fallback does (tap#1277); else, with no uv, it refuses. It restates the minor itself, so it can choose before any Python runs, held equal to `pyproject.toml` by a test. | The code hash is AST-derived and differs across minors: a host 3.13 check reported current while CI's 3.14 failed (tap#1409; PR# 1816 - tap). |
+| req-tap-traceability-minting-5 | One body; an empty check is no pass | Implemented | The tool's body is the module `tap.implements_tag`, run with `python -m tap.implements_tag` by the wrapper on the host and directly in the stack (`scripts/dc exec -T web uv run --no-sync python -m tap.implements_tag --check`); nothing extracts it from the wrapper. `--check` fails when it finds no claims at all. | A heredoc copied out of the wrapper ran as an empty script after #1829 changed the wrapper, and passed having checked nothing (2026-12-08; 5 outdated claims surfaced only on a proper rerun). |
 
 ---
 

@@ -18,7 +18,6 @@ from ninja import Router
 from tap_api.api import mount_routers, new_api, register_mounts
 from tap_api.deprecation import deprecated
 from tap_api.mounts import resolve_mounts
-from tap_api.transition import install as install_transition
 from tap_auth.ninja_auth import SESSION, Accepts
 from tap_auth.signed_request import SignedRequestScheme
 
@@ -139,7 +138,6 @@ APPS = [
 MOUNTS = resolve_mounts(APPS)
 
 api = new_api("tap-api-fixture")
-install_transition(api)
 mount_routers(api, MOUNTS)
 
 

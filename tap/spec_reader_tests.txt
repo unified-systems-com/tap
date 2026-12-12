@@ -8,6 +8,7 @@ tap/tests/test_drive_browser.py
 tap/tests/test_fips_optout_inventory.py
 tap/tests/test_guards.py
 tap/tests/test_guards_sarif.py
+tap/tests/test_implements_tag_module.py
 tap/tests/test_requirement_dispositions.py
 tap/tests/test_requirement_evidence.py
 tap/tests/test_sbom_oob.py

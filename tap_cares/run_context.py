@@ -46,6 +46,69 @@ class RunContext:
         self.report = RunReport(
             owner_slug=owner_slug, on_declare=on_declare, on_progress=on_progress, redact_values=redact_values
         )
+        # The plugin whose run this is: the scratch directory lives under it (req-tap-plugin-datadir-scratch).
+        self._scratch_slug = owner_slug
+
+    # -- per-run scratch (req-tap-plugin-datadir-scratch; owner ruling PS1, 2026-12-07) ---------
+
+    def _scratch_run_id(self) -> Any:
+        """The id of the run this context belongs to, or ``None`` for a context with no run behind it."""
+        return None
+
+    def _scratch_run_model(self) -> Any:
+        """The run type of :meth:`_scratch_run_id`, whose row says whether the run is still running."""
+        return None
+
+    def scratch_dir(self) -> Any:
+        """This run's private scratch directory, created on first call; core removes it when the run ends.
+
+        TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3d68a2b3093d/241497ed9373 (surface) — every kind of
+            component gets the one call, with no declaration in its manifest.
+
+        Raises ``ScratchUnavailable`` for a context with no run behind it (there is no fallback to the
+        system temporary directory) or when an enabled plugin data volume fails its test.
+        """
+        from tap_plugins.datadir import ScratchUnavailable, run_scratch_dir
+
+        run_id = self._scratch_run_id()
+        model = self._scratch_run_model()
+        if run_id is None or model is None or not self._scratch_slug:
+            raise ScratchUnavailable(
+                f"a {type(self).__name__} with no run behind it has no scratch directory; scratch belongs to a run"
+            )
+        # A run that is over has no scratch: a context kept past its run's close (an emitter that caught
+        # the exception its close raised, say) must not recreate what the close removed (PR #1857 review,
+        # Codex 3). Read from the run's own row, as RunHandle's count helpers read it.
+        from tap_cares.runs import RunStatus
+        from tap_plugins.datadir import remove_run_scratch
+
+        status = self._scratch_run_status(model, run_id)
+        if status != RunStatus.RUNNING.value:
+            raise ScratchUnavailable(f"run {run_id} is {status or 'missing'}, not running; its scratch is gone")
+        path = run_scratch_dir(self._scratch_slug, run_id)
+        # Checked again once the directory exists: a close or an abandon that committed between the first
+        # read and the mkdir has already removed the run's scratch, so what was just made is removed here
+        # rather than left for the sweep (tap#1859, from the #1857 review).
+        status = self._scratch_run_status(model, run_id)
+        if status != RunStatus.RUNNING.value:
+            remove_run_scratch(run_id)
+            raise ScratchUnavailable(f"run {run_id} ended while its scratch was being made; it is removed again")
+        return path
+
+    @staticmethod
+    def _scratch_run_status(model: Any, run_id: Any) -> Any:
+        """The run's status as its own row records it now, or ``None`` when there is no such row."""
+        return model.objects.filter(entity_id=run_id).values_list("status", flat=True).first()
+
+    def scratch_env(self) -> dict[str, str]:
+        """The environment for a child process or library: HOME, TMPDIR and the XDG homes inside this run's scratch.
+
+        TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch-env@9bbd8e249ff8/843ccaacfcf4 (surface) — a tool's home and
+            caches die with the run instead of piling up in the container's writable layer.
+        """
+        from tap_plugins.datadir import scratch_env
+
+        return scratch_env(self.scratch_dir())
 
     # -- a phase of independent documents (req-tap-cares-collector-parallel) ---
 
@@ -128,6 +191,17 @@ class CollectionContext(RunContext):
         self.surfaces_declared: bool = False
         # The account the run's credential reached, once `confirm_account` accepted it.
         self.account_identity: str | None = None
+        # The instance this run reached, once `confirm_instance` accepted it: (kind, instance_name, vendor id).
+        self.instance: tuple[str, str, str] | None = None
+        # Set when confirm_instance refused the run: every later GRIFT import is refused too, so a collector
+        # that catches the exception still writes nothing (owner ruling IR5).
+        self._instance_refusal: str | None = None
+
+    def _scratch_run_id(self) -> Any:
+        return self._run.run_id if self._run is not None else None
+
+    def _scratch_run_model(self) -> Any:
+        return self._run.run_type if self._run is not None else None
 
     # -- completeness (req-grid-reconcile-evidence) ---------------------------
 
@@ -168,6 +242,51 @@ class CollectionContext(RunContext):
                 "(req-tap-cares-runconfig-credential-5)"
             )
         self.account_identity = identity
+
+    @property
+    def instance_refusal(self) -> str | None:
+        """The summary confirm_instance refused this run with, or None: core ends such a run misconfigured
+        even when the collector caught the exception (owner rulings IR5, ID6)."""
+        return self._instance_refusal
+
+    def confirm_instance(self, vendor_id: str) -> None:
+        """Say which install of the vendor this run reached, by the id the vendor reports for it (IR5).
+
+        Call it before submitting any GRIFT. The instance is the run envelope's ``instance_name`` (its kind's
+        ``x-tap-instance`` name field). Owner ruling ID6 (a): any id other than the one the instance's records
+        hold (its acknowledgement, and the latest run of every configuration naming it) raises
+        `InstanceIdMismatchError`; the run ends misconfigured before any batch, and every later GRIFT import
+        of this run is refused too. Another instance name recording the same id is a warning on the report.
+        """
+        from tap_cares.instance_identity import (
+            DUPLICATE_ID_CODE,
+            MISCONFIGURED,
+            InstanceIdMismatchError,
+            check_instance_id,
+            mismatch_message,
+            outcome,
+            run_envelope_instance,
+        )
+
+        vendor_id = str(vendor_id)
+        if not vendor_id:
+            raise ValueError("confirm_instance needs the id the vendor reported for its install")
+        if self.produced_batches:
+            raise ValueError("confirm_instance must be called before any GRIFT is submitted (owner ruling IR5)")
+        kind, name = run_envelope_instance(self.config.secret_ref)
+        check = check_instance_id(kind, name, vendor_id, self.config.run_configuration_entity_id)
+        if outcome(check) == MISCONFIGURED:
+            self._instance_refusal = mismatch_message(kind, name, vendor_id, check)
+            raise InstanceIdMismatchError(self._instance_refusal)
+        if check.shared_with:
+            self.report.core(
+                "warn",
+                "c4e2",
+                DUPLICATE_ID_CODE,
+                f"{kind} instance {name!r} reports id {vendor_id!r}, which runs of {', '.join(map(repr, check.shared_with))} "
+                "also recorded: two names may be one install (owner ruling IR5)",
+            )
+        self.instance = (kind, name, vendor_id)
 
     # -- GRIFT (req-tap-cares-collector-grift-import) -------------------------
 
@@ -228,9 +347,17 @@ class CollectionContext(RunContext):
         from tap_grid.grift import collector_derivation_scope, grift_import
         from tap_grid.write_identity import collector_write_scope
 
+        if self._instance_refusal is not None:
+            from tap_cares.instance_identity import InstanceIdMismatchError
+
+            raise InstanceIdMismatchError(self._instance_refusal)
+
         stamp = batch_stamp(self.config, self._collector_class, self._registry_key)
         if self.account_identity is not None:
             stamp["run_configuration"]["account_identity"] = self.account_identity
+        if self.instance is not None:
+            kind, name, vendor_id = self.instance
+            stamp["run_configuration"]["instance"] = {"kind": kind, "name": name, "id": vendor_id}
         document = stamp_document(document, stamp)
 
         # The batch this import opens is recorded as this collector's (req-grift-yield rule 1). The

@@ -364,20 +364,6 @@ class TestQ15Fixes:
         err = capsys.readouterr().err
         assert "RuntimeError" in err and TOKEN not in err
 
-    def test_a_script_handler_is_given_the_scrubbing_formatter(self):
-        from tap.secret_masker import scrub_handlers, unscrubbed_handlers
-
-        logger = logging.getLogger("tap.tests.secret_masker.script")
-        handler = logging.StreamHandler(io.StringIO())
-        handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
-        logger.handlers = [handler]
-        assert "tap.tests.secret_masker.script: StreamHandler" in unscrubbed_handlers()
-        scrub_handlers(logger)
-        assert isinstance(handler.formatter, ScrubbingFormatter)
-        assert handler.formatter._fmt == "%(levelname)s %(message)s"
-        assert "tap.tests.secret_masker.script: StreamHandler" not in unscrubbed_handlers()
-        logger.handlers = []
-
     def test_a_registration_during_a_compile_is_never_lost(self):
         """The compile race: a value registered before `mask` is called is always in its pattern."""
         import threading
@@ -407,36 +393,190 @@ class TestQ15Fixes:
         )
 
 
-class TestLiveHandlersScrubbedAtBoot:
-    """req-tap-cares-secrets-masker-7 (owner ruling 2026-11-28, cares-config Q17a)."""
+@pytest.mark.spec("req-tap-cares-secrets-masker-7")
+class TestEveryRecordMasked:
+    """req-tap-cares-secrets-masker-7: every record is masked as it is made, whatever handler writes it."""
 
-    def test_a_library_handler_keeps_its_format_and_is_scrubbed(self):
-        from tap.secret_masker import scrub_live_handlers, unscrubbed_handlers
-
-        _envelope({"token": TOKEN})
-
-        class LibraryFormatter(logging.Formatter):
-            def format(self, record: logging.LogRecord) -> str:
-                return f"lib| {super().format(record)}"
-
+    @pytest.fixture
+    def plain(self) -> Iterator[tuple[logging.Logger, io.StringIO]]:
+        """A logger whose handler is attached now, after boot, with a plain formatter of its own."""
         stream = io.StringIO()
         handler = logging.StreamHandler(stream)
-        handler.setFormatter(LibraryFormatter("%(levelname)s %(message)s"))
-        logger = logging.getLogger("tap.tests.secret_masker.library")
+        handler.setFormatter(logging.Formatter("lib| %(levelname)s %(message)s"))
+        logger = logging.getLogger("tap.tests.secret_masker.after_boot")
         logger.handlers = [handler]
         logger.propagate = False
+        logger.setLevel(logging.INFO)
+        yield logger, stream
+        logger.handlers = []
+
+    def test_the_record_factory_is_installed_and_installs_once(self):
+        from tap.secret_masker import install_record_masking
+
+        factory = logging.getLogRecordFactory()
+        assert getattr(factory, "tap_masking", False), "Django settings did not install record masking"
+        install_record_masking()
+        assert logging.getLogRecordFactory() is factory
+
+    def test_a_handler_attached_after_boot_writes_masked_lines(self, plain):
+        _envelope({"token": TOKEN})
+        logger, stream = plain
+        logger.warning("[0000] sent %s in %r", TOKEN, {"t": TOKEN})  # nosemgrep — a fake token, to see it masked
+        assert (
+            stream.getvalue()
+            == f"lib| WARNING [0000] sent {masked('test_kind.token')} in {{'t': '{masked('test_kind.token')}'}}\n"
+        )
+
+    def test_its_traceback_chain_and_stack_are_masked(self, plain):
+        _envelope({"token": TOKEN})
+        logger, stream = plain
         try:
-            assert "tap.tests.secret_masker.library: StreamHandler" in scrub_live_handlers()
-            assert "tap.tests.secret_masker.library: StreamHandler" not in unscrubbed_handlers()
-            assert "tap.tests.secret_masker.library: StreamHandler" not in scrub_live_handlers()  # once
-            logger.warning("[0000] sent %s", TOKEN)
-            assert stream.getvalue() == f"lib| WARNING [0000] sent {masked('test_kind.token')}\n"
+            try:
+                raise ValueError(f"401 for https://x/api?key={quote_plus(TOKEN)}")
+            except ValueError as inner:
+                raise RuntimeError(f"wrapped {TOKEN}") from inner
+        except RuntimeError:
+            logger.exception("[0000] failed")
+        mask_value("test_its_traceback_chain_and_stack_are_masked")
+        logger.warning("[0000] where", stack_info=True)
+        text = stream.getvalue()
+        assert "ValueError" in text and "RuntimeError" in text and "Stack (most recent call last)" in text
+        assert TOKEN not in text and quote_plus(TOKEN) not in text
+        stack = text.split("[0000] where", 1)[1]  # logged after the name was registered
+        assert "Stack (most recent call last)" in stack and "test_its_traceback_chain_and_stack_are_masked" not in stack
+
+    def test_a_record_holding_no_value_is_left_as_it_was(self):
+        _envelope({"token": TOKEN})
+        records: list[logging.LogRecord] = []
+
+        class Keep(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                records.append(record)
+
+        logger = logging.getLogger("tap.tests.secret_masker.untouched")
+        logger.handlers = [Keep()]
+        logger.propagate = False
+        try:
+            logger.warning("[0000] count %d of %s", 3, "rows")
         finally:
             logger.handlers = []
+        assert (records[0].msg, records[0].args) == ("[0000] count %d of %s", (3, "rows"))
 
-    def test_the_boot_names_no_handler_left_unscrubbed(self):
-        """After Django's setup (which ran tap_cares' ready), no live handler writes unscrubbed."""
-        from tap.secret_masker import unscrubbed_handlers
+    def test_an_unformattable_record_is_written_as_its_masked_parts(self, plain, capsys):
+        _envelope({"token": TOKEN})
+        logger, stream = plain
+        logger.warning("[0000] two args %s %s", TOKEN)  # pylint: disable=logging-too-few-args — one short, on purpose
+        written = stream.getvalue() + capsys.readouterr().err
+        assert TOKEN not in written and "unformattable log record" in written
 
-        leftover = [h for h in unscrubbed_handlers() if not h.startswith("tap.tests.")]
-        assert not [h for h in leftover if h.split(":")[0] in {"lark", "pyasn1", "root"}]
+    def test_a_secret_in_a_traceback_takes_the_raw_exception_off_the_record(self, plain):
+        """A handler that formats exc_info itself, not exc_text, must get nothing raw (review of PR# 1884 - tap)."""
+        _envelope({"token": TOKEN})
+        logger, stream = plain
+
+        class OwnTraceback(logging.Formatter):
+            def format(self, record: logging.LogRecord) -> str:
+                tb = self.formatException(record.exc_info) if record.exc_info else (record.exc_text or "")
+                return f"{record.getMessage()} | {tb}"
+
+        logger.handlers[0].setFormatter(OwnTraceback())
+        try:
+            raise RuntimeError(f"wrapped {TOKEN}")
+        except RuntimeError:
+            logger.exception("[0000] failed")
+        assert TOKEN not in stream.getvalue() and "RuntimeError" in stream.getvalue()
+
+    def test_a_clean_exception_stays_on_the_record(self):
+        records: list[logging.LogRecord] = []
+
+        class Keep(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                records.append(record)
+
+        logger = logging.getLogger("tap.tests.secret_masker.clean_exception")
+        logger.handlers = [Keep()]
+        logger.propagate = False
+        try:
+            try:
+                raise ValueError("nothing secret")
+            except ValueError:
+                logger.exception("[0000] failed")
+        finally:
+            logger.handlers = []
+        assert records[0].exc_info is not None and records[0].exc_text is None
+
+    def test_pyasn1_hexdump_of_a_value_is_masked(self, plain):
+        from pyasn1.debug import hexdump  # type: ignore[import-untyped]
+
+        _envelope({"token": TOKEN})
+        logger, stream = plain
+        logger.warning("[0000] dump %s", hexdump(TOKEN.encode()))
+        assert "73 33 63 72" not in stream.getvalue() and masked("test_kind.token") in stream.getvalue()
+
+    def test_an_argument_the_message_never_prints_is_folded_away(self):
+        """Review of PR# 1884 - tap: a structured formatter could serialize the raw arguments."""
+        _envelope({"token": TOKEN})
+        records: list[logging.LogRecord] = []
+
+        class Keep(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                records.append(record)
+
+        logger = logging.getLogger("tap.tests.secret_masker.unprinted_arg")
+        logger.handlers = [Keep()]
+        logger.propagate = False
+        try:
+            logger.warning("[0000] payload sent", {"t": TOKEN})  # pylint: disable=logging-too-many-args — an argument the message never prints, on purpose
+        finally:
+            logger.handlers = []
+        assert records[0].args == () and TOKEN not in repr(records[0].__dict__)
+
+    def test_a_line_logged_from_an_arguments_str_is_masked_too(self, plain):
+        """Review of PR# 1884 - tap: only the masker's own warning may pass the re-entry guard."""
+        _envelope({"token": TOKEN})
+        logger, stream = plain
+
+        class Chatty:
+            def __str__(self) -> str:
+                logger.warning("[0000] inner %s", TOKEN)
+                return "chatty"
+
+        logger.warning("[0000] outer %s", Chatty())
+        inner = [line for line in stream.getvalue().splitlines() if "inner" in line]
+        assert inner and all(line.endswith(masked("test_kind.token")) for line in inner), stream.getvalue()
+        assert TOKEN not in stream.getvalue()
+
+    def test_tap_formatter_writes_nothing_of_the_record_when_the_masker_fails(self, monkeypatch):
+        """Review of PR# 1884 - tap: the console formatter's fallback must not raise into handleError."""
+        record = logging.LogRecord("tap.tests.x", logging.WARNING, __file__, 1, "[0000] sent %s", (TOKEN,), None)
+
+        def broken(text: str) -> str:
+            raise RuntimeError("masker down")
+
+        monkeypatch.setattr(masker, "mask", broken)
+        line = ScrubbingFormatter("%(message)s").format(record)
+        assert TOKEN not in line and "the masker failed" in line
+
+    def test_the_hex_form_is_masked(self, plain):
+        _envelope({"token": TOKEN})
+        logger, stream = plain
+        logger.warning("[0000] dump %s", TOKEN.encode().hex())
+        assert TOKEN.encode().hex() not in stream.getvalue() and masked("test_kind.token") in stream.getvalue()
+
+    def test_a_masker_failure_writes_nothing_of_the_record_and_never_raises(self, plain, monkeypatch):
+        _envelope({"token": TOKEN})
+        logger, stream = plain
+
+        def broken(text: str) -> str:
+            raise RuntimeError("masker down")
+
+        monkeypatch.setattr(masker, "mask", broken)
+        logger.warning("[0000] sent %s", TOKEN)
+        assert TOKEN not in stream.getvalue() and "the masker failed" in stream.getvalue()
+
+    def test_a_line_the_masker_logs_while_masking_does_not_recurse(self, plain):
+        """A short value's one-time warning is logged from inside the first mask; it must not loop."""
+        _envelope({"pin": "ab12"})
+        logger, stream = plain
+        logger.warning("[0000] pin %s", "ab12")
+        assert "ab12" not in stream.getvalue() and masked("test_kind.pin") in stream.getvalue()

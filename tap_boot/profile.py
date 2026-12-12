@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@16f73031a630/1ec84762b5e3 (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@16f73031a630/550fb7a69ab4 (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@08569e4a374d/1ec84762b5e3 (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@08569e4a374d/550fb7a69ab4 (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a
@@ -180,6 +180,9 @@ class BootProfile:
     # Raw web section (req-boot-web-section): the operator's landing decision. tap_web
     # owns the reading (tap_web/boot.py) and the verification; the bootloader carries it.
     web: dict[str, Any] | None = None
+    # Raw ai section (req-boot-ai-section): the agent tool bounds. tap_ai owns the reading
+    # (tap_ai/boot.py); the bootloader carries it and records the resolved bounds.
+    ai: dict[str, Any] | None = None
     # Deployment-context classification, orthogonal to the plugin set. None = unclassified.
     # Fail-closed guards (e.g. the dev-passkey import gate, req-tap-auth-passkey-dev-bootstrap-4)
     # allowlist off an EXPLICIT value; it only tightens, never the DEBUG posture selector.
@@ -325,6 +328,7 @@ def _parse(profile_id: str, data: dict[str, Any]) -> BootProfile:
         collector_preflight=population.get("collector_preflight"),
         auth=data.get("auth"),
         web=data.get("web"),
+        ai=data.get("ai"),
         profile_kind=data.get("profile_kind"),
         required_secrets=_secret_entries(profile_id, data),
         configurations=tuple(

@@ -257,7 +257,7 @@ class HealthReport:
         is trusted with, and stay readable. A value of a type that is not JSON data becomes its
         masked text, never a raw object.
 
-        TAP-IMPLEMENTS: req-tap-health-agent-tool@9892594d8b3e/9577d93ae4df (derivation) —
+        TAP-IMPLEMENTS: req-tap-health-agent-tool@57d0e3f4cfb3/9577d93ae4df (derivation) —
             the agent projection: the full report as a probe list, every string through the secret masker.
         """
         from tap.secret_masker import mask

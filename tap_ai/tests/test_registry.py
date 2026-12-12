@@ -367,44 +367,78 @@ class TestBounds:
     """req-tap-ai-bounds-1/-3."""
 
     @pytest.mark.spec("req-tap-ai-bounds-1")
-    def test_no_bound_set_in_code(self) -> None:
-        """req-tap-ai-bounds-1: every bound is unset until the owner sets it."""
-        from django.conf import settings
+    def test_no_bound_set_in_code(self, settings: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        """req-tap-ai-bounds-1: every bound is unset until the owner sets it; neither retired bound is one.
 
-        assert getattr(settings, "TAP_AI_BOUNDS", None) is None
+        The owner sets them in the boot profile's ``ai.bounds`` (req-boot-ai-section); with no profile
+        block and no environment variable, nothing in code supplies a value.
+        """
+        from tap_ai.boot import BOUND_KEYS, bounds_from_section
+
+        for name in BOUND_KEYS:
+            monkeypatch.delenv(f"TAP_BOOT_AI__BOUNDS__{name.upper()}", raising=False)
+        resolved = bounds_from_section(None)
+        assert resolved["bounds"] == {} and set(resolved["source"].values()) == {"default"}
+        settings.TAP_AI_BOUNDS = resolved["bounds"] or None
         assert bounds.missing() == list(bounds.BOUND_NAMES)
+        assert bounds.BOUND_NAMES == ("requests_per_window", "window_seconds", "concurrent_calls", "statement_timeout_ms")
 
     @pytest.mark.spec("req-tap-ai-bounds-3")
-    def test_row_bound_refuses_whole_result(self, detached: None, admin: CallerContext, settings: Any) -> None:
-        """req-tap-ai-bounds-3: over the row bound, refused with the bound, the size and a remedy; no rows."""
-        settings.TAP_AI_BOUNDS = {bounds.ROWS_PER_RESULT: 3}
-        _register(_echo_tool())
-        assert registry.call("test.echo", {"text": "x", "rows": 3}, caller=admin, adapter="cli", listed=None)["items"] == [0, 1, 2]
-        with pytest.raises(ToolError) as info:
-            registry.call("test.echo", {"text": "x", "rows": 4}, caller=admin, adapter="cli", listed=None)
-        err = info.value
-        assert err.code is ErrorCode.RESULT_TOO_LARGE
-        assert (err.details["bound"], err.details["limit"], err.details["produced"]) == ("rows_per_result", 3, 4)
-        assert "LIMIT" in err.message
+    def test_backstop_is_sixteen_mib(self) -> None:
+        """req-tap-ai-bounds-3: the byte backstop is a constant in code, 16 MiB (owner ruling 2026-12-07, Q21c)."""
+        assert bounds.BYTES_PER_RESPONSE_BACKSTOP == 16_777_216
 
     @pytest.mark.spec("req-tap-ai-bounds-3")
-    def test_byte_bound_refuses_whole_result(self, detached: None, admin: CallerContext, settings: Any) -> None:
-        settings.TAP_AI_BOUNDS = {bounds.BYTES_PER_RESPONSE: 40}
+    def test_no_row_bound(self, detached: None, admin: CallerContext, settings: Any) -> None:
+        """req-tap-ai-bounds-3: a large row count is not refused, whatever is set (owner ruling 2026-12-07, Q21b)."""
+        settings.TAP_AI_BOUNDS = dict.fromkeys(bounds.BOUND_NAMES, 1)
         _register(_echo_tool())
+        out = registry.call("test.echo", {"text": "x", "rows": 5000}, caller=admin, adapter="cli", listed=None)
+        assert len(out["items"]) == 5000
+
+    @pytest.mark.spec("req-tap-ai-bounds-3")
+    def test_byte_backstop_refuses_whole_result(
+        self, detached: None, admin: CallerContext, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """req-tap-ai-bounds-3: over the backstop, refused with the bound, the size and a remedy; nothing returned."""
+        monkeypatch.setattr(bounds, "BYTES_PER_RESPONSE_BACKSTOP", 40)
+        _register(_echo_tool())
+        assert registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli", listed=None)["echo"] == "x"
         with pytest.raises(ToolError) as info:
             registry.call("test.echo", {"text": "x" * 100}, caller=admin, adapter="cli", listed=None)
-        assert info.value.code is ErrorCode.RESULT_TOO_LARGE
-        assert info.value.details["bound"] == "bytes_per_response"
+        err = info.value
+        assert err.code is ErrorCode.RESULT_TOO_LARGE
+        assert (err.details["bound"], err.details["limit"]) == ("bytes_per_response", 40)
+        assert err.details["produced"] > 40
+        assert "LIMIT" in err.message
 
     def test_malformed_bound_fails_loud(self, settings: Any) -> None:
         from django.core.exceptions import ImproperlyConfigured
 
-        settings.TAP_AI_BOUNDS = {bounds.ROWS_PER_RESULT: 0}
+        settings.TAP_AI_BOUNDS = {bounds.CONCURRENT_CALLS: 0}
         with pytest.raises(ImproperlyConfigured):
             bounds.configured()
         settings.TAP_AI_BOUNDS = {"page_size": 10}
         with pytest.raises(ImproperlyConfigured, match="unknown bound"):
             bounds.configured()
+
+    @pytest.mark.parametrize("retired", ["rows_per_result", "bytes_per_response"])
+    def test_retired_bound_fails_loud(self, settings: Any, retired: str) -> None:
+        """A stale setting naming a retired bound is refused as unknown, naming the ruling, never ignored."""
+        from django.core.exceptions import ImproperlyConfigured
+
+        settings.TAP_AI_BOUNDS = {bounds.CONCURRENT_CALLS: 4, retired: 10}
+        with pytest.raises(ImproperlyConfigured, match=r"unknown bound.*Q21"):
+            bounds.configured()
+
+    def test_a_call_refuses_a_stale_setting(self, detached: None, admin: CallerContext, settings: Any) -> None:
+        """#1834 review: the call path validates TAP_AI_BOUNDS, so a stale name fails the call (CLI included)."""
+        _register(_echo_tool())
+        settings.TAP_AI_BOUNDS = {"rows_per_result": 10}
+        with pytest.raises(ToolError) as info:
+            registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli", listed=None)
+        assert info.value.code is ErrorCode.BOUNDS_MISCONFIGURED
+        assert "rows_per_result" not in json.dumps(info.value.as_dict())  # the reason stays in the server log
 
 
 # --- the call log --------------------------------------------------------------------------------

@@ -83,6 +83,7 @@ FAILURE_INVALID_OUTPUT = "invalid_output"
 FAILURE_ABANDONED = "abandoned"
 FAILURE_CANCELLED = "cancelled"
 FAILURE_DEADLINE_EXCEEDED = "deadline_exceeded"
+FAILURE_STOPPED = "stopped"  # ended by `stop_run` killing its worker process (req-tap-cares-cancel-stop)
 
 
 # The mixin's fields as the CRUD schema states them, for a run type to merge into its own

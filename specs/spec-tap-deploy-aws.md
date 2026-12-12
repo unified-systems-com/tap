@@ -1056,6 +1056,7 @@ requires every field in the first table, and none has a default:
 | `updates` | The host patch window, the reboot policy and live patching | [`req-tap-aws-os-update`](#updating-the-host) |
 | `postgres` | `max_connections` and `max_locks_per_transaction`, the two server settings the box starts `tap-db` with | [`req-tap-aws-postgres`](#postgres-in-the-shipped-container) |
 | `login_url` | Where TAP sends a visitor who is not signed in, and where logout lands | [`req-tap-aws-idp`](#identity-provider-at-first-boot) |
+| `ingress` | Who may reach the HTTPS front door: `"internal"`, a non-empty list of IPv4 CIDRs, or `"any"` | [`req-tap-aws-network`](#ingress-and-egress) |
 
 Fields that belong to deferred requirements are **not accepted** in the first pass: the schema refuses
 them, naming the issue, rather than requiring them. They arrive with their feature:
@@ -1569,6 +1570,35 @@ lists instead, and TCP 22 is opened only from the `ssh` channel's declared sourc
 channel is declared ([`req-tap-aws-access`](#declared-access-channels)). Nothing else. The box sits in
 a private subnet with no public address.
 
+**Front-door exposure is declared (George, aws-box Q138b and Q140, 2026-12-07).** The declaration's
+`ingress` is required and has no default, so a box is never exposed by omission. It governs the
+module-created ALB of the `terraform-alb` terminator, the only terminator the first pass accepts; a later
+TLS mode that has users reach the box directly brings its own ingress rule. It is one of three things:
+
+| `ingress` | The front door |
+| --- | --- |
+| `"internal"` | An internal-scheme ALB, reached from inside the VPC (`network.alb_client_cidrs`) or through an SSM port forward |
+| A non-empty list of IPv4 CIDRs | An internet-facing ALB in public subnets that admits only those ranges on 443 |
+| `"any"` | An internet-facing ALB open to every address |
+
+**Upgrading an existing declaration.** `ingress` is required from the deploy release that introduces it, and
+the release before it refuses an unknown field, so the field and the new deploy commit move together in one
+environment change: add `"ingress": "internal"` in the same commit that moves the deploy pin. `"internal"`
+reproduces the earlier behaviour exactly (no change to the ALB, its security group or DNS); choose another
+value deliberately afterwards.
+
+A single open-to-all range is always the word `"any"`, never a `/0` in a list, so writing it is deliberate
+and searchable. That is a syntactic marker, not a coverage bound: a list can still cover every address (for
+example `0.0.0.0/1` plus `128.0.0.0/1`), and no lower bound on prefix length is imposed (George, Q142), so a
+review of exposure reads the list, not only a search for `"any"`. A list entry must be canonical (no host bits
+set). On a public ALB
+the declared ranges are the only ones admitted: the in-VPC client ranges no longer apply, because a public
+ALB's name resolves to public addresses even inside the VPC, so in-VPC traffic arrives from the NAT's public
+address. Either way the box itself stays in a private subnet with no public address, and `ingress` never opens 22:
+TCP 22 is reachable only from the `ssh` channel's declared sources when that channel is declared
+([`req-tap-aws-access-1`](#declared-access-channels)). Switching an existing box between internal and public replaces its ALB (AWS cannot change a scheme in
+place): a short outage and a new ALB DNS name for the public record.
+
 **Egress.** Outbound is TCP 443 only, to any destination: git, the image registries, the identity
 provider, SSM, Secrets Manager, KMS and the Amazon Linux repositories all use HTTPS. DNS and time go
 through the VPC's own resolver and Amazon Time Sync, which a security group does not need to open.
@@ -1592,6 +1622,10 @@ from ([`req-tap-aws-boot-record`](#booting-a-customer-record)).
 | --- | --- | :---: | --- | --- |
 | req-tap-aws-network-1 | One Port In | Proposed | A port scan from outside the box's security group finds nothing open, and from the ALB's security group finds only 443; 22 opens only with the `ssh` channel declared, from its declared sources. | |
 | req-tap-aws-network-4 | Outbound 443 Only | Proposed | The box's security group allows outbound TCP 443 only, and a connection from the box to another port (for example outbound 22 or 25) fails, while HTTPS to the image registry and the identity provider succeeds. | |
+| req-tap-aws-network-5 | Exposure Declared | Proposed | A declaration without `ingress`, with an empty list, with a `/0` in any spelling inside a list, with a non-canonical CIDR, or with any value other than `"internal"`, `"any"` or a CIDR list is refused, naming the field. | Q138b |
+| req-tap-aws-network-6 | Only The Declared Ranges | Proposed | On a box whose `ingress` is a CIDR list, the ALB is internet-facing and its security group admits 443 from exactly those ranges and nothing else; a request from an address outside them gets no answer. | Observed on x1 2026-12-07: the ALB security group's rules read back as exactly one ingress (TCP 443 from 99.123.5.224/32) and one egress (443 to the box's group); 99.123.5.224 answered and the NAT's 3.32.92.86 got no answer |
+| req-tap-aws-network-7 | Public Needs Public Subnets | Proposed | A plan that makes the ALB internet-facing on a subnet with no default route to an internet gateway is refused before anything is created. | |
+| req-tap-aws-network-8 | Exposure Switch Does Not Deadlock | Proposed | Switching an existing box between internal and public completes in one apply: the ALB's security group is created before the old one is destroyed. | x1's first switch stalled on the box rule that referenced the old group (2026-12-07) |
 | req-tap-aws-network-2 | Egress Disclosed | Backlog | Deferred 2026-12-03 with per-plugin declared egress; see Issue# 1528 - tap. | |
 | req-tap-aws-network-3 | Strict Works | Backlog | Deferred 2026-12-03 with the strict-egress mode; see Issue# 1528 - tap. | |
 
@@ -1614,7 +1648,7 @@ fallback that would teach users to click through a warning.
 | `customer-supplied` | The customer puts a certificate and key in AWS Secrets Manager under a declared name; `TAP-InstallCertificate` installs it | The customer's, by updating the secret and running the operation | Nothing from the box | Enterprise PKI, wildcard certificates, any CA |
 | `acm-exportable` | An ACM public certificate requested as exportable; `TAP-InstallCertificate` calls `ExportCertificate` with a passphrase it generates and discards, and installs the result | ACM renews ahead of expiry; an EventBridge rule on the renewal event raises an alarm, and the pipeline runs `TAP-InstallCertificate` | The certificate's ARN; `acm:ExportCertificate` on it | Customers who want ACM to own validation and renewal |
 | `private-ca` | A private certificate issued through ACM by AWS Private CA, exported the same way | As `acm-exportable` | A Private CA the customer runs | No public DNS at all; internal-only names; GovCloud enclaves |
-| `external-terminator` | A load balancer in front of the box terminates TLS and forwards to it over a declared backend hop: an internal ALB the Terraform module creates with an ACM certificate (`tls.terminator: terraform-alb`), or the customer's own (`customer`) | ACM's, on the ALB, for `terraform-alb`; the customer's otherwise | The terminator's security group, which becomes the only allowed ingress and the only trusted proxy; a declared `tls.terminator` and `tls.backend` | The recommended way in for internal boxes (`terraform-alb`), and customers who already front everything with their own load balancer |
+| `external-terminator` | A load balancer in front of the box terminates TLS and forwards to it over a declared backend hop: an ALB the Terraform module creates with an ACM certificate (`tls.terminator: terraform-alb`), internal or internet-facing as `ingress` declares, or the customer's own (`customer`) | ACM's, on the ALB, for `terraform-alb`; the customer's otherwise | The terminator's security group, which becomes the only allowed ingress and the only trusted proxy; a declared `tls.terminator` and `tls.backend` | The recommended way in for internal boxes (`terraform-alb`), and customers who already front everything with their own load balancer |
 
 The brief that commissioned this spec assumed ACM certificates cannot reach an instance without an
 ALB, NLB or CloudFront. That was true until 2025-06-17. ACM now issues **exportable** public
@@ -1625,12 +1659,18 @@ Nitro Enclaves remains the other road to an ACM key on an instance, but it rewri
 Apache configuration and does not fit a terminator that runs in a container. Sources are in
 Development.
 
-**The recommended way in: an internal ALB (ruled 2026-12-02).** For a box on an internal VPC, the
-Terraform module creates an internal-scheme ALB in two of the customer's subnets, with an HTTPS listener
+**The recommended way in: an internal ALB (ruled 2026-12-02; `ingress` may make it public, 2026-12-07).** For a box on an internal VPC, the
+Terraform module creates an ALB in two of the customer's subnets, internal-scheme unless `ingress` declares
+the front door public (then internet-facing, in public subnets), with an HTTPS listener
 holding an ACM certificate: a public certificate validated by one DNS record under a domain the
 customer controls, or one issued by the customer's AWS Private CA. Nothing is exported and nothing is
 installed on the box; ACM renews the certificate on the ALB. The hostname's alias to the ALB lives in a
-Route 53 private hosted zone attached to the VPC, so it resolves only inside it. The listener uses an
+Route 53 private hosted zone attached to the VPC, so it resolves only inside it. **When `ingress` makes the
+ALB internet-facing** (2026-12-07), clients outside the VPC also need a public record for the hostname: the
+operator's CNAME to the module's `alb_dns_name` output, in whatever public DNS holds the domain, which the
+operator updates if the ALB is ever replaced (as an exposure switch does). Module-managed public DNS is a
+separate change with its own requirements (tap-deploy-aws PR 5). The private zone stays for in-VPC
+resolution. The listener uses an
 ALB FIPS security policy when `fips` is declared, which terminates TLS in AWS-LC, AWS's FIPS 140-3
 validated module, in commercial regions and GovCloud. This is the industry's standard shape:
 GitLab's AWS guide, Atlassian's Data Center deployment and Mattermost's reference architecture all

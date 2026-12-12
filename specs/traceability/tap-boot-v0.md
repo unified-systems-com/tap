@@ -4,7 +4,7 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 13 |
+| mapped | 14 |
 | excluded | 1 |
 | unbuilt | 8 |
 | unaccounted | 8 |
@@ -22,6 +22,7 @@ Reasons verbatim from each `Trace:` line; ⚠ marks zero-ACID exempt.
 
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
+| `req-boot-ai-section` | Implemented | Verified | `bounds_from_section` | `req-boot-ai-section-1`, `req-boot-ai-section-2`, `req-boot-ai-section-3`, `req-boot-ai-section-4`, `req-boot-ai-section-5`, `req-boot-ai-section-6` |
 | `req-boot-app` | Implemented | Implemented | `<module>`, `<module>` | — |
 | `req-boot-phases` | Implemented | Verified | `<module>` | `req-boot-phases-5`, `req-boot-phases-6`, `req-boot-phases-7`, `req-boot-phases-8` |
 | `req-boot-profile` | Implemented | Verified | `<module>` | `req-boot-profile-6` |

@@ -63,7 +63,7 @@ def _bearer_user(request: HttpRequest) -> tuple[Any, HttpResponse | None]:
 def docs_access(view: Callable[..., Any]) -> Callable[..., Any]:
     """Ninja's ``docs_decorator``: serve the docs and the OpenAPI document to a session or an instance token.
 
-    TAP-IMPLEMENTS: req-tap-api-route-shape@d21bd5200457/5ad68ac96f39 (enforcement) — the description needs a session or an instance token (Q9)
+    TAP-IMPLEMENTS: req-tap-api-route-shape@afebbebbb3bb/5ad68ac96f39 (enforcement) — the description needs a session or an instance token (Q9)
     """
 
     @functools.wraps(view)

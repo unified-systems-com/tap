@@ -386,7 +386,9 @@ class CollectionJob(BaseModel, RunMixin):
     # rule 20). No stored value changes; the step is the identity (model_links).
     # Version 7: `request_provenance`, the credential provenance of the request that started the run
     # (owner ruling 2026-12-06, Q13c).
-    MODEL_VERSION: ClassVar[int] = 7
+    # Version 8: `instance_kind`, `instance_name`, `instance_id`, the instance confirmed by
+    # `confirm_instance` (owner ruling IR5).
+    MODEL_VERSION: ClassVar[int] = 8
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "collection_job"}
     SELF_OWNING: ClassVar[bool] = True
     INTERNAL_ONLY: ClassVar[bool] = True
@@ -399,6 +401,9 @@ class CollectionJob(BaseModel, RunMixin):
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         **RUN_FIELD_CRUD_SCHEMA,
         "request_provenance": {"type": "object"},
+        "instance_kind": {"type": ["string", "null"]},
+        "instance_name": {"type": ["string", "null"]},
+        "instance_id": {"type": ["string", "null"]},
         "name": {"type": "string"},
         "description": {"type": "string"},
         # Run-mode discriminator (req-tap-cares-collector-self-test-16). Set
@@ -462,6 +467,12 @@ class CollectionJob(BaseModel, RunMixin):
     # the worker to re-open so the run's later batches are stamped too; {} for a run no credentialed
     # request started (owner ruling 2026-12-06, Q13c; tap_cares.run_provenance).
     request_provenance = models.JSONField(default=dict, db_default={}, blank=True)
+    # The vendor instance this run reached and the id the vendor reported for it, recorded by
+    # `confirm_instance` (owner ruling IR5, req-tap-cares-secrets-instance): kind and instance_name name it,
+    # instance_id is the vendor's id for it. Null when the run confirmed none. Unbounded: vendor values.
+    instance_kind = models.TextField(null=True, blank=True)  # noqa: DJ001 - null is "not confirmed"
+    instance_name = models.TextField(null=True, blank=True)  # noqa: DJ001 - null is "not confirmed"
+    instance_id = models.TextField(null=True, blank=True)  # noqa: DJ001 - null is "not confirmed"
     name = models.CharField(max_length=255, blank=True, default="")
     description = models.TextField(blank=True, default="")
     run_mode = models.CharField(
@@ -512,6 +523,8 @@ class CollectionJob(BaseModel, RunMixin):
 
     class Meta(BaseModel.Meta):
         db_table = "tap_cares_collection_job"
+        # The instance lookup confirm_instance makes across configurations (IR5).
+        indexes = [models.Index(fields=["instance_kind", "instance_name"], name="collection_job_instance")]
         constraints = [
             # One run per manual Run request: a key is unique within its configuration (-concurrency-8).
             models.UniqueConstraint(
@@ -582,7 +595,9 @@ class EmissionJob(BaseModel, RunMixin):
     # `report` on RunMixin, and a normal return closes `complete` with the delivery in the conclusion.
     # Version 3: `request_provenance`, the credential provenance of the request that started the run
     # (owner ruling 2026-12-06, Q13c).
-    MODEL_VERSION: ClassVar[int] = 3
+    # Version 4: `instance_kind`, `instance_name`, `instance_id`, the instance confirmed by
+    # `confirm_instance` (owner ruling IR5).
+    MODEL_VERSION: ClassVar[int] = 4
     SELF_OWNING: ClassVar[bool] = True
     ENTITY_NAME: ClassVar[str] = "Emission Job"
     ENTITY_DESCRIPTION: ClassVar[str] = (
@@ -607,6 +622,9 @@ class EmissionJob(BaseModel, RunMixin):
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         **RUN_FIELD_CRUD_SCHEMA,
         "request_provenance": {"type": "object"},
+        "instance_kind": {"type": ["string", "null"]},
+        "instance_name": {"type": ["string", "null"]},
+        "instance_id": {"type": ["string", "null"]},
         "name": {"type": "string"},
         "description": {"type": "string"},
         "outcome": {"type": "string", "enum": [o.value for o in EmissionOutcome]},
@@ -650,6 +668,12 @@ class EmissionJob(BaseModel, RunMixin):
     # the worker to re-open so the run's later batches are stamped too; {} for a run no credentialed
     # request started (owner ruling 2026-12-06, Q13c; tap_cares.run_provenance).
     request_provenance = models.JSONField(default=dict, db_default={}, blank=True)
+    # The vendor instance this run reached and the id the vendor reported for it, recorded by
+    # `confirm_instance` (owner ruling IR5, req-tap-cares-secrets-instance): kind and instance_name name it,
+    # instance_id is the vendor's id for it. Null when the run confirmed none. Unbounded: vendor values.
+    instance_kind = models.TextField(null=True, blank=True)  # noqa: DJ001 - null is "not confirmed"
+    instance_name = models.TextField(null=True, blank=True)  # noqa: DJ001 - null is "not confirmed"
+    instance_id = models.TextField(null=True, blank=True)  # noqa: DJ001 - null is "not confirmed"
     name = models.CharField(max_length=255, blank=True, default="")
     description = models.TextField(blank=True, default="")
     outcome = models.CharField(
@@ -691,6 +715,8 @@ class EmissionJob(BaseModel, RunMixin):
 
     class Meta(BaseModel.Meta):
         db_table = "tap_cares_emission_job"
+        # The instance lookup confirm_instance makes across configurations (IR5).
+        indexes = [models.Index(fields=["instance_kind", "instance_name"], name="emission_job_instance")]
         constraints = [
             models.UniqueConstraint(
                 fields=["run_configuration_id", "idempotency_key"],
@@ -915,6 +941,79 @@ class Receiver(BaseModel):
     def __str__(self) -> str:
         return self.name
 
+
+
+class InstanceIdAcknowledgement(BaseModel):
+    """An operator's acknowledgement of a vendor install's new id under an existing instance name (IR5, ID6).
+
+    Owner ruling ID6 (a): a vendor install-id change under one ``instance_name`` is always refused
+    (``instance_id_mismatch``). When the change is legitimate (a reinstall that keeps the name), an operator
+    holding ``cares.configure`` records the new id here with ``manage.py acknowledge_instance_id``. Runs then
+    compare against it, and against nothing recorded before it. One node per (secret kind, instance name),
+    updated by each acknowledgement, so its history keeps every one: who, when, which id and why.
+
+    Spec: tap_cares/specs/spec-tap-cares-secrets.md (req-tap-cares-secrets-instance)
+    """
+
+    ENTITY_TYPE: ClassVar[str] = "instance_id_acknowledgement"
+    ENTITY_NAME: ClassVar[str] = "Instance id acknowledgement"
+    ENTITY_DESCRIPTION: ClassVar[str] = (
+        "An operator's acknowledgement that a vendor instance's install id changed legitimately: the id runs of "
+        "that instance now compare against, who acknowledged it and why."
+    )
+    MODEL_VERSION: ClassVar[int] = 1
+    NATURAL_KEY: ClassVar[tuple[str, ...]] = ("secret_kind", "instance_name")
+    # acknowledged_at is when the operator acted in TAP, not an event in the world (req-grid-entity-event-time).
+    EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "instance_id_acknowledgement"}
+    # Any write of this type, by any path (the command, the generic service layer, GRIFT, the editor), needs
+    # cares.configure: the batch check tap_cares.instance_identity.check_acknowledgement_writes refuses the rest.
+
+    FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        "name": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "secret_kind": {"type": "string", "minLength": 1},
+        "instance_name": {"type": "string", "minLength": 1},
+        "acknowledged_id": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1},
+        "acknowledged_by": {"type": "integer", "minimum": 1},
+        "acknowledged_at": {"type": "string", "format": "date-time"},
+    }
+    CREATE_REQUIRED: ClassVar[list[str]] = [
+        "name",
+        "secret_kind",
+        "instance_name",
+        "acknowledged_id",
+        "reason",
+        "acknowledged_by",
+        "acknowledged_at",
+    ]
+    FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        name: {"validation": "jsonschema", "schema": schema} for name, schema in FIELD_CRUD_SCHEMA.items()
+    }
+
+    name = models.CharField(max_length=255)
+    description = models.TextField(blank=True, default="")
+    # Unbounded: an operator's instance name and a vendor's id are not ours to bound.
+    secret_kind = models.TextField()
+    instance_name = models.TextField()
+    acknowledged_id = models.TextField()
+    reason = models.TextField()
+    # The user who acknowledged it: their id, as `requested_by` records a run's requester.
+    acknowledged_by = models.BigIntegerField()
+    acknowledged_at = models.DateTimeField()
+
+    class Meta(BaseModel.Meta):
+        db_table = "tap_cares_instance_id_acknowledgement"
+        constraints = [
+            models.UniqueConstraint(fields=["secret_kind", "instance_name"], name="instance_id_ack_one_per_instance")
+        ]
+
+    def get_name(self) -> str:
+        return self.name or ""
+
+    def __str__(self) -> str:
+        return self.name
 
 class HandlerOutcome(models.TextChoices):
     """How a receiver's `handle` ended (req-tap-cares-receiver-record). Empty while it runs."""

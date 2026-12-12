@@ -506,9 +506,6 @@ INSTALLED_APPS = [
     # and the once-per-minute scheduler tick (via @recurring). See
     # tap_cares/specs/spec-tap-cares-task-backend.md.
     "steady_queue",
-    # Last, so its ready() runs after every other app's: it gives each log handler a library
-    # attached the scrubbing formatter (req-tap-cares-secrets-masker-7).
-    "tap_cares.logscrub.apps.LogScrubConfig",
 ]
 
 # =============================================================================
@@ -523,9 +520,11 @@ from tap.logging import build_logging_config  # noqa: E402
 
 LOGGING = build_logging_config(INSTALLED_APPS)
 
-# An uncaught exception's traceback is scrubbed like a log line (req-tap-cares-secrets-masker-2).
-from tap.secret_masker import install_excepthooks  # noqa: E402
+# Every log record is masked as it is made, whatever handler writes it (req-tap-cares-secrets-
+# masker-7), and an uncaught exception's traceback is scrubbed like a log line (-2).
+from tap.secret_masker import install_excepthooks, install_record_masking  # noqa: E402
 
+install_record_masking()
 install_excepthooks()
 
 MIDDLEWARE = [
@@ -946,6 +945,17 @@ TAP_PASSKEY_ORIGIN = os.environ.get("TAP_PASSKEY_ORIGIN", "")
 from tap_web.boot import landing_for_settings  # noqa: E402
 
 TAP_WEB_LANDING = landing_for_settings(_TAP_BOOT_PROFILE)
+
+# The agent tool bounds from the boot profile's `ai.bounds` block (req-boot-ai-section,
+# req-tap-ai-bounds; owner ruling 2026-12-07): each on the boot-variable ladder, env
+# TAP_BOOT_AI__BOUNDS__<NAME> over the profile, and absent when neither sets it, never a
+# default. TAP_AI_BOUNDS holds only the bounds that are set (None when none is), and
+# tap_ai.bounds.configured() validates it; the provenance of each bound sits beside it.
+from tap_ai.boot import bounds_for_settings  # noqa: E402
+
+_TAP_AI_BOUNDS_RESOLVED = bounds_for_settings(_TAP_BOOT_PROFILE)
+TAP_AI_BOUNDS = _TAP_AI_BOUNDS_RESOLVED["bounds"] or None
+TAP_AI_BOUNDS_SOURCE = _TAP_AI_BOUNDS_RESOLVED["source"]
 
 # The account that owns this instance, for a provider declaring an "only the account
 # that stood this up" policy (`github_oauth`'s `owner_only` — req-tap-auth-github-oauth).

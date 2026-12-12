@@ -69,18 +69,19 @@ The Django apps, by what each one owns rather than by build order.
 | `tap_files` | The file store: whole files kept for the grid in an OCFL 1.1 storage root on their own mounted volume, written once and verified before release (`specs/spec-tap-file-store.md`). Programs reach it only through the gated gateway `tap_files.services` (the `files.*` capabilities, one log record per operation). It also owns the grid file: the internal-only `tap_file` and `tap_directory` types, written only by its holding helper after the bytes are stored. Optional per instance and imports no plugin. |
 | `tap_plugins` | Plugin identity, manifests, dependency declaration and resolution, validation (`validate_plugin`), load lifecycle, and the registry-backed discovery of TAP-managed types. |
 | `tap_boot` | All boot. First in `INSTALLED_APPS`. Takes a fresh database to a usable, populated, self-describing instance declaratively and with zero human interaction; the boot profile and its record are the bill of materials for what an instance is. A baked installation starts instead from a product image and a seed built in CI: one serialized initializer loads and activates it, and serving processes only start Django (`specs/spec-tap-baked-instance.md`). |
-| `tap_auth` | Authentication and authorization as a platform-wide plane: actors, capabilities, policy, and the login chokepoint. TAP is its own identity authority, passwordless-primary with passkeys (WebAuthn), with OIDC as a complementary path and a capability gate that bootstrap sits beneath. |
-| `tap_cares` | Collect, Act, Receive, Emit, Schedule — the runtime plumbing that moves facts between the outside world and the local grid: collectors, receivers, emitters, actions, schedules, run records, GRIFT-batch-backed updates, and the runtime secrets those need. |
-| `tap_api` | API versioning, auth, and global API behavior on Django Ninja; plugins mount routers only under a namespaced prefix it controls. |
+| `tap_auth` | Authentication and authorization as a platform-wide plane: actors, capabilities, policy, and the login chokepoint. TAP is its own identity authority, passwordless-primary with passkeys (WebAuthn), with OIDC as a complementary path and a capability gate that bootstrap sits beneath. A pluggable credential middleware resolves each request's credential (session, OAuth bearer, signed request) per route, and TAP is also the OAuth authorization server for agents: delegated tokens with one instance audience and a scope ceiling no wider than the human's capabilities (`tap_auth/specs/spec-tap-auth-agent-oauth-v0.md`, `req-tap-auth-oauth-server`). |
+| `tap_cares` | Collect, Act, Receive, Emit, Schedule — the runtime plumbing that moves facts between the outside world and the local grid: collectors, emitters, actions, schedules, run records, GRIFT-batch-backed updates, and the runtime secrets those need. Inbound pushes (receivers) are `tap_api` routes; `tap_cares` keeps their run records and settings. |
+| `tap_api` | The HTTP API on Django Ninja (`tap_api/specs/spec-tap-api-v0.md`): every app, core or plugin, serves its router at `/api/<app_label>/` by defining `get_api_router()`; changes are additive with deprecation; a route reachable without a session is off until an operator switches it on (`req-tap-api-route-switch`); `/api/v1/` is a one-release transition mount. Authentication is `tap_auth`'s. |
 | `tap_web` | Pages, panels, templates and assets — the expressive dashboard and UI substrate that plugins extend, plus the auth templates. |
 | `tap_viz` | Visualization: graph-native panels rendered with Cytoscape inside the page/panel system. |
 | `tap_health` | A deliberately small, dependency-free pair that exercises the *real* assembled instance, closing the class of failure where an instance boots "successfully" and is still subtly broken. |
-| `tap_ai` | TAP's AI integration mechanism (`tap_ai/specs/spec-tap-ai-v0.md`). Owns the agent tool registry, its read tools (Gryphon query and dialect help, stored Searches, schema, run inspection, history timeline, loaded plugins), the in-container `manage.py agent_tools` CLI and the per-call log. Any other app declares and registers its own tools from its `ready()`, and the registry records which app did: `tap_health` registers `health.report`, the instance's health report for admins. AI protocol integrations such as MCP are plugins on the registry. Calls each owning app's gated service layer; owns no authentication (`tap_auth`) and no data. |
+| `tap_ai` | TAP's AI integration mechanism (`tap_ai/specs/spec-tap-ai-v0.md`). Owns the agent tool registry, its read tools (Gryphon query and dialect help, stored Searches, schema, run inspection, history timeline, loaded plugins), the in-container `manage.py agent_tools` CLI and the per-call log. Any other app declares and registers its own tools from its `ready()`, and the registry records which app did: `tap_health` registers `health.report`, the instance's health report for admins. AI protocol integrations such as MCP are plugins on the registry: the `mcp-tap` plugin serves MCP at `/api/mcp/`, a switched `tap_api` route, to agents holding a `tap_auth` OAuth token. Each tool declares the capabilities it needs (`req-tap-ai-tool-capabilities`); a call is allowed only within the human's capabilities, `ai.delegate` and the token's scopes; each installation lists the tools it exposes; large results page by cursor; per-call limits come from the boot profile's `ai` section (`req-tap-ai-bounds`, `req-boot-ai-section`); every call writes one `tap_ai.tool_call` audit record. Calls each owning app's gated service layer; owns no authentication (`tap_auth`) and no data. |
 | `tap` | The project core: settings, logging conventions, serving (the boundary between the deployed artifact and the network), runtime secrets resolution, and the cross-cutting guards. |
 
 One thing that looks like an app and is not: `tap_secrets/` in a worktree is a **symlink to the host
-secret store** (`~/tap-secrets`), shared across every session. `tap_ai` is a real app: its first slice
-is the read-only agent tools above, and the AI posture below still governs it.
+secret store** (`~/tap-secrets`), shared across every session. `tap_ai` is a real app: its first slice, the read-only agent tools above, is shipped and proven end to end
+over MCP (Claude Code signing in through the instance's own OAuth and Okta on the AWS box, 2026-12-07,
+core v0.7.0/v0.7.1). The AI posture below still governs it.
 
 ---
 
@@ -165,7 +166,16 @@ omission retrofits expensively. Risks deliberately left open get named rather th
 and humans: prefer machine-legible, declarative, queryable metadata over human-only prose, name the AI
 consumer of any for-AI surface, and author operational procedures as AI-operable skills. v0 AI is
 read-only and must never write core graph state; any future write rides the service layer under a named
-delegated actor.
+delegated actor. Owner direction (2026-12-07): the read-only limit (`req-ai-readonly-v0`) is to be lifted
+very soon, allowing agents to perform write operations when the user holds the capability and the token
+carries the matching scope, through the gated service layer under the delegated actor and audited per call.
+The specs will change first; until they do, v0 stays read-only.
+
+**Agents reach TAP over MCP** (`tap_ai/specs/spec-tap-ai-v0.md`, `req-tap-ai-mcp`;
+`tap_auth/specs/spec-tap-auth-agent-oauth-v0.md`; 2026-12-06/07). An external agent such as Claude Code
+reaches the agent tool registry through the `mcp-tap` plugin at `/api/mcp/`, signing in with an OAuth
+token issued by the instance itself. Protocol and authentication live outside `tap_ai`: the route is
+`tap_api`'s, the token and its scope ceiling are `tap_auth`'s, and the tools stay the owning apps'.
 
 **Validation is architectural.** Parallel automated sessions branch off `main` and promote back to it, so
 integrity is maintained by a pre-push validation gate rather than per-session memory.

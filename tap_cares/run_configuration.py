@@ -399,6 +399,14 @@ def check_declaration(cls: type) -> Declaration:
         if not secret_kinds:
             problems.append("SECRET_SCOPES is declared on a component that declares no secret kind")
 
+    from tap_cares.instance_identity import InstanceDeclarationError, declare_kind_instance, instance_fields_of
+
+    for kind, kind_schema in (secret_kinds or {}).items():  # x-tap-instance marks (owner ruling IR5)
+        try:
+            instance_fields_of(kind_schema)
+        except InstanceDeclarationError as exc:
+            problems.append(f"secret kind {kind!r}: {exc}")
+
     if problems:
         raise ConfigurationDeclarationError(f"{name}: run-configuration declaration refused: " + "; ".join(problems))
 
@@ -406,6 +414,10 @@ def check_declaration(cls: type) -> Declaration:
 
     for kind, kind_schema in secret_kinds.items():  # which fields the masker may leave readable
         declare_kind_schema(kind, kind_schema)
+        try:
+            declare_kind_instance(kind, kind_schema)  # identical marks across components (IR5)
+        except InstanceDeclarationError as exc:
+            raise ConfigurationDeclarationError(f"{name}: run-configuration declaration refused: {exc}") from None
 
     return Declaration(
         configurability=CONFIGURABLE if schema is not None else NOT_CONFIGURABLE_VALUE,

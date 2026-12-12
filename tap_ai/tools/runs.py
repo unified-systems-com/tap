@@ -9,7 +9,7 @@ lifecycle fields, among them the configuration revision the run pinned (maintain
 The output has no field for created, re-observed or retired persistent entities: that history is
 not stored per run, so the tool does not claim it (req-tap-ai-run-inspect-4).
 
-TAP-IMPLEMENTS: req-tap-ai-run-inspect@0bb06d363ee7/63b6bbe702a7 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-run-inspect@24be88302665/0c58e1328a69 (surface) —
     cares.run.inspect's declaration: selectors, the output schema with no persistent-history field, its remedy.
 """
 
@@ -193,8 +193,8 @@ RUN_INSPECT = Tool(
         "each run's status, conclusion and reason, the configuration revision it pinned, its sealed report "
         "as stored, and the nodes the run "
         "minted (found by run_id). It does not report which persistent entities a run created, "
-        "re-observed or retired: that history is not stored per run. A result over the configured size "
-        "bound is refused with result_too_large; ask for fewer runs or the lite layer."
+        "re-observed or retired: that history is not stored per run. A result over the 16 MiB size "
+        "backstop is refused with result_too_large; ask for fewer runs or the lite layer."
     ),
     input_schema={
         "type": "object",
@@ -237,7 +237,7 @@ RUN_INSPECT = Tool(
             "runs": {"type": "array", "description": "The selected runs, in selection order.", "items": _RUN_SCHEMA},
             "counts": {
                 "type": "object",
-                "description": "How many runs and minted nodes the answer holds; the row bound applies to their sum.",
+                "description": "How many runs and minted nodes the answer holds: their sum is the call's row count.",
                 "additionalProperties": False,
                 "required": ["runs", "minted"],
                 "properties": {
@@ -252,7 +252,7 @@ RUN_INSPECT = Tool(
     fn=_inspect,
     over_bound_remedy=(
         "Ask for fewer runs (a smaller count, or one run_id instead of a job_id) or the lite layer; "
-        "for one run that minted more nodes than the bound, read them with grid.query on n.data.run_id, "
+        "for one run whose minted nodes alone are too large, read them with grid.query on n.data.run_id, "
         "narrowed by a WHERE or a LIMIT."
     ),
 )

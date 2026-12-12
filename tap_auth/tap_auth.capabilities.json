@@ -138,6 +138,11 @@
       "risk": "high"
     },
     {
+      "name": "cares.stop_runs",
+      "description": "Force-stop a collection, emission or action run by killing the queue worker process that holds it (req-tap-cares-cancel-stop, manage.py stop_run). Ends every other run that process holds too; those are named first and need an explicit force. Each run is closed abandoned with the operator and the reason recorded. Human-assignable; no program actor holds it.",
+      "risk": "high"
+    },
+    {
       "name": "cares.run_emitters",
       "description": "Start an emitter run with a chosen run configuration (req-tap-cares-v0-emitter-12, req-tap-cares-runconfig-capabilities-2). A run sends only when that configuration is armed and not stale; otherwise it is a dry run. The shell door run_emitter defaults to a dry run and sends only with --send.",
       "risk": "high"

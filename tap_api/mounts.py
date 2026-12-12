@@ -88,7 +88,7 @@ def operation_kinds(label: str, router: Any) -> frozenset[str]:
     several callbacks compose badly, because a session callback can refuse an explicit credential before
     a bearer callback runs). ``auth=None`` and ``auth=[]`` are both refused: no operation handed over
     through the hook is public.
-    TAP-IMPLEMENTS: req-tap-api-credentials@7962c08b1244/16649bedee7c (enforcement) — refuses at mount any operation whose effective auth is not exactly one Accepts
+    TAP-IMPLEMENTS: req-tap-api-credentials@14f25801da6e/16649bedee7c (enforcement) — refuses at mount any operation whose effective auth is not exactly one Accepts
     """
     from ninja import NinjaAPI
 
@@ -143,7 +143,7 @@ def resolve_mounts(app_configs: Iterable[Any]) -> list[Mount]:
     declaration, a signed-request hook that does not match the router's kinds, or a switched mount whose
     app has no ``api_route_preflight()``.
     TAP-IMPLEMENTS: req-tap-api-router-hook@95774f975b1c/9090801c4c77 (derivation) — the one place that decides which apps mount and with what, for the URLconf and for reconcile
-    TAP-IMPLEMENTS: req-tap-api-reserved-labels@f254cef45d16/9090801c4c77 (enforcement) — refuses boot for an app that takes a reserved label
+    TAP-IMPLEMENTS: req-tap-api-reserved-labels@145fea6a7cfc/9090801c4c77 (enforcement) — refuses boot for an app that takes a reserved label
     """
     mounts: list[Mount] = []
     for app_config in app_configs:
