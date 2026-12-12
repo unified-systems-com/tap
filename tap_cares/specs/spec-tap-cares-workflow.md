@@ -65,7 +65,7 @@ The workflow's context offers one call:
         kind="collector",              # collector | emitter | action | workflow
         key="vendor_x",                # must be in the manifest
         configuration=cfg_id,          # named explicitly; never inherited
-        on_child_failure=...,          # required; see Open point d
+        # on_child_failure=...        # alternative (i) at Open point d; not in (ii)
     )
 
 `configuration` is required, and the child never inherits the parent's. The call waits: the parent does not continue until the child has closed, then reads the child's conclusion. The call runs the same checks as a scheduled run of that child (configuration live and of the right kind, envelope resolves), then creates the child row with its parent link and runs it.
@@ -84,7 +84,7 @@ RID: `req-tap-cares-workflow-authority`
 
 The start checks that the workflow's actor holds the run capability for the child's kind (`cares.run_collectors`, `cares.run_emitters`, `cares.run_actions`, and the workflow capability for a nested workflow). The child then runs as its own component under its own declared secret kinds. The workflow never reads another component's envelope.
 
-The check on the requester who started the parent is not in v1. See Open point N1.
+The check on the requester who started the parent is not in v1. See Q69a.
 
 ## Parent Ending
 
@@ -98,7 +98,7 @@ RID: `req-tap-cares-workflow-view`
 
 A workflow plugin ships in its GRIFT bundle a Projection, an Elevation and a Layout bound to the `WorkflowJob` run kind. The projection is a search over the run tree: job rows with their status, `started_at`, `finished_at`, `closed_by`, `failure_kind` and the sealed report. The layout is the plugin's module under `static/<plugin>/js/projections/`, placing runs by depth in the parent-link tree and by `started_at`, reading typed fields only.
 
-The view reads existing data only. Status and timing refresh on panel input change (`req-viz-panel-inputs-3`). In-flight counts are not on the grid and are not in v1 (Open point N3). The view shows a run's report once the run has closed.
+The view reads existing data only. Status and timing refresh on panel input change (`req-viz-panel-inputs-3`). In-flight counts are not on the grid and are not in v1 (Q69c). The view shows a run's report once the run has closed.
 
 The extension point is general: any component kind can bind a run view the same way. Only the workflow kind is specified here.
 
@@ -106,10 +106,10 @@ The extension point is general: any component kind can bind a run view the same 
 
 These are decisions George has not ruled on, or that follow from v1's leanness.
 
-- **d (child failure, `on_child_failure`).** Still open. Options: `fail_parent` (stop and close `failed`), `continue` (record and go on, the parent's own code decides), `cancel_parent`. Recommended: an explicit choice on each call with no default. George asked what it means; atc2 is explaining.
-- **N1 (requester check).** Whether a start also checks that the human who started the parent holds the child kind's run capability. Recommended: yes. Without it, a workflow's reach is inherited by anyone who can start it. Not in v1 unless George rules yes.
-- **N2 (worker queue).** A parent that waits holds one worker thread. The default queue has three threads, so waiting parents whose children queue on the same queue can deadlock. Recommended: workflow runs on their own queue. Pool sizing is George's call.
-- **N3 (live counts).** In-flight counts are in the cache (`run_progress.py`), not on the grid, so a search cannot show them. v1 shows status only. Option (b), a tap_viz read source for progress, is a follow-on.
+- **d (child failure, `on_child_failure`).** Still open; George has asked what it means and has not ruled. Recommended (ii): no per-call policy. `ctx.start_run` returns the child's final status, and the workflow's own code decides what a non-complete child means. Alternative (i): an explicit `on_child_failure` on each call, with `fail_parent` (stop and close `failed`), `continue` (record and go on) and `cancel_parent`, no default. The call signature in Starting A Child Run shows (i) and is kept as the alternative.
+- **Q69a (requester check, was N1).** Whether a start also checks that the human who started the parent holds the child kind's run capability. Recommended: yes. Without it, a workflow's reach is inherited by anyone who can start it. Not in v1 unless George rules yes.
+- **Q69b (worker queue, was N2).** A parent that waits holds one worker thread. The default queue has three threads, so waiting parents whose children queue on the same queue can deadlock. Recommended: workflow runs on their own queue. Pool sizing is George's call.
+- **Q69c (live counts, was N3).** In-flight counts are in the cache (`run_progress.py`), not on the grid, so a search cannot show them. v1 shows status only. Option (b), a tap_viz read source for progress, is a follow-on.
 
 ## Known Gaps
 
