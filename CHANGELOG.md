@@ -1,5 +1,65 @@
 # Changelog
 
+## [0.8.0](https://github.com/unified-systems-com/tap/compare/v0.7.1...v0.8.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* **tap_api:** remove the /api/v1/ transition (req-tap-api-route-shape-3)
+
+### Features
+
+* **grid:** timelines(), the many-subject history read ([e231fee](https://github.com/unified-systems-com/tap/commit/e231fee5615f1f02ccf1da1b39c814c1927d60b2))
+* **grid:** timelines(), the many-subject history read [via make-it-fast] ([1445169](https://github.com/unified-systems-com/tap/commit/144516978c7dcda800d3e9598469f9a4c3c61302))
+* **secrets:** mask every log record as it is made; retire per-handler scrubbing ([1cca0e1](https://github.com/unified-systems-com/tap/commit/1cca0e1ea24a68847646dd175231d393f06e0c11))
+* **secrets:** mask every log record as it is made; retire per-handler scrubbing [via ci-speed] ([9cb55f5](https://github.com/unified-systems-com/tap/commit/9cb55f579078995f83a36bfd606fb85e176e6cbf))
+* **tap_api:** remove the /api/v1/ transition (req-tap-api-route-shape-3) ([b7bd4af](https://github.com/unified-systems-com/tap/commit/b7bd4afdec51a3d097c237eba5486bf101f3a1de))
+
+
+### Bug Fixes
+
+* **deps:** update dependency cytoscape to v3.35.1 ([92f8a05](https://github.com/unified-systems-com/tap/commit/92f8a059412b33c37ec91008a891044a422ef8a5))
+* **deps:** update dependency cytoscape to v3.35.1 ([66eb553](https://github.com/unified-systems-com/tap/commit/66eb5537f7a725f3a82e9e33cfe342a4b9da5d67))
+* **grid:** the spine lookup in timelines() binds its ids as one array ([7377abe](https://github.com/unified-systems-com/tap/commit/7377abe4ab25dfc834d382caef572dd24dde1bfb))
+* **pre-push:** a name the audit cannot pass refuses only where it runs ([5acbfb1](https://github.com/unified-systems-com/tap/commit/5acbfb124902909f547548d8c7c172c714c55091))
+* **pre-push:** a name the audit cannot pass refuses only where it runs [via ci-speed] ([9ee7673](https://github.com/unified-systems-com/tap/commit/9ee767360c0e8294087cbef4f2ca4860f40ca1ea))
+* **pre-push:** ask pytest for errored nodes too (-rfE) (+1 more) [via ci-speed] ([62c37c6](https://github.com/unified-systems-com/tap/commit/62c37c6bcba8d3c3d02e5236aee7a75c9af47cfa))
+* **pre-push:** no touched test file leaves the audit silently ([38a5290](https://github.com/unified-systems-com/tap/commit/38a5290f91f2e5fa339c1fb2fc882d460dea95c3))
+* **pre-push:** quoted and *_test.py names cannot leave the audit ([625f192](https://github.com/unified-systems-com/tap/commit/625f192611ed051911c98779349fbdab549d3b3c))
+* **promote:** a conftest the change reaches selects the tests under it ([25f9d03](https://github.com/unified-systems-com/tap/commit/25f9d03e8cb43ce4bf66e7eca93976afb42f7ab9))
+* **promote:** what every test loads reaches every test; specs live in specs/ ([4d3d762](https://github.com/unified-systems-com/tap/commit/4d3d762c7b2895730448c40a0fb599f8dac31b62))
+* **secrets:** no raw exception on a masked record; spaced hex; honest scope ([69beb95](https://github.com/unified-systems-com/tap/commit/69beb9540cd960e5dc672674c4f14c83939ed883))
+* **secrets:** say exactly what a masker failure writes; Codacy E1205 ([aaaf376](https://github.com/unified-systems-com/tap/commit/aaaf376efa1bccf9997a5518631ed5865bf2114c))
+* **secrets:** unprinted arguments, nested lines and a failing masker ([a2f1311](https://github.com/unified-systems-com/tap/commit/a2f131176445a90572ee568bb3b5512dd4f07fd1))
+* **tap_api:** /api/v1 answers 404 to every method, never 403 or 405 (review round 1, [#1873](https://github.com/unified-systems-com/tap/issues/1873)) ([3b32fcb](https://github.com/unified-systems-com/tap/commit/3b32fcbd0fbed959871ff4b6ae806ad80181ee94))
+* **traceability:** one claim-check body to run anywhere; an empty check fails ([44a4535](https://github.com/unified-systems-com/tap/commit/44a453575c8b8846f2b8f46563f4b3cbb9c8d6ec))
+* **traceability:** one claim-check body to run anywhere; an empty check fails (+1 more) [via ci-speed] ([0a8d383](https://github.com/unified-systems-com/tap/commit/0a8d383a891b43fa2cb57e5868ae1f1106b42115))
+* **traceability:** the minting spec no longer asks for an inline body ([30cd066](https://github.com/unified-systems-com/tap/commit/30cd066fffae14609974a306ee4348285cd83ee8))
+
+
+### Performance Improvements
+
+* **promote:** the local lane runs the core tests the diff can reach [via ci-speed] ([d63d5a8](https://github.com/unified-systems-com/tap/commit/d63d5a8c22f774b6c600e79019c3ea764e391ddd))
+
+
+### Documentation
+
+* **architecture:** tap_ai shipped over MCP; read-only to be lifted soon ([605c81b](https://github.com/unified-systems-com/tap/commit/605c81b6302ccf80a563e6e410499f732b5f9dae))
+* **architecture:** tap_ai shipped over MCP; read-only to be lifted soon [via atc] ([3c0f645](https://github.com/unified-systems-com/tap/commit/3c0f6456dfef41bf66705ec54241a4d497c3a26b))
+* **grid:** no instant across history tables, and untracked subjects take no part in the fields check ([99fecb5](https://github.com/unified-systems-com/tap/commit/99fecb5a2af83c7332d5fb7c01bbbc2d8f8c99d7))
+* **grid:** say which outcome a purged or untracked subject gets, and what order is kept ([f30950f](https://github.com/unified-systems-com/tap/commit/f30950fadbccb1ab773f9f8767fbd2e5a0ad6637))
+* **grid:** settle a subject named two ways, the consumer's fit points and what the criteria assert ([862a48a](https://github.com/unified-systems-com/tap/commit/862a48ae4741e8c56c6a3d3b9979ca77289301cd))
+* **grid:** specify the many-subject history read and its convention ([4789c42](https://github.com/unified-systems-com/tap/commit/4789c42b7d697d7090f6450a4859bf325094eedf))
+* **grid:** specify the many-subject history read and its convention [via make-it-fast] ([c2dec68](https://github.com/unified-systems-com/tap/commit/c2dec689d39ec278627bca6b9ad2c8e587608183))
+* **skills:** an AI affordances step in the build skills, recording candidates on tap[#1870](https://github.com/unified-systems-com/tap/issues/1870) ([b4f154a](https://github.com/unified-systems-com/tap/commit/b4f154ad9682c80fe1c49aee95db27016a5adafc))
+* **skills:** an AI affordances step in the build skills, recording candidates on tap[#1870](https://github.com/unified-systems-com/tap/issues/1870) [via mcp-build] ([d40143f](https://github.com/unified-systems-com/tap/commit/d40143f85c5df9dabe8acf291fffbe11c940994d))
+* **skills:** review round 1 — candidates go to the PR body; a roster post waits for a yes, in the owner's tracker ([729df44](https://github.com/unified-systems-com/tap/commit/729df44e395d9ce396de8df21763ce623a87a5ef))
+* **spec-tap-deploy-aws:** declared front-door exposure (ingress): internal, a CIDR allow-list, or "any" ([86fc048](https://github.com/unified-systems-com/tap/commit/86fc0480904293efb65d91f687165d3594b21eb2))
+* **spec-tap-deploy-aws:** declared front-door exposure (ingress): internal, a CIDR allow-list, or "any" [via aws-box] ([70ba778](https://github.com/unified-systems-com/tap/commit/70ba77875806bb2cee7146ac49c95760be718e1c))
+* **spec-tap-deploy-aws:** PR 1869 round 1 — a split list can cover every address; ingress scoped to terraform-alb; 22 is the ssh channel's; the x1 evidence stated exactly ([a4093e1](https://github.com/unified-systems-com/tap/commit/a4093e13553d9564318231a59e96d4b59e40961a))
+* **spec-tap-deploy-aws:** PR 1869 round 2 — public DNS for an internet-facing terraform-alb; the ingress upgrade path ([bc403de](https://github.com/unified-systems-com/tap/commit/bc403de8f6081a68ba01c45e21087bed720237a9))
+* **spec-tap-deploy-aws:** PR 1869 round 4 (George via atc: carry it through) — upgrade order, ALB scheme sentence, public_zone moved out ([cbab17e](https://github.com/unified-systems-com/tap/commit/cbab17e3d177e0a0d2f9822f3891e1305d6ccdee))
+
 ## [0.7.1](https://github.com/unified-systems-com/tap/compare/v0.7.0...v0.7.1) (2026-12-07)
 
 
