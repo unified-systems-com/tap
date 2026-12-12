@@ -166,24 +166,24 @@ WORKDIR /app
 # TAP never runs pip, the package only arrives as python-3.14-base's dependency.
 RUN for i in 1 2 3; do \
       if apk add --no-cache \
-    python-3.14=3.14.10_git20261202-r0 \
-    python-3.14-base=3.14.10_git20261202-r0 \
-    py3-pip-wheel=26.3-r0 \
+    python-3.14=3.14.11_git20261209-r0 \
+    python-3.14-base=3.14.11_git20261209-r0 \
+    py3-pip-wheel=26.3.1-r0 \
     git \
     bash \
-    postgresql-18-client=18.7-r2 \
-    libpq-18=18.7-r2 \
+    postgresql-18-client=18.7-r3 \
+    libpq-18=18.7-r3 \
     krb5-libs=1.22.3-r0 \
-    libldap-2.7=2.7.2-r1 \
+    libldap-2.7=2.7.2-r2 \
     curl \
     tzdata \
-    openssl-4.0=4.0.4-r0 \
+    openssl-4.0=4.0.4-r4 \
     build-base \
     rust \
-    openssl-4.0-dev=4.0.4-r0 \
+    openssl-4.0-dev=4.0.4-r4 \
     pkgconf \
-    python-3.14-dev=3.14.10_git20261202-r0 \
-    postgresql-18-dev=18.7-r2 \
+    python-3.14-dev=3.14.11_git20261209-r0 \
+    postgresql-18-dev=18.7-r3 \
       ; then break; fi; \
       echo "apk add failed (attempt $i/3)" >&2; \
       if [ "$i" -eq 3 ]; then exit 1; fi; \
