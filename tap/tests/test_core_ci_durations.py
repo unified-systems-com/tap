@@ -113,7 +113,7 @@ def test_a_shard_runs_its_duration_balanced_share() -> None:
 
 
 @pytest.mark.spec("req-dev-validation-product-line-lanes-15")
-def test_pull_requests_run_three_shards_and_a_dispatch_can_choose() -> None:
+def test_pull_requests_run_four_shards_and_a_dispatch_can_choose() -> None:
     product = _workflow("product-lines.yml")
     dispatch = product[True]["workflow_dispatch"]["inputs"]["core_ci_shards"]
     assert dispatch["default"] == "[1,2,3,4]"
@@ -174,3 +174,17 @@ def test_a_coverage_check_needs_every_shard_record() -> None:
     assert any("tap.shard_coverage --check" in (s.get("run") or "") for s in job["steps"])
     keep = _step("Keep the shard record")
     assert keep["with"]["if-no-files-found"] == "error" and "continue-on-error" not in keep
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-15")
+def test_a_shard_record_is_kept_only_after_the_instance_scan_passed() -> None:
+    """Review of PR# 1846 - tap: node ids can carry a value built at run time, which the tree scan never
+    saw, so the record leaves the runner only when the instance scan passed, as the durations do."""
+    keep = _step("Keep the shard record")
+    assert keep["if"] == "${{ !cancelled() && strategy.job-total > 1 && steps.scan.outcome == 'success' }}"
+    names = [s.get("name") for s in _line_steps()]
+    assert (
+        names.index("Copy out the shard record")
+        < names.index("Scan the instance's log and database for credentials")
+        < names.index("Keep the shard record")
+    )

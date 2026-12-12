@@ -295,13 +295,6 @@ jobs:
       - name: Copy out the shard record
         if: ${{ !cancelled() && strategy.job-total > 1 }}
         run: docker compose --env-file .env cp web:/tmp/shard-record "$RUNNER_TEMP/shard-record"
-      - name: Keep the shard record
-        if: ${{ !cancelled() && strategy.job-total > 1 }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: shard-record-${{ matrix.shard }}
-          path: ${{ runner.temp }}/shard-record
-          if-no-files-found: error
 
       # Every test's duration, by node id (tap#1677): pytest-split's --store-durations, which
       # pytest-split merges across lane_run's invocations and records from the xdist
@@ -347,6 +340,17 @@ jobs:
             tap_cares steady_queue' > "$out/run-records.json"
           # --redact so a true positive is not re-disclosed in a public CI log.
           gitleaks dir "$out" --config .gitleaks.toml --no-banner --redact --exit-code 1
+
+      # Kept only when the instance scan above passed, like the durations: its node ids can carry a
+      # value a test built at run time, which no tree scan saw (review of PR# 1846 - tap). A lane
+      # whose scan failed is red already, and its missing record fails the coverage check too.
+      - name: Keep the shard record
+        if: ${{ !cancelled() && strategy.job-total > 1 && steps.scan.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: shard-record-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard-record
+          if-no-files-found: error
 
       # Kept only when the instance scan above passed: a lane whose instance leaked keeps nothing.
       # The durations are advisory input to the next split, not a verdict, so an artifact-service
