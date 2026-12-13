@@ -163,7 +163,10 @@ def test_core_ci_is_the_only_line_in_tap_checks(workflow: dict[str, Any]) -> Non
     }
     assert "strategy" not in workflow["jobs"]["line"]
     assert "matrix" not in workflow["jobs"]["setup"].get("outputs", {})
-    assert not (_triggers(workflow)["workflow_dispatch"] or {}).get("inputs"), "one line: nothing to choose"
+    # One line, so no line to choose. The one dispatch input is how many shards that line runs
+    # (req-dev-validation-product-line-lanes-15), which selects no product.
+    dispatch_inputs = (_triggers(workflow)["workflow_dispatch"] or {}).get("inputs") or {}
+    assert set(dispatch_inputs) <= {"core_ci_shards"}, "one line: nothing to choose but its shard count"
 
 
 @pytest.mark.spec("req-dev-validation-product-line-lanes-11")
@@ -221,7 +224,9 @@ def test_a_release_gates_on_core_ci_not_on_the_union() -> None:
         assert (
             job["with"]["ref"] == "${{ needs.release-commit.outputs.commit }}"
         ), "the release candidate is the release commit release-commit resolved"
-        assert job["permissions"] == {"contents": "read"}
+        # actions: read because core-ci.yml's line job requests it (sharded durations) and GitHub checks
+        # every nested job against the caller's grant; still read-only, nothing more.
+        assert job["permissions"] == {"contents": "read", "actions": "read"}
     for gated in ("candidate", "retag"):
         needs = release["jobs"][gated]["needs"]
         needs = [needs] if isinstance(needs, str) else needs

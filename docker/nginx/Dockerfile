@@ -47,7 +47,7 @@ ARG TAP_FIPS_ACTIVATION=system
 # below uses it, and the two OCI base-image labels in `base` are derived from it, so the pin and
 # the labels cannot disagree. It must equal the root Dockerfile's pin (req-tap-aws-tls-edge-5,
 # enforced by tap/tests/test_tap_nginx_image.py); bump all three Dockerfiles in one commit.
-ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base:latest@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd
+ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base:latest@sha256:bfabb3bc945076de490603cd5bd0592c5cc1ae32b5f98450816754a08bd0ab3b
 
 # ============================================================================
 # ossl-builder — compile the pinned OpenSSL FIPS provider (fips.so)
@@ -91,8 +91,9 @@ LABEL org.opencontainers.image.base.name="${WOLFI_BASE%%@*}" \
 # One OpenSSL line, `openssl-4.0`, named explicitly with both of its library packages: the bare
 # `openssl` alias went back to 3.6 on 2026-11-23, and Wolfi splits the 4.0 libraries into
 # `openssl-4.0-libcrypto` and `openssl-4.0-libssl`, which a pin on the CLI alone leaves to float
-# (the root Dockerfile pins `openssl-4.0=4.0.3-r8` and leaves the two libraries unpinned, so a
-# rebuild of tap-web today also loads 4.0.4-r0). The CLI is here for the build-time fipsinstall and
+# (the root and postgres Dockerfiles left them unpinned until 2026-12-12, so tap-web and tap-db
+# kept the base image's libcrypto, and with it a different stock openssl.cnf, beside a newer CLI;
+# they now pin both too). The CLI is here for the build-time fipsinstall and
 # for the entrypoint's key and certificate minting, which therefore runs through the FIPS provider.
 # Same single-core rule and history as the web image (Dockerfile, base stage; tap#1390, D21). The
 # `libssl3`/`libcrypto3` (.so.3) that remain belong to `apk-tools` and never share a process with
@@ -106,11 +107,11 @@ LABEL org.opencontainers.image.base.name="${WOLFI_BASE%%@*}" \
 # cache instead of being served a stale layer. Renovate tracks every name here (renovate.json5).
 RUN for i in 1 2 3; do \
       if apk add --no-cache \
-    nginx-mainline=1.31.10-r1 \
-    nginx-mainline-config=1.31.10-r1 \
-    openssl-4.0=4.0.4-r0 \
-    openssl-4.0-libcrypto=4.0.4-r0 \
-    openssl-4.0-libssl=4.0.4-r0 \
+    nginx-mainline=1.31.11-r0 \
+    nginx-mainline-config=1.31.11-r0 \
+    openssl-4.0=4.0.4-r4 \
+    openssl-4.0-libcrypto=4.0.4-r4 \
+    openssl-4.0-libssl=4.0.4-r4 \
       ; then break; fi; \
       echo "apk add failed (attempt $i/3)" >&2; \
       if [ "$i" -eq 3 ]; then exit 1; fi; \

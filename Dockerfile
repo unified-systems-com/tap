@@ -45,7 +45,7 @@ ARG TAP_FIPS_ACTIVATION=system
 # The Wolfi base, pinned tag@digest, written ONCE here (req-cicd-base-image-labels): every
 # FROM below uses it, and the two OCI base-image labels in `base` are derived from it, so the
 # pin and the labels cannot disagree. Renovate's dockerfile manager reads this ARG's default.
-ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base:latest@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd
+ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base:latest@sha256:bfabb3bc945076de490603cd5bd0592c5cc1ae32b5f98450816754a08bd0ab3b
 
 # Base images are pinned tag@digest (req-cicd-base-image-lifecycle-1): wolfi-base:latest
 # rotates its digest DAILY, which invalidated every downstream layer (apk toolchain, the
@@ -166,24 +166,26 @@ WORKDIR /app
 # TAP never runs pip, the package only arrives as python-3.14-base's dependency.
 RUN for i in 1 2 3; do \
       if apk add --no-cache \
-    python-3.14=3.14.10_git20261202-r0 \
-    python-3.14-base=3.14.10_git20261202-r0 \
-    py3-pip-wheel=26.3-r0 \
+    python-3.14=3.14.11_git20261209-r0 \
+    python-3.14-base=3.14.11_git20261209-r0 \
+    py3-pip-wheel=26.3.1-r0 \
     git \
     bash \
-    postgresql-18-client=18.7-r2 \
-    libpq-18=18.7-r2 \
+    postgresql-18-client=18.7-r3 \
+    libpq-18=18.7-r3 \
     krb5-libs=1.22.3-r0 \
-    libldap-2.7=2.7.2-r1 \
+    libldap-2.7=2.7.2-r2 \
     curl \
     tzdata \
-    openssl-4.0=4.0.4-r0 \
+    openssl-4.0=4.0.4-r4 \
+    openssl-4.0-libcrypto=4.0.4-r4 \
+    openssl-4.0-libssl=4.0.4-r4 \
     build-base \
     rust \
-    openssl-4.0-dev=4.0.4-r0 \
+    openssl-4.0-dev=4.0.4-r4 \
     pkgconf \
-    python-3.14-dev=3.14.10_git20261202-r0 \
-    postgresql-18-dev=18.7-r2 \
+    python-3.14-dev=3.14.11_git20261209-r0 \
+    postgresql-18-dev=18.7-r3 \
       ; then break; fi; \
       echo "apk add failed (attempt $i/3)" >&2; \
       if [ "$i" -eq 3 ]; then exit 1; fi; \
@@ -191,7 +193,7 @@ RUN for i in 1 2 3; do \
     done
 
 # Copy the UV binary from the official UV image (no package manager needed).
-COPY --from=ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 /uv /uvx /bin/
 
 # Dependency installation runs at container START via docker/entrypoint.sh, NOT at image
 # build: the compose bind mount `.:/app` overrides /app and /app/.venv + the uv cache are

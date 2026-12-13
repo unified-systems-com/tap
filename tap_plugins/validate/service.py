@@ -1,6 +1,6 @@
 """Plugin validation service.
 
-TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/a2f72969b183 (derivation) — the
+TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/46bb1e9e15b2 (derivation) — the
     validation capability's own package subtree, as the requirement locates it.
 
 Implements req-tap-plugin-validate-* from spec-tap-plugin-validation.md.
@@ -180,11 +180,11 @@ def validate_plugin(
 ) -> ValidationResult:
     """Validate a single plugin root directory.
 
-    TAP-IMPLEMENTS: req-tap-plugin-validate-scope@9cf4a82eba6d/b9ead629b201 (derivation) — one
+    TAP-IMPLEMENTS: req-tap-plugin-validate-scope@9cf4a82eba6d/98de6b170ee9 (derivation) — one
         plugin root per invocation, dispatched here.
-    TAP-IMPLEMENTS: req-tap-plugin-validate-levels@5f50dd5ed668/b9ead629b201 (derivation) — the
+    TAP-IMPLEMENTS: req-tap-plugin-validate-levels@5f50dd5ed668/98de6b170ee9 (derivation) — the
         named progressive levels are dispatched here.
-    TAP-IMPLEMENTS: req-tap-plugin-validate-strict@66a1b0d0186b/b9ead629b201 (derivation) — the
+    TAP-IMPLEMENTS: req-tap-plugin-validate-strict@66a1b0d0186b/98de6b170ee9 (derivation) — the
         warn→fail promotion: warnings are non-fatal by default; strict=True flips every warn
         check and warning message to failure before the ok verdict is computed.
 
@@ -238,7 +238,7 @@ def validate_plugin(
 
     # Loads checks (cumulative — requires Django)
     if level in ("loads", "runs") and manifest is not None:
-        _run_loads_checks(manifest, result)
+        _run_loads_checks(manifest, result, package_root=_resolve_package_root(plugin_root))
 
     # Runs checks (cumulative — requires Django + database)
     if level == "runs" and manifest is not None:
@@ -1527,10 +1527,10 @@ def _check_requires_tap(manifest: Any, result: ValidationResult, *, core_version
 # ---------------------------------------------------------------------------
 
 
-def _run_loads_checks(manifest: Any, result: ValidationResult) -> None:
+def _run_loads_checks(manifest: Any, result: ValidationResult, *, package_root: Path | None = None) -> None:
     """Run loads-level checks: class-path validation via Django imports.
 
-    TAP-IMPLEMENTS: req-tap-plugin-validate-loads@536872f47b7b/1414080f01fe (derivation) — the
+    TAP-IMPLEMENTS: req-tap-plugin-validate-loads@536872f47b7b/015ed30b8b02 (derivation) — the
         loads level's import-and-contract checks.
     """
     _check_model_classes(manifest, result)
@@ -1542,6 +1542,7 @@ def _run_loads_checks(manifest: Any, result: ValidationResult) -> None:
     _check_history_opt_outs(manifest, result)
     _check_history_fields(manifest, result)
     _check_event_time_declarations(manifest, result)
+    _check_collector_versions(manifest, result, package_root=package_root)
     _check_edge_event_time(manifest, result)
     _check_model_version_records(manifest, result)
 
@@ -1634,6 +1635,92 @@ def _check_edge_event_time(manifest: Any, result: ValidationResult) -> None:
             check.fail(f"{edge.slug}: {problem}", path=edge.file_path)
     if check.status == "pass":
         check.info(f"{len(declared)} edge type(s) declare an event time on properties their schema defines")
+    result.checks.append(check)
+
+
+REQUIRE_COLLECTOR_VERSION_ENV = "TAP_REQUIRE_COLLECTOR_VERSION"
+
+
+def _package_declares_collectors(package_root: Path | None) -> bool:
+    """True when the plugin's own code (not its tests) names a collector: ``CollectorBase`` or ``register_collector``.
+
+    This tells "the plugin has no collectors" (pass) from "it has collectors, but none reached the registry
+    at validation time" (fail under the switch). It reads the source the plugin ships, never the registry.
+    """
+    if package_root is None or not package_root.is_dir():
+        return False
+    for path in package_root.rglob("*.py"):
+        parts = set(path.relative_to(package_root).parts)
+        if "tests" in parts or path.name.startswith("test_"):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "CollectorBase" in text or "register_collector" in text:
+            return True
+    return False
+
+
+def _check_collector_versions(manifest: Any, result: ValidationResult, *, package_root: Path | None = None) -> None:
+    """Every registered collector of this plugin declares COLLECTOR_VERSION in its own body (req-tap-cares-collector-version rule 1).
+
+    The spec's rule 1 (req-tap-cares-collector-version-1): a missing or inherited constant is an info note,
+    and it fails under ``TAP_REQUIRE_COLLECTOR_VERSION=1``. A present but malformed constant fails in both modes.
+
+    TEMPORARY SOFTENING of the spec, decided by George (Q91 a). The spec says a registered class with no
+    COLLECTOR_VERSION in its own body fails validation. Until the collector sweep (Issue# 1289 - tap) has
+    reached every plugin, a missing or inherited constant is reported at INFO severity, worded as a
+    warning, and the check passes; ``--strict`` would otherwise fail every plugin repository on the day
+    this lands. Making it a failure is a separate decision by George, after the sweep.
+
+    A constant that is present but is not an integer of 1 or more fails now: it is a mistake in
+    something the author wrote, not something not yet written.
+    """
+    import os
+
+    from tap_cares.registry import collector_registry
+
+    required = os.environ.get(REQUIRE_COLLECTOR_VERSION_ENV, "") == "1"
+    check = CheckResult(id="collector-versions", name="Collectors declare COLLECTOR_VERSION in their own body")
+    collectors = collector_registry.all().get(manifest.slug, {})
+    undeclared: list[str] = []
+    for key, cls in sorted(collectors.items()):
+        if "COLLECTOR_VERSION" not in cls.__dict__:
+            undeclared.append(key)
+            text = (
+                f"{key} declares no COLLECTOR_VERSION in its own class body: state the authored version as a "
+                "positive integer"
+            )
+            path = f"{cls.__module__}.{cls.__qualname__}"
+            if required:
+                check.fail(text, path=path)
+            else:
+                check.info(
+                    f"WARNING (not yet a failure; TAP_REQUIRE_COLLECTOR_VERSION=1 makes it one; Issue# 1289 - tap): {text}",
+                    path=path,
+                )
+            continue
+        value = cls.__dict__["COLLECTOR_VERSION"]
+        if not (isinstance(value, int) and not isinstance(value, bool) and value >= 1):
+            check.fail(f"{key}: COLLECTOR_VERSION is {value!r}; it must be an integer of 1 or more")
+    if not collectors:
+        if _package_declares_collectors(package_root):
+            # The plugin has collectors, but none reached the registry: nothing was inspected, and under the switch
+            # that is a failure, not a pass.
+            text = (
+                "This plugin's code declares collectors, but none are registered when validation runs, so none "
+                f"were inspected for COLLECTOR_VERSION ({REQUIRE_COLLECTOR_VERSION_ENV}=1 makes this a failure)"
+            )
+            if required:
+                check.fail(text)
+            else:
+                check.info(text)
+        else:
+            check.info("This plugin declares no collectors, so there is no COLLECTOR_VERSION to check")
+    elif not undeclared and check.status == "pass":
+        check.info("Every collector declares COLLECTOR_VERSION in its own class body")
+    check.details = {"undeclared": undeclared, "required": required}
     result.checks.append(check)
 
 

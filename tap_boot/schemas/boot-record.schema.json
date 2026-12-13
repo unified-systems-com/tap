@@ -87,14 +87,14 @@
       }
     },
     "phases": {
-      "description": "Boot phases in execution order (auth, grid_infra, population, web), each bracketed with start/finish and outcome.",
+      "description": "Boot phases in execution order (auth, grid_infra, population, api, web), each bracketed with start/finish and outcome.",
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": ["phase", "status", "started_at", "finished_at"],
         "properties": {
-          "phase": {"description": "Phase name (auth | grid_infra | population | web).", "type": "string"},
+          "phase": {"description": "Phase name, for example auth, grid_infra, population, api or web.", "type": "string"},
           "status": {"description": "'running' until the phase closes; then 'ok' or 'failed'.", "type": "string", "enum": ["running", "ok", "failed"]},
           "started_at": {"description": "UTC ISO-8601 phase start.", "type": "string"},
           "finished_at": {"description": "UTC ISO-8601 phase end; null while running.", "type": ["string", "null"]}
@@ -102,13 +102,18 @@
       }
     },
     "steps": {
-      "description": "Population work in execution order: collector readiness preflights (type 'preflight', req-boot-obs-preflight) then the profile's seed-plugin / fire-collector steps. Each entry carries its outcome, duration, and — for collector entries — the CollectionJob id, summary, and (on failure) failing self-test checks.",
+      "description": "Population and API work in execution order; an api-route entry per switched mount follows the population entries when a route list is in effect (req-boot-api-routes). Population: collector readiness preflights (type 'preflight', req-boot-obs-preflight) then the profile's seed-plugin / fire-collector steps. Each entry carries its outcome, duration, and — for collector entries — the CollectionJob id, summary, and (on failure) failing self-test checks.",
       "type": "array",
       "items": {
         "type": "object",
         "required": ["type", "status"],
         "properties": {
-          "type": {"description": "Entry kind: 'preflight', 'seed-plugin', or 'fire-collector'.", "type": "string", "enum": ["preflight", "seed-plugin", "fire-collector"]},
+          "type": {"description": "Entry kind: 'preflight', 'seed-plugin', 'fire-collector', or 'api-route' (one per switched mount when a route list is in effect, req-boot-api-routes).", "type": "string", "enum": ["preflight", "seed-plugin", "fire-collector", "api-route"]},
+          "label": {"description": "api-route entries: the app label of the mount /api/<label>/.", "type": "string"},
+          "serving": {"description": "api-route entries: whether the mount serves its non-session operations after this boot.", "type": "boolean"},
+          "changed": {"description": "api-route entries: whether this boot flipped the stored switch.", "type": "boolean"},
+          "source": {"description": "api-route entries: the layer the effective route list came from (env or profile).", "type": "string"},
+          "problems": {"description": "api-route entries: what the app's preflight reported; non-empty means the route was named, refused and switched off (status failed).", "type": "array", "items": {"type": "string"}},
           "status": {"description": "Outcome: ok / failed / skipped (skipped = preflight disabled, or a fire step whose preflight failed under non-abort semantics, req-boot-obs-preflight-5).", "type": "string", "enum": ["ok", "failed", "skipped"]},
           "plugin": {"description": "seed-plugin entries: the plugin slug seeded.", "type": "string"},
           "key": {"description": "preflight / fire-collector entries: the collector registry key — or, for the offline required-secret checks (req-boot-required-secrets-5), the bare 'scope:key' secret reference being verified.", "type": "string"},

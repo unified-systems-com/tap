@@ -351,7 +351,7 @@ RID: `req-grid-db-role-concurrency.sec`
 Status: `Implemented`
 
 As TAP grows subdivided, purpose-specific least-privilege database roles (the read-only search
-role `tap_gryphon_ro` today; per-surface or per-tenant roles anticipated), their provisioning
+role `tap_search_ro` today; per-surface or per-tenant roles anticipated), their provisioning
 must account for a PostgreSQL fact that is easy to forget: **roles are CLUSTER-GLOBAL.** A
 PostgreSQL "cluster" is one server instance hosting many databases; roles, tablespaces, and
 databases live in shared catalogs (`pg_authid`, …) common to every database in that server —

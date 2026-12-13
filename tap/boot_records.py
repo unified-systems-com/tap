@@ -1,6 +1,6 @@
 """Referrer-held integrity digests for in-package boot records (spec-tap-boot-bootstrap).
 
-TAP-IMPLEMENTS: req-boot-bootstrap-record-version@578a9202cdc7/a6ba5e61e5b8 (derivation) — the one
+TAP-IMPLEMENTS: req-boot-bootstrap-record-version@578a9202cdc7/f815f8f4a53a (derivation) — the one
 home of the requirement's integrity mechanism: the canonical content digest
 (`canonical_digest_bytes`, a fixed point over sorted-key bytes), the one parse of the
 referrer's declared-digest map (`declared_record_digests`, shared by the stage-0 gate and
@@ -117,7 +117,15 @@ def canonical_digest_bytes(raw: bytes) -> str:
     is no self-reference to exclude. Bytes-first so a record fetched out of an artifact
     (``tap.boot_pointer`` stage-0) hashes identically to one read off disk.
     """
-    data = json.loads(raw.decode("utf-8"))
+    return canonical_digest_data(json.loads(raw.decode("utf-8")))
+
+
+def canonical_digest_data(data: Any) -> str:
+    """The canonical SHA-256 of an already-parsed record, the same value its bytes give.
+
+    For a caller that has parsed the record and must name exactly what it parsed: hashing the parsed
+    value, not a second read of the file, means the digest cannot describe other contents.
+    """
     canon = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canon.encode("utf-8")).hexdigest()
 

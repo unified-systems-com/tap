@@ -279,10 +279,11 @@
             "minLength": 1
           },
           "source": {
-            "description": "Where the value lives (req-tap-aws-secrets): 'disk' (an envelope with inline data under TAP_SECRETS_ROOT) or 'aws_secrets_manager' (a pointer envelope is generated with empty data, and TAP fetches the value into memory through the aws-secrets-source provider). Required; a legacy required_secrets entry without it is read as 'disk' with a warning for one release.",
+            "description": "Where the value lives (req-tap-aws-secrets): 'disk' (an envelope with inline data under TAP_SECRETS_ROOT) or 'aws_secrets_manager' (a pointer envelope is generated with empty data, and TAP fetches the value into memory through the aws-secrets-source provider) or 'mint' (this installation makes the secret itself at its first start and keeps it in its installation volume, never replacing one that is already there; only for a kind that declares a generator, today 'oidc_signing_key'; req-tap-bake-minted-secrets). Required; a legacy required_secrets entry without it is read as 'disk' with a warning for one release.",
             "enum": [
               "disk",
-              "aws_secrets_manager"
+              "aws_secrets_manager",
+              "mint"
             ]
           },
           "secret_id": {
@@ -366,10 +367,11 @@
             "minLength": 1
           },
           "source": {
-            "description": "Where the value lives (req-tap-aws-secrets): 'disk' (an envelope with inline data under TAP_SECRETS_ROOT) or 'aws_secrets_manager' (a pointer envelope is generated with empty data, and TAP fetches the value into memory through the aws-secrets-source provider). Required; a legacy required_secrets entry without it is read as 'disk' with a warning for one release.",
+            "description": "Where the value lives (req-tap-aws-secrets): 'disk' (an envelope with inline data under TAP_SECRETS_ROOT) or 'aws_secrets_manager' (a pointer envelope is generated with empty data, and TAP fetches the value into memory through the aws-secrets-source provider) or 'mint' (this installation makes the secret itself at its first start and keeps it in its installation volume, never replacing one that is already there; only for a kind that declares a generator, today 'oidc_signing_key'; req-tap-bake-minted-secrets). Required; a legacy required_secrets entry without it is read as 'disk' with a warning for one release.",
             "enum": [
               "disk",
-              "aws_secrets_manager"
+              "aws_secrets_manager",
+              "mint"
             ]
           },
           "secret_id": {
@@ -753,6 +755,24 @@
         "landing_slug": [
           "landing_entity_id"
         ]
+      }
+    },
+    "api": {
+      "description": "The api section (req-boot-api-routes): which tap_api mounts serve credentials other than a browser session. On an install nobody logs in to, this record is the operator (req-boot-record-operator): whoever can change this record decides which routes answer bearer or signed requests from outside this install. Boot leaves the switches as they are only when neither this section nor TAP_BOOT_API__ROUTES supplies a list: the variable alone can switch routes on a record that omits the section.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["routes"],
+      "properties": {
+        "routes": {
+          "description": "The whole list of app labels whose mount /api/<label>/ serves bearer or signed requests from outside this install. Boot switches each named mount on through its app's preflight, and switches every other such mount off; an empty list switches them all off. A label that is not an installed mount with non-session access is refused before anything is written. Rides the boot-variable ladder: TAP_BOOT_API__ROUTES, a comma-separated list, wins over this list; an empty or blank variable counts as absent.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "description": "An app label: the mount /api/<label>/ serves bearer or signed requests from outside this install.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          }
+        }
       }
     },
     "ai": {

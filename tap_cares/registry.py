@@ -343,12 +343,15 @@ def kinds_holding(registry_key: str, *, besides: str) -> list[str]:
     A receiver is a switched API route named by its app label, never a `scope:key`, so no receiver can
     hold a component's registry key (ruling l1, tap#1766).
     """
+    from tap_cares.workflows.registry import workflow_registry
+
     return [
         kind
         for kind, registry in (
             ("collector", collector_registry),
             ("emitter", emitter_registry),
             ("action", action_registry),
+            ("workflow", workflow_registry),
         )
         if kind != besides and registry.get_optional(registry_key) is not None
     ]

@@ -19,6 +19,7 @@ carries a spec marker yet: the criteria stay Proposed until each is marked on th
 from __future__ import annotations
 
 import ast
+import logging
 import re
 from pathlib import Path
 from typing import Any
@@ -205,4 +206,16 @@ def test_the_loader_refuses_a_scenario_it_cannot_stand_behind(tmp_path: Path, bo
 def test_scenario(scenario: Scenario) -> None:
     reference = kit.run_and_undo(scenario, kit.REFERENCE)
     candidate = kit.run_and_undo(scenario, kit.UNDER_TEST)
+    kit.judge(scenario, reference, candidate)
+
+
+@pytest.mark.django_db
+def test_the_fallback_is_seen_however_logging_was_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue# 1843 - tap: a test that left ``tap_grid`` not propagating, as production's logging config
+    does, failed A-29/31/46 in every later test on that worker, because the kit listened on the root."""
+    monkeypatch.setattr(logging.getLogger("tap_grid"), "propagate", False)
+    (scenario,) = [s for s in SINGLE_CONNECTION if s.id == "A-29"]
+    reference = kit.run_and_undo(scenario, kit.REFERENCE)
+    candidate = kit.run_and_undo(scenario, kit.UNDER_TEST)
+    assert candidate.fallback_logged
     kit.judge(scenario, reference, candidate)

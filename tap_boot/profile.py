@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@16f73031a630/550fb7a69ab4 (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@16f73031a630/a4b809b15468 (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@08569e4a374d/550fb7a69ab4 (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@08569e4a374d/a4b809b15468 (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a
@@ -18,6 +18,7 @@ Spec: specs/spec-tap-boot-v0.md (req-boot-profile).
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
@@ -59,6 +60,7 @@ logger = logging.getLogger(__name__)
 # into memory through the `aws-secrets-source` provider, whose registered name this is.
 VALUE_STORE_DISK = "disk"
 VALUE_STORE_AWS = "aws_secrets_manager"
+VALUE_STORE_MINT = "mint"
 
 # The scopes of the two consumers outside population (req-tap-aws-secrets): an auth
 # provider's client credentials (tap_auth.providers.secrets, scope "auth") and a private
@@ -183,6 +185,13 @@ class BootProfile:
     # Raw ai section (req-boot-ai-section): the agent tool bounds. tap_ai owns the reading
     # (tap_ai/boot.py); the bootloader carries it and records the resolved bounds.
     ai: dict[str, Any] | None = None
+    # Raw api section (req-boot-api-routes): the mounts that serve non-session credentials. tap_api
+    # owns the reading (tap_api/boot.py); the bootloader carries it and applies it after population.
+    api: dict[str, Any] | None = None
+    # The canonical sha256 of the record file this profile was loaded from (tap.boot_records), so an
+    # act the record makes in an operator's place can name it (req-boot-record-operator-2). None only
+    # for a profile built in code rather than loaded.
+    digest: str | None = None
     # Deployment-context classification, orthogonal to the plugin set. None = unclassified.
     # Fail-closed guards (e.g. the dev-passkey import gate, req-tap-auth-passkey-dev-bootstrap-4)
     # allowlist off an EXPLICIT value; it only tightens, never the DEBUG posture selector.
@@ -266,7 +275,11 @@ def load_profile(profile_id: str) -> BootProfile:
     except JsonFileError as exc:
         raise BootProfileError(f"Boot profile '{profile_id}': {exc}") from exc
 
-    return _parse(profile_id, data)
+    from tap.boot_records import canonical_digest_data
+
+    # The digest of the parsed record itself, never of a second read of the file: an act stored
+    # with it names exactly the contents this boot applies.
+    return dataclasses.replace(_parse(profile_id, data), digest=canonical_digest_data(data))
 
 
 _COMPONENT_KEYS = ("collector", "emitter", "action", "receiver")
@@ -329,8 +342,9 @@ def _parse(profile_id: str, data: dict[str, Any]) -> BootProfile:
         auth=data.get("auth"),
         web=data.get("web"),
         ai=data.get("ai"),
+        api=data.get("api"),
         profile_kind=data.get("profile_kind"),
-        required_secrets=_secret_entries(profile_id, data),
+        required_secrets=_minted_checked(profile_id, identity, _secret_entries(profile_id, data)),
         configurations=tuple(
             ProfileConfiguration(
                 entity_id=e["entity_id"],
@@ -353,6 +367,32 @@ def _parse(profile_id: str, data: dict[str, Any]) -> BootProfile:
         consumers.append((identity.secret_ref, "identity.secret_key"))
     _validate_secret_coherence(profile, extra_consumers=tuple(consumers))
     return profile
+
+
+def _minted_checked(
+    profile_id: str, identity: installation_identity.IdentityDeclaration, entries: tuple[RequiredSecret, ...]
+) -> tuple[RequiredSecret, ...]:
+    """Refuse a ``source: mint`` entry the installation could not mint or keep (req-tap-bake-minted-secrets).
+
+    Two refusals, both naming the entry: a kind with no generator, and a record whose identity is
+    wholly ``environment``, since then no initializer runs and nothing would ever make the secret.
+    """
+    from tap.minted_secrets import MINTABLE_KINDS
+
+    for entry in entries:
+        if entry.source != VALUE_STORE_MINT:
+            continue
+        if entry.kind not in MINTABLE_KINDS:
+            raise BootProfileError(
+                f"Boot profile '{profile_id}': secret {entry.scope}:{entry.key} declares source 'mint', but kind "
+                f"{entry.kind!r} has no generator; an installation can mint only: {', '.join(sorted(MINTABLE_KINDS))}"
+            )
+        if not identity.needs_initializer:
+            raise BootProfileError(
+                f"Boot profile '{profile_id}': secret {entry.scope}:{entry.key} declares source 'mint', but the "
+                "record's identity is wholly 'environment', so no initializer runs and nothing would mint or keep it"
+            )
+    return entries
 
 
 def _secret_entries(profile_id: str, data: dict[str, Any]) -> tuple[RequiredSecret, ...]:

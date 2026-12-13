@@ -42,7 +42,7 @@ ARG TAP_FIPS_ACTIVATION=system
 # The Wolfi base, pinned tag@digest, written ONCE here (req-cicd-base-image-labels): every
 # FROM below uses it, and the two OCI base-image labels in `base` are derived from it, so the
 # pin and the labels cannot disagree. Renovate's dockerfile manager reads this ARG's default.
-ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base:latest@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd
+ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base:latest@sha256:bfabb3bc945076de490603cd5bd0592c5cc1ae32b5f98450816754a08bd0ab3b
 
 # ============================================================================
 # ossl-builder — compile the pinned OpenSSL FIPS provider (fips.so)
@@ -94,14 +94,16 @@ LABEL org.opencontainers.image.base.name="${WOLFI_BASE%%@*}" \
 # (.so.3) that remain belong to `apk-tools` and never share a process with postgres.
 RUN for i in 1 2 3; do \
       if apk add --no-cache \
-    postgresql-18=18.7-r2 \
-    postgresql-18-client=18.7-r2 \
-    postgresql-18-oci-entrypoint=18.7-r2 \
-    libpq-18=18.7-r2 \
+    postgresql-18=18.7-r3 \
+    postgresql-18-client=18.7-r3 \
+    postgresql-18-oci-entrypoint=18.7-r3 \
+    libpq-18=18.7-r3 \
     krb5-libs=1.22.3-r0 \
-    libldap-2.7=2.7.2-r1 \
+    libldap-2.7=2.7.2-r2 \
     gosu \
-    openssl-4.0=4.0.4-r0 \
+    openssl-4.0=4.0.4-r4 \
+    openssl-4.0-libcrypto=4.0.4-r4 \
+    openssl-4.0-libssl=4.0.4-r4 \
     bash \
     tzdata \
       ; then break; fi; \

@@ -310,6 +310,9 @@ class TestQ15Fixes:
             ("AKIA" + "ABCDEFGHIJKLMNOP", "aws-access-key-id"),
             ("xoxb-" + "1234567890-abcdefghij", "slack-token"),
         ],
+        # Named by label: the default id is the value, which a published test id must not carry (the
+        # durations' id scan found these on PR# 1916 - tap). Joined above so no tree scan sees them either.
+        ids=["github-token", "aws-access-key-id", "slack-token"],
     )
     def test_an_unregistered_credential_shape_is_masked_by_pattern(self, shape, label):
         assert mask(f"token={shape} next") == f"token={masked(label)} next"

@@ -101,6 +101,8 @@ For the plugin-refactor additions (pre-boot stage, install section, snapshot, va
 | req-boot-identity | [Identity Section](#identity-section) | Proposed | **Backlog, not critical path.** Generate a keystone only if none exists; v0 keystone comes from plugin GRIFT |
 | req-boot-idempotent | [Idempotent Re-Apply](#idempotent-re-apply) | Implemented | **v0 principle** (ops are idempotent; seed + admin re-apply tested); formal convergence contract deferred |
 | req-boot-trust | [Config-As-Code Trust Model](#config-as-code-trust-model) | Implemented | **v0.** Boot config is code-level-trusted; guards are anti-footgun, not anti-operator |
+| req-boot-record-operator | [The Record Is The Operator's Voice](#the-record-is-the-operators-voice) | Proposed | **Owner ruling 2026-12-13, Q79a.** On an install nobody logs in to, a record's declaration is the operator's decision: only for decisions a named field carries, each recorded as the record's act (tap#1903) |
+| req-boot-api-routes | [Routes On From The Record](#routes-on-from-the-record) | In Development | **Owner ruling 2026-12-13, Q79c.** A top-level `api.routes` list names the `tap_api` mounts that serve non-session credentials; boot switches them through the same preflight as the command and records the record as the actor (tap#1905) |
 | req-boot-secrets | [Secret References Only](#secret-references-only) | Implemented | **v0.** Profiles reference `TAP_SECRETS_ROOT` keys / env, never embed secrets; missing secret fails loud at apply |
 | req-boot-required-secrets | [Required Secrets Declaration](#required-secrets-declaration) | Implemented | **Built 2026-08-09** (design locked same day). Top-level `required_secrets` manifest (envelope identity `scope`/`key`/`kind` + least-privilege `note`) plus bare `"scope:key"` consumption refs on population steps; two fail-loud coherence rules (every ref resolves; no entry orphaned by enabled steps) make the dual declaration a checked guard, not a drift point; presence + kind verified **offline** in the population preflight before the live self-tests (`req-boot-obs-preflight`). The host-/provisioning-readable half of the credential story — what the live self-test (in-container, network) cannot provide |
 | req-boot-spawn-bridge | [Spawn Bridge](#spawn-bridge) | Implemented | **v0.** `spawn-session.sh` calls the bootloader; dev == customer standup |
@@ -376,11 +378,11 @@ The canonical baseline is **minimal, not maximal.** The old `base` profile insta
 
 The replacement model:
 
-- **`core` (`boot/core.boot.json`) — the baseline.** Zero plugins: the core `tap_*` apps only (grid + auth + web + api + cares + boot + health), a bare grid with only the core-owned types (`entity`, `edge`, `batch`, `keystone`, `dimension`, `search`), reaching out to nothing. What a real deployment starts from and *adds to*; the intended default a plain spawn boots. Minimal attack surface (the reconciliation posture favours the smallest declared set). **Landed + live-verified:** a zero-plugin `core` boots healthy, reconciliation `0 == 0`.
+- **`core` (`boot/core.boot.json`) — the baseline.** Zero plugins: the core `tap_*` apps only (grid + auth + web + api + cares + boot + health), a bare grid with only the core-owned types (`entity`, `edge`, `batch`, `keystone`, `dimension`, `search`), reaching out to nothing. What a real deployment starts from and *adds to*: the product baseline (a plain spawn boots `core_dev`, below). Minimal attack surface (the reconciliation posture favours the smallest declared set). **Landed + live-verified:** a zero-plugin `core` boots healthy, reconciliation `0 == 0`.
 - **`core_dev` (`boot/core_dev.boot.json`) — the core test tier.** `core` + the fixtures the core suites run against: `grid_fixtures` (the neutral `grid_fixtures__*` vocabulary they build fixtures from), `gryphon_playground` (the Gryphon scenario corpus) and `validation_sample` (the in-tree sample plugin). Install-only: the one seed is `grid_fixtures`' run configuration for the cold-boot canary, and nothing is seeded from the other two. **Landed**; the last two were added 2026-12-07 so pre-boot reinstalls them on every start (tap#1753). Only `grid_fixtures` is the *baseline vocabulary* a plugin workspace is given (`req-dev-workspace-spawn-9`).
 - **Every other profile is additive.** `samsite` = `core` + its plugin set. A **plugin's standalone-test profile is plugin-owned**. Its location has **moved into the package**: `spec-tap-boot-bootstrap.md` (`req-boot-bootstrap-records-in-package`) supersedes the old plugin-root `plugins/<slug>/<slug>.boot.json` location with in-package boot **records** at `tap_plugin/<slug>/boot/<name>.boot.json` — because a root-level file does not ship in the wheel and so cannot be fetched from an index/wheelhouse, whereas an in-package record rides the artifact and is source-type-agnostic. They boot via a bootstrap pointer (`spawn --from <source-ref>#<record>`), and a plugin may ship several (instance flavors). First instance: `gryphon_playground`'s `boot/playground.boot.json` + `boot/soak.boot.json` (`core` floor + `grid_fixtures` + `gryphon_playground`).
 
-Test tiering is the corollary: the FULL lane's "one container, everything imported" model is the *only* thing `base = everything` was really buying. Moving to a minimal baseline means the core suites run on `core_dev`, each plugin's suite runs on its own per-plugin profile, and the fleet-asserting tests (e.g. `tap_plugins/tests/test_report.py`, which asserts specific plugins appear in the report) run on the union tier — see `req-dev-validation-suite-tiers`.
+Test tiering is the corollary: the FULL lane's "one container, everything imported" model is the *only* thing `base = everything` was really buying. Moving to a minimal baseline means the core suites run on `core_dev`, each plugin's suite runs on its own per-plugin profile, and the fleet-asserting tests that once ran on the union tier went with it (tap#638): each plugin and product repository now proves itself against core `main` in its own nightly, and `tap_plugins/tests/test_report.py` runs with the core suites against whatever is installed — see `req-dev-validation-suite-tiers` and `req-dev-validation-product-line-lanes`.
 
 #### Acceptance Criteria
 
@@ -868,7 +870,7 @@ the *target* design above are not yet built and remain `Proposed`:
   migration role** holding only the DDL + `GRANT` authority that plugin install and `migrate`
   need, used exclusively by `manage.py boot` / `migrate` and never at runtime; (2) a
   **runtime application role** holding DML only (no DDL, no ownership) for the web app's
-  writable `default` connection; (3) the read-only search role (`tap_gryphon_ro`,
+  writable `default` connection; (3) the read-only search role (`tap_search_ro`,
   `req-grid-search-readonly-role.sec`) already planned. Payoff beyond least privilege: if the
   *runtime* role is not the table owner, PostgreSQL Row-Level Security policies apply to it
   **without** needing `FORCE ROW LEVEL SECURITY`, directly de-risking the RLS owner-bypass
@@ -1013,6 +1015,74 @@ Boot config is trusted at the same level as application code. Guards defend agai
 
 ---
 
+### The Record Is The Operator's Voice
+----
+RID: `req-boot-record-operator`
+
+Status: `Proposed`
+
+`req-boot-trust` already trusts a boot record as it trusts code. Several later requirements were still written for an operator at a shell: switching a route on (`req-tap-api-route-switch`), placing a signing key (`req-boot-secrets`), registering an agent's client (`req-tap-auth-oauth-clients`). An install defined wholly by its record, such as a product image in a Codespace or the local compose file, has no such person. For that install the record's author is the operator.
+
+Owner ruling 2026-12-13, Q79, verbatim: "Q79: a yes, b yes, c yes, d yes, e explain more about what this entails? are we weakening / bypassing any security here?" Item a, as put to the owner: on installs nobody logs in to, the boot record is the operator's voice (tap#1903).
+
+#### Implementation
+
+- **Only what a field carries.** A record decides an operator's decision only through a field the schema names for it and describes. Nothing is inferred from a record's kind, from another field, or from a field's absence (explicit over silent defaults).
+- **The decisions a record may make in an operator's place** are listed here, and the list grows only by amending this requirement: turning a non-session API route on (`req-boot-api-routes`); having the install mint a secret it can generate for itself ([`req-tap-bake-minted-secrets`](spec-tap-baked-instance.md#the-install-mints-what-it-can-generate)). Two more are written down and parked, not to be built yet (Owner ruling 2026-12-13, Q85, verbatim: "85 a yes, b yes, c yes, d yes, e yes", items b and c): accepting loopback origins for agent sign-in (`req-tap-auth-oauth-loopback`) and declaring the hosts allowed to identify agent clients (`req-tap-auth-oauth-clients`).
+- **Every such knob follows the ladder** of `req-boot-variable-resolution`: flag over environment over record, the environment name made by the one rule (`TAP_BOOT_<SECTION>__<KEY>`), and the effective value recorded with its source. Owner note 2026-12-13, verbatim: "are we following the approach that we allow boot record, flag, and environment variable for settings? this should be the standard pattern for most of these knobs." The last rung is absent, never a built-in default: a knob no layer sets leaves the decision unmade (as `req-boot-ai-section-4` does for the bounds). Three follow-ups are ruled and not built here (Owner ruling 2026-12-13, Q86, verbatim: "coalfire dc: yes, 6 yes, stated, 8 yes / atc 2 yes, e yes, f yes" (read by the coordinating session as D3 yes, D6 yes as stated, D8 yes; and its own items d, e and f yes)): **d**, `auth.agent_oauth`'s own settings (enabled, both lifetimes, the signing key's name), read from the record only today, come onto the ladder (tap#1909); **e**, an environment variable may therefore make one of these decisions, a route switched on by `TAP_BOOT_API__ROUTES` included, with its source recorded; **f**, the flag layer is built (tap#1910). `manage.py boot` already has flags wired by hand beside the ladder, `--profile` over `TAP_BOOT_PROFILE` and `--collections`, while `resolve_var` still reserves its flag layer; owner note, verbatim: "i thought we already had a flag configuration for some of the variables. take a look at what's already built and standardize the implementation." So f audits every boot flag and knob first and ends with one implementation. Where the act is recorded as the record's (`-2`), a value that came from the environment is recorded with that source beside the record's id. A declaration that is an entry of a list of objects, such as one `secrets` entry's `source`, is structure, not a scalar knob, and stays the record's alone; each requirement says which its field is.
+- **Recorded as the record's act.** Where the operator's act is recorded with who and when, the record's act is recorded with the profile id, the record's digest and the boot run, never with a person's name and never with the bootloader actor alone.
+- **A person's later act wins until the next boot.** A command run by a person after boot changes the state as it does today. The next boot applies the record again (`req-boot-idempotent`).
+- **Who this trusts.** Whoever can change the record an install boots from is an operator of that install. That was already so for plugins, auth providers and roles; these fields add the agent-facing surface to it, and each field's schema description says so.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-boot-record-operator-1 | Listed, Not Inferred | Proposed | Each decision in the list above is made only by its own schema field; a record without the field leaves the decision exactly as an install with no operator act has it. | Owner ruling 2026-12-13, Q79a. |
+| req-boot-record-operator-2 | The Record Is Named | Proposed | The stored record of each such act names the profile id, the record's digest and the boot run. | |
+
+---
+
+### Routes On From The Record
+----
+RID: `req-boot-api-routes`
+
+Status: `In Development`
+
+A record names the `tap_api` mounts that serve non-session credentials. Owner ruling 2026-12-13, Q79, verbatim: "Q79: a yes, b yes, c yes, d yes, e explain more about what this entails? are we weakening / bypassing any security here?" Item c, as put to the owner: a record field turns named routes on at boot, recorded as the record author's act (tap#1905). It amends `req-tap-api-route-switch` (`tap_api/specs/spec-tap-api-v0.md`), whose "Installs off" stays true for a record that names no route.
+
+```json
+"api": {"routes": ["mcp"]}
+```
+
+#### Implementation
+
+- **On the ladder.** `api.routes` resolves through `resolve_var`: `TAP_BOOT_API__ROUTES` in the environment, a comma-separated list of labels, wins over the record's list; a flag is reserved (tap#1910). An empty or blank variable counts as absent and falls through to the record, so the environment cannot spell an empty list: only a record's `"routes": []` is the list that switches every mount off. A variable that is set and names no label (only commas and spaces) is refused, never read as that empty list, and so is a list that names a label twice. The boot record carries the effective list and its source (`variables`, section `api`, key `routes`).
+- **Schema.** A top-level `api` object, no unknown keys, with `routes`: a list of app labels, each described as "serves bearer or signed requests from outside this install". The schema checks each label's form. Whether a label is a registered non-session mount is checked at the resolve stage, for a list from either layer: before the boot's first write and under `boot --check`, as an unknown plugin or collector key is. A session-only mount is refused there too.
+- **After the settings.** Boot switches the routes in a phase of its own, `api`, after the population phase, where the `configurations` entries are applied, so a route's own settings exist when its preflight runs. A record with no population steps reaches it too. A boot given no record (`--allow-empty`) switches nothing: there is no record to name as the actor.
+- **Also after a failed population.** The phase runs when the population phase failed, with a `BootError` or any other exception, and the population failure is then raised unchanged. After a failed population the phase only takes away: a named route whose preflight fails is switched off and an omitted one is switched off, but a named route whose preflight passes is left as it was and never newly switched on, because the settings that preflight read may be an earlier boot's. Without this a route on from an earlier boot would stay on through a boot whose record can no longer vouch for it.
+- **Owned by `tap_api`.** `tap_api/boot.py` reads the list and applies it; the bootloader carries the section and calls it, as it does for `web` and `ai`.
+- **Through the same preflight.** Boot runs the app's `api_route_preflight()` as `manage.py api_route on` does. It is not skippable from the record. A preflight that raises has vouched for nothing: it is a refusal like a reported problem, the route ends off, and the other mounts are still switched. Only the exception's type is logged and reported, never its text.
+- **Each switch on its own.** The mounts the list omits are switched off first. A switch write that raises is that mount's own failed step, naming the exception's type and what the switch reads now; the other mounts are still applied and the phase fails. While a mount the list omits is still on because its write failed, no named route is newly switched on. A switch that cannot be read after its failed write is not taken as off: its state is unknown, the step says so and carries no `serving` value, and the same hold applies.
+- **A failed preflight ends with the route off, whatever it was before.** The command refuses before it touches the stored state, so a route switched on by an earlier boot would stay on. Boot does not reuse that behaviour: a named route whose preflight fails is switched off and that flip is recorded as the record's act (`ApiRoute.record_act`: the profile id, the record's digest, taken from the parsed record this boot applies and not from a second read of the file; a boot with no digest or no boot run id, such as a profile built in code or a caller that passes no boot record, is refused before any write when a route list is in effect, the boot run and the list's source, kept per flip by the row's history beside the bootloader actor; null on a person's flip), so a record never keeps serving a route it can no longer vouch for, also when the phase's failure rule lets the start continue.
+- **A refused route fails the boot's API step,** named in the boot log and the boot record (one `api-route` step per switched mount) with each problem. Every switched mount is made to match the list first, so a refused route never leaves another one unswitched; then the phase fails and the boot ends as a boot with a failed population step ends, with a non-zero exit. No new failure rule is made here.
+- **The list is the whole truth (D3, decided).** Owner ruling 2026-12-13, Q86, verbatim: "coalfire dc: yes, 6 yes, stated, 8 yes / atc 2 yes, e yes, f yes" (read by the coordinating session as D3 yes, D6 yes as stated, D8 yes; and its own items d, e and f yes). Where an effective list exists, from the record or the environment, a registered non-session mount it does not name is switched off at boot, so a list can also take a route away and two boots converge. An empty list switches every such mount off. Where no layer supplies a list, nothing is switched.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-boot-api-routes-1 | On At Boot | In Development | A record naming `mcp` in `api.routes`, with the route's settings and bounds in place, serves `/api/mcp/` after its first boot with no command run. | Owner ruling 2026-12-13, Q79c. Tested on the switch's stored state with stand-in mounts; a real `/api/mcp/` answering after a first boot is first run in the rampart-20x-playground local compose stack (rampart-20x-playground-tap#200). |
+| req-boot-api-routes-2 | Preflight Still Refuses | Implemented | With a required setting or bound unset, the same record leaves the route off, and the boot log and record name each problem. | |
+| req-boot-api-routes-6 | A Failed Preflight Switches Off | Implemented | A route on from an earlier boot, whose preflight fails at a later boot of the same record, is off after that boot, with the flip recorded as the record's act, whether or not the start continues. | AI review of PR# 1908 - tap, round 1. |
+| req-boot-api-routes-3 | The Record Is The Actor | Implemented | The switch's history row for that flip names the profile id, digest and boot run (`req-boot-record-operator-2`). | |
+| req-boot-api-routes-4 | Unknown Label Refused | Implemented | A label that is not a registered non-session mount fails profile validation, naming it. | |
+| req-boot-api-routes-5 | Absent Changes Nothing | Implemented | With no effective list, neither an `api.routes` in the record nor `TAP_BOOT_API__ROUTES`, boot switches nothing: a fresh grid has no recorded state, and state a person set earlier stays as it was. | `req-tap-api-route-switch-1`. Reworded after the AI review of PR# 1908 - tap, round 3: absence is of the effective list. |
+| req-boot-api-routes-7 | The Environment Alone | Implemented | A record with no `api` section, booted with `TAP_BOOT_API__ROUTES=mcp`, has `mcp` on after boot when its preflight passes, recorded with source `env` beside the record's id. | Owner ruling 2026-12-13, Q86 e. |
+| req-boot-api-routes-8 | The List Takes Away | Implemented | A mount on from an earlier boot, absent from a later boot's effective list, is off after that boot; an empty list switches every registered non-session mount off. | D3, owner ruling 2026-12-13, Q86. |
+
+---
+
 ### Secret References Only
 ----
 RID: `req-boot-secrets`  
@@ -1023,7 +1093,7 @@ Boot profiles reference secrets; they never contain them.
 
 #### Implementation
 
-- Profile sections that need secrets carry **references** to keys under `TAP_SECRETS_ROOT`; the referenced secret is resolved at apply time by the owning handler.
+- Profile sections that need secrets carry **references** to keys under `TAP_SECRETS_ROOT`; the referenced secret is resolved at apply time by the owning handler. One exception, added 2026-12-13: an entry whose `source` is `mint` is kept in the installation volume, never under `TAP_SECRETS_ROOT`, and the runtime reads both places ([`req-tap-bake-minted-secrets`](spec-tap-baked-instance.md#the-install-mints-what-it-can-generate)). The record still carries a reference and never a value.
 - Secret values are never embedded in profile files and never persisted to the database (consistent with `req-tap-auth-providers` secret handling).
 - A reference to a missing secret fails loud at apply (and is surfaced by `--dry-run` where the check is offline-safe).
 - Boot logging redacts secret values (`req-boot-report`).
@@ -1033,7 +1103,7 @@ Boot profiles reference secrets; they never contain them.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-boot-secrets-1 | References Only | Proposed | Profiles carry secret references under `TAP_SECRETS_ROOT`, never values. | |
+| req-boot-secrets-1 | References Only | Proposed | Profiles carry secret references, never values; a referenced envelope lives under `TAP_SECRETS_ROOT`, or, for an entry whose `source` is `mint`, in the installation volume. | Reworded 2026-12-13 for `req-tap-bake-minted-secrets`. |
 | req-boot-secrets-2 | Missing Secret Fails | Proposed | An unresolved secret reference fails loud at apply. | |
 
 ---
