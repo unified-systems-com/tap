@@ -11,6 +11,9 @@ is written by one process per invocation: the only one, or xdist worker ``gw0`` 
 collects the same items and applies the same split). pytest-split is the only deselection in this
 lane; anything else that deselects would make the union fall short, and the check fails closed.
 
+Ids are recorded as ``tap.shard_coverage.opaque(id)``, their sha256, never as text: the record is
+published, and an id can carry a value built at collection time that no scan saw (tap#1855).
+
 The check lives in ``tap.shard_coverage`` (stdlib only, for a bare runner)::
 
     python -m tap.shard_coverage --check <dir with every shard's records> --shards N
@@ -26,6 +29,8 @@ from pathlib import Path
 
 import pytest
 
+from tap.shard_coverage import opaque
+
 ENV = "TAP_SHARD_RECORD"
 
 
@@ -38,9 +43,9 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if not _recording():
         yield
         return
-    collected = [item.nodeid for item in items]
+    collected = [opaque(item.nodeid) for item in items]
     yield
-    kept = [item.nodeid for item in items]
+    kept = [opaque(item.nodeid) for item in items]
     full = sorted(collected)
     digest = hashlib.sha256("\n".join(full).encode("utf-8")).hexdigest()
     out = Path(os.environ[ENV])

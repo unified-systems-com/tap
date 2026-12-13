@@ -13,6 +13,8 @@ from typing import Any
 import pytest
 import yaml
 
+from tap.shard_coverage import opaque
+
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "core-ci.yml"
 
 
@@ -83,7 +85,7 @@ def test_the_durations_stay_out_of_the_tree_and_the_scan_and_never_fail_the_lane
     assert "runtime-output/test-durations" not in copy["run"] and "runtime-output" not in keep["with"]["path"]
     assert keep["with"]["path"] == "${{ runner.temp }}/test-durations.json"
     assert scan["id"] == "scan"
-    assert keep["if"] == "${{ !cancelled() && steps.scan.outcome == 'success' }}"
+    assert keep["if"] == ("${{ !cancelled() && steps.scan.outcome == 'success' && steps.idscan.outcome == 'success' }}")
     assert keep["continue-on-error"] is True
 
 
@@ -264,7 +266,13 @@ def _run_keep_fresh(tmp_path: Path, durations: dict[str, float], kept: list[str]
     (tmp_path / "test-durations.json").write_text(json.dumps(durations), encoding="utf-8")
     if kept is not None:
         (tmp_path / "shard-record").mkdir()
-        record = {"group": 1, "collection": "x", "collected": sorted(durations), "kept": kept}
+        # As tap.shard_record writes it: each id's sha256, never the id (tap#1855).
+        record = {
+            "group": 1,
+            "collection": "x",
+            "collected": sorted(opaque(k) for k in durations),
+            "kept": [opaque(k) for k in kept],
+        }
         (tmp_path / "shard-record" / "shard-record-1-x.json").write_text(json.dumps(record), encoding="utf-8")
     done = subprocess.run(
         ["python3", "-I", "-"],
@@ -336,3 +344,61 @@ def test_unusable_shard_durations_warn_and_never_fail_the_lane(
     assert "::warning::this shard's durations or record are unusable" in done.stdout
     assert _SENTINEL not in done.stdout + done.stderr
     assert not (tmp_path / "test-durations.json").exists()
+
+
+def _run_id_list(tmp_path: Path, body: str) -> tuple[str, Path]:
+    """Run the id-scan step's listing, as the workflow holds it, from the repository root."""
+    run = _step("Scan the per-test durations' test ids")["run"]
+    script = textwrap.dedent(run.split("python3 -I - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0])
+    (tmp_path / "test-durations.json").write_text(body, encoding="utf-8")
+    (tmp_path / "durations-scan").mkdir()
+    done = subprocess.run(
+        ["python3", "-I", "-"],
+        input=script,
+        cwd=WORKFLOW.parents[2],
+        env={"RUNNER_TEMP": str(tmp_path), "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout, tmp_path / "durations-scan" / "test-ids.txt"
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-14")
+def test_the_durations_test_ids_are_scanned_before_they_leave_the_runner() -> None:
+    """George, 2026-12-13 (tap#1855): the durations keep real ids for pytest-split, so gitleaks scans them;
+    a finding or a scan that cannot run drops the upload, and the lane's verdict stays the instance scan's."""
+    idscan = _step("Scan the per-test durations' test ids")
+    assert idscan["id"] == "idscan" and idscan["continue-on-error"] is True
+    run = idscan["run"]
+    assert 'gitleaks dir "$RUNNER_TEMP/durations-scan" --config .gitleaks.toml --no-banner --redact' in run
+    assert 'rm -f "$RUNNER_TEMP/test-durations.json"' in run
+    names = [s.get("name") for s in _line_steps()]
+    assert (
+        names.index("Copy out the per-test durations")
+        < names.index("Scan the per-test durations' test ids")
+        < names.index("Keep the per-test durations")
+    )
+    assert "steps.idscan.outcome == 'success'" in _step("Keep the per-test durations")["if"]
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-14")
+def test_the_id_scan_skips_only_files_the_tree_scan_allowlists(tmp_path: Path) -> None:
+    ids = {
+        "tap/tests/test_credential_patterns.py::test_shape[x]": 1.0,
+        "tap/tests/test_credential_patterns_extra.py::test_other": 1.0,
+        "t.py::a": 2.0,
+    }
+    out, listed = _run_id_list(tmp_path, json.dumps(ids))
+    assert listed.read_text(encoding="utf-8").splitlines() == [
+        "t.py::a",
+        "tap/tests/test_credential_patterns_extra.py::test_other",
+    ]
+    assert "2 of 3 test ids to scan; 1 from files the tree scan allowlists" in out
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-14")
+def test_unlistable_durations_are_dropped_and_said(tmp_path: Path) -> None:
+    out, listed = _run_id_list(tmp_path, "{not json")
+    assert not listed.exists() and not (tmp_path / "test-durations.json").exists()
+    assert "::warning::the durations' test ids could not be listed (JSONDecodeError)" in out
