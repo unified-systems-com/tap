@@ -1058,7 +1058,8 @@ A record names the `tap_api` mounts that serve non-session credentials. Owner ru
 
 - **Schema.** A top-level `api` object, no unknown keys, with `routes`: a list of app labels, each described as "serves bearer or signed requests from outside this install". A label that is not a registered non-session mount is refused at profile load.
 - **After the settings.** Boot switches the routes after the `configurations` entries are applied in the same boot, so a route's own settings exist when its preflight runs.
-- **Through the same preflight.** Boot calls the same code as `manage.py api_route on`, including the app's `api_route_preflight()`. A problem leaves the route off. It is not skippable from the record.
+- **Through the same preflight.** Boot runs the app's `api_route_preflight()` as `manage.py api_route on` does. It is not skippable from the record.
+- **A failed preflight ends with the route off, whatever it was before.** The command refuses before it touches the stored state, so a route switched on by an earlier boot would stay on. Boot does not reuse that behaviour: a named route whose preflight fails is switched off and that flip is recorded as the record's act, so a record never keeps serving a route it can no longer vouch for, also when the phase's failure rule lets the start continue.
 - **A refused route fails the boot's API step,** named in the boot log and the boot record with each problem. Whether that stops the start follows the record's existing failure rule for the phase; no new rule is made here.
 - **OPEN, for the owner (D3): is the list the whole truth?** Proposed: yes. On an install whose record carries `api.routes`, a registered non-session mount the list does not name is switched off at boot, so a record can also take a route away and two boots of one record converge. The alternative, the list only ever adds, leaves a route on after it is removed from the record.
 
@@ -1068,9 +1069,10 @@ A record names the `tap_api` mounts that serve non-session credentials. Owner ru
 | --- | --- | :---: | --- | --- |
 | req-boot-api-routes-1 | On At Boot | Proposed | A record naming `mcp` in `api.routes`, with the route's settings and bounds in place, serves `/api/mcp/` after its first boot with no command run. | Owner ruling 2026-12-13, Q79c. |
 | req-boot-api-routes-2 | Preflight Still Refuses | Proposed | With a required setting or bound unset, the same record leaves the route off, and the boot log and record name each problem. | |
+| req-boot-api-routes-6 | A Failed Preflight Switches Off | Proposed | A route on from an earlier boot, whose preflight fails at a later boot of the same record, is off after that boot, with the flip recorded as the record's act, whether or not the start continues. | AI review of PR# 1908 - tap, round 1. |
 | req-boot-api-routes-3 | The Record Is The Actor | Proposed | The switch's history row for that flip names the profile id, digest and boot run (`req-boot-record-operator-2`). | |
 | req-boot-api-routes-4 | Unknown Label Refused | Proposed | A label that is not a registered non-session mount fails profile validation, naming it. | |
-| req-boot-api-routes-5 | Absent Changes Nothing | Proposed | A record with no `api` section switches nothing on or off. | `req-tap-api-route-switch-1`. |
+| req-boot-api-routes-5 | Absent Changes Nothing | Proposed | A record with no `api` section switches nothing on or off: a fresh grid has no recorded state, and state a person set earlier stays as it was. What an empty `routes` list does follows D3. | `req-tap-api-route-switch-1`. |
 
 ---
 

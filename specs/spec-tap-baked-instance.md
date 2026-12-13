@@ -731,10 +731,10 @@ Owner ruling 2026-12-13, Q79, verbatim: "Q79: a yes, b yes, c yes, d yes, e expl
 #### Implementation
 
 - **A source, beside `disk` and `aws_secrets_manager`.** `mint` is declared on a `secrets` entry. Core supplies it; it is not a plugin's source.
-- **A kind opts in** by declaring a generator with its parameters. A record naming `mint` for a kind with no generator is refused at profile load, naming the kind. Kinds with a generator at first: `oidc_signing_key` (RSA, the size `mint_dev_oidc_signing_key` makes today and never below the 2048 bits `req-tap-auth-oauth-server` requires) and `django_secret_key`.
+- **A kind opts in** by declaring a generator with its parameters. A record naming `mint` for a kind with no generator is refused at profile load, naming the kind. The one kind with a generator at first is `oidc_signing_key` (RSA, the size `mint_dev_oidc_signing_key` makes today and never below the 2048 bits `req-tap-auth-oauth-server` requires).
+- **Not the Django secret key.** `django_secret_key` declares no generator: that key is minted only by `identity.secret_key: "mint"`, and an `identity.secret_key` pointer still resolves only through a `disk` or `aws_secrets_manager` envelope and keeps nothing (`req-tap-bake-identity-declared`). A pointer that names a `mint` entry is refused at profile load.
 - **Made once, by the initializer,** on the first start whose record declares it, under the installation lock, and kept in the installation volume with the same file mode and reader as the minted secret key (`req-tap-bake-identity-declared`). Every later start reads it back. Nothing regenerates it while it exists.
 - **Never in a record, an image or a prebuild.** The value is created after the prebuild guard (`req-tap-bake-hosts-1`), so two Codespaces from one prebuild hold different keys.
-- **`identity.secret_key: "mint"` is unchanged.** Whether it becomes a case of this source is left to the build; both read the same volume.
 - **Rotation is not designed (D6).** A minted key lives as long as the installation volume. When the volume is replaced, tokens signed with the old key stop verifying and clients sign in again. Stated, not solved.
 
 #### Acceptance Criteria
