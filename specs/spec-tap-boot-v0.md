@@ -1100,7 +1100,7 @@ Boot profiles reference secrets; they never contain them.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-boot-secrets-1 | References Only | Proposed | Profiles carry secret references under `TAP_SECRETS_ROOT`, never values. | |
+| req-boot-secrets-1 | References Only | Proposed | Profiles carry secret references, never values; a referenced envelope lives under `TAP_SECRETS_ROOT`, or, for an entry whose `source` is `mint`, in the installation volume. | Reworded 2026-12-13 for `req-tap-bake-minted-secrets`. |
 | req-boot-secrets-2 | Missing Secret Fails | Proposed | An unresolved secret reference fails loud at apply. | |
 
 ---

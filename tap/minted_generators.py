@@ -104,7 +104,7 @@ def ensure(installation_dir: Path, entries: Iterable[MintEntry]) -> list[tuple[M
     :class:`MintedSecretError` with nothing written. The caller holds the installation lock, so two
     starts never mint the same secret.
 
-    TAP-IMPLEMENTS: req-tap-bake-minted-secrets@da722b9ffea5/d351fff00a42 (enforcement) — the one place a declared secret is
+    TAP-IMPLEMENTS: req-tap-bake-minted-secrets@da722b9ffea5/8a4896cd5e51 (enforcement) — the one place a declared secret is
         minted: created when absent, never replaced, and refused when the stored one is damaged.
     """
     wanted = list(entries)
@@ -115,7 +115,7 @@ def ensure(installation_dir: Path, entries: Iterable[MintEntry]) -> list[tuple[M
             outcomes.append((entry, FOUND))
             continue
         path = envelope_path(installation_dir, entry.scope, entry.key)
-        _write_new(path, _envelope(entry, GENERATORS[entry.kind].make()))
+        _write_new(installation_dir, path, _envelope(entry, GENERATORS[entry.kind].make()))
         outcomes.append((entry, MINTED))
     return outcomes
 
@@ -133,6 +133,8 @@ def _envelope(entry: MintEntry, data: dict[str, Any]) -> dict[str, Any]:
 
 def _check_stored(path: Path, entry: MintEntry) -> None:
     where = f"minted secret {entry.qualified} at {path}"
+    if any(parent.is_symlink() for parent in (path.parent, path.parent.parent)):
+        raise MintedSecretError(f"{where} sits under a linked directory; nothing was minted and nothing was read")
     if path.is_symlink() or not path.is_file():
         raise MintedSecretError(f"{where} is not a regular file; nothing was minted and the file was left as it is")
     try:
@@ -167,9 +169,9 @@ def _check_stored(path: Path, entry: MintEntry) -> None:
         raise MintedSecretError(f"{where} is not valid for its kind: {exc}; nothing was minted") from None
 
 
-def _write_new(path: Path, envelope: dict[str, Any]) -> None:
+def _write_new(installation_dir: Path, path: Path, envelope: dict[str, Any]) -> None:
     """Create the envelope, readable by this user only; never over an existing file."""
-    _private_directory(path.parent)
+    _private_directory(installation_dir, path.parent)
     # A name nobody could have left there, created exclusively and never through a link: a staging file
     # must not truncate or follow anything already in a restored volume.
     tmp = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
@@ -191,15 +193,18 @@ def _write_new(path: Path, envelope: dict[str, Any]) -> None:
         os.close(dir_fd)
 
 
-def _private_directory(directory: Path) -> None:
-    """Create the directory, and each missing parent, private to this user; never through a link."""
-    missing = []
-    current = directory
-    while not current.exists() and not current.is_symlink():
-        missing.append(current)
-        current = current.parent
-    for step in [current, *reversed(missing)]:
-        if step.is_symlink():
-            raise MintedSecretError(f"{step} is a link; minted secrets are written only under real directories")
-    for step in reversed(missing):
-        step.mkdir(mode=0o700)
+def _private_directory(installation_dir: Path, directory: Path) -> None:
+    """Create ``directory`` under the installation volume, private to this user; never through a link.
+
+    Every step from the installation directory down is checked, existing or not: a link anywhere
+    between the volume and the envelope would send the secret somewhere else.
+    """
+    current = installation_dir
+    for part in directory.relative_to(installation_dir).parts:
+        current = current / part
+        if current.is_symlink():
+            raise MintedSecretError(f"{current} is a link; minted secrets are written only under real directories")
+        if not current.exists():
+            current.mkdir(mode=0o700)
+        elif not current.is_dir():
+            raise MintedSecretError(f"{current} is not a directory; minted secrets cannot be written under it")

@@ -98,12 +98,22 @@ def load_signing_key_pem(key: str, *, scope: str = "auth") -> str:
     from cryptography.hazmat.primitives.asymmetric import rsa
     from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
+    from tap import secrets_root
     from tap.secret_masker import safe_exception_text
 
     try:
         path = _find_signing_key_file(scope, key)
         doc: dict[str, Any] = load_json_file(path)
-        if isinstance(doc.get("metadata"), dict) and doc["metadata"].get("source"):
+        sourced = isinstance(doc.get("metadata"), dict) and bool(doc["metadata"].get("source"))
+        minted = secrets_root.minted()
+        if sourced and minted is not None and path.is_relative_to(minted):
+            # A minted secret holds its value inline (req-tap-bake-minted-secrets); one that routes to a
+            # source was not written by the initializer and is never resolved through that source.
+            raise RuntimeSecretError(
+                f"secret {scope}:{key} in this installation's minted secrets routes its value to a secret "
+                "source; a minted secret holds its value inline"
+            )
+        if sourced:
             doc = {**doc, "data": dict(apply_source(load_secret_envelope(path)).data)}
     except (RuntimeSecretError, JsonFileError) as exc:
         raise SigningKeyError(f"signing key secret {scope}:{key}: {safe_exception_text(exc)}") from None

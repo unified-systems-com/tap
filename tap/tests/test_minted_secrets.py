@@ -16,6 +16,12 @@ from tap.tests.test_initialize import URL, cluster, store  # noqa: F401 - fixtur
 ENTRY = MintEntry(scope="auth", key="agent-oauth", kind="oidc_signing_key", note="The agent sign-in server's key")
 
 
+def _ensure(installation_dir: Path, entries: list[MintEntry]) -> list[tuple[MintEntry, str]]:
+    """Mint under an installation directory that exists, as the initializer's always does."""
+    installation_dir.mkdir(parents=True, exist_ok=True)
+    return minted_generators.ensure(installation_dir, entries)
+
+
 def _record(**entry: Any) -> dict[str, Any]:
     base = {"scope": "auth", "key": "agent-oauth", "kind": "oidc_signing_key", "note": "n", "source": "mint"}
     return {"secrets": [{**base, **entry}]}
@@ -23,7 +29,7 @@ def _record(**entry: Any) -> dict[str, Any]:
 
 @pytest.mark.spec("req-tap-bake-minted-secrets-1")
 def test_an_absent_secret_is_minted_as_a_private_envelope(tmp_path: Path) -> None:
-    assert minted_generators.ensure(tmp_path, [ENTRY]) == [(ENTRY, MINTED)]
+    assert _ensure(tmp_path, [ENTRY]) == [(ENTRY, MINTED)]
     path = minted_secrets.envelope_path(tmp_path, "auth", "agent-oauth")
     assert path == tmp_path / "secrets" / "auth" / "agent-oauth.secret.json"
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
@@ -41,10 +47,10 @@ def test_an_absent_secret_is_minted_as_a_private_envelope(tmp_path: Path) -> Non
 
 @pytest.mark.spec("req-tap-bake-minted-secrets-5")
 def test_a_second_start_keeps_the_key_byte_for_byte(tmp_path: Path) -> None:
-    minted_generators.ensure(tmp_path, [ENTRY])
+    _ensure(tmp_path, [ENTRY])
     path = minted_secrets.envelope_path(tmp_path, "auth", "agent-oauth")
     first, first_mtime = path.read_bytes(), path.stat().st_mtime_ns
-    assert minted_generators.ensure(tmp_path, [ENTRY]) == [(ENTRY, FOUND)]
+    assert _ensure(tmp_path, [ENTRY]) == [(ENTRY, FOUND)]
     assert path.read_bytes() == first and path.stat().st_mtime_ns == first_mtime
 
 
@@ -52,12 +58,12 @@ def test_a_second_start_keeps_the_key_byte_for_byte(tmp_path: Path) -> None:
 def test_a_valid_secret_placed_by_other_means_is_not_replaced(tmp_path: Path) -> None:
     """Whoever put it there, an earlier boot or a person restoring a volume: it is kept."""
     other = tmp_path / "elsewhere"
-    minted_generators.ensure(other, [ENTRY])
+    _ensure(other, [ENTRY])
     placed = minted_secrets.envelope_path(other, "auth", "agent-oauth").read_bytes()
     path = minted_secrets.envelope_path(tmp_path, "auth", "agent-oauth")
     path.parent.mkdir(parents=True)
     path.write_bytes(placed)
-    assert minted_generators.ensure(tmp_path, [ENTRY]) == [(ENTRY, FOUND)]
+    assert _ensure(tmp_path, [ENTRY]) == [(ENTRY, FOUND)]
     assert path.read_bytes() == placed
 
 
@@ -88,7 +94,7 @@ def test_a_damaged_stored_secret_stops_and_is_left_as_it_was(tmp_path: Path, con
     path.parent.mkdir(parents=True)
     path.write_bytes(content)
     with pytest.raises(MintedSecretError, match=reason) as refused:
-        minted_generators.ensure(tmp_path, [ENTRY])
+        _ensure(tmp_path, [ENTRY])
     assert "nothing was minted" in str(refused.value)
     assert path.read_bytes() == content
 
@@ -101,14 +107,14 @@ def test_a_link_in_the_secrets_place_is_refused_not_followed(tmp_path: Path) -> 
     path.parent.mkdir(parents=True)
     path.symlink_to(target)
     with pytest.raises(MintedSecretError, match="not a regular file"):
-        minted_generators.ensure(tmp_path, [ENTRY])
+        _ensure(tmp_path, [ENTRY])
     assert target.read_text() == "{}"
 
 
 @pytest.mark.spec("req-tap-bake-minted-secrets-2")
 def test_two_installations_hold_different_keys(tmp_path: Path) -> None:
     for name in ("a", "b"):
-        minted_generators.ensure(tmp_path / name, [ENTRY])
+        _ensure(tmp_path / name, [ENTRY])
     a, b = (
         json.loads(minted_secrets.envelope_path(tmp_path / n, "auth", "agent-oauth").read_text())["data"]
         for n in ("a", "b")
@@ -217,7 +223,7 @@ def test_a_mismatched_field_is_refused_without_showing_what_the_file_holds(tmp_p
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps(document))
     with pytest.raises(MintedSecretError, match=f"does not name {field}") as refused:
-        minted_generators.ensure(tmp_path, [ENTRY])
+        _ensure(tmp_path, [ENTRY])
     assert _LEAK_CANARY not in str(refused.value)
 
 
@@ -239,7 +245,7 @@ def test_a_stored_key_below_the_size_floor_is_damaged(tmp_path: Path) -> None:
         )
     )
     with pytest.raises(MintedSecretError, match="1024 bits; at least 2048"):
-        minted_generators.ensure(tmp_path, [ENTRY])
+        _ensure(tmp_path, [ENTRY])
 
 
 @pytest.mark.spec("req-tap-bake-minted-secrets-7")
@@ -249,7 +255,7 @@ def test_a_damaged_entry_stops_the_start_before_anything_is_minted(tmp_path: Pat
     damaged.parent.mkdir(parents=True)
     damaged.write_text("damaged")
     with pytest.raises(MintedSecretError):
-        minted_generators.ensure(tmp_path, [first, ENTRY])
+        _ensure(tmp_path, [first, ENTRY])
     assert not minted_secrets.envelope_path(tmp_path, "auth", "first").exists()
 
 
@@ -270,13 +276,13 @@ def test_a_prebuild_stops_before_the_initializer_so_it_mints_nothing() -> None:
 @pytest.mark.spec("req-tap-bake-minted-secrets-7")
 def test_a_stored_envelope_that_routes_to_a_source_is_damaged(tmp_path: Path) -> None:
     """The readers would resolve such an envelope from somewhere else than the data checked here."""
-    minted_generators.ensure(tmp_path, [ENTRY])
+    _ensure(tmp_path, [ENTRY])
     path = minted_secrets.envelope_path(tmp_path, "auth", "agent-oauth")
     document = json.loads(path.read_text())
     document["metadata"] = {"source": "aws_secrets_manager", "source_ref": {"secret_id": "x"}}
     path.write_text(json.dumps(document))
     with pytest.raises(MintedSecretError, match="holds its value inline"):
-        minted_generators.ensure(tmp_path, [ENTRY])
+        _ensure(tmp_path, [ENTRY])
 
 
 @pytest.mark.spec("req-tap-bake-minted-secrets-1")
@@ -288,7 +294,7 @@ def test_staging_never_follows_a_link_left_in_the_volume(tmp_path: Path) -> None
     scope_dir = tmp_path / "installation" / "secrets" / "auth"
     scope_dir.mkdir(parents=True)
     (scope_dir / ".agent-oauth.secret.json.tmp").symlink_to(victim)
-    minted_generators.ensure(tmp_path / "installation", [ENTRY])
+    _ensure(tmp_path / "installation", [ENTRY])
     assert victim.read_text() == "keep"
     assert "PRIVATE KEY" in minted_secrets.envelope_path(tmp_path / "installation", "auth", "agent-oauth").read_text()
 
@@ -300,5 +306,17 @@ def test_a_linked_directory_in_the_volume_is_refused(tmp_path: Path) -> None:
     (tmp_path / "installation").mkdir()
     (tmp_path / "installation" / "secrets").symlink_to(outside)
     with pytest.raises(MintedSecretError, match="is a link"):
-        minted_generators.ensure(tmp_path / "installation", [ENTRY])
+        _ensure(tmp_path / "installation", [ENTRY])
     assert list(outside.iterdir()) == []
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets-1")
+def test_a_linked_directory_above_an_existing_one_is_refused(tmp_path: Path) -> None:
+    """The link is checked at every step down from the volume, also where the scope directory exists."""
+    outside = tmp_path / "outside"
+    (outside / "auth").mkdir(parents=True)
+    (tmp_path / "installation").mkdir()
+    (tmp_path / "installation" / "secrets").symlink_to(outside)
+    with pytest.raises(MintedSecretError, match="is a link"):
+        _ensure(tmp_path / "installation", [ENTRY])
+    assert list((outside / "auth").iterdir()) == []
