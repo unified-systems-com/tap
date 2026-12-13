@@ -31,6 +31,7 @@ Version 1 is lean by design. The aim is a workflow that works end to end. Anythi
 | req-tap-cares-workflow-parent | [Parent Link](#parent-link) | Proposed | Each step run records its parent and its step name |
 | req-tap-cares-workflow-authority | [Run Capability Checked](#run-capability-checked) | Proposed | The start checks the workflow actor and the requester each hold the step kind's run capability |
 | req-tap-cares-workflow-status | [Parent Ending](#parent-ending) | Proposed | A parent never closes `complete` over a step that did not complete |
+| req-tap-cares-workflow-nested-wait | [Nested Waits](#nested-waits) | Proposed | A workflow step runs inline on its parent's thread; collector, emitter and action steps run on the default queue |
 | req-tap-cares-workflow-view | [Shipped View](#shipped-view) | Proposed | An optional run layout a workflow may ship; administrivia uses it when present |
 | req-tap-cares-workflow-admin-list | [Administrivia Workflow List](#administrivia-workflow-list) | Proposed | The CARES page lists each workflow with its version and latest run |
 | req-tap-cares-workflow-generic-viewer | [Generic Workflow Viewer](#generic-workflow-viewer) | Proposed | A workflow with no shipped layout gets a generic profile page built from its declaration and runs |
@@ -111,6 +112,35 @@ The workflow's context offers one call:
 `configuration` is required, and the step never inherits the parent's. The call waits: the parent does not continue until the step has closed, then returns the step's final status. The call does not handle a non-complete step. The workflow's handling lives in `on_step_failure` on the class (Declared Choices), which core calls for that step. There is no per-call policy parameter (Q68d, ruled ii, refined by option a). The call runs the same checks as a scheduled run of that step (configuration live and of the right kind, envelope resolves), then creates the step row with its parent link and runs it.
 
 Version 1 has no parallel steps. A workflow that wants two steps at once starts them one after another, with a known cost, recorded in Known Gaps.
+
+## Nested Waits
+
+RID: `req-tap-cares-workflow-nested-wait`
+
+Status: `Proposed`
+
+A workflow may start a workflow. Where the child runs is part of this requirement, because a child on the workflow queue can deadlock its parent.
+
+**Decision (ruled by design review, to be confirmed by George with this PR).** A step of kind `workflow` runs *inline* on its parent's worker thread, as its own run row, linked by `parent_run_id`. A step of kind `collector`, `emitter` or `action` is enqueued on the `default` queue, and the parent waits on it while holding its workflow-queue thread.
+
+**Why no deadlock.** A workflow-queue thread waits only on default-queue steps. Those are leaf jobs: an action cannot start a run, so a default-queue job never waits on another job. The waits-for graph therefore has edges only from workflow threads to default jobs, and it cannot cycle. An inline child shares its parent's thread and adds no edge. A chain of nested workflows costs one thread, whatever its depth.
+
+**Why not suspend and resume.** The task backend is Steady Queue on `django.tasks`, which runs each task to completion. A workflow's `act()` calls `ctx.start_run` and expects the step's status back. Suspending a parent would mean replaying workflow code or rewriting the authoring model as continuations.
+
+**Costs, stated so George approves them with the design.**
+
+1. *Throughput is bounded by the pool.* Workflow concurrency is the workflow queue's thread count. George ruled its starting value 2 (Q81): a required setting with no code default, adjusted from measurement. Nesting does not add threads, so a deep chain holds one thread, and a wide set of parents waits for threads.
+2. *Terminating a parent ends its inline children.* An inline child runs in its parent's process, so `terminate` of the parent ends it too. The run-cancel spec's one-run-per-process rule is amended to match (see `req-tap-cares-cancel-terminate` in `spec-tap-cares-run-cancel.md`). A cooperative cancel still reaches an inline child at its own checkpoints.
+3. *A child keeps its own run record.* The inline child has its own run row, its own deadline, and its own sealed report, linked by `parent_run_id`. Only where it runs changes.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-workflow-nested-wait-1 | Workflow Child Runs Inline | Proposed | A `workflow` step runs on its parent's thread as its own run row, with `parent_run_id` set. | |
+| req-tap-cares-workflow-nested-wait-2 | Other Kinds On Default Queue | Proposed | A `collector`, `emitter` or `action` step is enqueued on the default queue. | |
+| req-tap-cares-workflow-nested-wait-3 | Deeper Than The Pool Completes | Proposed | A workflow nesting deeper than the workflow queue's thread count completes. | Test target for PR 4. |
+| req-tap-cares-workflow-nested-wait-4 | Terminate Covers Inline Children | Proposed | `terminate` of a parent ends its inline children; a run whose process holds an unrelated run is still refused. | Amends `spec-tap-cares-run-cancel.md`. |
 
 ## Parent Link
 
@@ -212,7 +242,7 @@ Stated so that the next design starts from them. Each is accepted for v1.
 - **Cycles are not refused.** A workflow may start itself or a chain that returns to itself. Avoiding cycles is the author's job in v1. The analysis that was drafted (refusing re-entry on `(kind, key)`, which makes ancestry chains finite without a limit, and the cost that a workflow may not fan out to itself) is recorded in **Future**.
 - **Force-stopping a parent leaves its started steps running.** A parent is stopped with the existing stop processes (`cares.stop_runs`, `tap_cares/services/stop.py`, `req-tap-cares-cancel-stop`), which kill the worker process running it. Steps it already started are separate runs in their own processes, so they keep running until they close or their own deadline ends them. The operator must stop them separately. Cooperative cancel fan-out is not in v1.
 - **No cooperative cancel for a workflow.** Cooperative cancel (`spec-tap-cares-run-cancel.md`) is not built, so a workflow is stopped the way any run is stopped today.
-- **Waiting holds a thread.** A waiting parent holds a worker thread on its own queue (Q69b).
+- **Waiting holds a thread.** A waiting parent holds a worker thread on its own queue (Q69b). Nested workflows run inline, so a chain costs one thread (`req-tap-cares-workflow-nested-wait`).
 - **No parallel steps.** Steps run one after another.
 
 ## Future
