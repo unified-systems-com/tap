@@ -757,6 +757,24 @@
         ]
       }
     },
+    "api": {
+      "description": "The api section (req-boot-api-routes): which tap_api mounts serve credentials other than a browser session. On an install nobody logs in to, this record is the operator (req-boot-record-operator): whoever can change this record decides which routes answer bearer or signed requests from outside this install. Omit the section and boot switches nothing.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["routes"],
+      "properties": {
+        "routes": {
+          "description": "The whole list of app labels whose mount /api/<label>/ serves bearer or signed requests from outside this install. Boot switches each named mount on through its app's preflight, and switches every other such mount off; an empty list switches them all off. A label that is not an installed mount with non-session access is refused before anything is written. Rides the boot-variable ladder: TAP_BOOT_API__ROUTES, a comma-separated list, wins over this list; an empty or blank variable counts as absent.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "description": "An app label: the mount /api/<label>/ serves bearer or signed requests from outside this install.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          }
+        }
+      }
+    },
     "ai": {
       "description": "The ai section (req-boot-ai-section): tap_ai OWNS it, the bootloader carries it. v0 holds the agent tool bounds of req-tap-ai-bounds (owner ruling 2026-12-07: set in the boot profile, on the boot-variable ladder). Omit it and every bound is unset: there is no default, and a network adapter (`manage.py api_route on mcp`) refuses while any bound is unset. Each key rides the boot-variable env ladder (TAP_BOOT_AI__BOUNDS__<NAME>, empty string = absent). There is no row or byte bound to set (owner ruling 2026-12-07, Q21).",
       "type": "object",

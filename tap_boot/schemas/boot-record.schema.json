@@ -87,7 +87,7 @@
       }
     },
     "phases": {
-      "description": "Boot phases in execution order (auth, grid_infra, population, web), each bracketed with start/finish and outcome.",
+      "description": "Boot phases in execution order (auth, grid_infra, population, api, web), each bracketed with start/finish and outcome.",
       "type": "array",
       "items": {
         "type": "object",
@@ -108,7 +108,12 @@
         "type": "object",
         "required": ["type", "status"],
         "properties": {
-          "type": {"description": "Entry kind: 'preflight', 'seed-plugin', or 'fire-collector'.", "type": "string", "enum": ["preflight", "seed-plugin", "fire-collector"]},
+          "type": {"description": "Entry kind: 'preflight', 'seed-plugin', 'fire-collector', or 'api-route' (one per switched mount when a route list is in effect, req-boot-api-routes).", "type": "string", "enum": ["preflight", "seed-plugin", "fire-collector", "api-route"]},
+          "label": {"description": "api-route entries: the app label of the mount /api/<label>/.", "type": "string"},
+          "serving": {"description": "api-route entries: whether the mount serves its non-session operations after this boot.", "type": "boolean"},
+          "changed": {"description": "api-route entries: whether this boot flipped the stored switch.", "type": "boolean"},
+          "source": {"description": "api-route entries: the layer the effective route list came from (env or profile).", "type": "string"},
+          "problems": {"description": "api-route entries: what the app's preflight reported; non-empty means the route was named, refused and switched off (status failed).", "type": "array", "items": {"type": "string"}},
           "status": {"description": "Outcome: ok / failed / skipped (skipped = preflight disabled, or a fire step whose preflight failed under non-abort semantics, req-boot-obs-preflight-5).", "type": "string", "enum": ["ok", "failed", "skipped"]},
           "plugin": {"description": "seed-plugin entries: the plugin slug seeded.", "type": "string"},
           "key": {"description": "preflight / fire-collector entries: the collector registry key — or, for the offline required-secret checks (req-boot-required-secrets-5), the bare 'scope:key' secret reference being verified.", "type": "string"},
