@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/b26a7398f8a4 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/c58d9398b202 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/b26a7398f8a4 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/c58d9398b202 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -285,17 +285,17 @@ def run_boot(
         bootloader = get_builtin_actor(BOOTLOADER)
         # A failed population still reaches the API step: the record's run configurations are applied
         # early in the phase, and a route the record can no longer vouch for must end this boot off
-        # whether or not the start continues (req-boot-api-routes-6). The population failure is
-        # raised afterwards, unchanged.
-        population_error: BootError | None = None
+        # whether or not the start continues (req-boot-api-routes-6). Any failure counts, not only a
+        # BootError. The population failure is raised afterwards, unchanged.
+        population_error: Exception | None = None
         try:
             with acting_as(bootloader), rec.phase("population"):
                 _phase_population(profile, bootloader, say, rec, defer_collections=collections == COLLECTIONS_DEFER)
-        except BootError as exc:
+        except Exception as exc:
             population_error = exc
         try:
             _phase_api(profile, api_routes, say, rec)
-        except BootError as exc:
+        except Exception as exc:
             if population_error is None:
                 raise
             logger.error("[b7e2] boot: the API step also failed after a failed population: %s", exc)

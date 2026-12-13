@@ -110,7 +110,10 @@ def test_the_schema_carries_the_section_and_refuses_what_it_does_not_name(
     write("good", {"routes": ["mcp"]})
     loaded = load_profile("good")
     assert loaded.api == {"routes": ["mcp"]}
-    assert loaded.digest is not None and len(loaded.digest) == 64
+    from tap.boot_records import canonical_digest
+
+    # The digest of what was parsed, equal to the file's canonical digest while the file is unchanged.
+    assert loaded.digest == canonical_digest(tmp_path / "good.boot.json")
     for name, api in (
         ("unknown-key", {"routes": [], "on": True}),
         ("no-list", {}),
@@ -201,6 +204,46 @@ def test_a_failed_population_still_switches_off_a_route_that_cannot_be_vouched_f
     step = FireCollectorStep(key="any:collector", enabled=True)
     with pytest.raises(BootError, match="Population step failed"):
         run_boot(_profile(["alpha"], step, on_failure="continue"))
+    assert _state()["alpha"] is False
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-boot-api-routes-6")
+def test_a_preflight_that_raises_is_a_refusal_and_the_other_mounts_are_still_switched(
+    mounts: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_boot(_profile(["alpha", "beta"]))
+    assert _state() == {"alpha": True, "beta": True}
+
+    def boom() -> list[str]:
+        raise RuntimeError("the configuration store is unreachable")
+
+    from tap_api import mounts as api_mounts
+
+    alpha = next(m for m in api_mounts.installed_mounts() if m.label == "alpha")
+    monkeypatch.setattr(alpha.app_config, "api_route_preflight", boom)
+    # alpha is named and its preflight raises; beta is on from before and this list omits it.
+    with pytest.raises(BootError, match="its preflight raised RuntimeError") as caught:
+        run_boot(_profile(["alpha"]))
+    assert _state() == {"alpha": False, "beta": False}
+    assert list(caught.value.detail["refused_routes"]) == ["alpha"]
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-boot-api-routes-6")
+def test_a_population_that_fails_with_any_exception_still_reaches_the_api_step(
+    mounts: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_boot(_profile(["alpha"]))
+    mounts["alpha"] = ["its configuration was removed"]
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("not a BootError")
+
+    monkeypatch.setattr("tap_boot.orchestrator._phase_population", fail)
+    step = FireCollectorStep(key="any:collector", enabled=True)
+    with pytest.raises(RuntimeError, match="not a BootError"):
+        run_boot(_profile(["alpha"], step))
     assert _state()["alpha"] is False
 
 

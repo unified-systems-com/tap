@@ -758,7 +758,7 @@
       }
     },
     "api": {
-      "description": "The api section (req-boot-api-routes): which tap_api mounts serve credentials other than a browser session. On an install nobody logs in to, this record is the operator (req-boot-record-operator): whoever can change this record decides which routes answer bearer or signed requests from outside this install. Omit the section and boot switches nothing.",
+      "description": "The api section (req-boot-api-routes): which tap_api mounts serve credentials other than a browser session. On an install nobody logs in to, this record is the operator (req-boot-record-operator): whoever can change this record decides which routes answer bearer or signed requests from outside this install. Boot leaves the switches as they are only when neither this section nor TAP_BOOT_API__ROUTES supplies a list: the variable alone can switch routes on a record that omits the section.",
       "type": "object",
       "additionalProperties": false,
       "required": ["routes"],

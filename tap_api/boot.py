@@ -98,7 +98,7 @@ def apply_routes(effective: EffectiveRoutes, *, actor: Any, act: dict[str, Any])
     list omits is switched off without a preflight. Nothing here raises for a failed preflight: the
     caller decides what a refused route means for the boot, after every mount has been made safe.
 
-    TAP-IMPLEMENTS: req-boot-api-routes@df6063cac471/d27415755b36 (enforcement) — the one place a record's route list becomes stored switch state
+    TAP-IMPLEMENTS: req-boot-api-routes@f3127c4bcf03/d27415755b36 (enforcement) — the one place a record's route list becomes stored switch state
     """
     from tap_api.mounts import switched_labels
     from tap_api.switch import clear_serving_from_record, set_serving_from_record

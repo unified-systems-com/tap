@@ -104,11 +104,19 @@ def set_serving_from_record(label: str, *, actor: Any, act: dict[str, Any]) -> t
     preflight that reports problems ends with the route OFF whatever it was before
     (req-boot-api-routes-6): a record never keeps serving a route it can no longer vouch for.
 
+    A preflight that raises is a refusal too, reported as one problem naming the exception's type.
+
     Returns the stored result and the preflight's problems (empty when the route is on).
     Raises :class:`SwitchRefused` for a label with no switched mount.
     """
     mount = _switched_mount(label)
-    problems = [str(p) for p in mount.app_config.api_route_preflight()]
+    try:
+        problems = [str(p) for p in mount.app_config.api_route_preflight()]
+    except Exception as exc:
+        # A preflight that raises has vouched for nothing. It is a refusal like any reported problem,
+        # so the route ends off and the caller goes on to the other mounts.
+        logger.exception("[a1f2] /api/%s/ preflight raised; the route is switched off", label)
+        problems = [f"its preflight raised {type(exc).__name__} (see the log line [a1f2])"]
     return _store(label, not problems, user=actor, record_act=act), problems
 
 

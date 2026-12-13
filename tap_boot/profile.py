@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@16f73031a630/5acf7d6a690e (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@16f73031a630/a4b809b15468 (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@08569e4a374d/5acf7d6a690e (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@08569e4a374d/a4b809b15468 (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a
@@ -275,9 +275,11 @@ def load_profile(profile_id: str) -> BootProfile:
     except JsonFileError as exc:
         raise BootProfileError(f"Boot profile '{profile_id}': {exc}") from exc
 
-    from tap.boot_records import canonical_digest
+    from tap.boot_records import canonical_digest_data
 
-    return dataclasses.replace(_parse(profile_id, data), digest=canonical_digest(path))
+    # The digest of the parsed record itself, never of a second read of the file: an act stored
+    # with it names exactly the contents this boot applies.
+    return dataclasses.replace(_parse(profile_id, data), digest=canonical_digest_data(data))
 
 
 _COMPONENT_KEYS = ("collector", "emitter", "action", "receiver")
