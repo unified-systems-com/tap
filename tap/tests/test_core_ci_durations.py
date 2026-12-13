@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
-import sys
 import textwrap
 from pathlib import Path
 from typing import Any
@@ -199,9 +199,12 @@ def _run_merge(tmp_path: Path) -> tuple[dict[str, float], str]:
     run = _plan_step("Fetch the per-test durations to split by, once for every shard")["run"]
     script = textwrap.dedent(run.split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0])
     (tmp_path / "plan").mkdir()
-    done = subprocess.run(  # noqa: S603 - this interpreter, a script read from the repo's own workflow
-        [sys.executable, "-I", "-c", script],
-        env={"RUNNER_TEMP": str(tmp_path)},
+    # A literal argv, as the workflow runs it (`python3 - <<'PY'`): the script arrives on stdin, so the
+    # static-string rule Codacy applies to subprocess holds, and no argv token is built at run time.
+    done = subprocess.run(
+        ["python3", "-I", "-"],
+        input=script,
+        env={"RUNNER_TEMP": str(tmp_path), "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
         capture_output=True,
         text=True,
         check=True,
