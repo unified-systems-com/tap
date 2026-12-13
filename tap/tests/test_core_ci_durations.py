@@ -371,7 +371,7 @@ def test_the_durations_test_ids_are_scanned_before_they_leave_the_runner() -> No
     idscan = _step("Scan the per-test durations' test ids")
     assert idscan["id"] == "idscan" and idscan["continue-on-error"] is True
     run = idscan["run"]
-    assert 'gitleaks dir "$RUNNER_TEMP/durations-scan" --config .gitleaks.toml --no-banner --redact' in run
+    assert 'gitleaks dir "$RUNNER_TEMP/durations-scan" --config .gitleaks.toml --no-banner --redact --verbose' in run
     assert 'rm -f "$RUNNER_TEMP/test-durations.json"' in run
     names = [s.get("name") for s in _line_steps()]
     assert (
@@ -407,8 +407,9 @@ def test_the_id_scan_skips_only_files_the_tree_scan_allowlists(tmp_path: Path) -
         ('{"t.py::a": NaN}', "ValueError"),
         ('{"t.py::a": Infinity}', "ValueError"),
         ('{"t.py::a": -1.0}', "ValueError"),
+        ('{"t.py::a\\nsecond line": 1.0}', "ValueError"),
     ],
-    ids=["malformed", "a string value", "a nested value", "not a number", "infinite", "negative"],
+    ids=["malformed", "a string value", "a nested value", "not a number", "infinite", "negative", "a line break"],
 )
 def test_unlistable_durations_are_dropped_and_said(tmp_path: Path, body: str, error: str) -> None:
     """Review of PR# 1915 - tap: a value the scan never reads must not ride out beside the scanned ids."""

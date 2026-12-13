@@ -412,6 +412,7 @@ jobs:
               data = json.loads(durations.read_text(encoding="utf-8"))
               if not isinstance(data, dict) or not all(
                   isinstance(k, str)
+                  and k.isprintable()  # one id per scanned line: no line break inside one (review of PR# 1916 - tap)
                   and isinstance(v, (int, float))
                   and not isinstance(v, bool)
                   and math.isfinite(v)  # json reads NaN and Infinity as floats (review of PR# 1916 - tap)
@@ -429,7 +430,8 @@ jobs:
           print(len(kept), "of", len(data), "test ids to scan and keep;", len(data) - len(kept), "left out, from files the tree scan allowlists")
           PY
           [ -f "$RUNNER_TEMP/test-durations.json" ] || exit 0
-          if ! gitleaks dir "$RUNNER_TEMP/durations-scan" --config .gitleaks.toml --no-banner --redact --exit-code 1; then
+          # --verbose so a finding names its line, the test id with its secret redacted (review of PR# 1916 - tap).
+          if ! gitleaks dir "$RUNNER_TEMP/durations-scan" --config .gitleaks.toml --no-banner --redact --verbose --exit-code 1; then
             rm -f "$RUNNER_TEMP/test-durations.json"
             echo "::warning::the durations' test ids hold a credential shape (redacted above), or the scan could not run; this run keeps no durations"
           fi
