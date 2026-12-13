@@ -404,14 +404,19 @@ jobs:
           [ -f "$RUNNER_TEMP/test-durations.json" ] || exit 0
           mkdir -p "$RUNNER_TEMP/durations-scan"
           python3 -I - <<'PY'
-          import json, os, pathlib, re, tomllib
+          import json, math, os, pathlib, re, tomllib
           tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
           durations = tmp / "test-durations.json"
           try:
               allow = tomllib.loads(pathlib.Path(".gitleaks.toml").read_text(encoding="utf-8"))["allowlist"]["paths"]
               data = json.loads(durations.read_text(encoding="utf-8"))
               if not isinstance(data, dict) or not all(
-                  isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool) for k, v in data.items()
+                  isinstance(k, str)
+                  and isinstance(v, (int, float))
+                  and not isinstance(v, bool)
+                  and math.isfinite(v)  # json reads NaN and Infinity as floats (review of PR# 1916 - tap)
+                  and v >= 0
+                  for k, v in data.items()
               ):
                   raise ValueError("not a map of test id to seconds")
               kept = {k: v for k, v in data.items() if not any(re.fullmatch(p, k.split("::", 1)[0]) for p in allow)}
@@ -419,7 +424,7 @@ jobs:
               durations.unlink()
               print(f"::warning::the durations' test ids could not be listed ({type(exc).__name__}); this run keeps no durations")
               raise SystemExit(0)
-          durations.write_text(json.dumps(kept, sort_keys=True), encoding="utf-8")
+          durations.write_text(json.dumps(kept, sort_keys=True, allow_nan=False), encoding="utf-8")
           (tmp / "durations-scan" / "test-ids.txt").write_text("".join(i + "\n" for i in sorted(kept)), encoding="utf-8")
           print(len(kept), "of", len(data), "test ids to scan and keep;", len(data) - len(kept), "left out, from files the tree scan allowlists")
           PY

@@ -404,8 +404,11 @@ def test_the_id_scan_skips_only_files_the_tree_scan_allowlists(tmp_path: Path) -
         ("{not json", "JSONDecodeError"),
         ('{"t.py::a": "a string"}', "ValueError"),
         ('{"t.py::a": {"x": 1}}', "ValueError"),
+        ('{"t.py::a": NaN}', "ValueError"),
+        ('{"t.py::a": Infinity}', "ValueError"),
+        ('{"t.py::a": -1.0}', "ValueError"),
     ],
-    ids=["malformed", "a string value", "a nested value"],
+    ids=["malformed", "a string value", "a nested value", "not a number", "infinite", "negative"],
 )
 def test_unlistable_durations_are_dropped_and_said(tmp_path: Path, body: str, error: str) -> None:
     """Review of PR# 1915 - tap: a value the scan never reads must not ride out beside the scanned ids."""
