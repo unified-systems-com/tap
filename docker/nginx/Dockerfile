@@ -91,8 +91,9 @@ LABEL org.opencontainers.image.base.name="${WOLFI_BASE%%@*}" \
 # One OpenSSL line, `openssl-4.0`, named explicitly with both of its library packages: the bare
 # `openssl` alias went back to 3.6 on 2026-11-23, and Wolfi splits the 4.0 libraries into
 # `openssl-4.0-libcrypto` and `openssl-4.0-libssl`, which a pin on the CLI alone leaves to float
-# (the root Dockerfile pins `openssl-4.0=4.0.3-r8` and leaves the two libraries unpinned, so a
-# rebuild of tap-web today also loads 4.0.4-r0). The CLI is here for the build-time fipsinstall and
+# (the root and postgres Dockerfiles left them unpinned until 2026-12-12, so tap-web and tap-db
+# kept the base image's libcrypto, and with it a different stock openssl.cnf, beside a newer CLI;
+# they now pin both too). The CLI is here for the build-time fipsinstall and
 # for the entrypoint's key and certificate minting, which therefore runs through the FIPS provider.
 # Same single-core rule and history as the web image (Dockerfile, base stage; tap#1390, D21). The
 # `libssl3`/`libcrypto3` (.so.3) that remain belong to `apk-tools` and never share a process with

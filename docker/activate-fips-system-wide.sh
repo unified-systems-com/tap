@@ -208,7 +208,10 @@ require_absent '[default]'
 require 'Groups = \'
 require '    *X25519MLKEM768:SecP256r1MLKEM768 / \'
 require 'SignatureAlgorithms = \'
-require '    mldsa65:mldsa87:mldsa44:\'
+# Wolfi's openssl-4.0 4.0.4-r4 reordered the stock SignatureAlgorithms (ML-DSA-87 first,
+# CNSA-2.0 order) and Groups; the first continuation line below is r4's, verbatim. Groups
+# needs no change here: it is replaced wholesale above, whatever the stock order.
+require '    mldsa87: \'
 require_absent '# As per RFC 9325, equivalent to:'
 
 echo "=== ${CNF} after system-wide FIPS activation ==="
