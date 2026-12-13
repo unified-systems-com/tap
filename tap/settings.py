@@ -709,7 +709,8 @@ SEARCH_READONLY_ROLE = os.environ.get("TAP_SEARCH_READONLY_ROLE", "tap_search_ro
 # (tap_grid/checks.py, req-grid-search-readonly-role.sec). tap_boot PROVISIONS the Postgres
 # role with whatever this resolves to, so leaving it at the default in a deployment creates a
 # live database login whose password is a literal in a public repository.
-DEV_DEFAULT_SEARCH_READONLY_PASSWORD = "tap_search_ro_dev"  # noqa: S105 - guarded below
+# The dev default keeps its value from before the rename: it is a guarded dev credential, not the role name.
+DEV_DEFAULT_SEARCH_READONLY_PASSWORD = "tap_gryphon_ro_dev"  # noqa: S105 - guarded below
 SEARCH_READONLY_PASSWORD = _TAP_IDENTITY.search_password or os.environ.get(
     "TAP_SEARCH_READONLY_PASSWORD", DEV_DEFAULT_SEARCH_READONLY_PASSWORD
 )
