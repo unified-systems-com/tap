@@ -62,7 +62,7 @@ class ScratchUnavailable(PluginDataDirectoryError):
 def scratch_root() -> tuple[Path, bool]:
     """``(scratch root, ephemeral)``: on the volume when one is enabled and usable, else ephemeral.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3d68a2b3093d/7a7850cdc09b (derivation) — where run
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@d67f27ba439b/7a7850cdc09b (derivation) — where run
         scratch lives is decided here and nowhere else.
 
     An enabled volume that fails its test refuses (:class:`ScratchUnavailable`): scratch never falls

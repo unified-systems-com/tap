@@ -292,7 +292,7 @@ def abandon(model: type[Any], run_id: uuid.UUID | str, failure_kind: str, why: s
 def _remove_scratch_on_commit(run_id: Any) -> None:
     """Remove the run's scratch once its terminal status is committed (req-tap-plugin-datadir-scratch).
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3d68a2b3093d/eebb57da6507 (enforcement) — a run's
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@d67f27ba439b/eebb57da6507 (enforcement) — a run's
         scratch goes with the run, at its own close and at the mop-up's abandon alike.
 
     After the commit, so a rolled-back close never leaves a running run without its scratch. Never
@@ -310,6 +310,11 @@ def _remove_scratch_on_commit(run_id: Any) -> None:
     transaction.on_commit(_remove)
 
 
+class RunTypeUnreadable(RuntimeError):
+    """A run type the live-run read could not bind or read. The message names the type and the exception's
+    class only, never its text: exception text can quote row values, and this one is logged and printed."""
+
+
 def live_run_ids() -> set[str]:
     """Every run id whose row is ``running`` now, across every run type, each read as its owner's actor.
 
@@ -321,18 +326,23 @@ def live_run_ids() -> set[str]:
 
     live: set[str] = set()
     for model in run_types():
-        with _as_owner(model, READ_CAPABILITY):
-            running = (
-                cast("Any", model).objects.filter(status=RunStatus.RUNNING.value).values_list("entity_id", flat=True)
-            )
-            live.update(str(i) for i in running)
+        try:
+            with _as_owner(model, READ_CAPABILITY):
+                running = (
+                    cast("Any", model)
+                    .objects.filter(status=RunStatus.RUNNING.value)
+                    .values_list("entity_id", flat=True)
+                )
+                live.update(str(i) for i in running)
+        except Exception as exc:  # noqa: BLE001 — re-raised naming the type; the text is never carried
+            raise RunTypeUnreadable(f"{_label(model)} could not be read ({type(exc).__name__})") from None
     return live
 
 
 def sweep_run_storage() -> dict[str, list[str]]:
     """The scratch and staging sweep: run at boot and by the scheduler's mop-up each tick. Never raises.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3d68a2b3093d/94bf41e262a0 (enforcement) — the backstop
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@d67f27ba439b/f42c693069f1 (enforcement) — the backstop
         for a run whose process died: its scratch goes once its run is no longer running.
     """
     from tap_plugins.datadir import sweep_scratch, sweep_staging
@@ -348,7 +358,7 @@ def sweep_run_storage() -> dict[str, list[str]]:
         try:
             return live_run_ids()
         except Exception as exc:  # noqa: BLE001 — the refusal, with the type named, is reported below
-            refusals.append(str(exc))
+            refusals.append(type(exc).__name__ if not isinstance(exc, RunTypeUnreadable) else str(exc))
             raise
 
     try:
