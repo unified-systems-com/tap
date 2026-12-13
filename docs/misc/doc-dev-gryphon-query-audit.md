@@ -24,6 +24,8 @@ related_docs:
 
 # Gryphon vs. the BloodHound GitHub extension — a capability audit
 
+> **Renamed 2026-12-13:** the search role `tap_gryphon_ro` is now `tap_search_ro`, because it serves more than one subsystem. The text below keeps the name it had when it was written.
+
 *Read-only audit, 2026-08-27. Worktree `/Users/george/tap-sessions/git-serious` @ `0c3d5f0c`. No repository file was modified.*
 
 ---

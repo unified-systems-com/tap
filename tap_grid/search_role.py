@@ -1,6 +1,6 @@
-"""Provisioning for the least-privilege read-only search role (``tap_gryphon_ro``).
+"""Provisioning for the least-privilege read-only search role (``tap_search_ro``).
 
-TAP-IMPLEMENTS: req-boot-search-role@e7469cffdc86/e8c3499fff8b (derivation) — the
+TAP-IMPLEMENTS: req-boot-search-role@17ad9c7308fb/876b4f7be886 (derivation) — the
     least-privilege search-role provisioning the boot grid-infra phase calls.
 
 ``req-grid-search-readonly-role.sec`` + ``req-boot-search-role``. The ``search_readonly``
@@ -50,7 +50,7 @@ def search_role_name() -> str:
     return str(settings.SEARCH_READONLY_ROLE)
 
 
-# `tap_gryphon_ro` lives in PostgreSQL's CLUSTER-GLOBAL role catalog (pg_authid), shared by every
+# `tap_search_ro` lives in PostgreSQL's CLUSTER-GLOBAL role catalog (pg_authid), shared by every
 # database in the server. Concurrent reconcilers of the same role tuple — parallel xdist test
 # workers (each on its own test database but ONE shared cluster) or concurrent app-instance boots
 # (hot-swap / blue-green against a shared cluster) — collide as "tuple concurrently updated". The
@@ -101,6 +101,51 @@ def search_role_grant_tables() -> list[str]:
     return sorted(_validate_identifier(t) for t in _grant_tables())
 
 
+# The search role's previous name. It was renamed to ``tap_search_ro`` on 2026-12-13 because it
+# serves more than one subsystem; a database provisioned before the rename still holds this role,
+# with grants, and it is retired on the next reconcile.
+LEGACY_SEARCH_ROLE = "tap_gryphon_ro"
+
+
+def _retire_legacy_role(connection: Any, role_name: str, database: str) -> None:
+    """Revoke the legacy search role's grants in this database and drop it (log token [852e]).
+
+    Runs only when the legacy name exists and is not the active name. The grants here are
+    revoked first, because DROP ROLE refuses a role that still holds privileges. A role is
+    cluster-global, so it can also hold privileges in another database on the same server; the
+    drop is then refused, and that is logged (token [e91e]) and left for that database's next
+    provision, never raised, so boot is not blocked by a database this connection cannot reach.
+    """
+    if role_name == LEGACY_SEARCH_ROLE:
+        return
+    legacy = _validate_identifier(LEGACY_SEARCH_ROLE)
+    db = _validate_identifier(database)
+    with transaction.atomic(using=connection.alias), connection.cursor() as cur:
+        cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", [LEGACY_SEARCH_ROLE])
+        if cur.fetchone() is None:
+            return
+        cur.execute(f'REVOKE ALL ON ALL TABLES IN SCHEMA public FROM "{legacy}"')
+        cur.execute(f'REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM "{legacy}"')
+        cur.execute(f'REVOKE USAGE ON SCHEMA public FROM "{legacy}"')
+        cur.execute(f'REVOKE CONNECT ON DATABASE "{db}" FROM "{legacy}"')
+    try:
+        with transaction.atomic(using=connection.alias), connection.cursor() as cur:
+            cur.execute(f'DROP ROLE "{legacy}"')
+    except InternalError as exc:
+        logger.warning(
+            "[e91e] legacy search role %s still holds privileges elsewhere on this server, so it is not "
+            "dropped here (%s); it is dropped by the next provision of each database that held it",
+            LEGACY_SEARCH_ROLE,
+            str(exc).strip().splitlines()[0],
+        )
+        return
+    logger.warning(
+        "[e91e] retired the legacy search role %s; the active search role is %s",
+        LEGACY_SEARCH_ROLE,
+        role_name,
+    )
+
+
 def provision_search_role(
     connection: Any,
     *,
@@ -109,7 +154,7 @@ def provision_search_role(
     gucs: dict[str, str],
     tables: list[str] | None = None,
 ) -> list[str]:
-    """Idempotently provision ``tap_gryphon_ro`` using ``connection`` (the owning role).
+    """Idempotently provision ``tap_search_ro`` using ``connection`` (the owning role).
 
     Creates/updates the role, resets its table privileges and grants ``SELECT`` on exactly the
     allowlist (the classified grid tables that exist in the database — declared-but-absent
@@ -176,6 +221,10 @@ def provision_search_role(
                 gname = _validate_identifier(guc_name)
                 gval = _validate_guc_value(str(guc_value))
                 cur.execute(f'ALTER ROLE "{role}" SET {gname} = {_quote_literal(gval)}')
+
+            # 5. Retire the role's previous name, if this database still holds it, so a stale role
+            #    with grants is never left behind after the rename.
+            _retire_legacy_role(connection, role_name, db)
         return granted
 
     # Retry on the benign cluster-global concurrency conflict (req-grid-db-role-concurrency.sec).

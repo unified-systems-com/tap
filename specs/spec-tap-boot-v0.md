@@ -868,7 +868,7 @@ the *target* design above are not yet built and remain `Proposed`:
   migration role** holding only the DDL + `GRANT` authority that plugin install and `migrate`
   need, used exclusively by `manage.py boot` / `migrate` and never at runtime; (2) a
   **runtime application role** holding DML only (no DDL, no ownership) for the web app's
-  writable `default` connection; (3) the read-only search role (`tap_gryphon_ro`,
+  writable `default` connection; (3) the read-only search role (`tap_search_ro`,
   `req-grid-search-readonly-role.sec`) already planned. Payoff beyond least privilege: if the
   *runtime* role is not the table owner, PostgreSQL Row-Level Security policies apply to it
   **without** needing `FORCE ROW LEVEL SECURITY`, directly de-risking the RLS owner-bypass
