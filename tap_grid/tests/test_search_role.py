@@ -1,7 +1,7 @@
 """The least-privilege read-only search role (req-grid-search-readonly-role.sec, req-boot-search-role).
 
 The suite runs ``search_readonly`` as the app role (tap/test_settings.py), so these tests
-provision and exercise the real ``tap_gryphon_ro`` role authentically via ``SET ROLE`` — which
+provision and exercise the real ``tap_search_ro`` role authentically via ``SET ROLE`` — which
 drops superuser and subjects the session to the role's grants — proving the provisioning is
 correct without flipping the whole corpus onto the restricted role. A denied read integrates
 with the broad 42501 Flaw (:mod:`tap_grid.db_permission_guard`): the database backstop and its
@@ -98,7 +98,7 @@ class TestProvisionedRoleEnforcement:
         "exc",
         [
             IntegrityError('duplicate key value violates unique constraint "pg_authid_rolname_index"'),
-            ProgrammingError('role "tap_gryphon_ro" already exists'),
+            ProgrammingError('role "tap_search_ro" already exists'),
         ],
         ids=["unique-violation", "duplicate-object"],
     )
@@ -151,3 +151,27 @@ class TestProvisionedRoleEnforcement:
             assert pinned.get(guc_name) == str(guc_value), (
                 f"{guc_name} not pinned on the role (got {pinned.get(guc_name)!r}, " f"want {guc_value!r})"
             )
+
+
+class TestLegacySearchRoleRetired:
+    """A database that still holds the role's previous name loses its grants on the next reconcile."""
+
+    def test_provision_revokes_the_legacy_roles_grants_in_this_database(self):
+        from tap_grid.search_role import LEGACY_SEARCH_ROLE
+
+        conn = connections["default"]
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", [LEGACY_SEARCH_ROLE])
+            # The legacy name is a fixed constant; the literal statements below name it, and the
+            # assert keeps them in step with LEGACY_SEARCH_ROLE.
+            assert LEGACY_SEARCH_ROLE == "tap_gryphon_ro"
+            if cur.fetchone() is None:
+                cur.execute("CREATE ROLE tap_gryphon_ro NOLOGIN")
+            cur.execute("GRANT SELECT ON tap_entity TO tap_gryphon_ro")
+        _provision()
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM information_schema.role_table_grants WHERE grantee = %s",
+                [LEGACY_SEARCH_ROLE],
+            )
+            assert cur.fetchone()[0] == 0, "the legacy role must hold no table grants in this database"
