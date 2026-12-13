@@ -356,9 +356,11 @@ jobs:
                   kept.update(json.loads(record.read_text(encoding="utf-8"))["kept"])
               durations = json.loads(out.read_text(encoding="utf-8"))
               fresh = {k: v for k, v in durations.items() if k in kept}
-          except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError) as exc:
+          except Exception as exc:  # any failure at all: deep nesting raises RecursionError, not ValueError
               out.unlink()
-              print(f"::warning::this shard's durations or record are unusable ({exc!r}); it keeps no durations")
+              # The exception's type only: a decode error's repr carries the input bytes, test ids this
+              # public log must not show (review of PR# 1911 - tap, round 2).
+              print(f"::warning::this shard's durations or record are unusable ({type(exc).__name__}); it keeps no durations")
               raise SystemExit(0)
           out.write_text(json.dumps(fresh, sort_keys=True), encoding="utf-8")
           print(len(fresh), "of", len(durations), "durations are this shard's own")

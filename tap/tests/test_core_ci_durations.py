@@ -298,19 +298,29 @@ def test_the_cut_runs_on_a_sharded_lane_only() -> None:
     assert '[ "${{ strategy.job-total }}" != "1" ]' in run
 
 
+_SENTINEL = "harmless-sentinel-7f3a"
+
+
 @pytest.mark.spec("req-dev-validation-product-line-lanes-15")
 @pytest.mark.parametrize(
     ("durations", "kept"),
-    [("[]", ["t.py::mine"]), ("{not json", ["t.py::mine"]), ('{"t.py::mine": 2.0}', None)],
-    ids=["durations a list", "durations malformed", "record without kept"],
+    [
+        (b"[]", ["t.py::mine"]),
+        (b"{not json", ["t.py::mine"]),
+        (b'{"t.py::mine": 2.0}', None),
+        (b"[" * 200_000 + b"]" * 200_000, ["t.py::mine"]),
+        (b'{"t.py::' + _SENTINEL.encode() + b'": 1.0, "\xff": 2.0}', ["t.py::mine"]),
+    ],
+    ids=["durations a list", "durations malformed", "record without kept", "nested too deep", "not utf-8"],
 )
 def test_unusable_shard_durations_warn_and_never_fail_the_lane(
-    tmp_path: Path, durations: str, kept: list[str] | None
+    tmp_path: Path, durations: bytes, kept: list[str] | None
 ) -> None:
-    """Review of PR# 1911 - tap: the timings are advisory, so the cut must not turn a bad file into a red lane."""
+    """Review of PR# 1911 - tap: the timings are advisory, so the cut must not turn a bad file into a red
+    lane, and its warning names the failure, never the input (a decode error's repr carries the bytes)."""
     run = _step("Copy out the per-test durations")["run"]
     script = textwrap.dedent(run.split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0])
-    (tmp_path / "test-durations.json").write_text(durations, encoding="utf-8")
+    (tmp_path / "test-durations.json").write_bytes(durations)
     (tmp_path / "shard-record").mkdir()
     record = {"group": 1} if kept is None else {"group": 1, "kept": kept}
     (tmp_path / "shard-record" / "shard-record-1-x.json").write_text(json.dumps(record), encoding="utf-8")
@@ -324,4 +334,5 @@ def test_unusable_shard_durations_warn_and_never_fail_the_lane(
     )
     assert done.returncode == 0, done.stderr
     assert "::warning::this shard's durations or record are unusable" in done.stdout
+    assert _SENTINEL not in done.stdout + done.stderr
     assert not (tmp_path / "test-durations.json").exists()
