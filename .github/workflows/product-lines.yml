@@ -337,7 +337,7 @@ jobs:
       # Empty on a pull_request or schedule run, so those take the four below.
       # Four runners (ci-speed MK1, 2026-12-11): once PR# 1884 - tap removed the order-dependent boot
       # test, one head run both ways put the gate at 15.0 min on three shards and 10.4 on four (23.0
-      # on one runner). The write-matrix order dependence, tap#1843, is still open.
+      # on one runner). The write-matrix order dependence, tap#1843, was fixed by PR# 1897 - tap.
       shard_list: ${{ inputs.core_ci_shards || '[1,2,3,4]' }}
       # The fixture plugins' suites run on cold-boot exactly when cold-boot runs: this is
       # cold-boot's own `if`, character for character (test_product_lines_gate holds them equal).
@@ -366,7 +366,7 @@ jobs:
     needs: [setup, secret-scan]
     permissions:
       contents: read
-      actions: read  # core-ci.yml's line job requests it; GitHub checks every nested job against the caller
+      actions: read  # core-ci.yml's shard-plan job requests it; GitHub checks every nested job against the caller
     uses: ./.github/workflows/core-ci.yml
     with:
       lane: cold-boot
@@ -399,7 +399,7 @@ jobs:
     needs: [setup, secret-scan]
     permissions:
       contents: read
-      actions: read  # core-ci.yml's line job requests it; GitHub checks every nested job against the caller
+      actions: read  # core-ci.yml's shard-plan job requests it; GitHub checks every nested job against the caller
     uses: ./.github/workflows/core-ci.yml
     with:
       lane: from-zero
@@ -413,7 +413,7 @@ jobs:
     needs: [setup, secret-scan]
     permissions:
       contents: read
-      actions: read  # core-ci.yml's line job requests it; GitHub checks every nested job against the caller
+      actions: read  # core-ci.yml's shard-plan job requests it; GitHub checks every nested job against the caller
     uses: ./.github/workflows/core-ci.yml
     with:
       lane: upgrade
