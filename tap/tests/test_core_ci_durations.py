@@ -371,7 +371,7 @@ def test_the_durations_test_ids_are_scanned_before_they_leave_the_runner() -> No
     idscan = _step("Scan the per-test durations' test ids")
     assert idscan["id"] == "idscan" and idscan["continue-on-error"] is True
     run = idscan["run"]
-    assert 'gitleaks dir "$RUNNER_TEMP/durations-scan" --config .gitleaks.toml --no-banner --redact' in run
+    assert 'gitleaks dir "$RUNNER_TEMP/durations-scan" --config .gitleaks.toml --no-banner --redact --verbose' in run
     assert 'rm -f "$RUNNER_TEMP/test-durations.json"' in run
     names = [s.get("name") for s in _line_steps()]
     assert (
@@ -390,15 +390,29 @@ def test_the_id_scan_skips_only_files_the_tree_scan_allowlists(tmp_path: Path) -
         "t.py::a": 2.0,
     }
     out, listed = _run_id_list(tmp_path, json.dumps(ids))
-    assert listed.read_text(encoding="utf-8").splitlines() == [
-        "t.py::a",
-        "tap/tests/test_credential_patterns_extra.py::test_other",
-    ]
-    assert "2 of 3 test ids to scan; 1 from files the tree scan allowlists" in out
+    scanned = ["t.py::a", "tap/tests/test_credential_patterns_extra.py::test_other"]
+    assert listed.read_text(encoding="utf-8").splitlines() == scanned
+    # Review of PR# 1915 - tap: what is not scanned is not uploaded either.
+    assert sorted(json.loads((tmp_path / "test-durations.json").read_text(encoding="utf-8"))) == scanned
+    assert "2 of 3 test ids to scan and keep; 1 left out" in out
 
 
 @pytest.mark.spec("req-dev-validation-product-line-lanes-14")
-def test_unlistable_durations_are_dropped_and_said(tmp_path: Path) -> None:
-    out, listed = _run_id_list(tmp_path, "{not json")
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        ("{not json", "JSONDecodeError"),
+        ('{"t.py::a": "a string"}', "ValueError"),
+        ('{"t.py::a": {"x": 1}}', "ValueError"),
+        ('{"t.py::a": NaN}', "ValueError"),
+        ('{"t.py::a": Infinity}', "ValueError"),
+        ('{"t.py::a": -1.0}', "ValueError"),
+        ('{"t.py::a\\nsecond line": 1.0}', "ValueError"),
+    ],
+    ids=["malformed", "a string value", "a nested value", "not a number", "infinite", "negative", "a line break"],
+)
+def test_unlistable_durations_are_dropped_and_said(tmp_path: Path, body: str, error: str) -> None:
+    """Review of PR# 1915 - tap: a value the scan never reads must not ride out beside the scanned ids."""
+    out, listed = _run_id_list(tmp_path, body)
     assert not listed.exists() and not (tmp_path / "test-durations.json").exists()
-    assert "::warning::the durations' test ids could not be listed (JSONDecodeError)" in out
+    assert f"::warning::the durations' test ids could not be listed ({error})" in out
