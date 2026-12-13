@@ -1,6 +1,6 @@
 """Provisioning for the least-privilege read-only search role (``tap_search_ro``).
 
-TAP-IMPLEMENTS: req-boot-search-role@17ad9c7308fb/876b4f7be886 (derivation) — the
+TAP-IMPLEMENTS: req-boot-search-role@17ad9c7308fb/18b54c4fe4d7 (derivation) — the
     least-privilege search-role provisioning the boot grid-infra phase calls.
 
 ``req-grid-search-readonly-role.sec`` + ``req-boot-search-role``. The ``search_readonly``
