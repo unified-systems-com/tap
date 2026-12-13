@@ -35,7 +35,7 @@ class SwitchRefused(Exception):
 def is_serving(label: str) -> bool:
     """Whether ``/api/<label>/`` serves its gated operations right now. Fails closed.
 
-    TAP-IMPLEMENTS: req-tap-api-route-switch@6e780780ebb7/f79523b3f81a (derivation) — the live, fail-closed reader tap_auth consults on every request
+    TAP-IMPLEMENTS: req-tap-api-route-switch@8d0f407ba423/f79523b3f81a (derivation) — the live, fail-closed reader tap_auth consults on every request
     """
     from tap_api.models import ApiRoute
 
@@ -80,7 +80,7 @@ def set_serving(label: str, serving: bool, *, user: Any) -> SwitchResult:
 
     Raises :class:`SwitchRefused` for a label with no switched mount, or, when switching on, for a
     preflight that reports problems (each one named).
-    TAP-IMPLEMENTS: req-tap-api-route-switch@6e780780ebb7/289be975083c (enforcement) — the one writer: preflight before on, history records who
+    TAP-IMPLEMENTS: req-tap-api-route-switch@8d0f407ba423/289be975083c (enforcement) — the one writer: preflight before on, history records who
     """
     from django.db import transaction
 

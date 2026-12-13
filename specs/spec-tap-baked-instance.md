@@ -92,6 +92,7 @@ initialize or serve names a product.
 | req-tap-bake-activate | [Activating A New Installation](#activating-a-new-installation) | In Development | Separate from loading: new grid id, lineage, secrets and per-installation roles, for a seed load or a clone |
 | req-tap-bake-installation-identity | [Identity Belongs To The Installation](#identity-belongs-to-the-installation) | In Development | Secrets live in the installation's store; replicas and replacement hosts consume them, never rotate them |
 | req-tap-bake-identity-declared | [The Record Declares The Identity](#the-record-declares-the-identity) | Implemented | Every boot record's required `identity` block: grid id `mint`, a named UUIDv7 or `environment`; secret key `mint`, a `secrets` pointer or `environment`. A named grid id is adopted only by its own installation. Nothing inferred from the image (tap#1731, aws-box Q113) |
+| req-tap-bake-minted-secrets | [The Install Mints What It Can Generate](#the-install-mints-what-it-can-generate) | Proposed | **Owner ruling 2026-12-13, Q79b.** A `secrets` entry may declare `source: "mint"` for a kind that declares a generator; the initializer makes it once and keeps it in the installation volume (tap#1904) |
 | req-tap-bake-crypto-bom | [The Crypto Verdict Travels With The Image](#the-crypto-verdict-travels-with-the-image) | Proposed | Scan at build, attested against the final image digest and the policy inputs; runtime self-check kept |
 | req-tap-bake-startup | [Django Starts Once](#django-starts-once) | Proposed | One initializer process instead of several; import cost profiled; preloading decided deliberately |
 | req-tap-bake-hosts | [One Lifecycle, Every Host](#one-lifecycle-every-host) | Proposed | Codespaces, `spawn-session.sh`, dedicated managed Postgres, shared clusters, replicas |
@@ -711,6 +712,41 @@ Examples:
 | req-tap-bake-identity-declared-2 | Secret Key Pointer In Memory | Implemented | A `secret_key` pointer must name a `secrets` entry of kind `django_secret_key`; its value is resolved into memory at settings time, only from an envelope naming the source the entry declares, and TAP writes it to no file, hand-off or log line (where it rests is the entry's source: the store for `aws_secrets_manager`, the operator's own envelope for `disk`, which TAP reads and never creates); the initializer mints and keeps no key for a pointer or `environment`; and a pointer that resolves to no key refuses without printing a value. | Unit-tested through a `disk`-sourced envelope; the `aws_secrets_manager` source path is the existing seam (`tap.runtime_secrets.apply_source`) |
 | req-tap-bake-identity-declared-3 | A Grid Id Is Adopted, Never Overwritten | Implemented | A named (or environment) grid id is adopted by an empty installation, or one whose volume and database both carry it; a volume or database carrying another id refuses the start, naming both ids, and writes nothing; settings refuses the same mismatch with the volume in any process, a `docker exec` included. | `tap.initialize.check_grid_id`; proven on a throwaway compose stack (tap#1731) |
 | req-tap-bake-identity-declared-4 | Any Image | Implemented | The plain tap-web image run with the development entrypoint from a checkout, given a record declaring `grid_id: mint` and `secret_key: mint`, mints its identity, reaches migrate and serves health; a restart reads back the same grid id and key. | Proven on a throwaway compose stack (tap#1731) |
+
+### The Install Mints What It Can Generate
+----
+RID: `req-tap-bake-minted-secrets`
+
+Status: `Proposed`
+
+Some secrets are issued by an outside party (an API token, a client secret). Others the installation can make for itself: its Django signing key already is (`secret_key: mint`), and the agent authorization server's RSA signing key (kind `oidc_signing_key`, `req-tap-auth-oauth-server`) could be, but today only the dev command `mint_dev_oidc_signing_key` makes one. So a record-defined install cannot turn that server on.
+
+Owner ruling 2026-12-13, Q79, verbatim: "Q79: a yes, b yes, c yes, d yes, e explain more about what this entails? are we weakening / bypassing any security here?" Item b, as put to the owner: `mint` becomes a general secret source for kinds the install can generate itself (tap#1904).
+
+```jsonc
+"secrets": [{"scope": "auth", "key": "agent-oauth", "kind": "oidc_signing_key",
+             "note": "The agent authorization server's signing key, made by this installation", "source": "mint"}]
+```
+
+#### Implementation
+
+- **A source, beside `disk` and `aws_secrets_manager`.** `mint` is declared on a `secrets` entry. Core supplies it; it is not a plugin's source.
+- **A kind opts in** by declaring a generator with its parameters. A record naming `mint` for a kind with no generator is refused at profile load, naming the kind. Kinds with a generator at first: `oidc_signing_key` (RSA, the size `mint_dev_oidc_signing_key` makes today and never below the 2048 bits `req-tap-auth-oauth-server` requires) and `django_secret_key`.
+- **Made once, by the initializer,** on the first start whose record declares it, under the installation lock, and kept in the installation volume with the same file mode and reader as the minted secret key (`req-tap-bake-identity-declared`). Every later start reads it back. Nothing regenerates it while it exists.
+- **Never in a record, an image or a prebuild.** The value is created after the prebuild guard (`req-tap-bake-hosts-1`), so two Codespaces from one prebuild hold different keys.
+- **`identity.secret_key: "mint"` is unchanged.** Whether it becomes a case of this source is left to the build; both read the same volume.
+- **Rotation is not designed (D6).** A minted key lives as long as the installation volume. When the volume is replaced, tokens signed with the old key stop verifying and clients sign in again. Stated, not solved.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-bake-minted-secrets-1 | Minted At First Start | Proposed | A record declaring an `oidc_signing_key` with `source: "mint"` and `auth.agent_oauth` enabled starts with the authorization server on, with no envelope placed and no command run; a second start uses the same key. | Owner ruling 2026-12-13, Q79b. |
+| req-tap-bake-minted-secrets-2 | Two Installations Differ | Proposed | Two installations from one image and record hold different minted keys. | As `req-tap-bake-installation-identity-2`. |
+| req-tap-bake-minted-secrets-3 | Only Kinds That Declare A Generator | Proposed | `source: "mint"` on a kind with no generator fails profile validation, naming the kind. | |
+| req-tap-bake-minted-secrets-4 | A Prebuild Mints Nothing | Proposed | A Codespace prebuild's start creates no minted secret. | `req-tap-bake-hosts-1`. |
+
+---
 
 ### The Crypto Verdict Travels With The Image
 ----

@@ -412,7 +412,10 @@ keeps this flag and drops the rest of the receiver activation machinery).
   never accepts it: it answers 401 `invalid_token` with an audit whether the mount is on or off
   (Precedence in `req-tap-api-credentials`). That reveals nothing about the switch.
 - **Installs off:** a mount with no recorded state is off. Turning it on is an operator act, recorded
-  with who and when.
+  with who and when. On an install nobody logs in to, the boot record is that operator (owner ruling
+  2026-12-13, Q79c; `req-boot-record-operator`): a record that names the mount in `api.routes` has it
+  switched on at boot through this same preflight, recorded with the record as the actor
+  (`req-boot-api-routes`, `specs/spec-tap-boot-v0.md`). A record that names no route changes nothing.
 - **Off answers 404:** a gated operation of an off mount answers Ninja's plain `404 Not Found`, before
   any credential is looked at. That covers an explicit credential to an operation that accepts a
   non-session kind, and also a request with no credential at all to an operation that does not accept
@@ -449,6 +452,7 @@ keeps this flag and drops the rest of the receiver activation machinery).
 | req-tap-api-route-switch-7 | Preflight Required | Proposed | An app whose router registers a non-session mount but whose `AppConfig` has no `api_route_preflight()` stops boot naming the app. | AI review round 5 |
 | req-tap-api-route-switch-4 | Preflight Refuses On | Proposed | With the app's preflight reporting a problem, `api_route on <label>` exits non-zero naming it and leaves the mount off. | hard-things, r3 |
 | req-tap-api-route-switch-6 | Anonymous Off Is Absent | Proposed | On an off mount, a request with no credential to a token-only or signature-only operation answers 404, with no challenge header and no audit record. | AI review round 4 |
+| req-tap-api-route-switch-8 | On By The Record | Proposed | A mount named in the boot record's `api.routes` is on after boot with the record named as the actor, only when its preflight passes; a mount the record does not name, on a record with no `api` section, has no recorded state. | Owner ruling 2026-12-13, Q79c. `req-boot-api-routes`. |
 | req-tap-api-route-switch-3 | Session Path Ungated | Proposed | In an off mount, a logged-in human with no explicit credential still reaches a session-only or mixed operation. A mixed operation called with a bearer or signed credential answers 404 and writes no audit. A session-only operation called with one answers 401 `invalid_token` and writes one audit record. | Precedence per `req-tap-api-credentials`; AI review round 1 |
 
 #### Future
