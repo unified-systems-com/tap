@@ -8,7 +8,7 @@ This spec gives every run, of a collector, an emitter or an action, one way to b
 
 **Cancel** is a request. It is written on the run's record, and the run's own code honours it the next time it reaches a checkpoint. Nothing is torn: the code stops between steps, its report is sealed from what it recorded, and its clean-up can run. A cancel cannot reach code that is blocked in a network read or spinning in a loop that never touches its context, and this spec does not pretend it can. Until the run honours the request, its record says the cancel was requested and not yet confirmed.
 
-**Terminate** is force. CPython cannot stop a thread, and injecting an exception into one can corrupt a process that goes on serving other runs. So a run can be terminated only where it is the only run in its worker process, and terminating it means killing that process. It promises that the run stops. It does not promise clean-up, and it does not undo what the run already did elsewhere.
+**Terminate** is force. CPython cannot stop a thread, and injecting an exception into one can corrupt a process that goes on serving other runs. So a run can be terminated only where it is the only run in its worker process, or where every other run in that process is an inline nested workflow run of it (`req-tap-cares-workflow-nested-wait`), and terminating it means killing that process. It promises that the run stops. It does not promise clean-up, and it does not undo what the run already did elsewhere.
 
 The spec adds a fifth run status, `cancelled`, so that a cancelled or terminated run is never confused with "it broke" (`failed`) or "its worker died" (`abandoned`). The stop tier is the exception by design: it ends a run by ending its worker, so the run closes `abandoned`, and `failure_kind = stopped` with the operator's name says why. Everything else is the run convention's (`spec-tap-cares-run.md`): the conditional close, the sealed report, the mop-up, the clean-up outbox.
 
@@ -18,7 +18,7 @@ The spec adds a fifth run status, `cancelled`, so that a cancelled or terminated
 | :---: | ---       | ---                                                             |
 | 1. | One Mechanism | Cancelling works the same way for a collection, an emission and an action, through one service and one record |
 | 2. | Honest       | A request and its outcome are separate facts; a cancel that has not been honoured is shown as unconfirmed, never as done |
-| 3. | Nothing Torn | A cancel stops code only at a checkpoint; terminate uses force only where it ends exactly one run; stop names every run it ends and needs an explicit force to end more than one |
+| 3. | Nothing Torn | A cancel stops code only at a checkpoint; terminate uses force only where it ends exactly one run, or a run together with its inline nested workflow runs (`req-tap-cares-workflow-nested-wait`); stop names every run it ends and needs an explicit force to end more than one |
 | 4. | Attributed   | Every request records who asked, when and why |
 | 5. | A Distinct Ending | A cancelled or terminated run ends `cancelled`, apart from `failed` and `abandoned`; a run ended by the stop tier ends `abandoned` with `failure_kind = stopped` |
 | 6. | No New Numbers | No grace period, timer or automatic escalation; a person decides to terminate |
@@ -381,7 +381,7 @@ Status: `Proposed`
 
 Terminate ends a run by ending the worker process that executes it.
 
-**Only where the process exists for exactly that run.** A run can be terminated when its worker process executes that one run and then exits, taking no other task in its lifetime. A process that merely runs one task at a time is not enough: between the check and the signal it could finish this run and start another, and the signal would end the wrong one. In a worker with a thread pool, killing the process fails every other run in it, so `terminate_run` refuses there and names the other runs. Ending such a worker, with that collateral, is the stop tier's job (`req-tap-cares-cancel-stop`), not terminate's.
+**Only where the process exists for exactly that run.** A run can be terminated when its worker process executes that one run and then exits, taking no other task in its lifetime. The one exception is an inline nested workflow run (`req-tap-cares-workflow-nested-wait`): a parent's terminate also ends its inline children, because they share its process and cannot be ended apart from it. Any other run sharing the process still refuses the terminate. A process that merely runs one task at a time is not enough: between the check and the signal it could finish this run and start another, and the signal would end the wrong one. In a worker with a thread pool, killing the process fails every other run in it, so `terminate_run` refuses there and names the other runs. Ending such a worker, with that collateral, is the stop tier's job (`req-tap-cares-cancel-stop`), not terminate's.
 
 **One request.** `terminate_run` on a run that already carries a terminate request whose outcome is `pending` or `signalled` changes nothing and returns that request, as `cancel_run` does for a repeated cancel. Only a request that ended `signal_failed` or `not_signalled` may be followed by a new one.
 
@@ -400,6 +400,8 @@ The mop-up needs the same row lock to close the run, so it cannot observe the pr
 | target is the dead process, outcome `pending` (the caller died during the second transaction, so whether the signal was sent is unknown) | `abandoned`, with a core diagnostic `TERMINATE_OUTCOME_UNRECORDED` and the request left on the record |
 | outcome `signal_failed` or `not_signalled`, or a target that is another process, or no request | `abandoned`, as today, with any requests left on the record |
 
+An inline nested workflow run (`req-tap-cares-workflow-nested-wait`) of a terminated run shares its process, so the mop-up closes each such run with its parent's outcome, as `cancelled` with `closed_by = terminate` when the parent's terminate was signalled, and as `abandoned` otherwise. The same rules as the parent apply to each of them.
+
 Core claims a termination only where it knows the signal was delivered to the process that died; it does not claim to know the signal was the cause. A terminate request whose process is still alive leaves the run `running` and is shown as "terminate requested, not confirmed". If the run recorded an effect, its clean-up hook is dispatched through the outbox as after an abandonment.
 
 **What terminate does not do.** It runs none of the run's own clean-up, it does not stop work the run started elsewhere (a vendor job, a model call, a child process), and it does not revert committed batches.
@@ -410,7 +412,7 @@ Core claims a termination only where it knows the signal was delivered to the pr
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-cancel-terminate-1 | Refused In A Shared Worker | Proposed | `terminate_run` on a run whose worker process holds other runs is refused, naming them, and signals nothing. | |
+| req-tap-cares-cancel-terminate-1 | Refused In A Shared Worker | Proposed | `terminate_run` on a run whose worker process holds other runs is refused, naming them, and signals nothing. Inline nested workflow runs of the run are not other runs: they end with it. | Amended by `req-tap-cares-workflow-nested-wait-4`. |
 | req-tap-cares-cancel-terminate-2 | Cancel First | Proposed | `terminate_run` on a run with no cancel request is refused. | |
 | req-tap-cares-cancel-terminate-3 | Compare And Kill | Proposed | When the recorded process no longer claims the run's task, `terminate_run` signals nothing and reports why; when it does, exactly that process is signalled and no other run ends. A test finishes the run after the terminate request commits and before the signal: the process has exited or is exiting and no other run is affected. | Holds because an eligible process takes no second task. |
 | req-tap-cares-cancel-terminate-4 | Closed As Cancelled By Terminate | Proposed | A run whose process is gone and whose terminate request names that process closes `cancelled` with `closed_by = terminate` and its open transaction rolled back; the terminating principal is the one on the terminate request. | |
