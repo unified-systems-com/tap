@@ -2,7 +2,7 @@
 
 **Status: DRAFT for design review. No implementation code until George approves this spec.**
 
-Tracked by tap#1894. The decision points below are George's rulings (Q68, 2026-12-12) where recorded, and open where not. Open points are marked **Open** and name the question they are waiting on.
+Tracked by tap#1894. The decisions below are George's rulings (Q68, Q69, 2026-12-12), except the one marked **Decision point**, which is still open.
 
 ## Philosophy
 
@@ -73,10 +73,9 @@ The workflow's context offers one call:
         kind="collector",              # collector | emitter | action | workflow
         key="vendor_x",                # must be in the manifest
         configuration=cfg_id,          # named explicitly; never inherited
-        # on_child_failure=...        # alternative (i) at Open point d; not in (ii)
     )
 
-`configuration` is required, and the child never inherits the parent's. The call waits: the parent does not continue until the child has closed, then reads the child's conclusion. The call runs the same checks as a scheduled run of that child (configuration live and of the right kind, envelope resolves), then creates the child row with its parent link and runs it.
+`configuration` is required, and the child never inherits the parent's. The call waits: the parent does not continue until the child has closed, then returns the child's final status. What a non-complete child means is the workflow's own code's decision; there is no per-call policy parameter (Q68d, ruled ii). The call runs the same checks as a scheduled run of that child (configuration live and of the right kind, envelope resolves), then creates the child row with its parent link and runs it.
 
 Version 1 has no parallel children. A workflow that wants two children at once starts them one after another, with a known cost, recorded in Known Gaps.
 
@@ -96,7 +95,7 @@ Status: `Proposed`
 
 The start checks that the workflow's actor holds the run capability for the child's kind (`cares.run_collectors`, `cares.run_emitters`, `cares.run_actions`, and the workflow capability for a nested workflow). The child then runs as its own component under its own declared secret kinds. The workflow never reads another component's envelope.
 
-The check on the requester who started the parent is not in v1. See Q69a.
+The requester who started the workflow must also hold the run capability for each child kind the workflow starts (Q69a, ruled yes). A start checks both the workflow's actor and the requester, and a child is refused unless both hold the capability.
 
 ## Parent Ending
 
@@ -114,18 +113,18 @@ Status: `Proposed`
 
 A workflow plugin ships in its GRIFT bundle a Projection, an Elevation and a Layout bound to the `WorkflowJob` run kind. The projection is a search over the run tree: job rows with their status, `started_at`, `finished_at`, `closed_by`, `failure_kind` and the sealed report. The layout is the plugin's module under `static/<plugin>/js/projections/`, placing runs by depth in the parent-link tree and by `started_at`, reading typed fields only.
 
-The view reads existing data only. Status and timing refresh on panel input change (`req-viz-panel-inputs-3`). In-flight counts are not on the grid and are not in v1 (Q69c). The view shows a run's report once the run has closed.
+The live view shows status, timing and errors from the run rows only (Q69c, ruled status only). Status and timing refresh on panel input change (`req-viz-panel-inputs-3`). In-flight counts are not on the grid and are not in v1. The view shows a run's report once the run has closed.
 
 The extension point is general: any component kind can bind a run view the same way. Only the workflow kind is specified here.
 
-## Open Points
+## Decisions
 
-These are decisions George has not ruled on, or that follow from v1's leanness.
+These were open in the draft and are now ruled by George (Q68, Q69, 2026-12-12) unless marked **Decision point**.
 
-- **d (child failure, `on_child_failure`).** Still open; George has asked what it means and has not ruled. Recommended (ii): no per-call policy. `ctx.start_run` returns the child's final status, and the workflow's own code decides what a non-complete child means. Alternative (i): an explicit `on_child_failure` on each call, with `fail_parent` (stop and close `failed`), `continue` (record and go on) and `cancel_parent`, no default. The call signature in Starting A Child Run shows (i) and is kept as the alternative.
-- **Q69a (requester check, was N1).** Whether a start also checks that the human who started the parent holds the child kind's run capability. Recommended: yes. Without it, a workflow's reach is inherited by anyone who can start it. Not in v1 unless George rules yes.
-- **Q69b (worker queue, was N2).** A parent that waits holds one worker thread. The default queue has three threads, so waiting parents whose children queue on the same queue can deadlock. Recommended: workflow runs on their own queue. Pool sizing is George's call.
-- **Q69c (live counts, was N3).** In-flight counts are in the cache (`run_progress.py`), not on the grid, so a search cannot show them. v1 shows status only. Option (b), a tap_viz read source for progress, is a follow-on.
+- **Q68d (child failure): ruled ii.** No `on_child_failure` parameter. The start call returns the child's final status, and the workflow's own code decides what it means. Alternative (i), a declared per-call policy (`fail_parent`, `continue`, `cancel_parent`), is kept in Future if real workflows need one.
+- **Q69a (requester check): ruled yes.** Whoever starts a workflow must also hold the run capability of each child kind it starts.
+- **Q69b (worker queue): ruled yes, with the number open.** Workflow runs use a separate queue, so a waiting parent never holds a collector thread. **Decision point:** the worker pool size for that queue is George's to set. It is an explicit, required deployment setting with no default (Q85c), and this spec picks no number.
+- **Q69c (live view): ruled status only for v1.** The view shows status, timing and errors from the run rows. The progress read source is in Future.
 
 ## Known Gaps
 
@@ -134,7 +133,7 @@ Stated so that the next design starts from them. Each is accepted for v1.
 - **Cycles are not refused.** A workflow may start itself or a chain that returns to itself. Avoiding cycles is the author's job in v1. The analysis that was drafted (refusing re-entry on `(kind, key)`, which makes ancestry chains finite without a limit, and the cost that a workflow may not fan out to itself) is recorded in **Future**.
 - **Force-stopping a parent leaves its started children running.** A parent is stopped with the existing stop processes (`cares.stop_runs`, `tap_cares/services/stop.py`, `req-tap-cares-cancel-stop`), which kill the worker process running it. Children it already started are separate runs in their own processes, so they keep running until they close or their own deadline ends them. The operator must stop them separately. Cooperative cancel fan-out is not in v1.
 - **No cooperative cancel for a workflow.** Cooperative cancel (`spec-tap-cares-run-cancel.md`) is not built, so a workflow is stopped the way any run is stopped today.
-- **Waiting holds a thread.** See Q69b.
+- **Waiting holds a thread.** A waiting parent holds a worker thread on its own queue (Q69b).
 - **No parallel children.** Children run one after another.
 
 ## Future
@@ -145,9 +144,9 @@ Not needed for v1. Added after the first few workflows show what is needed.
 - **Cooperative cancel fan-out.** A parent's cancel reaches its running children at their checkpoints, and the parent closes `cancelled` only after each child has closed or been recorded as unconfirmed. Depends on `spec-tap-cares-run-cancel.md`, and on the graceful-kill design George has deferred.
 - **Terminate semantics for a parent.** What a force stop of a parent should do to its children, once the first workflows show whether that matters.
 - **Grid hotlinks.** A parent-child relation as a hotlink on the grid, not only a field. Follows George's yes on e: manifest first.
-- **Richer progress events.** Scope names and in-flight counts for the live view (`req-tap-cares-collector-job-logs`, and a tap_viz read source for progress, N3).
+- **Richer progress events.** Scope names and in-flight counts for the live view (`req-tap-cares-collector-job-logs`, and a tap_viz read source for progress, Q69c).
+- **Declared failure policy.** The alternative (i) to Q68d: an `on_child_failure` on each start call, if real workflows need one.
 - **Parallel children.** Start several children and wait for all or any.
-- **Requester check.** Q69a, if George rules yes later.
 
 ## Traceability
 
