@@ -184,9 +184,12 @@ class TapCaresConfig(AppConfig):
         # See tap_cares/specs/spec-tap-cares-secrets.md.
         from django.conf import settings
 
+        from tap import secrets_root
         from tap_cares.secrets.loader import load_secrets
 
-        load_secrets(settings.TAP_SECRETS_ROOT)
+        # The second root is where this installation keeps what it minted (req-tap-bake-minted-secrets).
+        minted = secrets_root.minted()
+        load_secrets(settings.TAP_SECRETS_ROOT, extra_roots=(minted,) if minted else ())
 
         # Register the secret-load system check. Importing only registers the
         # check function; it reads secret_load_report (populated just above)

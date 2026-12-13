@@ -29,6 +29,7 @@ from jsonschema import Draft202012Validator
 
 from tap.jsonfiles import JsonFileError, load_json_file, load_schema
 from tap.runtime_secrets import RuntimeSecretError, apply_source, find_secret_file, load_secret_envelope
+from tap.secret_naming import SECRET_SUFFIX
 from tap_auth.origin import canonical_origin
 
 #: RSA modulus floor for the ID-token signing key (req-tap-auth-oauth-server).
@@ -46,11 +47,47 @@ def _validator() -> Draft202012Validator:
     return Draft202012Validator(load_schema(_SCHEMA_PATH))
 
 
-def _secrets_root() -> Path:
-    root = getattr(settings, "TAP_SECRETS_ROOT", "")
-    if not root:
-        raise SigningKeyError("TAP_SECRETS_ROOT is not configured; cannot resolve the OIDC signing key")
-    return Path(root)
+def _secrets_roots() -> list[Path]:
+    """Where the signing key may live: the configured secrets root, then what this installation minted."""
+    from tap import secrets_root
+
+    roots = []
+    configured = getattr(settings, "TAP_SECRETS_ROOT", "")
+    if configured and Path(configured).is_dir():
+        roots.append(Path(configured))
+    minted = secrets_root.minted()
+    if minted is not None and minted.is_dir():
+        roots.append(minted)
+    if not roots:
+        raise SigningKeyError(
+            "neither TAP_SECRETS_ROOT nor this installation's minted secrets hold anything; "
+            "cannot resolve the OIDC signing key"
+        )
+    return roots
+
+
+def _find_signing_key_file(scope: str, key: str) -> Path:
+    """The one envelope for ``scope:key`` across the roots; two is refused, never chosen between."""
+    found: list[Path] = []
+    last: RuntimeSecretError | None = None
+    for root in _secrets_roots():
+        try:
+            found.append(find_secret_file(root, scope, key))
+        except RuntimeSecretError as exc:
+            # Only "this root holds no such file" moves on to the next root. A file of that name that
+            # is present but unreadable, oversized or misdeclared is a refusal, never a reason to sign
+            # with a key from the other place.
+            if any(root.rglob(f"{key}{SECRET_SUFFIX}")):
+                raise
+            last = exc
+    if len(found) > 1:
+        raise RuntimeSecretError(
+            f"secret {scope}:{key} exists both as a provisioned secret and as one this installation minted; "
+            "remove one"
+        )
+    if not found:
+        raise last or RuntimeSecretError(f"no secret file found for {scope}:{key}")
+    return found[0]
 
 
 def load_signing_key_pem(key: str, *, scope: str = "auth") -> str:
@@ -61,12 +98,22 @@ def load_signing_key_pem(key: str, *, scope: str = "auth") -> str:
     from cryptography.hazmat.primitives.asymmetric import rsa
     from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
+    from tap import secrets_root
     from tap.secret_masker import safe_exception_text
 
     try:
-        path = find_secret_file(_secrets_root(), scope, key)
+        path = _find_signing_key_file(scope, key)
         doc: dict[str, Any] = load_json_file(path)
-        if isinstance(doc.get("metadata"), dict) and doc["metadata"].get("source"):
+        sourced = isinstance(doc.get("metadata"), dict) and bool(doc["metadata"].get("source"))
+        minted = secrets_root.minted()
+        if sourced and minted is not None and path.is_relative_to(minted):
+            # A minted secret holds its value inline (req-tap-bake-minted-secrets); one that routes to a
+            # source was not written by the initializer and is never resolved through that source.
+            raise RuntimeSecretError(
+                f"secret {scope}:{key} in this installation's minted secrets routes its value to a secret "
+                "source; a minted secret holds its value inline"
+            )
+        if sourced:
             doc = {**doc, "data": dict(apply_source(load_secret_envelope(path)).data)}
     except (RuntimeSecretError, JsonFileError) as exc:
         raise SigningKeyError(f"signing key secret {scope}:{key}: {safe_exception_text(exc)}") from None
