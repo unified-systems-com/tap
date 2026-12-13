@@ -140,7 +140,7 @@ def _retire_legacy_role(connection: Any, role_name: str, database: str) -> None:
         )
         return
     logger.warning(
-        "[e91e] retired the legacy search role %s; the active search role is %s",
+        "[f1fa] retired the legacy search role %s; the active search role is %s",
         LEGACY_SEARCH_ROLE,
         role_name,
     )
