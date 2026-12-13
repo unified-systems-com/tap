@@ -5,7 +5,7 @@ must not touch Django or any app module) and by the ``tap_grid`` search/Gryphon
 modules, collapsing what were five independent spellings of the same string.
 
 The stakes are why this file exists: ``SEARCH_READONLY`` names the least-privilege
-search connection (``default_transaction_read_only=on`` + the ``tap_gryphon_ro``
+search connection (``default_transaction_read_only=on`` + the ``tap_search_ro``
 role + resource GUCs, req-grid-search-readonly.sec / req-grid-search-readonly-role.sec).
 A typo'd alias falls through to Django's writable ``default`` connection — so the
 alias is derived here once, never restated.

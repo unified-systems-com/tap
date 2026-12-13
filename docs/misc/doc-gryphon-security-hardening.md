@@ -31,6 +31,8 @@ update-triggers:
 
 # When It's Time to Come Back to Hardening Gryphon (Security)
 
+> **Renamed 2026-12-13:** the search role `tap_gryphon_ro` is now `tap_search_ro`, because it serves more than one subsystem. The text below keeps the name it had when it was written.
+
 > A resumption map, written 2026-07-08 at the close of the ROOT-1 / ROOT-2 security
 > remediation on `session/gryphon-research`. The confirmed cross-table-read vulnerability is
 > **closed** and the primary least-privilege backstops are **built and active**. This doc

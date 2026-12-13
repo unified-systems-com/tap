@@ -772,14 +772,14 @@ fi
 #     group had to be CREATED by hand; adding a user to a group that does not exist
 #     grants nothing).
 #   * `ORM search execution failed: ... password authentication failed for user
-#     "tap_gryphon_ro"` — which is not a password problem. The Grid-infra phase
+#     "tap_search_ro"` — which is not a password problem. The Grid-infra phase
 #     provisions that role, so the role did not EXIST. PostgreSQL reports a missing
 #     role as an authentication failure to avoid user enumeration, and that wording
 #     sent the first diagnosis looking for a credential that was never the issue.
 #   * No population applied.
 #
 # RAN, on that instance, as the proof: `manage.py boot` emitted "provisioned search
-# role tap_gryphon_ro with SELECT on 17 tables", "last-admin invariant OK", and
+# role tap_search_ro with SELECT on 17 tables", "last-admin invariant OK", and
 # "boot complete" — and the failing page recovered.
 #
 # GATED ON CODESPACES, deliberately. A developer stack must keep getting its boot from

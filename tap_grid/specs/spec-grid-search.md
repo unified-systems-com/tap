@@ -238,7 +238,7 @@ PostGraphile precedent (the database GRANTs *are* the query surface).
 
 #### Implementation
 
-- The `search_readonly` DB alias authenticates as a dedicated role (e.g. `tap_gryphon_ro`),
+- The `search_readonly` DB alias authenticates as a dedicated role (e.g. `tap_search_ro`),
   not the application's full role.
 - The role holds `SELECT` on exactly: the tables of every `GRYPHON_SEARCHABLE` model
   (`req-grid-traversal-exec-searchable.sec`) plus the spine tables the executor always reads
@@ -481,7 +481,7 @@ Keep the ORM DSL graph-native and small. If future requirements demand traversal
 | req-grid-search-orm-5 | Hop Direction Explicit | Implemented | A hop explicitly declares `in` or `out` direction. | |
 | req-grid-search-orm-6 | Hop Edge Type Explicit | Implemented | A hop may constrain traversal by `edge_type`. | |
 | req-grid-search-orm-7 | Endpoint Filters Supported | Implemented | A hop may apply endpoint filters to the connected node set. | |
-| req-grid-search-orm-8 | Non-TAP Models Excluded | Implemented | ORM search definitions cannot target models outside TAP-managed `BaseModel` descendants. | |
+| req-grid-search-orm-8 | Non-TAP Models Excluded | Implemented | ORM search definitions cannot target models outside TAP-managed `BaseModel` descendants. | Enforced by the least-privilege search role: `tap_grid/tests/test_search_orm_restricted_role.py` runs ORM and Gryphon searches as `tap_search_ro` via `SET ROLE` and asserts the routes into `tap_user` and `tap_batch_event` are denied. |
 | req-grid-search-orm-9 | Deterministic Ordering | Implemented | ORM execution applies explicit or default deterministic ordering before pagination. | |
 | req-grid-search-orm-10 | Tombstones Never Returned | Implemented | ORM execution never returns a tombstoned entity: not as a node root, not as a hop endpoint, and not in `total_count`. Edge roots are already live through `Edge.objects`; node and endpoint queries start from `Entity.objects`, which is unfiltered, so they call `.live()` (`Issue# 1144 - tap`). | |
 

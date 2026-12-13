@@ -439,7 +439,7 @@ def run(
 
     TAP-IMPLEMENTS: req-tap-bake-initializer@a62f73d5a78b/6adb52320849 (derivation) — the one place an installation
         is classified and its road chosen, under the installation lock.
-    TAP-IMPLEMENTS: req-tap-bake-activate@3eaae94f74d1/6adb52320849 (enforcement) — values are stored pending
+    TAP-IMPLEMENTS: req-tap-bake-activate@7fbfc9c7f466/6adb52320849 (enforcement) — values are stored pending
         before any is applied, applied from the stored values, and never minted twice.
     """
     _first_admin_link_mode()  # refuse an undeclared first-admin road before anything is minted
