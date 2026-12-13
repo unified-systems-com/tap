@@ -765,10 +765,12 @@ def test_the_initializer_mints_a_key_only_for_a_mint_declaration(
     declaration = IdentityDeclaration("box", "mint", source, "tap.installation:secret_key" if source == "secret" else "")
     seen: dict[str, Any] = {}
     monkeypatch.setattr(initialize, "_store_from_env", lambda: store)
-    monkeypatch.setattr(installation_identity, "read_declaration", lambda profile_id: declaration)
+    monkeypatch.setattr(installation_identity, "read_record", lambda profile_id: {})
+    monkeypatch.setattr(installation_identity, "parse_declaration", lambda record, profile_id: declaration)
     monkeypatch.setattr(initialize, "run", lambda *args, **kwargs: seen.update(kwargs) or "finish")
     assert initialize.main(["run"]) == 0
     assert seen["mint_secret_key"] is minted and seen["declared_grid_id"] is None
+    assert seen["mint"] == (), "a record with no minted entry asks the initializer to mint nothing"
 
 
 def test_the_stamp_round_trips() -> None:

@@ -68,7 +68,7 @@ from urllib.parse import SplitResult, quote, unquote, urlsplit, urlunsplit
 import psycopg
 from psycopg import sql
 
-from tap import installation_identity
+from tap import installation_identity, minted_generators, minted_secrets
 from tap.logging import abort, configure_script_logging
 
 logger = logging.getLogger("tap.initialize")
@@ -425,11 +425,16 @@ def run(
     mint_secret_key: bool,
     handoff: Path = HANDOFF_PATH,
     minter: Callable[[], dict[str, Any]] = mint_identity,
+    mint: tuple[minted_secrets.MintEntry, ...] = (),
 ) -> str:
     """Classify the stores, activate if needed, and write the hand-off; return the road taken.
 
     ``declared_grid_id`` is the grid id the record declares (named, or the environment's), or None
     for ``mint``: it is checked against both stores before anything is written.
+
+    ``mint`` is the record's ``secrets`` entries that declare ``source: mint``
+    (req-tap-bake-minted-secrets): each is made if absent and otherwise left exactly as it is, under
+    the same lock, after the identity is stored. A stored one that is damaged stops the start.
 
     ``mint_secret_key`` is True only when the record declares ``secret_key: mint``. For a pointer or
     ``environment`` no key is minted or kept: the volume never holds a key settings does not read
@@ -437,9 +442,9 @@ def run(
     left in place and unused. A record that moves to ``mint`` on a volume holding no key mints one once
     and keeps it.
 
-    TAP-IMPLEMENTS: req-tap-bake-initializer@a62f73d5a78b/6adb52320849 (derivation) — the one place an installation
+    TAP-IMPLEMENTS: req-tap-bake-initializer@a62f73d5a78b/263df7b752b8 (derivation) — the one place an installation
         is classified and its road chosen, under the installation lock.
-    TAP-IMPLEMENTS: req-tap-bake-activate@7fbfc9c7f466/6adb52320849 (enforcement) — values are stored pending
+    TAP-IMPLEMENTS: req-tap-bake-activate@7fbfc9c7f466/263df7b752b8 (enforcement) — values are stored pending
         before any is applied, applied from the stored values, and never minted twice.
     """
     _first_admin_link_mode()  # refuse an undeclared first-admin road before anything is minted
@@ -448,6 +453,8 @@ def run(
     maint = connect(target, [stored, target.bootstrap_password], MAINTENANCE_DB)
     with maint, installation_lock(maint, target.dbname):
         identity = store.read()  # another start may have activated while this one waited
+        # Before anything is minted, stored or re-keyed: a damaged minted secret stops the start here.
+        minted_generators.check_stored(store.root, mint)
         stored = identity["owner_password"] if identity else ""
         with connect(target, [stored, target.bootstrap_password]) as conn:
             relations, has_tap_schema, stamp = database_contents(conn)
@@ -493,6 +500,15 @@ def run(
                 "[i1b2] initializer: grid id %s (%s)",
                 _logged_id(identity["grid_id"]),
                 "the record declares mint: minted once, kept" if declared_grid_id is None else "named by the record",
+            )
+        for entry, outcome in minted_generators.ensure(store.root, mint):
+            logger.info(
+                "[i1c1] initializer: minted entry %s (kind %s): %s",
+                entry.qualified,
+                entry.kind,
+                "minted once, kept in the installation volume"
+                if outcome == minted_secrets.MINTED
+                else "found in the installation volume, left as it is",
             )
         write_handoff(handoff_env(target, identity), handoff)
     return "activated" if road in (ROAD_ACTIVATE, ROAD_RESUME) else ROAD_FINISH
@@ -669,12 +685,11 @@ def finish(store: StateStore, target: Target, *, runner: Callable[[list[str]], i
             )
 
 
-_STORE_RE = re.compile(r"^/[A-Za-z0-9._/-]+$")
 
 
 def _store_from_env() -> StateStore:
     root = os.environ.get("TAP_INSTALLATION_DIR", "")
-    if not _STORE_RE.match(root) or ".." in root:
+    if not minted_secrets.is_installation_dir(root):
         raise InitializeError(f"TAP_INSTALLATION_DIR {root!r} is not an absolute path")
     path = Path(root)
     if not path.is_dir() or not os.access(path, os.W_OK):
@@ -695,7 +710,9 @@ def main(argv: list[str] | None = None) -> int:
         store = _store_from_env()
         target = Target(os.environ.get("DATABASE_URL", ""))
         if args.command == "run":
-            declaration = installation_identity.read_declaration(os.environ.get("TAP_BOOT_PROFILE", "").strip())
+            profile_id = os.environ.get("TAP_BOOT_PROFILE", "").strip()
+            record = installation_identity.read_record(profile_id)
+            declaration = installation_identity.parse_declaration(record, profile_id)
             if not declaration.needs_initializer:
                 raise InitializeError(
                     f"boot record {declaration.profile_id!r} declares grid_id and secret_key both \"environment\": "
@@ -707,6 +724,7 @@ def main(argv: list[str] | None = None) -> int:
                     target,
                     declared_grid_id=installation_identity.declared_grid_id(declaration, os.environ),
                     mint_secret_key=declaration.key_source == installation_identity.MINT,
+                    mint=minted_secrets.mint_entries(record),
                 )
             )
         elif args.command == "locked":
@@ -715,7 +733,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             finish(store, target)
         return 0
-    except (InitializeError, installation_identity.IdentityError, OSError, ValueError, psycopg.Error) as exc:
+    except (
+        InitializeError,
+        installation_identity.IdentityError,
+        minted_secrets.MintedSecretError,
+        OSError,
+        ValueError,
+        psycopg.Error,
+    ) as exc:
         abort(logger, "initialize", str(exc))
         return 1
 
