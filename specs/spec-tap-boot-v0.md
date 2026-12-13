@@ -1090,7 +1090,7 @@ Boot profiles reference secrets; they never contain them.
 
 #### Implementation
 
-- Profile sections that need secrets carry **references** to keys under `TAP_SECRETS_ROOT`; the referenced secret is resolved at apply time by the owning handler.
+- Profile sections that need secrets carry **references** to keys under `TAP_SECRETS_ROOT`; the referenced secret is resolved at apply time by the owning handler. One exception, added 2026-12-13: an entry whose `source` is `mint` is kept in the installation volume, never under `TAP_SECRETS_ROOT`, and the runtime reads both places ([`req-tap-bake-minted-secrets`](spec-tap-baked-instance.md#the-install-mints-what-it-can-generate)). The record still carries a reference and never a value.
 - Secret values are never embedded in profile files and never persisted to the database (consistent with `req-tap-auth-providers` secret handling).
 - A reference to a missing secret fails loud at apply (and is surfaced by `--dry-run` where the check is offline-safe).
 - Boot logging redacts secret values (`req-boot-report`).

@@ -55,12 +55,12 @@ def minted() -> Path | None:
     initializer writes there, under the installation volume, and never under ``TAP_SECRETS_ROOT``,
     which a stack mounts read-only. The one place the environment is consulted for it.
     """
-    from tap.minted_secrets import minted_root
+    from tap.minted_secrets import is_installation_dir, minted_root
 
     raw = os.environ.get(INSTALLATION_ENV_VAR)
-    # Only a path the initializer itself would write under (`tap.initialize._store_from_env`): absolute,
-    # with no parent step. Anything else names no minted secrets, so nothing is read from it.
-    if not raw or not raw.startswith("/") or ".." in Path(raw).parts:
+    # Only a path the initializer itself would write under: the same rule, `is_installation_dir`.
+    # Anything else names no minted secrets, so nothing is read from it.
+    if not raw or not is_installation_dir(raw):
         return None
     return minted_root(Path(raw))
 

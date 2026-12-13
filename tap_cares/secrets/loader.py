@@ -1,9 +1,9 @@
 """Startup-time `*.secret.json` loader.
 
-TAP-IMPLEMENTS: req-tap-cares-secrets-resilient-load@0adb8f2ca4d7/a2a9420abdbc (derivation) —
+TAP-IMPLEMENTS: req-tap-cares-secrets-resilient-load@0adb8f2ca4d7/745e1cf76e4c (derivation) —
     the accumulate-failures, never-crash startup load lives here.
 
-TAP-IMPLEMENTS: req-tap-cares-secrets-rotation@8f6c5665bf93/a2a9420abdbc (derivation) — the
+TAP-IMPLEMENTS: req-tap-cares-secrets-rotation@8f6c5665bf93/745e1cf76e4c (derivation) — the
     read-once-per-process-at-startup contract is this loader's behavior; restart to rotate.
 
 req-tap-cares-secrets-files, req-tap-cares-secrets-shape
@@ -159,7 +159,12 @@ def load_secrets(
         if scanned in minted_roots and secret.kind not in MINTABLE_KINDS:
             # The installation volume holds only what an installation can mint. An envelope of any
             # other kind there was not minted by TAP and is never taken for a provisioned secret.
-            reason = f"kind {secret.kind!r} is not one an installation mints; only provisioned secrets may hold it"
+            # The stored kind is not shown: it has just failed the list, and a wrongly restored file may
+            # hold anything there.
+            reason = (
+                "its kind is not one an installation mints "
+                f"({', '.join(sorted(MINTABLE_KINDS))}); only provisioned secrets may hold other kinds"
+            )
             failures.failures.append(_failure_from_secret(secret, path, reason))
             logger.warning("[e7a3] tap-cares secrets: skipping %s under the minted root: %s", path, reason)
             continue

@@ -19,6 +19,7 @@ loaded (``tap_boot.profile``).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -90,6 +91,16 @@ def mint_entries(record: Mapping[str, Any]) -> tuple[MintEntry, ...]:
 
 def _is_path_segment(value: str) -> bool:
     return value not in (".", "..") and "/" not in value and "\\" not in value and "\x00" not in value
+
+
+#: What an installation directory may be: absolute, plain path characters, no parent step. The one
+#: rule the initializer writes by and the runtime reads by.
+_INSTALLATION_DIR = re.compile(r"^/[A-Za-z0-9._/-]+$")
+
+
+def is_installation_dir(raw: str) -> bool:
+    """True when ``raw`` is a path the initializer would accept as ``TAP_INSTALLATION_DIR``."""
+    return bool(_INSTALLATION_DIR.match(raw)) and ".." not in raw
 
 
 def minted_root(installation_dir: Path) -> Path:

@@ -67,7 +67,10 @@ def test_a_valid_secret_placed_by_other_means_is_not_replaced(tmp_path: Path) ->
     [
         (b"{ not json", "cannot be read"),
         (b"[]", "is not a secret envelope"),
-        (json.dumps({"scope": "auth", "key": "agent-oauth", "kind": "github_pat", "data": {}}).encode(), "does not name kind"),
+        (
+            json.dumps({"scope": "auth", "key": "agent-oauth", "kind": "github_pat", "data": {}}).encode(),
+            "does not name kind",
+        ),
         (
             json.dumps({"scope": "auth", "key": "agent-oauth", "kind": "oidc_signing_key", "data": {}}).encode(),
             "holds no private_key_pem",
@@ -198,6 +201,8 @@ def test_the_initializer_stops_on_a_damaged_secret_and_writes_no_handoff(
             store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=handoff, mint=(ENTRY,)
         )
     assert path.read_text() == "damaged" and not handoff.exists()
+    assert store.read() is None, "no identity was minted or stored"
+    assert cluster["rekeys"] == [] and cluster["stamps"] == [], "the database was not touched"
 
 
 _LEAK_CANARY = "canary-3f9a-must-not-escape"
@@ -260,3 +265,40 @@ def test_a_prebuild_stops_before_the_initializer_so_it_mints_nothing() -> None:
     guard = entrypoint.index('emit_abort codespace-derive "Codespace derivation failed')
     assert guard < entrypoint.index("-m tap.initialize run")
     assert "minted_generators" not in entrypoint, "minting has one caller, the initializer"
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets-7")
+def test_a_stored_envelope_that_routes_to_a_source_is_damaged(tmp_path: Path) -> None:
+    """The readers would resolve such an envelope from somewhere else than the data checked here."""
+    minted_generators.ensure(tmp_path, [ENTRY])
+    path = minted_secrets.envelope_path(tmp_path, "auth", "agent-oauth")
+    document = json.loads(path.read_text())
+    document["metadata"] = {"source": "aws_secrets_manager", "source_ref": {"secret_id": "x"}}
+    path.write_text(json.dumps(document))
+    with pytest.raises(MintedSecretError, match="holds its value inline"):
+        minted_generators.ensure(tmp_path, [ENTRY])
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets-1")
+def test_staging_never_follows_a_link_left_in_the_volume(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "victim"
+    victim.write_text("keep")
+    scope_dir = tmp_path / "installation" / "secrets" / "auth"
+    scope_dir.mkdir(parents=True)
+    (scope_dir / ".agent-oauth.secret.json.tmp").symlink_to(victim)
+    minted_generators.ensure(tmp_path / "installation", [ENTRY])
+    assert victim.read_text() == "keep"
+    assert "PRIVATE KEY" in minted_secrets.envelope_path(tmp_path / "installation", "auth", "agent-oauth").read_text()
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets-1")
+def test_a_linked_directory_in_the_volume_is_refused(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (tmp_path / "installation").mkdir()
+    (tmp_path / "installation" / "secrets").symlink_to(outside)
+    with pytest.raises(MintedSecretError, match="is a link"):
+        minted_generators.ensure(tmp_path / "installation", [ENTRY])
+    assert list(outside.iterdir()) == []

@@ -442,9 +442,9 @@ def run(
     left in place and unused. A record that moves to ``mint`` on a volume holding no key mints one once
     and keeps it.
 
-    TAP-IMPLEMENTS: req-tap-bake-initializer@a62f73d5a78b/9f61c57ab53e (derivation) — the one place an installation
+    TAP-IMPLEMENTS: req-tap-bake-initializer@a62f73d5a78b/c598dd600866 (derivation) — the one place an installation
         is classified and its road chosen, under the installation lock.
-    TAP-IMPLEMENTS: req-tap-bake-activate@7fbfc9c7f466/9f61c57ab53e (enforcement) — values are stored pending
+    TAP-IMPLEMENTS: req-tap-bake-activate@7fbfc9c7f466/c598dd600866 (enforcement) — values are stored pending
         before any is applied, applied from the stored values, and never minted twice.
     """
     _first_admin_link_mode()  # refuse an undeclared first-admin road before anything is minted
@@ -453,6 +453,8 @@ def run(
     maint = connect(target, [stored, target.bootstrap_password], MAINTENANCE_DB)
     with maint, installation_lock(maint, target.dbname):
         identity = store.read()  # another start may have activated while this one waited
+        # Before anything is minted, stored or re-keyed: a damaged minted secret stops the start here.
+        minted_generators.check_stored(store.root, mint)
         stored = identity["owner_password"] if identity else ""
         with connect(target, [stored, target.bootstrap_password]) as conn:
             relations, has_tap_schema, stamp = database_contents(conn)
@@ -683,12 +685,11 @@ def finish(store: StateStore, target: Target, *, runner: Callable[[list[str]], i
             )
 
 
-_STORE_RE = re.compile(r"^/[A-Za-z0-9._/-]+$")
 
 
 def _store_from_env() -> StateStore:
     root = os.environ.get("TAP_INSTALLATION_DIR", "")
-    if not _STORE_RE.match(root) or ".." in root:
+    if not minted_secrets.is_installation_dir(root):
         raise InitializeError(f"TAP_INSTALLATION_DIR {root!r} is not an absolute path")
     path = Path(root)
     if not path.is_dir() or not os.access(path, os.W_OK):

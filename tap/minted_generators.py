@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,27 +78,37 @@ GENERATORS: Final[dict[str, Generator]] = {
 }
 
 
-def ensure(installation_dir: Path, entries: Iterable[MintEntry]) -> list[tuple[MintEntry, str]]:
-    """Make each entry's secret if it is absent; leave a stored one exactly as it is.
+def check_stored(installation_dir: Path, entries: Iterable[MintEntry]) -> dict[str, bool]:
+    """Check every entry's stored envelope, writing nothing; return which entries are stored.
 
-    Returns ``(entry, "minted" | "found")`` per entry. Raises :class:`MintedSecretError`, having
-    changed nothing for that entry, when a stored envelope is unreadable or not valid for its kind.
-    The caller holds the installation lock, so two starts never mint the same secret.
-
-    TAP-IMPLEMENTS: req-tap-bake-minted-secrets@1d04489dc47d/9ab4e9867d40 (enforcement) — the one place a declared secret is
-        minted: created when absent, never replaced, and refused when the stored one is damaged.
+    Raises :class:`MintedSecretError` for a stored envelope that is unreadable or not valid for its
+    kind. The initializer calls this before it writes anything at all, so a damaged secret stops a
+    start before any identity is minted or any database password changed.
     """
-    wanted = list(entries)
-    # Every stored secret is checked before any new one is made, so a damaged entry anywhere in the
-    # record stops the start with nothing written at all.
     stored: dict[str, bool] = {}
-    for entry in wanted:
+    for entry in entries:
         path = envelope_path(installation_dir, entry.scope, entry.key)
         stored[entry.qualified] = path.exists() or path.is_symlink()
         if stored[entry.qualified]:
             _check_stored(path, entry)
         elif entry.kind not in GENERATORS:
             raise MintedSecretError(f"secret {entry.qualified}: kind {entry.kind!r} has no generator")
+    return stored
+
+
+def ensure(installation_dir: Path, entries: Iterable[MintEntry]) -> list[tuple[MintEntry, str]]:
+    """Make each entry's secret if it is absent; leave a stored one exactly as it is.
+
+    Returns ``(entry, "minted" | "found")`` per entry. Every stored secret is checked before any new
+    one is made (:func:`check_stored`), so a damaged entry anywhere in the record raises
+    :class:`MintedSecretError` with nothing written. The caller holds the installation lock, so two
+    starts never mint the same secret.
+
+    TAP-IMPLEMENTS: req-tap-bake-minted-secrets@da722b9ffea5/d351fff00a42 (enforcement) — the one place a declared secret is
+        minted: created when absent, never replaced, and refused when the stored one is damaged.
+    """
+    wanted = list(entries)
+    stored = check_stored(installation_dir, wanted)
     outcomes: list[tuple[MintEntry, str]] = []
     for entry in wanted:
         if stored[entry.qualified]:
@@ -139,6 +150,14 @@ def _check_stored(path: Path, entry: MintEntry) -> None:
             raise MintedSecretError(
                 f"{where} does not name {field} {expected!r}; nothing was minted and the file was left as it is"
             )
+    metadata = document.get("metadata")
+    if isinstance(metadata, dict) and metadata.get("source"):
+        # A minted secret holds its value inline. One that routes to a source would be validated here on
+        # its inline data and then resolved by the readers from somewhere else.
+        raise MintedSecretError(
+            f"{where} routes its value to a secret source; a minted secret holds its value inline. "
+            "Nothing was minted and the file was left as it is"
+        )
     generator = GENERATORS.get(entry.kind)
     if generator is None:
         raise MintedSecretError(f"{where}: kind {entry.kind!r} has no generator")
@@ -150,9 +169,11 @@ def _check_stored(path: Path, entry: MintEntry) -> None:
 
 def _write_new(path: Path, envelope: dict[str, Any]) -> None:
     """Create the envelope, readable by this user only; never over an existing file."""
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    tmp = path.parent / f".{path.name}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    _private_directory(path.parent)
+    # A name nobody could have left there, created exclusively and never through a link: a staging file
+    # must not truncate or follow anything already in a restored volume.
+    tmp = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(envelope, fh, indent=2, sort_keys=True)
@@ -168,3 +189,17 @@ def _write_new(path: Path, envelope: dict[str, Any]) -> None:
         os.fsync(dir_fd)
     finally:
         os.close(dir_fd)
+
+
+def _private_directory(directory: Path) -> None:
+    """Create the directory, and each missing parent, private to this user; never through a link."""
+    missing = []
+    current = directory
+    while not current.exists() and not current.is_symlink():
+        missing.append(current)
+        current = current.parent
+    for step in [current, *reversed(missing)]:
+        if step.is_symlink():
+            raise MintedSecretError(f"{step} is a link; minted secrets are written only under real directories")
+    for step in reversed(missing):
+        step.mkdir(mode=0o700)

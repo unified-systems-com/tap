@@ -17,6 +17,7 @@ from tap_cares.secrets.registry import SecretLoadReport
 from tap_cares.tests.test_secrets import _fresh_registry
 
 ENTRY = MintEntry(scope="auth", key="agent-oauth", kind="oidc_signing_key")
+_LEAK_CANARY = "canary-71c2-must-not-escape"
 
 
 def _load(root: Path | None, extra: tuple[Path, ...]) -> tuple[list[str], SecretLoadReport, ScopedRegistry[Any]]:
@@ -104,7 +105,9 @@ def test_a_signing_key_both_minted_and_provisioned_is_refused(
 
 
 @pytest.mark.spec("req-tap-bake-minted-secrets")
-def test_only_mintable_kinds_are_loaded_from_the_installation_volume(tmp_path: Path) -> None:
+def test_only_mintable_kinds_are_loaded_from_the_installation_volume(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     """An envelope of any other kind there was not minted by TAP and is never taken for a provisioned one."""
     stray = tmp_path / "secrets" / "github_core"
     stray.mkdir(parents=True)
@@ -113,15 +116,20 @@ def test_only_mintable_kinds_are_loaded_from_the_installation_volume(tmp_path: P
             {
                 "scope": "github_core",
                 "key": "collector",
-                "kind": "github_pat",
+                "kind": _LEAK_CANARY,
                 "description": "d",
                 "data": {"token": "x"},
             }
         )
     )
-    loaded, report, _ = _load(None, (minted_secrets.minted_root(tmp_path),))
+    with caplog.at_level("WARNING"):
+        loaded, report, _ = _load(None, (minted_secrets.minted_root(tmp_path),))
     assert loaded == []
     assert len(report.failures) == 1 and "not one an installation mints" in report.failures[0].reason
+    # The stored kind has just failed the list and may hold anything; it is never shown.
+    assert _LEAK_CANARY not in report.failures[0].reason
+    skipped = [r.getMessage() for r in caplog.records if "[e7a3]" in r.getMessage()]
+    assert len(skipped) == 1 and _LEAK_CANARY not in skipped[0]
 
 
 @pytest.mark.spec("req-tap-bake-minted-secrets")
@@ -140,7 +148,7 @@ def test_an_unreadable_provisioned_key_is_a_refusal_not_a_reason_to_use_the_mint
         load_signing_key_pem("agent-oauth")
 
 
-@pytest.mark.parametrize("value", ["relative/dir", "/var/lib/tap/../etc", ""])
+@pytest.mark.parametrize("value", ["relative/dir", "/var/lib/tap/../etc", "/var/lib/tap restore", ""])
 def test_a_path_the_initializer_would_not_write_under_names_no_minted_secrets(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
