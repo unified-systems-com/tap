@@ -7,6 +7,7 @@ collector sweep (Issue# 1289 - tap) lands. A present but malformed constant fail
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest import mock
 
 import pytest
@@ -103,3 +104,39 @@ class TestRequireSwitch:
     def test_a_malformed_constant_fails_even_with_the_switch_off(self, monkeypatch):
         monkeypatch.delenv("TAP_REQUIRE_COLLECTOR_VERSION", raising=False)
         assert _run({"fixture_plugin:bad": _Malformed}).status == "fail"
+
+
+class TestEmptyRegistry:
+    """No collectors registered at validation time: nothing is inspected, and that is never a silent pass."""
+
+    def test_an_empty_registry_is_reported_as_nothing_inspected(self, monkeypatch):
+        monkeypatch.delenv("TAP_REQUIRE_COLLECTOR_VERSION", raising=False)
+        check = _run({})
+        assert check.status == "pass"
+        assert any("none were inspected" in m.text for m in check.messages)
+
+    def test_an_empty_registry_fails_under_the_switch(self, monkeypatch):
+        monkeypatch.setenv("TAP_REQUIRE_COLLECTOR_VERSION", "1")
+        assert _run({}).status == "fail"
+
+
+class TestRealRegistryPath:
+    """A plugin that declares a collector through the real registry has it inspected (no mock of .all)."""
+
+    def test_a_declared_collector_without_the_constant_is_reported_from_the_real_registry(self, monkeypatch):
+        from tap_cares.registry import collector_registry
+
+        monkeypatch.delenv("TAP_REQUIRE_COLLECTOR_VERSION", raising=False)
+        scope = "collector_version_real_fixture"
+        before = {k: dict(v) for k, v in collector_registry.all().items()}
+        collector_registry.register("undeclared_real", cast("Any", _Undeclared), scope=scope)
+        try:
+            manifest = SimpleNamespace(slug=scope)
+            result = ValidationResult(ok=True, level="loads", plugin_path="/plugin", strict=False)
+            _check_collector_versions(manifest, result)
+            (check,) = result.checks
+            assert check.status == "pass"
+            assert (check.details or {})["undeclared"] == ["undeclared_real"]
+            assert any("not yet a failure" in m.text for m in check.messages)
+        finally:
+            collector_registry._reset_for_testing(before)

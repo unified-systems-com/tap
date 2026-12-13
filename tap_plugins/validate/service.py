@@ -1,6 +1,6 @@
 """Plugin validation service.
 
-TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/ea382d78bf24 (derivation) — the
+TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/49bbc855598b (derivation) — the
     validation capability's own package subtree, as the requirement locates it.
 
 Implements req-tap-plugin-validate-* from spec-tap-plugin-validation.md.
@@ -1638,6 +1638,9 @@ def _check_edge_event_time(manifest: Any, result: ValidationResult) -> None:
     result.checks.append(check)
 
 
+REQUIRE_COLLECTOR_VERSION_ENV = "TAP_REQUIRE_COLLECTOR_VERSION"
+
+
 def _check_collector_versions(manifest: Any, result: ValidationResult) -> None:
     """Every registered collector of this plugin declares COLLECTOR_VERSION in its own body (req-tap-cares-collector-version rule 1).
 
@@ -1657,7 +1660,7 @@ def _check_collector_versions(manifest: Any, result: ValidationResult) -> None:
 
     from tap_cares.registry import collector_registry
 
-    required = os.environ.get("TAP_REQUIRE_COLLECTOR_VERSION", "") == "1"
+    required = os.environ.get(REQUIRE_COLLECTOR_VERSION_ENV, "") == "1"
     check = CheckResult(id="collector-versions", name="Collectors declare COLLECTOR_VERSION in their own body")
     collectors = collector_registry.all().get(manifest.slug, {})
     undeclared: list[str] = []
@@ -1681,7 +1684,15 @@ def _check_collector_versions(manifest: Any, result: ValidationResult) -> None:
         if not (isinstance(value, int) and not isinstance(value, bool) and value >= 1):
             check.fail(f"{key}: COLLECTOR_VERSION is {value!r}; it must be an integer of 1 or more")
     if not collectors:
-        check.info("No collectors are registered for this plugin")
+        # Nothing was inspected: say so, and never let an empty registry pass silently under the switch.
+        text = (
+            "No collectors are registered for this plugin when validation runs, so none were inspected "
+            f"for COLLECTOR_VERSION ({REQUIRE_COLLECTOR_VERSION_ENV}=1 makes this a failure)"
+        )
+        if required:
+            check.fail(text)
+        else:
+            check.info(text)
     elif not undeclared and check.status == "pass":
         check.info("Every collector declares COLLECTOR_VERSION in its own class body")
     check.details = {"undeclared": undeclared, "required": required}

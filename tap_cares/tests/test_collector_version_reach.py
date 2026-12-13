@@ -47,9 +47,19 @@ class TestAuthoredVersionOnTheRun:
         job.refresh_from_db()
         assert job.collector_version == 4
 
+        # Rule 2: the run records the plugin's slug and release, and the distribution's commit when it records one.
+        # This fixture's plugin is not an installed distribution, so the release and commit are empty.
+        assert job.plugin_slug == SCOPE
+        assert job.plugin_release == ""
+        assert job.plugin_commit == ""
+
         batch_id = Entity.objects.get(entity_type="panel").last_changed_batch_id
         batch = Batch.objects.get(entity_id=batch_id)
-        assert batch.metadata["collector"]["collector_version"] == 4
+        # Rule 6: the batch names the collector's key, authored version, plugin slug and release.
+        stamp = batch.metadata["collector"]
+        assert stamp["collector_version"] == 4
+        assert stamp["registry_key"] == f"{SCOPE}:versioned"
+        assert stamp["entity_id"] and stamp["plugin_slug"] == SCOPE and "plugin_release" in stamp
 
     @pytest.mark.spec("req-tap-cares-collector-version-8")
     def test_a_row_reaches_the_authored_version_through_its_batch_and_the_run(self) -> None:
@@ -67,5 +77,6 @@ class TestAuthoredVersionOnTheRun:
         link = Edge.objects.get(edge_type="PRODUCED_BATCH", to_entity_id=batch.entity_id)
         run_version = link.from_entity.collectionjob.collector_version
         assert link.from_entity_id == job.entity_id  # the edge's source is this run, not another job
+        assert link.properties["disposition"] == "imported"  # the claim the run made, and the edge records it
         assert run_version == 4
         assert batch.metadata["collector"]["collector_version"] == run_version
