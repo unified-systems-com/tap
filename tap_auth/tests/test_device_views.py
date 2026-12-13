@@ -374,7 +374,10 @@ class TestDevicePageSaysToComeBack:
         assert "document.title = WAITING_TITLE;" in page and "document.title = originalTitle;" in page
         # Shown again: the next poll is brought forward, never ahead of GitHub's interval.
         assert 'document.addEventListener("visibilitychange", pollWhenShown);' in page
-        assert "schedule(lastPollAt + Math.max(1, intervalSeconds) * 1000 - Date.now());" in page
+        assert "schedule(lastPollAt + Math.max(1, intervalSeconds) * 1000 - performance.now());" in page
+        # The wait is timed on the clock that only moves forward, never the system clock.
+        assert "Date.now()" not in page
+        assert "before they leave" not in page  # the template's note on step 3 is not sent to the browser
         # One request at a time, and the link to GitHub keeps this page out of the new tab's reach.
         assert "if (!waiting || inFlight) return;" in page
         assert 'rel="noopener noreferrer"' in page

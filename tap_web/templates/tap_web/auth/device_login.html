@@ -52,11 +52,11 @@ waiting on a human.
         <span class="ml-2 text-xs text-slate-500">(opens in a new tab)</span>
       </p>
 
-      <!-- Step 3 exists because GitHub's last page says the device is connected and nothing
+      {% comment %}Step 3 exists because GitHub's last page says the device is connected and nothing
            else, and its device flow gives this page no redirect back and no control of that
            page. Reported 2026-12-13 by a visitor who finished on GitHub and sat there: "it was
            a bit confusing that it was time for me to pop back to the other tab"
-           (Issue# 1899 - tap). So the way back is said here, before they leave. -->
+           (Issue# 1899 - tap). So the way back is said here, before they leave. {% endcomment %}
       <p class="text-sm mt-5 mb-1">
         <span class="font-semibold">Step 3.</span> Come back to this tab.
         It signs you in by itself once GitHub confirms; you can then close the GitHub tab.
@@ -130,6 +130,8 @@ waiting on a human.
   let inFlight = false;
   let timer = null;
   let intervalSeconds = 5;
+  // Read from performance.now(), which only moves forward: a change to the system clock
+  // while the page waits must not bring a poll ahead of GitHub's interval.
   let lastPollAt = 0;
 
   const fail = (message) => {
@@ -147,14 +149,14 @@ waiting on a human.
   const pollNow = () => {
     if (!waiting || inFlight) return;
     inFlight = true;
-    lastPollAt = Date.now();
+    lastPollAt = performance.now();
     statusEl.textContent = "Checking with GitHub…";
     post("{% url 'device_poll' %}")
       .then(({ body }) => {
         inFlight = false;
         // Measured from the answer, not the send, so a poll brought forward can never reach
         // GitHub less than one interval after the one before it.
-        lastPollAt = Date.now();
+        lastPollAt = performance.now();
         if (body.status === "pending") {
           intervalSeconds = body.interval || intervalSeconds;
           statusEl.textContent = WAITING_STATUS;
@@ -184,7 +186,7 @@ waiting on a human.
   // allows: at once if a whole interval has passed since the last poll, otherwise when it has.
   const pollWhenShown = () => {
     if (!waiting || inFlight || document.visibilityState !== "visible") return;
-    schedule(lastPollAt + Math.max(1, intervalSeconds) * 1000 - Date.now());
+    schedule(lastPollAt + Math.max(1, intervalSeconds) * 1000 - performance.now());
   };
   document.addEventListener("visibilitychange", pollWhenShown);
   window.addEventListener("focus", pollWhenShown);
@@ -218,7 +220,7 @@ waiting on a human.
         codeBox.hidden = false;
         intervalSeconds = body.interval || 5;
         waiting = true;
-        lastPollAt = Date.now();
+        lastPollAt = performance.now();
         document.title = WAITING_TITLE;
         schedule(Math.max(1, intervalSeconds) * 1000);
       })
