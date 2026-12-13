@@ -6,13 +6,19 @@ collector sweep (Issue# 1289 - tap) lands. A present but malformed constant fail
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest import mock
 
 import pytest
 
-from tap_plugins.validate.service import ValidationResult, _check_collector_versions
+from tap_cares.registry import collector_registry
+from tap_plugins.validate.service import (
+    ValidationResult,
+    _check_collector_versions,
+    _package_declares_collectors,
+)
 
 pytestmark = pytest.mark.spec("req-tap-cares-collector-version")
 
@@ -80,7 +86,7 @@ class TestCollectorVersionCheck:
     def test_no_collectors_is_an_info_note(self):
         check = _run({})
         assert check.status == "pass"
-        assert any("No collectors" in m.text for m in check.messages)
+        assert any("declares no collectors" in m.text for m in check.messages)
 
 
 class TestRequireSwitch:
@@ -107,18 +113,64 @@ class TestRequireSwitch:
 
 
 class TestEmptyRegistry:
-    """No collectors registered at validation time: nothing is inspected, and that is never a silent pass."""
+    """An empty registry means different things: a model-only plugin, or a plugin whose collectors never arrived."""
 
-    def test_an_empty_registry_is_reported_as_nothing_inspected(self, monkeypatch):
+    def test_a_model_only_plugin_passes_even_under_the_switch(self, monkeypatch, tmp_path):
+        # No collectors at all: the plugin's own code names none, so the switch must not fail it.
+        monkeypatch.setenv("TAP_REQUIRE_COLLECTOR_VERSION", "1")
+        (tmp_path / "models.py").write_text("class Thing:\n    pass\n")
+        manifest = SimpleNamespace(slug="fixture_plugin")
+        result = ValidationResult(ok=True, level="loads", plugin_path="/plugin", strict=False)
+        with mock.patch("tap_cares.registry.collector_registry.all", return_value={}):
+            _check_collector_versions(manifest, result, package_root=tmp_path)
+        check = result.checks[0]
+        assert check.status == "pass"
+        assert any("declares no collectors" in m.text for m in check.messages)
+
+    def test_a_plugin_whose_code_declares_collectors_but_none_registered_is_inspected_as_nothing(self, monkeypatch, tmp_path):
         monkeypatch.delenv("TAP_REQUIRE_COLLECTOR_VERSION", raising=False)
-        check = _run({})
+        (tmp_path / "collectors.py").write_text("from tap_cares.collectors import CollectorBase\n\nclass C(CollectorBase):\n    pass\n")
+        manifest = SimpleNamespace(slug="fixture_plugin")
+        result = ValidationResult(ok=True, level="loads", plugin_path="/plugin", strict=False)
+        with mock.patch("tap_cares.registry.collector_registry.all", return_value={}):
+            _check_collector_versions(manifest, result, package_root=tmp_path)
+        (check,) = result.checks
         assert check.status == "pass"
         assert any("none were inspected" in m.text for m in check.messages)
 
-    def test_an_empty_registry_fails_under_the_switch(self, monkeypatch):
+    def test_that_same_plugin_fails_under_the_switch(self, monkeypatch, tmp_path):
         monkeypatch.setenv("TAP_REQUIRE_COLLECTOR_VERSION", "1")
-        assert _run({}).status == "fail"
+        (tmp_path / "collectors.py").write_text("from tap_cares.collectors import CollectorBase\n")
+        manifest = SimpleNamespace(slug="fixture_plugin")
+        result = ValidationResult(ok=True, level="loads", plugin_path="/plugin", strict=False)
+        with mock.patch("tap_cares.registry.collector_registry.all", return_value={}):
+            _check_collector_versions(manifest, result, package_root=tmp_path)
+        assert result.checks[0].status == "fail"
 
+    def test_tests_do_not_count_as_declaring_collectors(self, tmp_path):
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "test_x.py").write_text("from tap_cares.collectors import CollectorBase\n")
+        assert _package_declares_collectors(tmp_path) is False
+
+
+class TestPublicValidatePluginPath:
+    """Through validate_plugin at level loads, a malformed constant is reported (not only the helper)."""
+
+    def test_validate_plugin_reports_a_malformed_collector_constant(self, monkeypatch):
+        from tap_plugins.validate.service import validate_plugin
+
+        fixture = Path(__file__).parent / "fixtures" / "validation_sample"
+        monkeypatch.delenv("TAP_REQUIRE_COLLECTOR_VERSION", raising=False)
+        before = {k: dict(v) for k, v in collector_registry.all().items()}
+        scope = "validation_sample"  # the manifest slug the registration uses as its scope
+        collector_registry.register("malformed_probe", cast("Any", _Malformed), scope=scope)
+        try:
+            result = validate_plugin(fixture, level="loads")
+        finally:
+            collector_registry._reset_for_testing(before)
+        checks = {c.id: c for c in result.checks}
+        assert "collector-versions" in checks
+        assert checks["collector-versions"].status == "fail"
 
 class TestRealRegistryPath:
     """A plugin that declares a collector through the real registry has it inspected (no mock of .all)."""
