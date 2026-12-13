@@ -549,7 +549,7 @@
       "title": "COUNT(DISTINCT ...)",
       "message": "COUNT(DISTINCT ...) is not supported",
       "cause": "Gryphon has no distinct count. COUNT(x) counts the matched paths through x, so a fan-out edge repeats x once per path and over-counts the entities it reaches.",
-      "remedy": "This projection gives one row per matched path, not one row per entity: an entity reached by two paths appears in two rows. Return the group key and the entity id (RETURN a.<key> AS k, b.entity_id AS id), then the caller dedupes the rows by id and counts per key. A distinct count is a Gryphon capability not built yet.",
+      "remedy": "This projection gives one row per matched path, not one row per entity: an entity reached by two paths appears in two rows. Return the group key and the entity id (RETURN a.<key> AS k, b.entity_id AS id), then the caller dedupes on the (group key, entity id) pair and counts per key. Deduping by id alone is wrong: an entity that belongs to two groups would be dropped from one of them. A distinct count is a Gryphon capability not built yet.",
       "trigger": {
         "query": "MATCH (a:grid_fixtures__node) RETURN COUNT(DISTINCT a.entity_id) AS c",
         "params": {}
