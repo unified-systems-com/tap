@@ -130,7 +130,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/durations" "$RUNNER_TEMP/plan"
           # Newest first, page after page until a trusted run turns up: a run of pull-request runs
           # longer than one page must not hide the last trusted one (review of PR# 1846 - tap, tap#1855).
-          # head -n1 ends the paging at the first match.
+          # head -n1 ends the paging at the first match. Best effort: GitHub serves at most 1,000 runs to
+          # a filtered listing, and past that the shards balance by count (the notice below), which is safe.
           run_id="$(gh api --paginate "repos/$REPO/actions/workflows/product-lines.yml/runs?branch=main&status=success&per_page=100" \
             --jq '.workflow_runs[] | select(.head_repository.full_name == env.REPO and (.event == "schedule" or .event == "workflow_dispatch" or .event == "push")) | .id' \
             2>/dev/null | head -n1 || true)"
@@ -347,11 +348,18 @@ jobs:
               out.unlink()
               print("::warning::this shard has no record of the tests it kept, so it keeps no durations")
               raise SystemExit(0)
-          kept = set()
-          for record in records:
-              kept.update(json.loads(record.read_text(encoding="utf-8"))["kept"])
-          durations = json.loads(out.read_text(encoding="utf-8"))
-          fresh = {k: v for k, v in durations.items() if k in kept}
+          # Advisory, like the plan's merge: what cannot be read is dropped with a warning, never a red
+          # lane (review of PR# 1911 - tap). A bad record also fails the coverage check, on its own.
+          try:
+              kept = set()
+              for record in records:
+                  kept.update(json.loads(record.read_text(encoding="utf-8"))["kept"])
+              durations = json.loads(out.read_text(encoding="utf-8"))
+              fresh = {k: v for k, v in durations.items() if k in kept}
+          except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError) as exc:
+              out.unlink()
+              print(f"::warning::this shard's durations or record are unusable ({exc!r}); it keeps no durations")
+              raise SystemExit(0)
           out.write_text(json.dumps(fresh, sort_keys=True), encoding="utf-8")
           print(len(fresh), "of", len(durations), "durations are this shard's own")
           PY

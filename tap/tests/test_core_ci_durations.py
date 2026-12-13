@@ -52,8 +52,8 @@ def test_the_durations_are_kept_as_an_artifact_red_or_green() -> None:
     keep = _step("Keep the per-test durations")
     assert copy["if"] == "${{ !cancelled() }}", "a red lane's times are evidence too"
     assert "/tmp/test-durations.json" in copy["run"]
-    # A copy that fails, a map with no timings and a shard with no record are all said, never silent.
-    assert copy["run"].count("::warning::") == 3
+    # A copy that fails, a map with no timings, a shard with no record and an unreadable one are all said.
+    assert copy["run"].count("::warning::") == 4
     assert keep["uses"].startswith("actions/upload-artifact@")
     assert keep["with"]["name"].startswith("test-durations")
     names = [s.get("name") for s in _line_steps()]
@@ -296,3 +296,32 @@ def test_a_shard_without_its_record_keeps_no_durations(tmp_path: Path) -> None:
 def test_the_cut_runs_on_a_sharded_lane_only() -> None:
     run = _step("Copy out the per-test durations")["run"]
     assert '[ "${{ strategy.job-total }}" != "1" ]' in run
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-15")
+@pytest.mark.parametrize(
+    ("durations", "kept"),
+    [("[]", ["t.py::mine"]), ("{not json", ["t.py::mine"]), ('{"t.py::mine": 2.0}', None)],
+    ids=["durations a list", "durations malformed", "record without kept"],
+)
+def test_unusable_shard_durations_warn_and_never_fail_the_lane(
+    tmp_path: Path, durations: str, kept: list[str] | None
+) -> None:
+    """Review of PR# 1911 - tap: the timings are advisory, so the cut must not turn a bad file into a red lane."""
+    run = _step("Copy out the per-test durations")["run"]
+    script = textwrap.dedent(run.split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0])
+    (tmp_path / "test-durations.json").write_text(durations, encoding="utf-8")
+    (tmp_path / "shard-record").mkdir()
+    record = {"group": 1} if kept is None else {"group": 1, "kept": kept}
+    (tmp_path / "shard-record" / "shard-record-1-x.json").write_text(json.dumps(record), encoding="utf-8")
+    done = subprocess.run(
+        ["python3", "-I", "-"],
+        input=script,
+        env={"RUNNER_TEMP": str(tmp_path), "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "::warning::this shard's durations or record are unusable" in done.stdout
+    assert not (tmp_path / "test-durations.json").exists()
