@@ -128,9 +128,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/durations" "$RUNNER_TEMP/plan"
-          run_id="$(gh api "repos/$REPO/actions/workflows/product-lines.yml/runs?branch=main&status=success&per_page=50" \
-            --jq '[.workflow_runs[] | select(.head_repository.full_name == env.REPO and (.event == "schedule" or .event == "workflow_dispatch" or .event == "push"))][0].id // empty' \
-            2>/dev/null || true)"
+          # Newest first, page after page until a trusted run turns up: a run of pull-request runs
+          # longer than one page must not hide the last trusted one (review of PR# 1846 - tap, tap#1855).
+          # head -n1 ends the paging at the first match. Best effort: GitHub serves at most 1,000 runs to
+          # a filtered listing, and past that the shards balance by count (the notice below), which is safe.
+          run_id="$(gh api --paginate "repos/$REPO/actions/workflows/product-lines.yml/runs?branch=main&status=success&per_page=100" \
+            --jq '.workflow_runs[] | select(.head_repository.full_name == env.REPO and (.event == "schedule" or .event == "workflow_dispatch" or .event == "push")) | .id' \
+            2>/dev/null | head -n1 || true)"
           if [ -n "$run_id" ] && gh run download "$run_id" --repo "$REPO" --pattern 'test-durations*' \
               --dir "$RUNNER_TEMP/durations" 2>/dev/null; then
             echo "durations from main's run $run_id"
@@ -330,6 +334,37 @@ jobs:
           fi
           if [ "$(tr -d ' \n' < "$out")" = "{}" ]; then
             echo "::warning::no test was timed on this run (the lane stopped before pytest ran one); the durations artifact is empty"
+          fi
+          # A shard's file starts as the plan's timings for EVERY test and adds only its own, so it is
+          # cut to the tests this shard kept: shard-plan merges the shards' files, and an untouched
+          # planned value must not overwrite another shard's fresh one (review of PR# 1846 - tap, tap#1855).
+          if [ "${{ strategy.job-total }}" != "1" ]; then
+            python3 - <<'PY'
+          import json, os, pathlib
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          out = tmp / "test-durations.json"
+          records = sorted((tmp / "shard-record").rglob("shard-record-*.json"))
+          if not records:
+              out.unlink()
+              print("::warning::this shard has no record of the tests it kept, so it keeps no durations")
+              raise SystemExit(0)
+          # Advisory, like the plan's merge: what cannot be read is dropped with a warning, never a red
+          # lane (review of PR# 1911 - tap). A bad record also fails the coverage check, on its own.
+          try:
+              kept = set()
+              for record in records:
+                  kept.update(json.loads(record.read_text(encoding="utf-8"))["kept"])
+              durations = json.loads(out.read_text(encoding="utf-8"))
+              fresh = {k: v for k, v in durations.items() if k in kept}
+          except Exception as exc:  # any failure at all: deep nesting raises RecursionError, not ValueError
+              out.unlink()
+              # The exception's type only: a decode error's repr carries the input bytes, test ids this
+              # public log must not show (review of PR# 1911 - tap, round 2).
+              print(f"::warning::this shard's durations or record are unusable ({type(exc).__name__}); it keeps no durations")
+              raise SystemExit(0)
+          out.write_text(json.dumps(fresh, sort_keys=True), encoding="utf-8")
+          print(len(fresh), "of", len(durations), "durations are this shard's own")
+          PY
           fi
       # What the booted instance wrote, scanned for credential shapes (req-tap-cares-secrets-masker-8):
       # the web container's log (boot, server, tasks) and its run records and task-queue tables.

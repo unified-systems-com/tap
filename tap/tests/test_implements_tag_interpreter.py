@@ -64,7 +64,11 @@ def _run(tmp_path: Path, stubs: dict[str, str]) -> tuple[subprocess.CompletedPro
     (bin_dir / "git").symlink_to(git)
     for name, version in stubs.items():
         _stub(bin_dir, name, version, marker)
-    subprocess.run([git, "init", "-q", str(repo)], check=True)  # nosec B603  # nosemgrep
+    # The same bare env as the wrapper: an inherited GIT_DIR (a hook runs with one) would point init at the
+    # outer repository (review of PR# 1829 - tap, tap#1836).
+    subprocess.run(  # nosec B603  # nosemgrep - fixed argv
+        [git, "init", "-q", str(repo)], env={"PATH": str(bin_dir), "HOME": str(tmp_path)}, check=True
+    )
     bash = shutil.which("bash")
     assert bash
     result = subprocess.run(  # nosec B603  # nosemgrep - fixed argv: our own wrapper, stub PATH

@@ -52,8 +52,8 @@ def test_the_durations_are_kept_as_an_artifact_red_or_green() -> None:
     keep = _step("Keep the per-test durations")
     assert copy["if"] == "${{ !cancelled() }}", "a red lane's times are evidence too"
     assert "/tmp/test-durations.json" in copy["run"]
-    # A copy that fails and a map with no timings are both said, never silent.
-    assert copy["run"].count("::warning::") == 2
+    # A copy that fails, a map with no timings, a shard with no record and an unreadable one are all said.
+    assert copy["run"].count("::warning::") == 4
     assert keep["uses"].startswith("actions/upload-artifact@")
     assert keep["with"]["name"].startswith("test-durations")
     names = [s.get("name") for s in _line_steps()]
@@ -151,9 +151,25 @@ def test_every_caller_grants_what_the_line_job_requests() -> None:
             if job.get("uses") == "./.github/workflows/core-ci.yml":
                 granted = job.get("permissions", {})
                 for scope, level in requested.items():
-                    assert granted.get(scope) in (level, "write"), (
-                        f"{name} {job_id}: grants {granted}, line requests {requested}"
+                    # Exactly what is requested, never write (review of PR# 1846 - tap, tap#1855).
+                    assert granted.get(scope) == level, (
+                        f"{name} {job_id}: grants {granted}, shard-plan requests {requested}"
                     )
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-15")
+def test_only_the_shard_plan_reads_actions() -> None:
+    """Every caller grants actions: read for the shard plan, so any other core-ci.yml job that asks for
+    it would get it silently. A new reader is a new grant to review (review of PR# 1846 - tap, tap#1855)."""
+    core = _workflow("core-ci.yml")
+    assert "actions" not in core.get("permissions", {})
+    readers = sorted(job_id for job_id, job in core["jobs"].items() if "actions" in job.get("permissions", {}))
+    assert readers == ["shard-plan"]
+    assert core["jobs"]["shard-plan"]["permissions"]["actions"] == "read"
+    plan = core["jobs"]["shard-plan"]
+    assert not any("actions/checkout" in (s.get("uses") or "") for s in plan["steps"]), (
+        "the job that can read other runs' artifacts runs no code from the checkout"
+    )
 
 
 @pytest.mark.spec("req-dev-validation-product-line-lanes-15")
@@ -164,6 +180,7 @@ def test_one_plan_feeds_every_shard_from_trusted_runs_only() -> None:
     fetch = _plan_step("Fetch the per-test durations to split by, once for every shard")
     assert "head_repository.full_name == env.REPO" in fetch["run"]
     assert '.event == "schedule"' in fetch["run"] and "pull_request" not in fetch["run"]
+    assert "gh api --paginate" in fetch["run"] and "| head -n1" in fetch["run"], "page on until a trusted run"
     assert "sha256sum" in fetch["run"]
     verify = _step("Check this shard splits as the plan says")
     assert "needs.shard-plan.outputs.digest" in verify["env"]["DIGEST"]
@@ -238,3 +255,84 @@ def test_unusable_recorded_durations_fall_back_to_count_not_a_red_plan(tmp_path:
     merged, out = _run_merge(tmp_path)
     assert merged == {}
     assert "::warning::the recorded durations are unusable" in out
+
+
+def _run_keep_fresh(tmp_path: Path, durations: dict[str, float], kept: list[str] | None) -> str:
+    """Run the line job's cut of the durations to this shard's own, exactly as the workflow holds it."""
+    run = _step("Copy out the per-test durations")["run"]
+    script = textwrap.dedent(run.split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0])
+    (tmp_path / "test-durations.json").write_text(json.dumps(durations), encoding="utf-8")
+    if kept is not None:
+        (tmp_path / "shard-record").mkdir()
+        record = {"group": 1, "collection": "x", "collected": sorted(durations), "kept": kept}
+        (tmp_path / "shard-record" / "shard-record-1-x.json").write_text(json.dumps(record), encoding="utf-8")
+    done = subprocess.run(
+        ["python3", "-I", "-"],
+        input=script,
+        env={"RUNNER_TEMP": str(tmp_path), "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-15")
+def test_a_shard_keeps_only_the_durations_it_measured(tmp_path: Path) -> None:
+    """Review of PR# 1846 - tap (tap#1855): every shard's file carries the plan's timing for every test,
+    so merged in filename order a later shard's untouched planned value overwrote a fresh one."""
+    out = _run_keep_fresh(tmp_path, {"t.py::mine": 2.0, "t.py::theirs": 9.0}, kept=["t.py::mine"])
+    kept = json.loads((tmp_path / "test-durations.json").read_text(encoding="utf-8"))
+    assert kept == {"t.py::mine": 2.0} and "1 of 2 durations" in out
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-15")
+def test_a_shard_without_its_record_keeps_no_durations(tmp_path: Path) -> None:
+    out = _run_keep_fresh(tmp_path, {"t.py::mine": 2.0}, kept=None)
+    assert not (tmp_path / "test-durations.json").exists()
+    assert "::warning::this shard has no record" in out
+
+
+def test_the_cut_runs_on_a_sharded_lane_only() -> None:
+    run = _step("Copy out the per-test durations")["run"]
+    assert '[ "${{ strategy.job-total }}" != "1" ]' in run
+
+
+_SENTINEL = "harmless-sentinel-7f3a"
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-15")
+@pytest.mark.parametrize(
+    ("durations", "kept"),
+    [
+        (b"[]", ["t.py::mine"]),
+        (b"{not json", ["t.py::mine"]),
+        (b'{"t.py::mine": 2.0}', None),
+        (b"[" * 200_000 + b"]" * 200_000, ["t.py::mine"]),
+        (b'{"t.py::' + _SENTINEL.encode() + b'": 1.0, "\xff": 2.0}', ["t.py::mine"]),
+    ],
+    ids=["durations a list", "durations malformed", "record without kept", "nested too deep", "not utf-8"],
+)
+def test_unusable_shard_durations_warn_and_never_fail_the_lane(
+    tmp_path: Path, durations: bytes, kept: list[str] | None
+) -> None:
+    """Review of PR# 1911 - tap: the timings are advisory, so the cut must not turn a bad file into a red
+    lane, and its warning names the failure, never the input (a decode error's repr carries the bytes)."""
+    run = _step("Copy out the per-test durations")["run"]
+    script = textwrap.dedent(run.split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0])
+    (tmp_path / "test-durations.json").write_bytes(durations)
+    (tmp_path / "shard-record").mkdir()
+    record = {"group": 1} if kept is None else {"group": 1, "kept": kept}
+    (tmp_path / "shard-record" / "shard-record-1-x.json").write_text(json.dumps(record), encoding="utf-8")
+    done = subprocess.run(
+        ["python3", "-I", "-"],
+        input=script,
+        env={"RUNNER_TEMP": str(tmp_path), "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "::warning::this shard's durations or record are unusable" in done.stdout
+    assert _SENTINEL not in done.stdout + done.stderr
+    assert not (tmp_path / "test-durations.json").exists()
