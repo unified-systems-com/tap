@@ -30,3 +30,87 @@ def test_allow_empty_runs_auth_only():
 def test_unknown_profile_fails_loud():
     with pytest.raises(CommandError, match="not found"):
         call_command("boot", "--profile", "no-such-profile")
+
+
+# --- The flag layer (req-boot-variable-resolution) ---------------------------------------------
+
+
+@pytest.fixture
+def _boot_seen(monkeypatch):
+    """Stand in for the boot itself: what the command resolved, and the variables it recorded."""
+    from tap_boot.management.commands import boot as command
+    from tap_boot.profile import BootProfile
+
+    seen: dict[str, list[tuple[object, ...]]] = {"variables": [], "runs": []}
+
+    class _Record:
+        def record_variable(self, section, key, value, source):
+            seen["variables"].append((section, key, value, source))
+
+    monkeypatch.setattr(
+        command,
+        "load_profile",
+        lambda pid: BootProfile(profile_id=pid, version=1, description="", on_failure="abort", steps=()),
+    )
+    monkeypatch.setattr(command, "maybe_boot_record", lambda *a, **k: _Record())
+    monkeypatch.setattr(command, "run_boot", lambda profile, **k: seen["runs"].append((profile.profile_id, k["collections"])))
+    monkeypatch.setattr(command, "clear_first_half", lambda: None)
+    monkeypatch.setattr(command, "first_half_record", lambda: None)
+    monkeypatch.setattr(command, "split_boot_lock", lambda: __import__("contextlib").nullcontext())
+    monkeypatch.delenv("TAP_BOOT_POPULATION__COLLECTIONS", raising=False)
+    return seen
+
+
+@pytest.mark.spec("req-boot-variable-resolution-6")
+@pytest.mark.parametrize(
+    "pair,names",
+    [
+        ("web.landing_slug=home", "TAP_BOOT_WEB__LANDING_SLUG"),
+        ("api.routes=mcp", "TAP_BOOT_API__ROUTES"),
+        ("install.snapshot_before_migrate=false", "python -m tap.preboot"),
+    ],
+)
+def test_a_flag_this_command_cannot_honour_stops_it_before_any_record_or_run(_boot_seen, pair, names):
+    with pytest.raises(CommandError, match=names):
+        call_command("boot", "--profile", "p", "--set", pair)
+    assert _boot_seen == {"variables": [], "runs": []}
+
+
+@pytest.mark.spec("req-boot-variable-resolution-7")
+def test_the_record_and_the_split_are_resolved_by_the_ladder_and_recorded_with_their_source(_boot_seen, monkeypatch):
+    monkeypatch.setenv("TAP_BOOT_PROFILE", "from_env")
+    call_command("boot")
+    monkeypatch.setenv("TAP_BOOT_POPULATION__COLLECTIONS", "defer")
+    call_command("boot", "--profile", "from_flag")
+    call_command("boot", "--collections", "run")
+    assert _boot_seen["runs"] == [("from_env", "run"), ("from_flag", "defer"), ("from_env", "run")]
+    assert _boot_seen["variables"] == [
+        ("boot", "profile", "from_env", "env"),
+        ("population", "collections", "run", "default"),
+        ("boot", "profile", "from_flag", "flag"),
+        ("population", "collections", "defer", "env"),
+        ("boot", "profile", "from_env", "env"),
+        ("population", "collections", "run", "flag"),
+    ]
+
+
+@pytest.mark.spec("req-boot-variable-resolution-7")
+def test_a_split_the_environment_misspells_is_refused(_boot_seen, monkeypatch):
+    monkeypatch.setenv("TAP_BOOT_POPULATION__COLLECTIONS", "later")
+    with pytest.raises(CommandError, match="TAP_BOOT_POPULATION__COLLECTIONS='later' is not one of run, defer, only"):
+        call_command("boot", "--profile", "p")
+    assert _boot_seen == {"variables": [], "runs": []}
+
+
+@pytest.mark.spec("req-boot-variable-resolution-5")
+def test_a_set_flag_is_in_force_for_the_run_and_gone_after_it(_boot_seen, monkeypatch):
+    from tap import boot_settings
+    from tap_boot.management.commands import boot as command
+
+    during = []
+    monkeypatch.setattr(
+        command, "run_boot", lambda profile, **k: during.append(boot_settings.flag_value("population", "on_failure"))
+    )
+    call_command("boot", "--profile", "p", "--set", "population.on_failure=continue")
+    assert during == ["continue"]
+    assert boot_settings.flag_value("population", "on_failure") is None

@@ -1,0 +1,199 @@
+"""The boot settings a flag, the environment or the record can set (req-boot-variable-resolution).
+
+One table of every scalar setting on the ladder, and the flag layer above it. A setting's value is
+resolved by ``tap.preboot.resolve_var``: a flag over the environment over the boot record. This
+module is the declaration half: which settings exist, what reads each one, what each may be set
+to, and which flags a command accepts.
+
+A flag reaches only the process it is given to. So a flag is accepted only by the command that
+reads the setting, and refused everywhere else with a message that names the layer to use instead:
+
+- a setting the **running server** reads (``web``, ``ai``, ``api``) takes no flag at all. A flag
+  on ``manage.py boot`` would change what the boot checks and leave every web worker reading the
+  old value, which is the divergence the ladder exists to prevent (owner ruling 2026-12-13, Q88b);
+- a setting the **pre-boot stage** reads is set on ``python -m tap.preboot``;
+- a setting the **boot** reads is set on ``manage.py boot``.
+
+The generic flag is ``--set <section>.<key>=<value>``, repeatable (Q88a). Two settings keep the
+named flag they already had (``--profile``, ``--collections``) and take no ``--set``.
+
+Standard library only: the pre-boot stage imports it before Django or any plugin exists.
+
+Spec: specs/spec-tap-boot-v0.md (`req-boot-variable-resolution`).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Final
+
+#: The provenance of a value a flag supplied.
+SOURCE_FLAG: Final = "flag"
+
+#: What reads a setting, which decides where a flag for it is accepted.
+READ_BY_PREBOOT: Final = "preboot"
+READ_BY_BOOT: Final = "boot"
+READ_BY_SERVER: Final = "server"
+
+_TRUE_WORDS: Final = ("true", "1", "yes", "on")
+_FALSE_WORDS: Final = ("false", "0", "no", "off")
+#: The spellings a boolean flag may use. A flag is typed by a person at a prompt, so a word that
+#: is neither is refused, never read as false.
+BOOL_WORDS: Final = (*_TRUE_WORDS, *_FALSE_WORDS)
+
+_COMMAND: Final = {READ_BY_PREBOOT: "python -m tap.preboot", READ_BY_BOOT: "manage.py boot"}
+
+FlagKey = tuple[str, str]
+
+
+class BootFlagError(ValueError):
+    """A flag the command will not accept. The message says which layer sets the value instead."""
+
+
+@dataclass(frozen=True)
+class BootSetting:
+    """One scalar boot setting on the ladder."""
+
+    section: str
+    key: str
+    read_by: str
+    #: The values it may take, lower case. Empty means free text.
+    values: tuple[str, ...] = ()
+    #: The named flag that is this setting's flag layer; such a setting takes no ``--set``.
+    named_flag: str = ""
+    #: An environment name that predates the one rule and is kept (``TAP_BOOT_PROFILE``).
+    env_override: str = ""
+    #: False for a setting that selects the record, or describes one launch and not the installation.
+    in_record: bool = True
+
+    @property
+    def name(self) -> str:
+        return f"{self.section}.{self.key}"
+
+    @property
+    def env(self) -> str:
+        return self.env_override or f"TAP_BOOT_{self.section.upper()}__{self.key.upper()}"
+
+
+#: Every scalar setting on the ladder. A setting missing from this table can still be resolved
+#: from the environment and the record, but no flag is accepted for it.
+SETTINGS: Final[tuple[BootSetting, ...]] = (
+    BootSetting(
+        "boot", "profile", READ_BY_BOOT, named_flag="--profile", env_override="TAP_BOOT_PROFILE", in_record=False
+    ),
+    BootSetting("install", "snapshot_before_migrate", READ_BY_PREBOOT, values=BOOL_WORDS),
+    BootSetting("install", "schema_from_models", READ_BY_PREBOOT, values=BOOL_WORDS),
+    BootSetting("population", "collector_preflight", READ_BY_BOOT, values=BOOL_WORDS),
+    SETTING_ON_FAILURE := BootSetting("population", "on_failure", READ_BY_BOOT, values=("abort", "continue")),
+    BootSetting(
+        "population",
+        "collections",
+        READ_BY_BOOT,
+        values=("run", "defer", "only"),
+        named_flag="--collections",
+        in_record=False,
+    ),
+    BootSetting("web", "landing_entity_id", READ_BY_SERVER),
+    BootSetting("web", "landing_slug", READ_BY_SERVER),
+    BootSetting("web", "branding__name", READ_BY_SERVER),
+    BootSetting("web", "branding__glyph_plugin", READ_BY_SERVER),
+    BootSetting("web", "branding__glyph_path", READ_BY_SERVER),
+    BootSetting("ai", "bounds__requests_per_window", READ_BY_SERVER),
+    BootSetting("ai", "bounds__window_seconds", READ_BY_SERVER),
+    BootSetting("ai", "bounds__concurrent_calls", READ_BY_SERVER),
+    BootSetting("ai", "bounds__statement_timeout_ms", READ_BY_SERVER),
+    BootSetting("api", "routes", READ_BY_SERVER),
+)
+
+_BY_KEY: Final[dict[FlagKey, BootSetting]] = {(s.section, s.key): s for s in SETTINGS}
+
+
+def setting(section: str, key: str) -> BootSetting | None:
+    """The declared setting, or None for a key this table does not list."""
+    return _BY_KEY.get((section, key))
+
+
+def env_name(section: str, key: str) -> str:
+    """The environment name of a setting: the one rule, or the kept name of a setting that predates it."""
+    declared = setting(section, key)
+    return declared.env if declared is not None else f"TAP_BOOT_{section.upper()}__{key.upper()}"
+
+
+def value_problem(declared: BootSetting, raw: str) -> str | None:
+    """Why ``raw`` is not a value ``declared`` may take, or None when it is."""
+    if declared.values and raw.strip().lower() not in declared.values:
+        return f"{raw!r} is not one of {', '.join(declared.values)}"
+    return None
+
+
+# --- The flag layer -----------------------------------------------------------------------------
+
+# The flags in force for this process. A boot is one process running one command, so the command
+# puts its parsed flags in force for its whole run and every `resolve_var` call below it sees them.
+_in_force: dict[FlagKey, str] = {}
+
+
+def flag_value(section: str, key: str) -> str | None:
+    """The value a flag in force gives this setting, or None."""
+    return _in_force.get((section, key))
+
+
+@contextmanager
+def flags_in_force(flags: Mapping[FlagKey, str]) -> Iterator[None]:
+    """Put ``flags`` in force for the body, and restore what was in force before on the way out."""
+    global _in_force
+    before = _in_force
+    _in_force = dict(flags)
+    try:
+        yield
+    finally:
+        _in_force = before
+
+
+def _where(declared: BootSetting) -> str:
+    record = f", or in the record as {declared.name.replace('__', '.')}" if declared.in_record else ""
+    return f"set {declared.env} in the environment{record}"
+
+
+def parse_set_flags(pairs: Sequence[str], *, command: str) -> dict[FlagKey, str]:
+    """The ``--set section.key=value`` flags of one command, checked; raises `BootFlagError`.
+
+    ``command`` is `READ_BY_PREBOOT` or `READ_BY_BOOT`: the stage the flags were given to. A flag
+    is accepted only for a declared setting that stage reads. Every refusal is made before anything
+    runs, so a refused flag changes nothing and reaches no record.
+    """
+    flags: dict[FlagKey, str] = {}
+    for pair in pairs:
+        name, equals, value = pair.partition("=")
+        section, dot, rest = name.strip().partition(".")
+        if not equals or not dot or not section or not rest:
+            raise BootFlagError(f"--set {pair!r}: expected <section>.<key>=<value>")
+        # The record's own path is accepted: `ai.bounds.window_seconds` is the key `bounds__window_seconds`.
+        key = rest.replace(".", "__")
+        declared = setting(section, key)
+        if declared is None:
+            settable = ", ".join(s.name for s in SETTINGS if s.read_by == command and not s.named_flag)
+            raise BootFlagError(f"--set {name.strip()}: not a boot setting. {_COMMAND[command]} can set: {settable}.")
+        if declared.named_flag:
+            raise BootFlagError(f"--set {declared.name}: this setting has its own flag, {declared.named_flag}.")
+        if declared.read_by == READ_BY_SERVER:
+            raise BootFlagError(
+                f"--set {declared.name}: the running server reads this setting, and a flag reaches only "
+                f"this command. To change it, {_where(declared)}."
+            )
+        if declared.read_by != command:
+            raise BootFlagError(
+                f"--set {declared.name}: {_COMMAND[declared.read_by]} reads this setting, not "
+                f"{_COMMAND[command]}. Give the flag to that command, or {_where(declared)}."
+            )
+        if not value.strip():
+            raise BootFlagError(f"--set {declared.name}: no value given")
+        problem = value_problem(declared, value)
+        if problem:
+            raise BootFlagError(f"--set {declared.name}: {problem}")
+        if (section, key) in flags and flags[(section, key)] != value.strip():
+            raise BootFlagError(f"--set {declared.name}: given twice with different values")
+        flags[(section, key)] = value.strip()
+    return flags

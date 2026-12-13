@@ -1,12 +1,17 @@
 """`manage.py boot` — the canonical TAP standup (req-boot-app).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/0441da149a55 (surface) — the one canonical standup
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/ea061b219c5f (surface) — the one canonical standup
     command; dev and customer deployments both enter here.
 
 One explicit command stands a fresh, migrated database up to a populated, usable
 instance by applying a boot profile in fixed phases (auth → population). It is the
 same path in dev (`spawn-session.sh`, req-boot-spawn-bridge) and in a customer
 deployment — dog-fooded continuously before any customer relies on it.
+
+Settings resolve by one ladder (req-boot-variable-resolution): a flag over the environment over
+the record. ``--profile`` and ``--collections`` are the named flags of two settings; every other
+setting this command reads takes ``--set <section>.<key>=<value>``. ``--check`` and
+``--allow-empty`` are modes of one run, not settings, and have no other layer.
 
 Profile resolution: ``--profile`` > ``$TAP_BOOT_PROFILE``. A profile is **required
 by default** — a missing one fails loud, so a deployment never silently starts
@@ -29,7 +34,9 @@ from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError
 
+from tap import boot_settings
 from tap.logging import abort
+from tap.preboot import ResolvedVar, env_var_name, resolve_var
 from tap_auth.sync import AuthSyncError
 from tap_boot.orchestrator import (
     COLLECTIONS_DEFER,
@@ -73,10 +80,21 @@ class Command(BaseCommand):
         parser.add_argument(
             "--collections",
             choices=COLLECTIONS_MODES,
-            default=COLLECTIONS_RUN,
+            default=None,
             help="What to do with the profile's fire-collector steps: run them (the default, every host "
             "but the single box), defer them (run everything else, record them as deferred), or run "
-            "only them (the box's host, once stage 3 of the queue start is confirmed).",
+            "only them (the box's host, once stage 3 of the queue start is confirmed). "
+            "Overrides $TAP_BOOT_POPULATION__COLLECTIONS.",
+        )
+        parser.add_argument(
+            "--set",
+            dest="set_flags",
+            action="append",
+            default=[],
+            metavar="SECTION.KEY=VALUE",
+            help="Set one boot setting this command reads, over the environment and the record; repeatable "
+            "(population.collector_preflight, population.on_failure). A setting the running server reads "
+            "is refused: a flag reaches only this command.",
         )
         parser.add_argument(
             "--check",
@@ -89,6 +107,33 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args: Any, **options: Any) -> None:
+        """Put this run's flags in force, resolve the two named settings, then run.
+
+        TAP-IMPLEMENTS: req-boot-variable-resolution@d21e5951c6a8/e3dccee23494 (surface) — the boot command's flag layer: the
+            generic ``--set`` and the two named flags enter the one ladder here, and a refused flag
+            stops the command before any write or record.
+        """
+        try:
+            flags = boot_settings.parse_set_flags(options["set_flags"], command=boot_settings.READ_BY_BOOT)
+        except boot_settings.BootFlagError as exc:
+            raise CommandError(str(exc)) from exc
+        if (options["profile"] or "").strip():
+            flags[("boot", "profile")] = options["profile"].strip()
+        if options["collections"]:
+            flags[("population", "collections")] = options["collections"]
+        with boot_settings.flags_in_force(flags):
+            profile = resolve_var("boot", "profile", profile_section=None, default=None)
+            collections = resolve_var("population", "collections", profile_section=None, default=COLLECTIONS_RUN)
+            if collections.value not in COLLECTIONS_MODES:
+                # Only the environment can get here: argparse already holds the flag to the three modes.
+                raise CommandError(
+                    f"{env_var_name('population', 'collections')}={collections.value!r} is not one of "
+                    f"{', '.join(COLLECTIONS_MODES)}."
+                )
+            options["collections"] = collections.value
+            self._run(options, profile, collections)
+
+    def _run(self, options: dict[str, Any], profile: ResolvedVar, collections: ResolvedVar) -> None:
         with ExitStack() as held:
             # The two halves of a split boot never overlap: each holds this launch's lock for its
             # whole run, and a second one refuses (Issue# 1596 - tap). A --check is not a run.
@@ -98,10 +143,19 @@ class Command(BaseCommand):
                 except (SplitBootBusy, BootRecordUnwritable) as exc:
                     abort(logger, "boot", str(exc))
                     raise CommandError(str(exc)) from exc
-            self._handle(options)
+            self._handle(options, profile, collections)
 
-    def _handle(self, options: dict[str, Any]) -> None:
-        profile_id = (options["profile"] or os.environ.get("TAP_BOOT_PROFILE") or "").strip()
+    def _handle(self, options: dict[str, Any], resolved_profile: ResolvedVar, collections: ResolvedVar) -> None:
+        profile_id = str(resolved_profile.value or "").strip()
+        env_profile = os.environ.get(env_var_name("boot", "profile"), "").strip()
+        if resolved_profile.source == boot_settings.SOURCE_FLAG and env_profile and env_profile != profile_id:
+            # The server's settings read the record the environment names (tap/settings.py), so the
+            # two disagree for the web, ai and branding sections. Said aloud; the boot goes on.
+            logger.warning(
+                "[b7e1] boot: --profile names a different record than %s; this boot applies the flag's, "
+                "and the running server's settings read the environment's",
+                env_var_name("boot", "profile"),
+            )
 
         # A real first-half attempt forgets the previous first half before anything else can fail,
         # so no failure below leaves an earlier success eligible for --collections only (Q78a).
@@ -159,6 +213,10 @@ class Command(BaseCommand):
         except BootRecordUnwritable as exc:
             abort(logger, "boot", str(exc))
             raise CommandError(str(exc)) from exc
+        # Which record, and how this launch is split, with where each came from (req-boot-variable-resolution-3).
+        if profile is not None:
+            record.record_variable("boot", "profile", profile.profile_id, resolved_profile.source)
+        record.record_variable("population", "collections", collections.value, collections.source)
         try:
             run_boot(
                 profile,
