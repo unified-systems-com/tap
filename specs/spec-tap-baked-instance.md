@@ -734,10 +734,10 @@ Owner ruling 2026-12-13, Q79, verbatim: "Q79: a yes, b yes, c yes, d yes, e expl
 - **A kind opts in** by declaring a generator with its parameters. A record naming `mint` for a kind with no generator is refused at profile load, naming the kind. The one kind with a generator at first is `oidc_signing_key` (RSA, the size `mint_dev_oidc_signing_key` makes today and never below the 2048 bits `req-tap-auth-oauth-server` requires).
 - **Not the Django secret key.** `django_secret_key` declares no generator: that key is minted only by `identity.secret_key: "mint"`, and an `identity.secret_key` pointer still resolves only through a `disk` or `aws_secrets_manager` envelope and keeps nothing (`req-tap-bake-identity-declared`). A pointer that names a `mint` entry is refused at profile load.
 - **Create if absent, never replace.** Owner note 2026-12-13, verbatim: "it should not overwrite an existing secret if it was set on a previous boot." The initializer makes the secret on the first start whose record declares it, under the installation lock, and keeps it in the installation volume with the same file mode and reader as the minted secret key (`req-tap-bake-identity-declared`). On every later start it finds the stored secret, leaves it byte for byte as it is, and the boot record says "found", not "minted". A valid secret of that kind already at that place is kept whoever put it there, an earlier boot or a person restoring a volume. So a second boot never invalidates what the first one's key signed.
-- **OPEN, for the owner (D8): a stored secret that cannot be read or is not valid for its kind.** Proposed: the start stops, naming the file and why, and mints nothing. Minting a replacement would silently invalidate every token the old key signed and hide the damage (explicit over silent defaults). The alternative, mint a new one and say so, keeps the install serving.
+- **A stored secret that cannot be read, or is not valid for its kind, stops the start (D8, decided).** Owner ruling 2026-12-13, Q86. The start stops, naming the file and why, and mints nothing: a replacement would silently invalidate every token the old key signed and hide the damage.
 - **Not on the ladder.** A `secrets` entry's `source` is one entry of a list of objects, so it is the record's alone (`req-boot-record-operator`); no environment variable or flag turns minting on.
 - **Never in a record, an image or a prebuild.** The value is created after the prebuild guard (`req-tap-bake-hosts-1`), so two Codespaces from one prebuild hold different keys.
-- **OPEN, for the owner (D6): rotation is not designed.** A minted key lives as long as the installation volume. When the volume is replaced, tokens signed with the old key stop verifying and clients sign in again. Stated, not solved.
+- **Rotation is not designed (D6, decided as stated).** Owner ruling 2026-12-13, Q86. A minted key lives as long as the installation volume. When the volume is replaced, tokens signed with the old key stop verifying and clients sign in again. Stated, not solved.
 
 #### Acceptance Criteria
 
@@ -749,7 +749,7 @@ Owner ruling 2026-12-13, Q79, verbatim: "Q79: a yes, b yes, c yes, d yes, e expl
 | req-tap-bake-minted-secrets-4 | A Prebuild Mints Nothing | Proposed | A Codespace prebuild's start creates no minted secret. | `req-tap-bake-hosts-1`. |
 | req-tap-bake-minted-secrets-5 | A Second Boot Keeps The Key | Proposed | After two boots of one installation the stored key is byte-identical, and the second boot record says it was found. | Owner note 2026-12-13. |
 | req-tap-bake-minted-secrets-6 | An Existing Secret Is Not Replaced | Proposed | A valid secret of the kind placed at the minted secret's place before the first start is kept unchanged, and nothing is minted. | Owner note 2026-12-13. |
-| req-tap-bake-minted-secrets-7 | A Damaged Secret Stops The Start | Proposed | With the stored secret unreadable or invalid for its kind, the start stops naming it and the file is left as it was. | Follows D8 as proposed. |
+| req-tap-bake-minted-secrets-7 | A Damaged Secret Stops The Start | Proposed | With the stored secret unreadable or invalid for its kind, the start stops naming it and the file is left as it was. | D8, owner ruling 2026-12-13, Q86. |
 
 ---
 
