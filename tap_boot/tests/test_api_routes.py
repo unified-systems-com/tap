@@ -62,6 +62,23 @@ def mounts(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
     return problems
 
 
+_BASE: list[Path] = []
+
+
+@pytest.fixture(autouse=True)
+def _record_dir(tmp_path: Path) -> Any:
+    """Where :func:`_boot` writes its boot records: a route list is applied only by a boot that has one."""
+    _BASE.append(tmp_path)
+    yield
+    _BASE.clear()
+
+
+def _boot(profile: BootProfile) -> BootRecord:
+    record = BootRecord(profile.profile_id, base_dir=_BASE[0])
+    run_boot(profile, record=record)
+    return record
+
+
 def _state() -> dict[str, bool]:
     return {row.app_label: row.serving for row in ApiRoute.objects.all()}
 
@@ -130,7 +147,6 @@ def test_the_schema_carries_the_section_and_refuses_what_it_does_not_name(
 
 
 @pytest.mark.django_db
-@pytest.mark.spec("req-boot-api-routes-1")
 @pytest.mark.spec("req-tap-api-route-switch-8")
 @pytest.mark.spec("req-boot-api-routes-3")
 @pytest.mark.spec("req-boot-record-operator-2")
@@ -179,11 +195,11 @@ def test_a_failing_preflight_leaves_the_route_off_and_names_each_problem(
 def test_a_route_on_from_an_earlier_boot_is_switched_off_when_its_preflight_fails(
     mounts: dict[str, list[str]],
 ) -> None:
-    run_boot(_profile(["alpha"]))
+    _boot(_profile(["alpha"]))
     assert _state()["alpha"] is True
     mounts["alpha"] = ["its configuration was removed"]
     with pytest.raises(BootError, match="switched off"):
-        run_boot(_profile(["alpha"]))
+        _boot(_profile(["alpha"]))
     row = ApiRoute.objects.get(app_label="alpha")
     assert row.serving is False
     assert row.history.latest().record_act["profile"] == "routes-test"
@@ -194,7 +210,7 @@ def test_a_route_on_from_an_earlier_boot_is_switched_off_when_its_preflight_fail
 def test_a_failed_population_still_switches_off_a_route_that_cannot_be_vouched_for(
     mounts: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run_boot(_profile(["alpha"]))
+    _boot(_profile(["alpha"]))
     mounts["alpha"] = ["its configuration was removed"]
 
     def fail(*args: Any, **kwargs: Any) -> None:
@@ -203,28 +219,30 @@ def test_a_failed_population_still_switches_off_a_route_that_cannot_be_vouched_f
     monkeypatch.setattr("tap_boot.orchestrator._phase_population", fail)
     step = FireCollectorStep(key="any:collector", enabled=True)
     with pytest.raises(BootError, match="Population step failed"):
-        run_boot(_profile(["alpha"], step, on_failure="continue"))
+        _boot(_profile(["alpha"], step, on_failure="continue"))
     assert _state()["alpha"] is False
 
 
 @pytest.mark.django_db
 @pytest.mark.spec("req-boot-api-routes-6")
 def test_a_preflight_that_raises_is_a_refusal_and_the_other_mounts_are_still_switched(
-    mounts: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch
+    mounts: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    run_boot(_profile(["alpha", "beta"]))
+    _boot(_profile(["alpha", "beta"]))
     assert _state() == {"alpha": True, "beta": True}
 
     def boom() -> list[str]:
-        raise RuntimeError("the configuration store is unreachable")
+        raise RuntimeError("the configuration store said leak-canary-text")
 
     from tap_api import mounts as api_mounts
 
     alpha = next(m for m in api_mounts.installed_mounts() if m.label == "alpha")
     monkeypatch.setattr(alpha.app_config, "api_route_preflight", boom)
     # alpha is named and its preflight raises; beta is on from before and this list omits it.
-    with pytest.raises(BootError, match="its preflight raised RuntimeError") as caught:
-        run_boot(_profile(["alpha"]))
+    with caplog.at_level("DEBUG"), pytest.raises(BootError, match="its preflight raised RuntimeError") as caught:
+        _boot(_profile(["alpha"]))
+    # Only the exception's type is logged or reported, never its text.
+    assert "leak-canary-text" not in caplog.text and "leak-canary-text" not in str(caught.value)
     assert _state() == {"alpha": False, "beta": False}
     assert list(caught.value.detail["refused_routes"]) == ["alpha"]
 
@@ -234,7 +252,7 @@ def test_a_preflight_that_raises_is_a_refusal_and_the_other_mounts_are_still_swi
 def test_a_population_that_fails_with_any_exception_still_reaches_the_api_step(
     mounts: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run_boot(_profile(["alpha"]))
+    _boot(_profile(["alpha"]))
     mounts["alpha"] = ["its configuration was removed"]
 
     def fail(*args: Any, **kwargs: Any) -> None:
@@ -243,8 +261,47 @@ def test_a_population_that_fails_with_any_exception_still_reaches_the_api_step(
     monkeypatch.setattr("tap_boot.orchestrator._phase_population", fail)
     step = FireCollectorStep(key="any:collector", enabled=True)
     with pytest.raises(RuntimeError, match="not a BootError"):
-        run_boot(_profile(["alpha"], step))
+        _boot(_profile(["alpha"], step))
     assert _state()["alpha"] is False
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-boot-api-routes-6")
+def test_a_failed_population_never_newly_switches_a_route_on(
+    mounts: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # beta is on from an earlier boot; alpha has never been on. Both preflights pass.
+    _boot(_profile(["beta"]))
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise BootError("Population step failed: a collector")
+
+    monkeypatch.setattr("tap_boot.orchestrator._phase_population", fail)
+    step = FireCollectorStep(key="any:collector", enabled=True)
+    with pytest.raises(BootError, match="Population step failed"):
+        _boot(_profile(["alpha", "beta"], step))
+    assert _state() == {"alpha": False, "beta": True}
+    # And it still takes away: the same failed boot with beta omitted switches it off.
+    with pytest.raises(BootError, match="Population step failed"):
+        _boot(_profile(["alpha"], step))
+    assert _state() == {"alpha": False, "beta": False}
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-boot-api-routes-3")
+def test_a_route_list_is_refused_before_any_write_without_a_digest_or_a_boot_run(
+    mounts: dict[str, list[str]], tmp_path: Path
+) -> None:
+    with pytest.raises(BootError, match="no boot run id"):
+        run_boot(_profile(["alpha"]))
+    undigested = BootProfile(
+        profile_id="in-code", version=1, description="", on_failure="abort", steps=(), api={"routes": ["alpha"]}
+    )
+    with pytest.raises(BootError, match="no digest"):
+        run_boot(undigested, record=BootRecord("in-code", base_dir=tmp_path))
+    assert _state() == {}
+    # With no route list, neither is needed.
+    run_boot(_profile(None))
 
 
 @pytest.mark.django_db
@@ -252,7 +309,7 @@ def test_a_population_that_fails_with_any_exception_still_reaches_the_api_step(
 def test_an_unknown_or_session_only_label_is_refused_before_any_write(mounts: dict[str, list[str]]) -> None:
     for label in ("gamma", "plain"):
         with pytest.raises(BootError, match=f"names {label}"):
-            run_boot(_profile(["alpha", label]))
+            _boot(_profile(["alpha", label]))
         with pytest.raises(BootError, match=f"names {label}"):
             check_profile(_profile(["alpha", label]))
     assert _state() == {}
@@ -266,7 +323,7 @@ def test_no_list_changes_nothing(mounts: dict[str, list[str]], tmp_path: Path) -
     run_boot(_profile(None), record=record)
     assert _state() == {}
     ApiRoute.objects.create(app_label="beta", serving=True)
-    run_boot(_profile(None))
+    _boot(_profile(None))
     assert _state() == {"beta": True}
     written = json.loads(record.path.read_text())
     assert not [p for p in written["phases"] if p["phase"] == "api"]
@@ -291,16 +348,16 @@ def test_the_environment_alone_switches_a_route_on(
 @pytest.mark.django_db
 @pytest.mark.spec("req-boot-api-routes-8")
 def test_the_list_takes_a_route_away_and_an_empty_list_takes_all(mounts: dict[str, list[str]]) -> None:
-    run_boot(_profile(["alpha", "beta"]))
+    _boot(_profile(["alpha", "beta"]))
     assert _state() == {"alpha": True, "beta": True}
-    run_boot(_profile(["beta"]))
+    _boot(_profile(["beta"]))
     assert _state() == {"alpha": False, "beta": True}
     assert ApiRoute.objects.get(app_label="alpha").history.latest().record_act["source"] == "profile"
     # Converged: the same record again flips nothing.
     before = ApiRoute.history.count()
-    run_boot(_profile(["beta"]))
+    _boot(_profile(["beta"]))
     assert ApiRoute.history.count() == before
-    run_boot(_profile([]))
+    _boot(_profile([]))
     assert _state() == {"alpha": False, "beta": False}
 
 
@@ -312,13 +369,13 @@ def test_a_persons_later_flip_is_not_the_records_and_the_next_boot_applies_the_r
     from django.contrib.auth.models import Group
     from django.core.management import call_command
 
-    run_boot(_profile(["alpha"]))
+    _boot(_profile(["alpha"]))
     person = django_user_model.objects.create_user(username="route-operator", password="x")
     person.groups.add(Group.objects.get(name="tap_admin"))
     call_command("api_route", "off", "alpha", "--as", person.username)
     row = ApiRoute.objects.get(app_label="alpha")
     assert row.serving is False and row.record_act is None
     assert row.history.latest().history_user == person
-    run_boot(_profile(["alpha"]))
+    _boot(_profile(["alpha"]))
     row.refresh_from_db()
     assert row.serving is True and row.record_act["profile"] == "routes-test"

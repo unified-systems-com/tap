@@ -49,7 +49,12 @@ class RouteOutcome:
     @property
     def refused(self) -> bool:
         """A named route the preflight would not vouch for: it is off, and the API step fails."""
-        return self.named and not self.serving
+        return self.named and bool(self.problems)
+
+    @property
+    def held(self) -> bool:
+        """A named route whose preflight passed but which this boot was not allowed to switch on."""
+        return self.named and not self.problems and not self.serving
 
 
 def routes_from_section(section: dict[str, Any] | None) -> EffectiveRoutes | None:
@@ -90,7 +95,9 @@ def unknown_labels(effective: EffectiveRoutes) -> list[str]:
     return [label for label in effective.labels if label not in known]
 
 
-def apply_routes(effective: EffectiveRoutes, *, actor: Any, act: dict[str, Any]) -> list[RouteOutcome]:
+def apply_routes(
+    effective: EffectiveRoutes, *, actor: Any, act: dict[str, Any], may_switch_on: bool = True
+) -> list[RouteOutcome]:
     """Make the stored switches match the list, as the record's act; one outcome per switched mount.
 
     Every switched mount is visited, in installed-app order. A named mount runs its preflight and is
@@ -98,7 +105,11 @@ def apply_routes(effective: EffectiveRoutes, *, actor: Any, act: dict[str, Any])
     list omits is switched off without a preflight. Nothing here raises for a failed preflight: the
     caller decides what a refused route means for the boot, after every mount has been made safe.
 
-    TAP-IMPLEMENTS: req-boot-api-routes@f3127c4bcf03/d27415755b36 (enforcement) — the one place a record's route list becomes stored switch state
+    ``may_switch_on=False`` (a boot whose population failed) only takes away: a named mount whose
+    preflight passes is left as it was, never newly switched on, because the settings that preflight
+    read may be an earlier boot's.
+
+    TAP-IMPLEMENTS: req-boot-api-routes@0c922aace0cf/e44714f12335 (enforcement) — the one place a record's route list becomes stored switch state
     """
     from tap_api.mounts import switched_labels
     from tap_api.switch import clear_serving_from_record, set_serving_from_record
@@ -107,7 +118,7 @@ def apply_routes(effective: EffectiveRoutes, *, actor: Any, act: dict[str, Any])
     outcomes: list[RouteOutcome] = []
     for label in switched_labels():
         if label in named:
-            result, problems = set_serving_from_record(label, actor=actor, act=act)
+            result, problems = set_serving_from_record(label, actor=actor, act=act, may_switch_on=may_switch_on)
             outcomes.append(RouteOutcome(label, True, result.serving, result.changed, tuple(problems)))
         else:
             result = clear_serving_from_record(label, actor=actor, act=act)

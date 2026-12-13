@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/c58d9398b202 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/9f31a915a561 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/c58d9398b202 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/9f31a915a561 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -216,6 +216,15 @@ def run_boot(
         # The record's route list is resolved and checked against the installed mounts before any
         # write, as an unknown plugin or collector key is (req-boot-api-routes-4).
         api_routes = _resolve_api_routes(profile)
+        if api_routes is not None and (profile is None or not profile.digest or not getattr(rec, "run_id", None)):
+            # The record's act is stored with the record's digest and the boot run
+            # (req-boot-api-routes-3). A caller that supplies neither cannot have a route list applied.
+            raise BootError(
+                "api.routes: a route list is applied only by a boot of a loaded record with a boot record: "
+                "the switch is stored with the record's digest and the boot run, and this boot has "
+                f"{'no digest' if profile is None or not profile.digest else 'no boot run id'}. "
+                "Aborting before any write."
+            )
 
         # Posture first: a deployment whose security posture is unsafe must not reach
         # any write, and the answer does not depend on the profile (tap#272). Hoisted
@@ -294,7 +303,9 @@ def run_boot(
         except Exception as exc:
             population_error = exc
         try:
-            _phase_api(profile, api_routes, say, rec)
+            # After a failed population the step only takes away: the record's settings may not have
+            # been applied, so a passing preflight may be reading an earlier boot's.
+            _phase_api(profile, api_routes, say, rec, may_switch_on=population_error is None)
         except Exception as exc:
             if population_error is None:
                 raise
@@ -595,7 +606,9 @@ def _resolve_api_routes(profile: BootProfile | None) -> Any | None:
     return effective
 
 
-def _phase_api(profile: BootProfile | None, effective: Any | None, say: Echo, rec: NullBootRecord) -> None:
+def _phase_api(
+    profile: BootProfile | None, effective: Any | None, say: Echo, rec: NullBootRecord, *, may_switch_on: bool = True
+) -> None:
     """api phase: make the route switches match the record's list, as the record's act (req-boot-api-routes).
 
     The act is stored as the record's (req-boot-record-operator-2): the profile id, the record's digest,
@@ -617,7 +630,7 @@ def _phase_api(profile: BootProfile | None, effective: Any | None, say: Echo, re
             "run_id": getattr(rec, "run_id", None),
             "source": effective.source,
         }
-        outcomes = apply_routes(effective, actor=get_builtin_actor(BOOTLOADER), act=act)
+        outcomes = apply_routes(effective, actor=get_builtin_actor(BOOTLOADER), act=act, may_switch_on=may_switch_on)
         refused: dict[str, list[str]] = {}
         for outcome in outcomes:
             if outcome.refused:
@@ -626,6 +639,8 @@ def _phase_api(profile: BootProfile | None, effective: Any | None, say: Echo, re
             else:
                 status = "on" if outcome.serving else "off"
             note = "" if outcome.changed else " (already)"
+            if outcome.held:
+                note = " (not switched on: the population phase failed)"
             say(f"  [api-route] /api/{outcome.label}/: {status}{note} (source: {effective.source})")
             for problem in outcome.problems:
                 say(f"      - {problem}")

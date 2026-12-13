@@ -94,7 +94,7 @@
         "additionalProperties": false,
         "required": ["phase", "status", "started_at", "finished_at"],
         "properties": {
-          "phase": {"description": "Phase name (auth | grid_infra | population | web).", "type": "string"},
+          "phase": {"description": "Phase name, for example auth, grid_infra, population, api or web.", "type": "string"},
           "status": {"description": "'running' until the phase closes; then 'ok' or 'failed'.", "type": "string", "enum": ["running", "ok", "failed"]},
           "started_at": {"description": "UTC ISO-8601 phase start.", "type": "string"},
           "finished_at": {"description": "UTC ISO-8601 phase end; null while running.", "type": ["string", "null"]}
@@ -102,7 +102,7 @@
       }
     },
     "steps": {
-      "description": "Population work in execution order: collector readiness preflights (type 'preflight', req-boot-obs-preflight) then the profile's seed-plugin / fire-collector steps. Each entry carries its outcome, duration, and — for collector entries — the CollectionJob id, summary, and (on failure) failing self-test checks.",
+      "description": "Population and API work in execution order; an api-route entry per switched mount follows the population entries when a route list is in effect (req-boot-api-routes). Population: collector readiness preflights (type 'preflight', req-boot-obs-preflight) then the profile's seed-plugin / fire-collector steps. Each entry carries its outcome, duration, and — for collector entries — the CollectionJob id, summary, and (on failure) failing self-test checks.",
       "type": "array",
       "items": {
         "type": "object",

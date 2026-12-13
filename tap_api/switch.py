@@ -94,7 +94,9 @@ def set_serving(label: str, serving: bool, *, user: Any) -> SwitchResult:
     return _store(label, serving, user=user, record_act=None)
 
 
-def set_serving_from_record(label: str, *, actor: Any, act: dict[str, Any]) -> tuple[SwitchResult, list[str]]:
+def set_serving_from_record(
+    label: str, *, actor: Any, act: dict[str, Any], may_switch_on: bool = True
+) -> tuple[SwitchResult, list[str]]:
     """Switch ``/api/<label>/`` as a boot record declares it, and say what the preflight reported.
 
     The record's act in an operator's place (req-boot-record-operator): no capability is checked,
@@ -105,6 +107,11 @@ def set_serving_from_record(label: str, *, actor: Any, act: dict[str, Any]) -> t
     (req-boot-api-routes-6): a record never keeps serving a route it can no longer vouch for.
 
     A preflight that raises is a refusal too, reported as one problem naming the exception's type.
+    The exception's own text is never logged or returned: a hook's error may quote what it read.
+
+    ``may_switch_on=False`` is for a boot whose earlier phase failed, where the record's settings may
+    not have been applied: a passing preflight then leaves the route exactly as it was (on stays on,
+    off stays off), and only a failing one changes it, to off.
 
     Returns the stored result and the preflight's problems (empty when the route is on).
     Raises :class:`SwitchRefused` for a label with no switched mount.
@@ -115,8 +122,10 @@ def set_serving_from_record(label: str, *, actor: Any, act: dict[str, Any]) -> t
     except Exception as exc:
         # A preflight that raises has vouched for nothing. It is a refusal like any reported problem,
         # so the route ends off and the caller goes on to the other mounts.
-        logger.exception("[a1f2] /api/%s/ preflight raised; the route is switched off", label)
-        problems = [f"its preflight raised {type(exc).__name__} (see the log line [a1f2])"]
+        logger.error("[a1f2] /api/%s/ preflight raised %s; the route is switched off", label, type(exc).__name__)
+        problems = [f"its preflight raised {type(exc).__name__}"]
+    if not problems and not may_switch_on:
+        return SwitchResult(label, is_serving(label), changed=False), problems
     return _store(label, not problems, user=actor, record_act=act), problems
 
 
