@@ -275,6 +275,38 @@ def test_no_route_is_newly_switched_on_while_one_the_list_takes_away_is_still_on
 
 
 @pytest.mark.django_db
+@pytest.mark.spec("req-boot-api-routes-8")
+def test_a_switch_that_cannot_be_read_after_its_failed_write_is_unknown_and_holds_the_rest(
+    mounts: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _boot(_profile(["beta"]))
+    # beta is on and this list omits it; its off write raises and so does the read that would say
+    # whether it is still on. alpha is named and its preflight passes.
+    _fail_writes_for(monkeypatch, "beta")
+
+    def unreadable(label: str) -> bool:
+        raise ConnectionError("the reader said leak-canary-text")
+
+    monkeypatch.setattr("tap_api.boot._read_stored", unreadable)
+    record = BootRecord("routes-test", base_dir=_BASE[0])
+    with caplog.at_level("DEBUG"), pytest.raises(BootError, match="No route was newly switched on") as caught:
+        run_boot(_profile(["alpha"]), record=record)
+    # A read that failed proves nothing, so alpha was not switched on.
+    assert _state() == {"alpha": False, "beta": True}
+    assert "leak-canary-text" not in caplog.text and "leak-canary-text" not in str(caught.value)
+    assert caught.value.detail["unwritten_routes"]["beta"] == [
+        "its switch write raised RuntimeError",
+        "its state is unknown: the switch could not be read (ConnectionError)",
+    ]
+    written = json.loads(record.path.read_text())
+    jsonschema.validate(written, json.loads(_RECORD_SCHEMA.read_text()))
+    steps = {s["label"]: s for s in written["steps"] if s.get("type") == "api-route"}
+    # The record does not say beta is off: the step carries no serving value at all.
+    assert steps["beta"]["status"] == "failed" and "serving" not in steps["beta"]
+    assert steps["alpha"]["serving"] is False and steps["alpha"]["changed"] is False
+
+
+@pytest.mark.django_db
 @pytest.mark.spec("req-boot-api-routes-6")
 def test_a_preflight_that_raises_is_a_refusal_and_the_other_mounts_are_still_switched(
     mounts: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture

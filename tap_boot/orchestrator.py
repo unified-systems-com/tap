@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/4eb1977f6493 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/17f136b6a188 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/4eb1977f6493 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/17f136b6a188 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -635,10 +635,13 @@ def _phase_api(
         outcomes = apply_routes(effective, actor=get_builtin_actor(BOOTLOADER), act=act, may_switch_on=may_switch_on)
         refused: dict[str, list[str]] = {}
         unwritten: dict[str, list[str]] = {}
-        revocation_unresolved = any(o.write_failed and not o.named and o.serving for o in outcomes)
+        revocation_unresolved = any(
+            o.write_failed and not o.named and (o.serving or o.state_unknown) for o in outcomes
+        )
         for outcome in outcomes:
             if outcome.write_failed:
-                status = f"write failed, still {'on' if outcome.serving else 'off'}"
+                now = "state unknown" if outcome.state_unknown else f"still {'on' if outcome.serving else 'off'}"
+                status = f"write failed, {now}"
                 unwritten[outcome.label] = list(outcome.problems)
             elif outcome.refused:
                 status = "refused"
@@ -653,17 +656,19 @@ def _phase_api(
             for problem in outcome.problems:
                 say(f"      - {problem}")
             logger.info("[b7e1] boot api route %s: %s%s (source: %s)", outcome.label, status, note, effective.source)
-            rec.record_step(
-                {
-                    "type": "api-route",
-                    "label": outcome.label,
-                    "status": "failed" if outcome.refused or outcome.write_failed else "ok",
-                    "serving": outcome.serving,
-                    "changed": outcome.changed,
-                    "source": effective.source,
-                    "problems": list(outcome.problems),
-                }
-            )
+            step: dict[str, Any] = {
+                "type": "api-route",
+                "label": outcome.label,
+                "status": "failed" if outcome.refused or outcome.write_failed else "ok",
+                "serving": outcome.serving,
+                "changed": outcome.changed,
+                "source": effective.source,
+                "problems": list(outcome.problems),
+            }
+            if outcome.state_unknown:
+                # Not known is not off: the step carries no serving value, and its problems say why.
+                del step["serving"]
+            rec.record_step(step)
         if refused or unwritten:
             lines = []
             if refused:

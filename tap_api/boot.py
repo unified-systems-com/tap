@@ -48,6 +48,9 @@ class RouteOutcome:
     #: The switch write itself raised. ``serving`` is then what the stored switch reads now, and
     #: ``problems`` names the exception's type.
     write_failed: bool = False
+    #: After a failed write the switch could not be read either: ``serving`` is then not known, and
+    #: is carried as False only because the field is a bool. Callers must check this first.
+    state_unknown: bool = False
 
     @property
     def refused(self) -> bool:
@@ -111,13 +114,14 @@ def apply_routes(
 
     The mounts the list omits are switched off first, and each write stands alone: one that raises is
     reported as that mount's outcome (``write_failed``) and the rest are still applied. While a mount
-    the list omits is still serving because its write failed, no named mount is newly switched on.
+    the list omits is still serving because its write failed, or cannot be read to find out
+    (``state_unknown``), no named mount is newly switched on.
 
     ``may_switch_on=False`` (a boot whose population failed) only takes away: a named mount whose
     preflight passes is left as it was, never newly switched on, because the settings that preflight
     read may be an earlier boot's.
 
-    TAP-IMPLEMENTS: req-boot-api-routes@f85a4c0d8a2c/1901e1575fc2 (enforcement) — the one place a record's route list becomes stored switch state
+    TAP-IMPLEMENTS: req-boot-api-routes@d19237e3d91b/6935ea0c4296 (enforcement) — the one place a record's route list becomes stored switch state
     """
     from tap_api.mounts import switched_labels
     from tap_api.switch import clear_serving_from_record, set_serving_from_record
@@ -136,9 +140,10 @@ def apply_routes(
             done[label] = RouteOutcome(label, False, False, result.changed)
         except Exception as exc:
             done[label] = _write_failed(label, named=False, exc=exc)
-            revocation_unresolved = revocation_unresolved or done[label].serving
-    # Then the named mounts. While a route the list takes away is still serving, nothing is newly
-    # switched on: the stored state does not match the record, and the boot is about to fail.
+            # Only a read that came back "off" clears this mount. One that failed proves nothing.
+            revocation_unresolved = revocation_unresolved or done[label].serving or done[label].state_unknown
+    # Then the named mounts. While a route the list takes away is still serving, or may be, nothing
+    # is newly switched on: the stored state does not match the record, and the boot is about to fail.
     for label in labels:
         if label not in named:
             continue
@@ -152,21 +157,30 @@ def apply_routes(
     return [done[label] for label in labels]
 
 
+def _read_stored(label: str) -> bool:
+    """What the stored switch says, raising when it cannot be read (``is_serving`` would answer off)."""
+    from tap_api.models import ApiRoute
+
+    return ApiRoute.objects.filter(app_label=label, serving=True).exists()
+
+
 def _write_failed(label: str, *, named: bool, exc: Exception) -> RouteOutcome:
     """The outcome for a mount whose switch write raised: what the switch reads now, and the type of the fault.
 
     The exception's own text is never logged or returned (a database error may quote row values).
     """
-    from tap_api.switch import is_serving
-
     logger.error(
         "[a1f4] /api/%s/ switch write raised %s; the other mounts are still applied", label, type(exc).__name__
     )
-    return RouteOutcome(
-        label,
-        named,
-        is_serving(label),
-        False,
-        (f"its switch write raised {type(exc).__name__}",),
-        write_failed=True,
-    )
+    problems = [f"its switch write raised {type(exc).__name__}"]
+    # Read the row here, not through ``is_serving``: that reader answers "off" when the read fails,
+    # which is right for a request and wrong as proof that a route was switched off.
+    try:
+        serving, unknown = _read_stored(label), False
+    except Exception as read_exc:
+        logger.error(
+            "[a1f5] /api/%s/ switch could not be read after its failed write: %s", label, type(read_exc).__name__
+        )
+        serving, unknown = False, True
+        problems.append(f"its state is unknown: the switch could not be read ({type(read_exc).__name__})")
+    return RouteOutcome(label, named, serving, False, tuple(problems), write_failed=True, state_unknown=unknown)
