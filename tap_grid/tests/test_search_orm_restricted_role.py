@@ -44,7 +44,8 @@ def _as_search_role() -> Iterator[None]:
     """Run the enclosed searches on the search alias as the restricted role, then restore."""
     conn = connections[_SEARCH_ALIAS]
     with conn.cursor() as cur:
-        cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(search_role_name())))
+        statement = sql.SQL("SET ROLE {}").format(sql.Identifier(search_role_name()))
+        cur.execute(statement)
     try:
         yield
     finally:

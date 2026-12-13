@@ -165,8 +165,10 @@ class TestLegacySearchRoleRetired:
         with conn.cursor() as cur:
             cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", [LEGACY_SEARCH_ROLE])
             if cur.fetchone() is None:
-                cur.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(LEGACY_SEARCH_ROLE)))
-            cur.execute(sql.SQL("GRANT SELECT ON tap_entity TO {}").format(sql.Identifier(LEGACY_SEARCH_ROLE)))
+                create_role = sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(LEGACY_SEARCH_ROLE))
+                cur.execute(create_role)
+            grant_select = sql.SQL("GRANT SELECT ON tap_entity TO {}").format(sql.Identifier(LEGACY_SEARCH_ROLE))
+            cur.execute(grant_select)
         _provision()
         with conn.cursor() as cur:
             cur.execute(
