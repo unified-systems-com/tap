@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/9f31a915a561 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/4eb1977f6493 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/9f31a915a561 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/4eb1977f6493 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -615,7 +615,9 @@ def _phase_api(
     the boot run and the list's source, beside the bootloader actor.
 
     Every switched mount is made safe first (a named route whose preflight fails is switched off, a
-    mount the list omits is switched off), and only then does a refused route fail the phase.
+    mount the list omits is switched off), and only then does a refused route fail the phase. A switch
+    write that raises is that mount's own recorded step; the other mounts are still applied, and the
+    phase fails.
     """
     if profile is None or effective is None:
         logger.info("[b7e0] boot: no route list from the record or the environment; route switches left as they are")
@@ -632,15 +634,21 @@ def _phase_api(
         }
         outcomes = apply_routes(effective, actor=get_builtin_actor(BOOTLOADER), act=act, may_switch_on=may_switch_on)
         refused: dict[str, list[str]] = {}
+        unwritten: dict[str, list[str]] = {}
+        revocation_unresolved = any(o.write_failed and not o.named and o.serving for o in outcomes)
         for outcome in outcomes:
-            if outcome.refused:
+            if outcome.write_failed:
+                status = f"write failed, still {'on' if outcome.serving else 'off'}"
+                unwritten[outcome.label] = list(outcome.problems)
+            elif outcome.refused:
                 status = "refused"
                 refused[outcome.label] = list(outcome.problems)
             else:
                 status = "on" if outcome.serving else "off"
-            note = "" if outcome.changed else " (already)"
+            note = "" if outcome.changed or outcome.write_failed else " (already)"
             if outcome.held:
-                note = " (not switched on: the population phase failed)"
+                why = "the population phase failed" if not may_switch_on else "a route the list takes away is still on"
+                note = f" (not switched on: {why})"
             say(f"  [api-route] /api/{outcome.label}/: {status}{note} (source: {effective.source})")
             for problem in outcome.problems:
                 say(f"      - {problem}")
@@ -649,19 +657,26 @@ def _phase_api(
                 {
                     "type": "api-route",
                     "label": outcome.label,
-                    "status": "failed" if outcome.refused else "ok",
+                    "status": "failed" if outcome.refused or outcome.write_failed else "ok",
                     "serving": outcome.serving,
                     "changed": outcome.changed,
                     "source": effective.source,
                     "problems": list(outcome.problems),
                 }
             )
-        if refused:
-            detail = "\n".join(f"  /api/{label}/: {problem}" for label, problems in refused.items() for problem in problems)
-            raise BootError(
-                f"API routes refused by their preflight and switched off: {', '.join(refused)}.\n{detail}",
-                detail={"refused_routes": refused},
-            )
+        if refused or unwritten:
+            lines = []
+            if refused:
+                lines.append(f"API routes refused by their preflight and switched off: {', '.join(refused)}.")
+            if unwritten:
+                held = " No route was newly switched on." if revocation_unresolved else ""
+                lines.append(f"API route switches that could not be written: {', '.join(unwritten)}.{held}")
+            both = {**refused, **unwritten}
+            lines += [f"  /api/{label}/: {problem}" for label, problems in both.items() for problem in problems]
+            detail: dict[str, Any] = {"refused_routes": refused}
+            if unwritten:
+                detail["unwritten_routes"] = unwritten
+            raise BootError("\n".join(lines), detail=detail)
 
 
 def _reconcile_collectors(say: Echo) -> None:

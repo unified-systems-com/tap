@@ -45,11 +45,14 @@ class RouteOutcome:
     serving: bool
     changed: bool
     problems: tuple[str, ...] = ()
+    #: The switch write itself raised. ``serving`` is then what the stored switch reads now, and
+    #: ``problems`` names the exception's type.
+    write_failed: bool = False
 
     @property
     def refused(self) -> bool:
         """A named route the preflight would not vouch for: it is off, and the API step fails."""
-        return self.named and bool(self.problems)
+        return self.named and bool(self.problems) and not self.write_failed
 
     @property
     def held(self) -> bool:
@@ -100,27 +103,70 @@ def apply_routes(
 ) -> list[RouteOutcome]:
     """Make the stored switches match the list, as the record's act; one outcome per switched mount.
 
-    Every switched mount is visited, in installed-app order. A named mount runs its preflight and is
-    on when it reports nothing, off when it reports anything (also when it was on before). A mount the
-    list omits is switched off without a preflight. Nothing here raises for a failed preflight: the
-    caller decides what a refused route means for the boot, after every mount has been made safe.
+    Every switched mount is visited; the outcomes come back in installed-app order. A named mount runs
+    its preflight and is on when it reports nothing, off when it reports anything (also when it was on
+    before). A mount the list omits is switched off without a preflight. Nothing here raises for a
+    failed preflight or a failed write: the caller decides what either means for the boot, after
+    every mount has been made safe.
+
+    The mounts the list omits are switched off first, and each write stands alone: one that raises is
+    reported as that mount's outcome (``write_failed``) and the rest are still applied. While a mount
+    the list omits is still serving because its write failed, no named mount is newly switched on.
 
     ``may_switch_on=False`` (a boot whose population failed) only takes away: a named mount whose
     preflight passes is left as it was, never newly switched on, because the settings that preflight
     read may be an earlier boot's.
 
-    TAP-IMPLEMENTS: req-boot-api-routes@0c922aace0cf/e44714f12335 (enforcement) — the one place a record's route list becomes stored switch state
+    TAP-IMPLEMENTS: req-boot-api-routes@f85a4c0d8a2c/1901e1575fc2 (enforcement) — the one place a record's route list becomes stored switch state
     """
     from tap_api.mounts import switched_labels
     from tap_api.switch import clear_serving_from_record, set_serving_from_record
 
     named = set(effective.labels)
-    outcomes: list[RouteOutcome] = []
-    for label in switched_labels():
+    labels = switched_labels()
+    done: dict[str, RouteOutcome] = {}
+    # Take away first, each mount on its own: one mount's failed write must not leave a later mount
+    # the list omits still serving from an earlier boot.
+    revocation_unresolved = False
+    for label in labels:
         if label in named:
-            result, problems = set_serving_from_record(label, actor=actor, act=act, may_switch_on=may_switch_on)
-            outcomes.append(RouteOutcome(label, True, result.serving, result.changed, tuple(problems)))
-        else:
+            continue
+        try:
             result = clear_serving_from_record(label, actor=actor, act=act)
-            outcomes.append(RouteOutcome(label, False, False, result.changed))
-    return outcomes
+            done[label] = RouteOutcome(label, False, False, result.changed)
+        except Exception as exc:
+            done[label] = _write_failed(label, named=False, exc=exc)
+            revocation_unresolved = revocation_unresolved or done[label].serving
+    # Then the named mounts. While a route the list takes away is still serving, nothing is newly
+    # switched on: the stored state does not match the record, and the boot is about to fail.
+    for label in labels:
+        if label not in named:
+            continue
+        try:
+            result, problems = set_serving_from_record(
+                label, actor=actor, act=act, may_switch_on=may_switch_on and not revocation_unresolved
+            )
+            done[label] = RouteOutcome(label, True, result.serving, result.changed, tuple(problems))
+        except Exception as exc:
+            done[label] = _write_failed(label, named=True, exc=exc)
+    return [done[label] for label in labels]
+
+
+def _write_failed(label: str, *, named: bool, exc: Exception) -> RouteOutcome:
+    """The outcome for a mount whose switch write raised: what the switch reads now, and the type of the fault.
+
+    The exception's own text is never logged or returned (a database error may quote row values).
+    """
+    from tap_api.switch import is_serving
+
+    logger.error(
+        "[a1f4] /api/%s/ switch write raised %s; the other mounts are still applied", label, type(exc).__name__
+    )
+    return RouteOutcome(
+        label,
+        named,
+        is_serving(label),
+        False,
+        (f"its switch write raised {type(exc).__name__}",),
+        write_failed=True,
+    )

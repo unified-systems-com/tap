@@ -223,6 +223,57 @@ def test_a_failed_population_still_switches_off_a_route_that_cannot_be_vouched_f
     assert _state()["alpha"] is False
 
 
+def _fail_writes_for(monkeypatch: pytest.MonkeyPatch, *failing: str) -> None:
+    """Make the switch write raise for the named mounts only; every other mount stores as usual."""
+    from tap_api import switch
+
+    real = switch._store
+
+    def store(label: str, serving: bool, **kwargs: Any) -> Any:
+        if label in failing:
+            raise RuntimeError("the row said leak-canary-text")
+        return real(label, serving, **kwargs)
+
+    monkeypatch.setattr(switch, "_store", store)
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-boot-api-routes-8")
+def test_a_failed_switch_write_does_not_stop_a_later_route_being_taken_away(
+    mounts: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _boot(_profile(["beta"]))
+    assert _state() == {"alpha": False, "beta": True}
+    # alpha is named and its write raises; beta is on from before and this list omits it.
+    _fail_writes_for(monkeypatch, "alpha")
+    record = BootRecord("routes-test", base_dir=_BASE[0])
+    with caplog.at_level("DEBUG"), pytest.raises(BootError, match="could not be written: alpha") as caught:
+        run_boot(_profile(["alpha"]), record=record)
+    assert _state() == {"alpha": False, "beta": False}
+    assert "leak-canary-text" not in caplog.text and "leak-canary-text" not in str(caught.value)
+    assert caught.value.detail["unwritten_routes"] == {"alpha": ["its switch write raised RuntimeError"]}
+    # The boot record says what happened to each mount, the failed one included.
+    written = json.loads(record.path.read_text())
+    jsonschema.validate(written, json.loads(_RECORD_SCHEMA.read_text()))
+    steps = {s["label"]: s for s in written["steps"] if s.get("type") == "api-route"}
+    assert steps["alpha"]["status"] == "failed" and steps["alpha"]["serving"] is False
+    assert steps["beta"]["status"] == "ok" and steps["beta"]["serving"] is False and steps["beta"]["changed"] is True
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-boot-api-routes-8")
+def test_no_route_is_newly_switched_on_while_one_the_list_takes_away_is_still_on(
+    mounts: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _boot(_profile(["beta"]))
+    # beta is on and this list omits it, but its write raises; alpha is named and would pass.
+    _fail_writes_for(monkeypatch, "beta")
+    with pytest.raises(BootError, match="could not be written: beta. No route was newly switched on") as caught:
+        _boot(_profile(["alpha"]))
+    assert _state() == {"alpha": False, "beta": True}
+    assert list(caught.value.detail["unwritten_routes"]) == ["beta"]
+
+
 @pytest.mark.django_db
 @pytest.mark.spec("req-boot-api-routes-6")
 def test_a_preflight_that_raises_is_a_refusal_and_the_other_mounts_are_still_switched(
