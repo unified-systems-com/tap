@@ -12955,61 +12955,11 @@
             "shape": "none"
           },
           "fields": {
-            "cleanup_failure": {
-              "null": false,
-              "type": "TextField"
-            },
-            "cleanup_started_at": {
-              "null": true,
-              "type": "DateTimeField"
-            },
-            "cleanup_status": {
-              "max_length": 16,
-              "null": false,
-              "type": "CharField"
-            },
-            "cleanup_task_id": {
-              "max_length": 128,
-              "null": false,
-              "type": "CharField"
-            },
-            "closed_by": {
-              "max_length": 16,
-              "null": false,
-              "type": "CharField"
-            },
-            "conclusion": {
-              "max_length": 16,
-              "null": false,
-              "type": "CharField"
-            },
-            "conclusion_reason": {
-              "max_length": 64,
-              "null": false,
-              "type": "CharField"
-            },
             "deadline_at": {
               "null": true,
               "type": "DateTimeField"
             },
-            "declared_scopes": {
-              "null": true,
-              "type": "JSONField"
-            },
             "enqueued_at": {
-              "null": true,
-              "type": "DateTimeField"
-            },
-            "failure": {
-              "null": false,
-              "type": "TextField"
-            },
-            "failure_kind": {
-              "max_length": 64,
-              "null": false,
-              "type": "CharField"
-            },
-            "finished_at": {
               "null": true,
               "type": "DateTimeField"
             },
@@ -13017,11 +12967,6 @@
               "null": false,
               "primary_key": true,
               "type": "BigAutoField"
-            },
-            "owner_job_id": {
-              "max_length": 32,
-              "null": true,
-              "type": "UUIDField"
             },
             "plugin_commit": {
               "max_length": 64,
@@ -13038,35 +12983,12 @@
               "null": false,
               "type": "CharField"
             },
-            "report": {
-              "null": false,
-              "type": "JSONField"
-            },
             "requested_by": {
               "null": true,
               "type": "BigIntegerField"
             },
-            "results_written": {
-              "null": false,
-              "type": "PositiveIntegerField"
-            },
             "source_hash": {
               "max_length": 64,
-              "null": false,
-              "type": "CharField"
-            },
-            "started_at": {
-              "null": true,
-              "type": "DateTimeField"
-            },
-            "status": {
-              "choices": [
-                "abandoned",
-                "complete",
-                "failed",
-                "running"
-              ],
-              "max_length": 16,
               "null": false,
               "type": "CharField"
             },
@@ -13083,51 +13005,6 @@
           "service_schema": {
             "create_required": [],
             "fields": {
-              "cleanup_failure": {
-                "type": "string"
-              },
-              "cleanup_started_at": {
-                "format": "date-time",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "cleanup_status": {
-                "enum": [
-                  "",
-                  "pending",
-                  "enqueued",
-                  "succeeded",
-                  "failed",
-                  "refused"
-                ],
-                "type": "string"
-              },
-              "cleanup_task_id": {
-                "type": "string"
-              },
-              "closed_by": {
-                "enum": [
-                  "",
-                  "run",
-                  "mop_up"
-                ],
-                "type": "string"
-              },
-              "conclusion": {
-                "enum": [
-                  "",
-                  "complete",
-                  "partial",
-                  "failed"
-                ],
-                "type": "string"
-              },
-              "conclusion_reason": {
-                "maxLength": 64,
-                "type": "string"
-              },
               "deadline_at": {
                 "format": "date-time",
                 "type": [
@@ -13135,50 +13012,8 @@
                   "null"
                 ]
               },
-              "declared_scopes": {
-                "items": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "key": {
-                      "type": "string"
-                    },
-                    "kind": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "kind",
-                    "key"
-                  ],
-                  "type": "object"
-                },
-                "type": [
-                  "array",
-                  "null"
-                ]
-              },
               "enqueued_at": {
                 "format": "date-time",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "failure": {
-                "type": "string"
-              },
-              "failure_kind": {
-                "type": "string"
-              },
-              "finished_at": {
-                "format": "date-time",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "owner_job_id": {
-                "format": "uuid",
                 "type": [
                   "string",
                   "null"
@@ -13196,9 +13031,6 @@
                 "maxLength": 255,
                 "type": "string"
               },
-              "report": {
-                "type": "object"
-              },
               "requested_by": {
                 "minimum": 1,
                 "type": [
@@ -13206,28 +13038,8 @@
                   "null"
                 ]
               },
-              "results_written": {
-                "minimum": 0,
-                "type": "integer"
-              },
               "source_hash": {
                 "maxLength": 64,
-                "type": "string"
-              },
-              "started_at": {
-                "format": "date-time",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "status": {
-                "enum": [
-                  "running",
-                  "complete",
-                  "failed",
-                  "abandoned"
-                ],
                 "type": "string"
               },
               "task_started_at": {
@@ -13245,60 +13057,10 @@
                 ]
               }
             },
-            "validation": {
-              "cleanup_status": {
-                "schema": {
-                  "enum": [
-                    "",
-                    "pending",
-                    "enqueued",
-                    "succeeded",
-                    "failed",
-                    "refused"
-                  ],
-                  "type": "string"
-                },
-                "validation": "jsonschema"
-              },
-              "closed_by": {
-                "schema": {
-                  "enum": [
-                    "",
-                    "run",
-                    "mop_up"
-                  ],
-                  "type": "string"
-                },
-                "validation": "jsonschema"
-              },
-              "conclusion": {
-                "schema": {
-                  "enum": [
-                    "",
-                    "complete",
-                    "partial",
-                    "failed"
-                  ],
-                  "type": "string"
-                },
-                "validation": "jsonschema"
-              },
-              "status": {
-                "schema": {
-                  "enum": [
-                    "running",
-                    "complete",
-                    "failed",
-                    "abandoned"
-                  ],
-                  "type": "string"
-                },
-                "validation": "jsonschema"
-              }
-            }
+            "validation": {}
           }
         },
-        "fingerprint": "7d5cec37144c42212f07fa49b0e18d5fae7a7b7edb34fe7b06f8a43fcb1d52fc",
+        "fingerprint": "f00b73f44063537155f1a81423ffa2ddf7ec7a2513015acf75ec251d60bbdb69",
         "version": 1
       }
     ]

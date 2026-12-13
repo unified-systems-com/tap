@@ -144,7 +144,7 @@ A workflow may start a workflow. Where the child runs is part of this requiremen
 
 ## Inert Job Model (PR 4)
 
-The `WorkflowJob` run model and its migration are in tap, and nothing creates one. This is deliberate: a run model is wired into the lifecycle, and an unwired one would orphan its rows on a crash, so the model lands first and inert.
+The `WorkflowJob` model and its migration are in tap, and nothing creates one. The model is a plain `BaseModel` in PR 4 and does **not** carry `RunMixin`. That matters: the mop-up sweep enrols every `RunMixin` type (`tap_cares/run_lifecycle.py`, `run_types()`), and an enrolled type with no owner branch in `_as_owner` makes the scratch sweep refuse the whole instance (`tap_plugins/datadir/_scratch.py:262`). So the record stays a plain model here. **PR 5 adds `RunMixin` and makes `WorkflowJob` a run type, with its owner branch and the wiring below, in the same PR.**
 
 **The first code that creates a `WorkflowJob` (PR 5's start call) must, in the same PR, wire it into:**
 
