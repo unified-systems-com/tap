@@ -52,7 +52,17 @@ waiting on a human.
         <span class="ml-2 text-xs text-slate-500">(opens in a new tab)</span>
       </p>
 
-      <p id="dv-status" class="mt-5 text-sm" role="status" aria-live="polite">Waiting for you to authorize…</p>
+      {% comment %}Step 3 exists because GitHub's last page says the device is connected and nothing
+           else, and its device flow gives this page no redirect back and no control of that
+           page. Reported 2026-12-13 by a visitor who finished on GitHub and sat there: "it was
+           a bit confusing that it was time for me to pop back to the other tab"
+           (Issue# 1899 - tap). So the way back is said here, before they leave. {% endcomment %}
+      <p class="text-sm mt-5 mb-1">
+        <span class="font-semibold">Step 3.</span> Come back to this tab.
+        It signs you in by itself once GitHub confirms; you can then close the GitHub tab.
+      </p>
+
+      <p id="dv-status" class="mt-5 text-sm" role="status" aria-live="polite">Waiting for GitHub to confirm…</p>
     </div>
 
     <p id="dv-error" class="mt-4 text-sm" role="alert" hidden></p>
@@ -109,25 +119,77 @@ waiting on a human.
         })
       );
 
+  // The tab's title says where to come back to while the visitor is on GitHub's tab, and is
+  // put back when the wait ends in an error (Issue# 1899 - tap).
+  const originalTitle = document.title;
+  const WAITING_TITLE = "Return here to finish signing in";
+  const WAITING_STATUS = "Waiting for GitHub to confirm…";
+
+  // The wait's state. `waiting` is true from the first code until an ok or a terminal answer.
+  let waiting = false;
+  let inFlight = false;
+  let timer = null;
+  let intervalSeconds = 5;
+  // Read from performance.now(), which only moves forward: a change to the system clock
+  // while the page waits must not bring a poll ahead of GitHub's interval.
+  let lastPollAt = 0;
+
   const fail = (message) => {
+    waiting = false;
+    window.clearTimeout(timer);
+    document.title = originalTitle;
     errorEl.textContent = message;
     errorEl.hidden = false;
     statusEl.textContent = "";
   };
 
   // The interval is GitHub's to set, not ours: it can raise it mid-flow via slow_down,
-  // and the server passes the current value back on every pending answer.
-  const poll = (interval) => {
-    window.setTimeout(() => {
-      post("{% url 'device_poll' %}")
-        .then(({ body }) => {
-          if (body.status === "pending") return poll(body.interval || interval);
-          if (body.status === "ok") { window.location.assign(body.redirect || "/"); return; }
-          fail(body.message || "Sign-in did not complete.");
-        })
-        .catch(() => fail("Lost contact with this instance while waiting for GitHub."));
-    }, Math.max(1, interval) * 1000);
+  // and the server passes the current value back on every pending answer. Every poll,
+  // timed or brought forward, is at least one interval after the one before it.
+  const pollNow = () => {
+    if (!waiting || inFlight) return;
+    inFlight = true;
+    lastPollAt = performance.now();
+    statusEl.textContent = "Checking with GitHub…";
+    post("{% url 'device_poll' %}")
+      .then(({ body }) => {
+        inFlight = false;
+        // Measured from the answer, not the send, so a poll brought forward can never reach
+        // GitHub less than one interval after the one before it.
+        lastPollAt = performance.now();
+        if (body.status === "pending") {
+          intervalSeconds = body.interval || intervalSeconds;
+          statusEl.textContent = WAITING_STATUS;
+          schedule(Math.max(1, intervalSeconds) * 1000);
+          return;
+        }
+        if (body.status === "ok") {
+          waiting = false;
+          document.title = "Signed in";
+          statusEl.textContent = "Signed in. Opening the site…";
+          window.location.assign(body.redirect || "/");
+          return;
+        }
+        fail(body.message || "Sign-in did not complete.");
+      })
+      .catch(() => { inFlight = false; fail("Lost contact with this instance while waiting for GitHub."); });
   };
+
+  const schedule = (delayMs) => {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(pollNow, Math.max(0, delayMs));
+  };
+
+  // A browser slows the timers of a tab in the background, so a visitor coming back from
+  // GitHub could wait well past the interval with nothing changing on screen. When the tab
+  // is shown again the next poll is brought forward to the earliest moment GitHub's interval
+  // allows: at once if a whole interval has passed since the last poll, otherwise when it has.
+  const pollWhenShown = () => {
+    if (!waiting || inFlight || document.visibilityState !== "visible") return;
+    schedule(lastPollAt + Math.max(1, intervalSeconds) * 1000 - performance.now());
+  };
+  document.addEventListener("visibilitychange", pollWhenShown);
+  window.addEventListener("focus", pollWhenShown);
 
   const safeVerificationUri = (raw) => {
     const fallback = "https://github.com/login/device";
@@ -156,7 +218,11 @@ waiting on a human.
         link.href = safeVerificationUri(body.verification_uri);
         intro.hidden = true;
         codeBox.hidden = false;
-        poll(body.interval || 5);
+        intervalSeconds = body.interval || 5;
+        waiting = true;
+        lastPollAt = performance.now();
+        document.title = WAITING_TITLE;
+        schedule(Math.max(1, intervalSeconds) * 1000);
       })
       .catch(() => { fail("Could not reach this instance."); start.disabled = false; });
   });
