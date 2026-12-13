@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from tap import minted_secrets, secrets_root
+from tap import minted_generators, minted_secrets, secrets_root
 from tap.minted_secrets import MintEntry
 from tap.registry import ScopedRegistry
 from tap_cares.exceptions import SecretLoadError
@@ -28,7 +28,7 @@ def _load(root: Path | None, extra: tuple[Path, ...]) -> tuple[list[str], Secret
 
 @pytest.mark.spec("req-tap-bake-minted-secrets-1")
 def test_a_minted_secret_loads_with_no_secrets_root_at_all(tmp_path: Path) -> None:
-    minted_secrets.ensure(tmp_path, [ENTRY])
+    minted_generators.ensure(tmp_path, [ENTRY])
     loaded, report, _ = _load(None, (minted_secrets.minted_root(tmp_path),))
     assert loaded == ["auth:agent-oauth"] and report.failures == []
 
@@ -43,7 +43,7 @@ def test_a_minted_root_that_does_not_exist_is_skipped(tmp_path: Path) -> None:
 def test_the_same_secret_minted_and_provisioned_is_a_recorded_duplicate(tmp_path: Path) -> None:
     """Neither silently shadows the other: the second is recorded and skipped."""
     installation, provisioned = tmp_path / "installation", tmp_path / "provisioned"
-    minted_secrets.ensure(installation, [ENTRY])
+    minted_generators.ensure(installation, [ENTRY])
     source = minted_secrets.envelope_path(installation, "auth", "agent-oauth")
     (provisioned / "auth").mkdir(parents=True)
     (provisioned / "auth" / "agent-oauth.secret.json").write_text(source.read_text())
@@ -79,7 +79,7 @@ def test_the_signing_key_is_read_from_what_the_installation_minted(
     monkeypatch.setenv("TAP_INSTALLATION_DIR", str(tmp_path))
     with pytest.raises(SigningKeyError):
         load_signing_key_pem("agent-oauth")
-    minted_secrets.ensure(tmp_path, [ENTRY])
+    minted_generators.ensure(tmp_path, [ENTRY])
     pem = load_signing_key_pem("agent-oauth")
     stored = json.loads(minted_secrets.envelope_path(tmp_path, "auth", "agent-oauth").read_text())
     assert pem == stored["data"]["private_key_pem"]
@@ -92,7 +92,7 @@ def test_a_signing_key_both_minted_and_provisioned_is_refused(
     from tap_auth.idp_adapter import SigningKeyError, load_signing_key_pem
 
     installation, provisioned = tmp_path / "installation", tmp_path / "provisioned"
-    minted_secrets.ensure(installation, [ENTRY])
+    minted_generators.ensure(installation, [ENTRY])
     provisioned.mkdir()
     (provisioned / "agent-oauth.secret.json").write_text(
         minted_secrets.envelope_path(installation, "auth", "agent-oauth").read_text()
@@ -101,3 +101,48 @@ def test_a_signing_key_both_minted_and_provisioned_is_refused(
     monkeypatch.setenv("TAP_INSTALLATION_DIR", str(installation))
     with pytest.raises(SigningKeyError, match="remove one"):
         load_signing_key_pem("agent-oauth")
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets")
+def test_only_mintable_kinds_are_loaded_from_the_installation_volume(tmp_path: Path) -> None:
+    """An envelope of any other kind there was not minted by TAP and is never taken for a provisioned one."""
+    stray = tmp_path / "secrets" / "github_core"
+    stray.mkdir(parents=True)
+    (stray / "collector.secret.json").write_text(
+        json.dumps(
+            {
+                "scope": "github_core",
+                "key": "collector",
+                "kind": "github_pat",
+                "description": "d",
+                "data": {"token": "x"},
+            }
+        )
+    )
+    loaded, report, _ = _load(None, (minted_secrets.minted_root(tmp_path),))
+    assert loaded == []
+    assert len(report.failures) == 1 and "not one an installation mints" in report.failures[0].reason
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets")
+def test_an_unreadable_provisioned_key_is_a_refusal_not_a_reason_to_use_the_minted_one(
+    monkeypatch: pytest.MonkeyPatch, settings: Any, tmp_path: Path
+) -> None:
+    from tap_auth.idp_adapter import SigningKeyError, load_signing_key_pem
+
+    installation, provisioned = tmp_path / "installation", tmp_path / "provisioned"
+    minted_generators.ensure(installation, [ENTRY])
+    provisioned.mkdir()
+    (provisioned / "agent-oauth.secret.json").write_text("{ not json")
+    settings.TAP_SECRETS_ROOT = str(provisioned)
+    monkeypatch.setenv("TAP_INSTALLATION_DIR", str(installation))
+    with pytest.raises(SigningKeyError, match="unreadable/invalid JSON"):
+        load_signing_key_pem("agent-oauth")
+
+
+@pytest.mark.parametrize("value", ["relative/dir", "/var/lib/tap/../etc", ""])
+def test_a_path_the_initializer_would_not_write_under_names_no_minted_secrets(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("TAP_INSTALLATION_DIR", value)
+    assert secrets_root.minted() is None

@@ -19,5 +19,5 @@
 | `req-tap-bake-initializer` | In Development | Verified | `run` | `req-tap-bake-initializer-1`, `req-tap-bake-initializer-10`, `req-tap-bake-initializer-2`, `req-tap-bake-initializer-7` |
 | `req-tap-bake-installation-identity` | In Development | Verified | `mint_identity` | `req-tap-bake-installation-identity-1`, `req-tap-bake-installation-identity-2` |
 | `req-tap-bake-lifecycle` | Proposed | Tested | — | `req-tap-bake-lifecycle-2` |
-| `req-tap-bake-minted-secrets` | In Development | Verified | `ensure` | `req-tap-bake-minted-secrets-1`, `req-tap-bake-minted-secrets-2`, `req-tap-bake-minted-secrets-3`, `req-tap-bake-minted-secrets-5`, `req-tap-bake-minted-secrets-6`, `req-tap-bake-minted-secrets-7` |
+| `req-tap-bake-minted-secrets` | In Development | Verified | `ensure` | `req-tap-bake-minted-secrets-1`, `req-tap-bake-minted-secrets-2`, `req-tap-bake-minted-secrets-3`, `req-tap-bake-minted-secrets-4`, `req-tap-bake-minted-secrets-5`, `req-tap-bake-minted-secrets-6`, `req-tap-bake-minted-secrets-7` |
 | `req-tap-bake-product-image` | In Development | Verified | `build` | `req-tap-bake-product-image-1`, `req-tap-bake-product-image-2`, `req-tap-bake-product-image-3` |

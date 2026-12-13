@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@16f73031a630/b67f764fc4c9 (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@16f73031a630/b5586c31ebbd (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@08569e4a374d/b67f764fc4c9 (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@08569e4a374d/b5586c31ebbd (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a
@@ -364,15 +364,15 @@ def _minted_checked(
     Two refusals, both naming the entry: a kind with no generator, and a record whose identity is
     wholly ``environment``, since then no initializer runs and nothing would ever make the secret.
     """
-    from tap.minted_secrets import GENERATORS
+    from tap.minted_secrets import MINTABLE_KINDS
 
     for entry in entries:
         if entry.source != VALUE_STORE_MINT:
             continue
-        if entry.kind not in GENERATORS:
+        if entry.kind not in MINTABLE_KINDS:
             raise BootProfileError(
                 f"Boot profile '{profile_id}': secret {entry.scope}:{entry.key} declares source 'mint', but kind "
-                f"{entry.kind!r} has no generator; an installation can mint only: {', '.join(sorted(GENERATORS))}"
+                f"{entry.kind!r} has no generator; an installation can mint only: {', '.join(sorted(MINTABLE_KINDS))}"
             )
         if not identity.needs_initializer:
             raise BootProfileError(

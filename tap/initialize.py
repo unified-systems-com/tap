@@ -68,7 +68,7 @@ from urllib.parse import SplitResult, quote, unquote, urlsplit, urlunsplit
 import psycopg
 from psycopg import sql
 
-from tap import installation_identity, minted_secrets
+from tap import installation_identity, minted_generators, minted_secrets
 from tap.logging import abort, configure_script_logging
 
 logger = logging.getLogger("tap.initialize")
@@ -442,9 +442,9 @@ def run(
     left in place and unused. A record that moves to ``mint`` on a volume holding no key mints one once
     and keeps it.
 
-    TAP-IMPLEMENTS: req-tap-bake-initializer@a62f73d5a78b/dbc2b2f40cad (derivation) — the one place an installation
+    TAP-IMPLEMENTS: req-tap-bake-initializer@a62f73d5a78b/9f61c57ab53e (derivation) — the one place an installation
         is classified and its road chosen, under the installation lock.
-    TAP-IMPLEMENTS: req-tap-bake-activate@7fbfc9c7f466/dbc2b2f40cad (enforcement) — values are stored pending
+    TAP-IMPLEMENTS: req-tap-bake-activate@7fbfc9c7f466/9f61c57ab53e (enforcement) — values are stored pending
         before any is applied, applied from the stored values, and never minted twice.
     """
     _first_admin_link_mode()  # refuse an undeclared first-admin road before anything is minted
@@ -499,7 +499,7 @@ def run(
                 _logged_id(identity["grid_id"]),
                 "the record declares mint: minted once, kept" if declared_grid_id is None else "named by the record",
             )
-        for entry, outcome in minted_secrets.ensure(store.root, mint):
+        for entry, outcome in minted_generators.ensure(store.root, mint):
             logger.info(
                 "[i1c1] initializer: secret %s (kind %s): %s",
                 entry.qualified,

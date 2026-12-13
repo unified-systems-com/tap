@@ -1,9 +1,9 @@
 """Startup-time `*.secret.json` loader.
 
-TAP-IMPLEMENTS: req-tap-cares-secrets-resilient-load@0adb8f2ca4d7/ca59ae667675 (derivation) —
+TAP-IMPLEMENTS: req-tap-cares-secrets-resilient-load@0adb8f2ca4d7/a2a9420abdbc (derivation) —
     the accumulate-failures, never-crash startup load lives here.
 
-TAP-IMPLEMENTS: req-tap-cares-secrets-rotation@8f6c5665bf93/ca59ae667675 (derivation) — the
+TAP-IMPLEMENTS: req-tap-cares-secrets-rotation@8f6c5665bf93/a2a9420abdbc (derivation) — the
     read-once-per-process-at-startup contract is this loader's behavior; restart to rotate.
 
 req-tap-cares-secrets-files, req-tap-cares-secrets-shape
@@ -58,6 +58,7 @@ from pathlib import Path
 from typing import Any
 
 from tap.jsonfiles import JsonFileError, discover_json_files, load_json_file
+from tap.minted_secrets import MINTABLE_KINDS
 from tap.registry import ScopedRegistry
 from tap.runtime_secrets import SECRET_SUFFIX, RuntimeSecretError, apply_source, load_secret_envelope
 from tap.secret_naming import DEV_PASSKEY_RECORD_RELPATH
@@ -131,24 +132,36 @@ def load_secrets(
         raise SecretLoadError(f"tap-cares secrets root {root_path!s} exists but is not a directory.")
     else:
         scan.append(root_path)
+    minted_roots: set[Path] = set()
     for extra in extra_roots:
         if not extra.exists():
             continue
         if not extra.is_dir():
             raise SecretLoadError(f"tap-cares minted secrets root {extra!s} exists but is not a directory.")
         scan.append(extra)
+        minted_roots.add(extra)
     if not scan:
         return []
 
     loaded: list[SecretRef] = []
     # discover_json_files sorts deterministically and skips dotfiles/non-files
     # (req-tap-json-discovery); the `secret` role keys the `*.secret.json` glob.
-    for path in (p for scanned in scan for p in discover_json_files(scanned, role="secret", recursive=True)):
+    candidates = [
+        (scanned, found) for scanned in scan for found in discover_json_files(scanned, role="secret", recursive=True)
+    ]
+    for scanned, path in candidates:
         try:
             secret = _load_secret_file(path)
         except SecretLoadError as exc:
             failures.failures.append(_failure_from_path(path, str(exc)))
             logger.warning("[b3a1] tap-cares secrets: skipping malformed file %s: %s", path, exc)
+            continue
+        if scanned in minted_roots and secret.kind not in MINTABLE_KINDS:
+            # The installation volume holds only what an installation can mint. An envelope of any
+            # other kind there was not minted by TAP and is never taken for a provisioned secret.
+            reason = f"kind {secret.kind!r} is not one an installation mints; only provisioned secrets may hold it"
+            failures.failures.append(_failure_from_secret(secret, path, reason))
+            logger.warning("[e7a3] tap-cares secrets: skipping %s under the minted root: %s", path, reason)
             continue
         try:
             target.register(secret.ref.key, secret, scope=secret.ref.scope)

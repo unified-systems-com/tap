@@ -29,6 +29,7 @@ from jsonschema import Draft202012Validator
 
 from tap.jsonfiles import JsonFileError, load_json_file, load_schema
 from tap.runtime_secrets import RuntimeSecretError, apply_source, find_secret_file, load_secret_envelope
+from tap.secret_naming import SECRET_SUFFIX
 from tap_auth.origin import canonical_origin
 
 #: RSA modulus floor for the ID-token signing key (req-tap-auth-oauth-server).
@@ -73,6 +74,11 @@ def _find_signing_key_file(scope: str, key: str) -> Path:
         try:
             found.append(find_secret_file(root, scope, key))
         except RuntimeSecretError as exc:
+            # Only "this root holds no such file" moves on to the next root. A file of that name that
+            # is present but unreadable, oversized or misdeclared is a refusal, never a reason to sign
+            # with a key from the other place.
+            if any(root.rglob(f"{key}{SECRET_SUFFIX}")):
+                raise
             last = exc
     if len(found) > 1:
         raise RuntimeSecretError(

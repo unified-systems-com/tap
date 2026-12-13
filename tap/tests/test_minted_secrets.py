@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from tap import initialize, installation_identity, minted_secrets
+from tap import initialize, installation_identity, minted_generators, minted_secrets
 from tap.minted_secrets import FOUND, MINTED, MintedSecretError, MintEntry
 from tap.tests.test_initialize import URL, cluster, store  # noqa: F401 - fixtures
 
@@ -23,7 +23,7 @@ def _record(**entry: Any) -> dict[str, Any]:
 
 @pytest.mark.spec("req-tap-bake-minted-secrets-1")
 def test_an_absent_secret_is_minted_as_a_private_envelope(tmp_path: Path) -> None:
-    assert minted_secrets.ensure(tmp_path, [ENTRY]) == [(ENTRY, MINTED)]
+    assert minted_generators.ensure(tmp_path, [ENTRY]) == [(ENTRY, MINTED)]
     path = minted_secrets.envelope_path(tmp_path, "auth", "agent-oauth")
     assert path == tmp_path / "secrets" / "auth" / "agent-oauth.secret.json"
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
@@ -35,16 +35,16 @@ def test_an_absent_secret_is_minted_as_a_private_envelope(tmp_path: Path) -> Non
 
     key = load_pem_private_key(envelope["data"]["private_key_pem"].encode(), password=None)
     assert isinstance(key, rsa.RSAPrivateKey)
-    assert key.key_size == minted_secrets.OIDC_SIGNING_KEY_BITS >= 2048
+    assert key.key_size == minted_generators.OIDC_SIGNING_KEY_BITS >= 2048
     assert not list(path.parent.glob(".*")), "no temporary file is left beside it"
 
 
 @pytest.mark.spec("req-tap-bake-minted-secrets-5")
 def test_a_second_start_keeps_the_key_byte_for_byte(tmp_path: Path) -> None:
-    minted_secrets.ensure(tmp_path, [ENTRY])
+    minted_generators.ensure(tmp_path, [ENTRY])
     path = minted_secrets.envelope_path(tmp_path, "auth", "agent-oauth")
     first, first_mtime = path.read_bytes(), path.stat().st_mtime_ns
-    assert minted_secrets.ensure(tmp_path, [ENTRY]) == [(ENTRY, FOUND)]
+    assert minted_generators.ensure(tmp_path, [ENTRY]) == [(ENTRY, FOUND)]
     assert path.read_bytes() == first and path.stat().st_mtime_ns == first_mtime
 
 
@@ -52,12 +52,12 @@ def test_a_second_start_keeps_the_key_byte_for_byte(tmp_path: Path) -> None:
 def test_a_valid_secret_placed_by_other_means_is_not_replaced(tmp_path: Path) -> None:
     """Whoever put it there, an earlier boot or a person restoring a volume: it is kept."""
     other = tmp_path / "elsewhere"
-    minted_secrets.ensure(other, [ENTRY])
+    minted_generators.ensure(other, [ENTRY])
     placed = minted_secrets.envelope_path(other, "auth", "agent-oauth").read_bytes()
     path = minted_secrets.envelope_path(tmp_path, "auth", "agent-oauth")
     path.parent.mkdir(parents=True)
     path.write_bytes(placed)
-    assert minted_secrets.ensure(tmp_path, [ENTRY]) == [(ENTRY, FOUND)]
+    assert minted_generators.ensure(tmp_path, [ENTRY]) == [(ENTRY, FOUND)]
     assert path.read_bytes() == placed
 
 
@@ -67,7 +67,7 @@ def test_a_valid_secret_placed_by_other_means_is_not_replaced(tmp_path: Path) ->
     [
         (b"{ not json", "cannot be read"),
         (b"[]", "is not a secret envelope"),
-        (json.dumps({"scope": "auth", "key": "agent-oauth", "kind": "github_pat", "data": {}}).encode(), "names kind"),
+        (json.dumps({"scope": "auth", "key": "agent-oauth", "kind": "github_pat", "data": {}}).encode(), "does not name kind"),
         (
             json.dumps({"scope": "auth", "key": "agent-oauth", "kind": "oidc_signing_key", "data": {}}).encode(),
             "holds no private_key_pem",
@@ -85,7 +85,7 @@ def test_a_damaged_stored_secret_stops_and_is_left_as_it_was(tmp_path: Path, con
     path.parent.mkdir(parents=True)
     path.write_bytes(content)
     with pytest.raises(MintedSecretError, match=reason) as refused:
-        minted_secrets.ensure(tmp_path, [ENTRY])
+        minted_generators.ensure(tmp_path, [ENTRY])
     assert "nothing was minted" in str(refused.value)
     assert path.read_bytes() == content
 
@@ -98,14 +98,14 @@ def test_a_link_in_the_secrets_place_is_refused_not_followed(tmp_path: Path) -> 
     path.parent.mkdir(parents=True)
     path.symlink_to(target)
     with pytest.raises(MintedSecretError, match="not a regular file"):
-        minted_secrets.ensure(tmp_path, [ENTRY])
+        minted_generators.ensure(tmp_path, [ENTRY])
     assert target.read_text() == "{}"
 
 
 @pytest.mark.spec("req-tap-bake-minted-secrets-2")
 def test_two_installations_hold_different_keys(tmp_path: Path) -> None:
     for name in ("a", "b"):
-        minted_secrets.ensure(tmp_path / name, [ENTRY])
+        minted_generators.ensure(tmp_path / name, [ENTRY])
     a, b = (
         json.loads(minted_secrets.envelope_path(tmp_path / n, "auth", "agent-oauth").read_text())["data"]
         for n in ("a", "b")
@@ -118,7 +118,8 @@ def test_only_a_kind_with_a_generator_can_be_minted() -> None:
     assert minted_secrets.mint_entries(_record()) == (
         MintEntry(scope="auth", key="agent-oauth", kind="oidc_signing_key", note="n"),
     )
-    assert sorted(minted_secrets.GENERATORS) == ["oidc_signing_key"]
+    assert sorted(minted_generators.GENERATORS) == ["oidc_signing_key"]
+    assert set(minted_generators.GENERATORS) == minted_secrets.MINTABLE_KINDS, "every mintable kind has a generator"
     with pytest.raises(MintedSecretError, match="kind 'github_pat' has no generator"):
         minted_secrets.mint_entries(_record(kind="github_pat"))
     # The Django key is minted only by identity.secret_key "mint".
@@ -197,3 +198,65 @@ def test_the_initializer_stops_on_a_damaged_secret_and_writes_no_handoff(
             store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=handoff, mint=(ENTRY,)
         )
     assert path.read_text() == "damaged" and not handoff.exists()
+
+
+_LEAK_CANARY = "canary-3f9a-must-not-escape"
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets-7")
+@pytest.mark.parametrize("field", ["scope", "key", "kind"])
+def test_a_mismatched_field_is_refused_without_showing_what_the_file_holds(tmp_path: Path, field: str) -> None:
+    """A wrongly restored file may hold anything in any field, and the message reaches the start-up log."""
+    document = {"scope": "auth", "key": "agent-oauth", "kind": "oidc_signing_key", "data": {}, field: _LEAK_CANARY}
+    path = minted_secrets.envelope_path(tmp_path, "auth", "agent-oauth")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(document))
+    with pytest.raises(MintedSecretError, match=f"does not name {field}") as refused:
+        minted_generators.ensure(tmp_path, [ENTRY])
+    assert _LEAK_CANARY not in str(refused.value)
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets-7")
+def test_a_stored_key_below_the_size_floor_is_damaged(tmp_path: Path) -> None:
+    """The reader refuses such a key later, so finding it here must stop the start, not report it found."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    small = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    pem = small.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    ).decode()
+    path = minted_secrets.envelope_path(tmp_path, "auth", "agent-oauth")
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(
+            {"scope": "auth", "key": "agent-oauth", "kind": "oidc_signing_key", "data": {"private_key_pem": pem}}
+        )
+    )
+    with pytest.raises(MintedSecretError, match="1024 bits; at least 2048"):
+        minted_generators.ensure(tmp_path, [ENTRY])
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets-7")
+def test_a_damaged_entry_stops_the_start_before_anything_is_minted(tmp_path: Path) -> None:
+    first = MintEntry(scope="auth", key="first", kind="oidc_signing_key")
+    damaged = minted_secrets.envelope_path(tmp_path, "auth", "agent-oauth")
+    damaged.parent.mkdir(parents=True)
+    damaged.write_text("damaged")
+    with pytest.raises(MintedSecretError):
+        minted_generators.ensure(tmp_path, [first, ENTRY])
+    assert not minted_secrets.envelope_path(tmp_path, "auth", "first").exists()
+
+
+def test_the_deprecated_section_name_is_read_as_the_loader_reads_it() -> None:
+    record = {"required_secrets": _record()["secrets"]}
+    assert [e.qualified for e in minted_secrets.mint_entries(record)] == ["auth:agent-oauth"]
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets-4")
+def test_a_prebuild_stops_before_the_initializer_so_it_mints_nothing() -> None:
+    """The Codespace derivation, which fails in a prebuild for want of a name, runs before the initializer."""
+    entrypoint = (Path(__file__).resolve().parents[2] / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+    guard = entrypoint.index('emit_abort codespace-derive "Codespace derivation failed')
+    assert guard < entrypoint.index("-m tap.initialize run")
+    assert "minted_generators" not in entrypoint, "minting has one caller, the initializer"

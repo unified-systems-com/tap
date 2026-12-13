@@ -58,7 +58,11 @@ def minted() -> Path | None:
     from tap.minted_secrets import minted_root
 
     raw = os.environ.get(INSTALLATION_ENV_VAR)
-    return minted_root(Path(raw)) if raw else None
+    # Only a path the initializer itself would write under (`tap.initialize._store_from_env`): absolute,
+    # with no parent step. Anything else names no minted secrets, so nothing is read from it.
+    if not raw or not raw.startswith("/") or ".." in Path(raw).parts:
+        return None
+    return minted_root(Path(raw))
 
 
 def for_host_tool(explicit: Path | None = None) -> Path:
