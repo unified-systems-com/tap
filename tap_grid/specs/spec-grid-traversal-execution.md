@@ -37,7 +37,7 @@ preserving read-only execution, bind-parameter safety, semantic conservation, an
 | req-grid-traversal-exec-compiled-trace | [Compiled Trace Artifact](#compiled-trace-artifact) | Backlog | Developer/test-only structured trace of what Gryphon parsed, lowered, executed, and packaged; exposes SQL + params plus result-shape / policy / postprocess metadata for AI QC and plan review without exposing live ORM objects |
 | req-grid-traversal-exec-searchable.sec | [Opt-In Searchability Gate](#opt-in-searchability-gate) | Proposed | A `BaseModel` type is resolvable as a Gryphon query type only if it explicitly opts in (`GRYPHON_SEARCHABLE`, default-deny); non-opted types are rejected at the Validate stage. Narrows scope.sec "TAP-approved" → "TAP-approved **and searchable**"; surfaced through the existing registry-backed type-discovery surface, no new grid table |
 | req-grid-traversal-exec-table-guard.sec | [Compiled-Query Table-Scope Guard](#compiled-query-table-scope-guard) | Proposed | Before any queryset executes, the tables it references (`query.alias_map`) must be within the searchable + spine allowlist, else block + `security` Flaw. Shape-agnostic belt-and-suspenders on the emitted query — catches a scope escape no matter which dispatch shape built it; same allowlist as the searchability gate and the DB role |
-| req-grid-traversal-exec-resource-bounds.sec | [Query Resource Bounds](#query-resource-bounds) | Proposed | Hard, always-on resource caps on Gryphon reads: role-pinned `statement_timeout` / `lock_timeout` / `temp_file_limit` / `work_mem` on `tap_gryphon_ro` (time, disk, memory) plus an application default result-row cap. Bounds the *damage* of a runaway query regardless of shape. A pre-execution cost gate (`pg_plan_filter`) is the named, deferred escalation, not v0 |
+| req-grid-traversal-exec-resource-bounds.sec | [Query Resource Bounds](#query-resource-bounds) | Proposed | Hard, always-on resource caps on Gryphon reads: role-pinned `statement_timeout` / `lock_timeout` / `temp_file_limit` / `work_mem` on `tap_search_ro` (time, disk, memory) plus an application default result-row cap. Bounds the *damage* of a runaway query regardless of shape. A pre-execution cost gate (`pg_plan_filter`) is the named, deferred escalation, not v0 |
 | req-grid-traversal-exec-read-scope | [Read Scope](#read-scope) | Partially Implemented | Every Gryphon read runs under one `ReadScope`, applied to the root relation, every joined edge and both endpoints; default `LiveNow` excludes tombstoned nodes/edges; widening is explicit and capability-gated; an unscoped compiled query fails closed before execution. Part 1 (engine) built; Part 2 (Gridkin property campaign) is the follow-up |
 | req-grid-traversal-exec-temporal-scope | [Temporal Read Scope](#temporal-read-scope) | Proposed | Backlog: `AsOf(t)` / `Between(t1, t2)` extend the read scope for history search through the same choke point; the spine's missing history table is the known blocker |
 
@@ -809,10 +809,10 @@ the least-privilege search role, bound each axis of resource consumption:
   query names none), so an unbounded projection cannot stream an entire table into the
   envelope. This one lives in the executor, not the DB role.
 
-Pinning the DB-side caps on the role (`ALTER ROLE tap_gryphon_ro SET statement_timeout=… SET
+Pinning the DB-side caps on the role (`ALTER ROLE tap_search_ro SET statement_timeout=… SET
 lock_timeout=… SET temp_file_limit=… SET work_mem=…`) means the bounds **ride the
 least-privilege role automatically** — every connection that authenticates as
-`tap_gryphon_ro` inherits them with no per-query code. This ties the resource posture to the
+`tap_search_ro` inherits them with no per-query code. This ties the resource posture to the
 same role that `req-grid-search-readonly-role.sec` provisions and `req-boot-search-role`
 grants, so it is one role carrying both the least-privilege *scope* and the resource
 *bounds*.
@@ -820,7 +820,7 @@ grants, so it is one role carrying both the least-privilege *scope* and the reso
 #### Implementation
 
 - **Role-pinned GUCs.** The boot-time role provisioning (`req-boot-search-role`) that creates
-  `tap_gryphon_ro` also pins `statement_timeout`, `lock_timeout`, `temp_file_limit`, and a
+  `tap_search_ro` also pins `statement_timeout`, `lock_timeout`, `temp_file_limit`, and a
   conservative `work_mem` via `ALTER ROLE … SET`. Values are configuration, not hard-coded,
   with conservative defaults; the settings are idempotent (re-running boot converges the
   same values). The specific caps are recorded there as the role's resource contract.
@@ -870,7 +870,7 @@ deferral is loaded so the future pickup is a straight line:
   uncalibrated guard for a standing infra tax.
 - **The trigger.** Adopt it when `pg_stat_statements` shows a cost/latency distribution worth
   gating (or a real blow-up incident forces the issue) — which is *also* the data that sets
-  the threshold. When adopted, scope it to `tap_gryphon_ro` via a per-role GUC
+  the threshold. When adopted, scope it to `tap_search_ro` via a per-role GUC
   (`plan_filter.statement_cost_limit`), and exempt pre-vetted queries via the trust-tier
   pattern below.
 - **Trust-tier scoping (the `how`, when adopted).** Plugin-shipped and system-built Gryphon
@@ -891,17 +891,17 @@ Named for the honest-risk register, not v0:
 
 - **cgroups v2 / `pg_cgroups`** — real CPU / RAM / IO caps on the backend processes, at the OS
   layer. Cluster/process-scoped, not cleanly per-query.
-- **Dedicated read-replica** — point `tap_gryphon_ro` at a hot-standby so a runaway read burns
+- **Dedicated read-replica** — point `tap_search_ro` at a hot-standby so a runaway read burns
   replica resources and *structurally cannot* starve the OLTP primary. The strongest long-term
   isolation, composes with everything above.
-- **PgBouncer per-user pool cap** — bound how many `tap_gryphon_ro` queries run concurrently,
+- **PgBouncer per-user pool cap** — bound how many `tap_search_ro` queries run concurrently,
   limiting aggregate blast radius even when each query is individually cheap.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grid-traversal-exec-resource-bounds.sec-1 | Time Caps Pinned On The Role | Implemented | `statement_timeout` and `lock_timeout` are pinned on `tap_gryphon_ro` via `ALTER ROLE … SET` at boot, so every search connection inherits them without per-query code. | Time axis. |
+| req-grid-traversal-exec-resource-bounds.sec-1 | Time Caps Pinned On The Role | Implemented | `statement_timeout` and `lock_timeout` are pinned on `tap_search_ro` via `ALTER ROLE … SET` at boot, so every search connection inherits them without per-query code. | Time axis. |
 | req-grid-traversal-exec-resource-bounds.sec-2 | Disk Cap Pinned On The Role | Implemented | `temp_file_limit` is pinned on the role; a query whose sort/hash spill exceeds it is canceled by PostgreSQL. | Disk axis — the hard native abort. |
 | req-grid-traversal-exec-resource-bounds.sec-3 | Memory Cap Pinned On The Role | Implemented | A conservative `work_mem` is pinned on the role, bounding per-operation memory before spill. | Memory axis — a throttle, not a hard cap. |
 | req-grid-traversal-exec-resource-bounds.sec-4 | Default Result-Row Cap | Proposed | The executor injects a default row limit for a query that names no `LIMIT`, applied once in the row-materialization backend so every shape inherits it; an explicit larger `LIMIT` is clamped, a smaller one honored. | Row axis — application-level. |

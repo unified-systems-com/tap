@@ -703,12 +703,13 @@ SEARCH_TEMP_FILE_LIMIT = os.environ.get("TAP_SEARCH_TEMP_FILE_LIMIT", "1GB")
 # provisioned at boot by tap_grid.search_role via req-boot-search-role). tap/test_settings.py
 # overrides the credentials back to the app role so the suite is unaffected; the role's grants
 # are validated authentically by a dedicated SET ROLE test.
-SEARCH_READONLY_ROLE = os.environ.get("TAP_SEARCH_READONLY_ROLE", "tap_gryphon_ro")
+SEARCH_READONLY_ROLE = os.environ.get("TAP_SEARCH_READONLY_ROLE", "tap_search_ro")
 # The dev-only default, named rather than inlined so the guard that refuses it compares
 # against THIS value instead of a re-typed copy that could drift apart from it
 # (tap_grid/checks.py, req-grid-search-readonly-role.sec). tap_boot PROVISIONS the Postgres
 # role with whatever this resolves to, so leaving it at the default in a deployment creates a
 # live database login whose password is a literal in a public repository.
+# The dev default keeps its value from before the rename: it is a guarded dev credential, not the role name.
 DEV_DEFAULT_SEARCH_READONLY_PASSWORD = "tap_gryphon_ro_dev"  # noqa: S105 - guarded below
 SEARCH_READONLY_PASSWORD = _TAP_IDENTITY.search_password or os.environ.get(
     "TAP_SEARCH_READONLY_PASSWORD", DEV_DEFAULT_SEARCH_READONLY_PASSWORD

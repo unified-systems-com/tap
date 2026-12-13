@@ -571,7 +571,7 @@ it, through the installation's initialization input. Its stores are not pristine
 how the initializer knows to activate it rather than treat it as initialized.
 
 **Roles belong to the installation.** Postgres roles are cluster-wide. Several installations in one
-cluster therefore never share the fixed `tap` and `tap_gryphon_ro` role names, because re-keying one
+cluster therefore never share the fixed `tap` and `tap_search_ro` role names, because re-keying one
 installation's role would lock out its siblings. Each installation gets roles named for it, and
 ownership is reassigned to them. A cluster that holds one installation, such as a Codespace's or a
 dedicated RDS instance, may keep the plain names.

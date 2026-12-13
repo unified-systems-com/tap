@@ -440,7 +440,7 @@ def _phase_grid_infra(say: Echo) -> None:
 
     Runs post-migrate (the entrypoint runs `migrate` before `manage.py boot`), so every
     plugin table exists and the type registry is populated when the grant set is computed.
-    Idempotent — reconciles `tap_gryphon_ro`'s grants to the current registry set each boot
+    Idempotent — reconciles `tap_search_ro`'s grants to the current registry set each boot
     and pins its resource GUCs (req-boot-search-role, req-grid-search-readonly-role.sec).
     Always runs, even for an auth-only standup, because search is a core surface.
     """

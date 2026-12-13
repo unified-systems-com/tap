@@ -1299,7 +1299,7 @@ RID: `req-tap-serving-grants`
 Status: `Proposed`
 
 The artifact must not begin serving in a state where a table exists but is invisible to the
-least-privilege read role. Creating a table and granting `SELECT` on it to `tap_gryphon_ro` are one
+least-privilege read role. Creating a table and granting `SELECT` on it to `tap_search_ro` are one
 operation, not two that happen to run in the same startup most of the time.
 
 Today they are two, and they run at **different lifecycle points**:
@@ -1316,7 +1316,7 @@ search and every panel that touches it. The failure is narrow and total — one 
 undetected until someone opens the wrong page.
 
 **Observed 2026-09-15 on the demo stack:** `github_core__collection_scope`, a table added by that
-week's tiered-collection work, had no `tap_gryphon_ro` grant while all 26 sibling `github_core__*`
+week's tiered-collection work, had no `tap_search_ro` grant while all 26 sibling `github_core__*`
 tables did. The batch viewer panel failed closed with `InsufficientPrivilege`
 (`tap_web/panels/batch_viewer/__init__.py:40`). The panel behaved correctly; the grant was the bug.
 The triggering restart was a repair for an unrelated fault — fixing one thing produced this one, with
