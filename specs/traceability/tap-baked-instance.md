@@ -5,7 +5,7 @@
 | Bucket | Count |
 | --- | ---: |
 | mapped | 8 |
-| unbuilt | 7 |
+| unbuilt | 8 |
 | 0-ACID (payable) | 0 |
 
 ## Evidence
