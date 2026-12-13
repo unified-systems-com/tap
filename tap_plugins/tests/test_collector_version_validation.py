@@ -80,3 +80,26 @@ class TestCollectorVersionCheck:
         check = _run({})
         assert check.status == "pass"
         assert any("No collectors" in m.text for m in check.messages)
+
+
+class TestRequireSwitch:
+    """TAP_REQUIRE_COLLECTOR_VERSION=1 makes a missing or inherited constant fail (rule 1's acceptance criterion)."""
+
+    def test_the_switch_on_fails_a_missing_constant(self, monkeypatch):
+        monkeypatch.setenv("TAP_REQUIRE_COLLECTOR_VERSION", "1")
+        check = _run({"fixture_plugin:undeclared": _Undeclared})
+        assert check.status == "fail"
+        assert check.details["required"] is True
+
+    def test_the_switch_on_fails_an_inherited_constant(self, monkeypatch):
+        monkeypatch.setenv("TAP_REQUIRE_COLLECTOR_VERSION", "1")
+        assert _run({"fixture_plugin:inherits": _Inherits}).status == "fail"
+
+    @pytest.mark.parametrize("value", ["0", "true", "yes", ""])
+    def test_any_other_value_leaves_the_missing_constant_an_info_note(self, monkeypatch, value):
+        monkeypatch.setenv("TAP_REQUIRE_COLLECTOR_VERSION", value)
+        assert _run({"fixture_plugin:undeclared": _Undeclared}).status == "pass"
+
+    def test_a_malformed_constant_fails_even_with_the_switch_off(self, monkeypatch):
+        monkeypatch.delenv("TAP_REQUIRE_COLLECTOR_VERSION", raising=False)
+        assert _run({"fixture_plugin:bad": _Malformed}).status == "fail"

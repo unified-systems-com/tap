@@ -66,5 +66,6 @@ class TestAuthoredVersionOnTheRun:
         batch = Batch.objects.get(entity_id=row.last_changed_batch_id)
         link = Edge.objects.get(edge_type="PRODUCED_BATCH", to_entity_id=batch.entity_id)
         run_version = link.from_entity.collectionjob.collector_version
+        assert link.from_entity_id == job.entity_id  # the edge's source is this run, not another job
         assert run_version == 4
         assert batch.metadata["collector"]["collector_version"] == run_version

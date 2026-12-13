@@ -1641,6 +1641,9 @@ def _check_edge_event_time(manifest: Any, result: ValidationResult) -> None:
 def _check_collector_versions(manifest: Any, result: ValidationResult) -> None:
     """Every registered collector of this plugin declares COLLECTOR_VERSION in its own body (req-tap-cares-collector-version rule 1).
 
+    The spec's rule 1 (req-tap-cares-collector-version-1): a missing or inherited constant is an info note,
+    and it fails under ``TAP_REQUIRE_COLLECTOR_VERSION=1``. A present but malformed constant fails in both modes.
+
     TEMPORARY SOFTENING of the spec, decided by George (Q91 a). The spec says a registered class with no
     COLLECTOR_VERSION in its own body fails validation. Until the collector sweep (Issue# 1289 - tap) has
     reached every plugin, a missing or inherited constant is reported at INFO severity, worded as a
@@ -1650,19 +1653,29 @@ def _check_collector_versions(manifest: Any, result: ValidationResult) -> None:
     A constant that is present but is not an integer of 1 or more fails now: it is a mistake in
     something the author wrote, not something not yet written.
     """
+    import os
+
     from tap_cares.registry import collector_registry
 
+    required = os.environ.get("TAP_REQUIRE_COLLECTOR_VERSION", "") == "1"
     check = CheckResult(id="collector-versions", name="Collectors declare COLLECTOR_VERSION in their own body")
     collectors = collector_registry.all().get(manifest.slug, {})
     undeclared: list[str] = []
     for key, cls in sorted(collectors.items()):
         if "COLLECTOR_VERSION" not in cls.__dict__:
             undeclared.append(key)
-            check.info(
-                f"WARNING (not yet a failure; Issue# 1289 - tap): {key} declares no COLLECTOR_VERSION in its own "
-                "class body: state the authored version as a positive integer",
-                path=f"{cls.__module__}.{cls.__qualname__}",
+            text = (
+                f"{key} declares no COLLECTOR_VERSION in its own class body: state the authored version as a "
+                "positive integer"
             )
+            path = f"{cls.__module__}.{cls.__qualname__}"
+            if required:
+                check.fail(text, path=path)
+            else:
+                check.info(
+                    f"WARNING (not yet a failure; TAP_REQUIRE_COLLECTOR_VERSION=1 makes it one; Issue# 1289 - tap): {text}",
+                    path=path,
+                )
             continue
         value = cls.__dict__["COLLECTOR_VERSION"]
         if not (isinstance(value, int) and not isinstance(value, bool) and value >= 1):
@@ -1671,7 +1684,7 @@ def _check_collector_versions(manifest: Any, result: ValidationResult) -> None:
         check.info("No collectors are registered for this plugin")
     elif not undeclared and check.status == "pass":
         check.info("Every collector declares COLLECTOR_VERSION in its own class body")
-    check.details = {"undeclared": undeclared}
+    check.details = {"undeclared": undeclared, "required": required}
     result.checks.append(check)
 
 
