@@ -18,7 +18,7 @@ The spec adds a fifth run status, `cancelled`, so that a cancelled or terminated
 | :---: | ---       | ---                                                             |
 | 1. | One Mechanism | Cancelling works the same way for a collection, an emission and an action, through one service and one record |
 | 2. | Honest       | A request and its outcome are separate facts; a cancel that has not been honoured is shown as unconfirmed, never as done |
-| 3. | Nothing Torn | A cancel stops code only at a checkpoint; terminate uses force only where it ends exactly one run; stop names every run it ends and needs an explicit force to end more than one |
+| 3. | Nothing Torn | A cancel stops code only at a checkpoint; terminate uses force only where it ends exactly one run, or a run together with its inline nested workflow runs (`req-tap-cares-workflow-nested-wait`); stop names every run it ends and needs an explicit force to end more than one |
 | 4. | Attributed   | Every request records who asked, when and why |
 | 5. | A Distinct Ending | A cancelled or terminated run ends `cancelled`, apart from `failed` and `abandoned`; a run ended by the stop tier ends `abandoned` with `failure_kind = stopped` |
 | 6. | No New Numbers | No grace period, timer or automatic escalation; a person decides to terminate |
@@ -400,6 +400,8 @@ The mop-up needs the same row lock to close the run, so it cannot observe the pr
 | target is the dead process, outcome `pending` (the caller died during the second transaction, so whether the signal was sent is unknown) | `abandoned`, with a core diagnostic `TERMINATE_OUTCOME_UNRECORDED` and the request left on the record |
 | outcome `signal_failed` or `not_signalled`, or a target that is another process, or no request | `abandoned`, as today, with any requests left on the record |
 
+An inline nested workflow run (`req-tap-cares-workflow-nested-wait`) of a terminated run shares its process, so the mop-up closes each such run with its parent's outcome, as `cancelled` with `closed_by = terminate` when the parent's terminate was signalled, and as `abandoned` otherwise. The same rules as the parent apply to each of them.
+
 Core claims a termination only where it knows the signal was delivered to the process that died; it does not claim to know the signal was the cause. A terminate request whose process is still alive leaves the run `running` and is shown as "terminate requested, not confirmed". If the run recorded an effect, its clean-up hook is dispatched through the outbox as after an abandonment.
 
 **What terminate does not do.** It runs none of the run's own clean-up, it does not stop work the run started elsewhere (a vendor job, a model call, a child process), and it does not revert committed batches.
@@ -410,7 +412,7 @@ Core claims a termination only where it knows the signal was delivered to the pr
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-cancel-terminate-1 | Refused In A Shared Worker | Proposed | `terminate_run` on a run whose worker process holds other runs is refused, naming them, and signals nothing. | |
+| req-tap-cares-cancel-terminate-1 | Refused In A Shared Worker | Proposed | `terminate_run` on a run whose worker process holds other runs is refused, naming them, and signals nothing. Inline nested workflow runs of the run are not other runs: they end with it. | Amended by `req-tap-cares-workflow-nested-wait-4`. |
 | req-tap-cares-cancel-terminate-2 | Cancel First | Proposed | `terminate_run` on a run with no cancel request is refused. | |
 | req-tap-cares-cancel-terminate-3 | Compare And Kill | Proposed | When the recorded process no longer claims the run's task, `terminate_run` signals nothing and reports why; when it does, exactly that process is signalled and no other run ends. A test finishes the run after the terminate request commits and before the signal: the process has exited or is exiting and no other run is affected. | Holds because an eligible process takes no second task. |
 | req-tap-cares-cancel-terminate-4 | Closed As Cancelled By Terminate | Proposed | A run whose process is gone and whose terminate request names that process closes `cancelled` with `closed_by = terminate` and its open transaction rolled back; the terminating principal is the one on the terminate request. | |
