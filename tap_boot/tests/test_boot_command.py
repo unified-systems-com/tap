@@ -121,3 +121,10 @@ def test_a_check_refuses_a_flag_it_would_drop(_boot_seen):
     with pytest.raises(CommandError, match="--check resolves the record and applies nothing; it takes no --set"):
         call_command("boot", "--profile", "p", "--check", "--set", "population.on_failure=continue")
     assert _boot_seen == {"variables": [], "runs": []}
+
+
+@pytest.mark.spec("req-boot-variable-resolution-5")
+def test_a_boot_with_no_record_refuses_a_flag_it_would_drop(_boot_seen):
+    with pytest.raises(CommandError, match="no boot record is named"):
+        call_command("boot", "--allow-empty", "--set", "population.on_failure=continue")
+    assert _boot_seen == {"variables": [], "runs": []}

@@ -1,6 +1,6 @@
 """`manage.py boot` — the canonical TAP standup (req-boot-app).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/b2966a69c794 (surface) — the one canonical standup
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/5c9ebbd34ce9 (surface) — the one canonical standup
     command; dev and customer deployments both enter here.
 
 One explicit command stands a fresh, migrated database up to a populated, usable
@@ -109,7 +109,7 @@ class Command(BaseCommand):
     def handle(self, *args: Any, **options: Any) -> None:
         """Put this run's flags in force, resolve the two named settings, then run.
 
-        TAP-IMPLEMENTS: req-boot-variable-resolution@7a67c282d91b/724b7637d859 (surface) — the boot command's flag layer: the
+        TAP-IMPLEMENTS: req-boot-variable-resolution@1097b6e28dfe/39e8e187e793 (surface) — the boot command's flag layer: the
             generic ``--set`` and the two named flags enter the one ladder here, and a refused flag
             stops the command before any write or record.
         """
@@ -126,6 +126,9 @@ class Command(BaseCommand):
             flags[("population", "collections")] = options["collections"]
         with boot_settings.flags_in_force(flags):
             profile = resolve_var("boot", "profile", profile_section=None, default=None)
+            if not str(profile.value or "").strip() and options["set_flags"]:
+                # With no record there is no population, so nothing would read the flag. Refused, not dropped.
+                raise CommandError("--set: no boot record is named, so there is no population for a setting to apply to.")
             collections = resolve_var("population", "collections", profile_section=None, default=COLLECTIONS_RUN)
             if collections.value not in COLLECTIONS_MODES:
                 # Only the environment can get here: argparse already holds the flag to the three modes.

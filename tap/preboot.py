@@ -156,7 +156,7 @@ def resolve_var(
 ) -> ResolvedVar:
     """Resolve a boot variable by the precedence ladder (`req-boot-variable-resolution-1`).
 
-    TAP-IMPLEMENTS: req-boot-variable-resolution@7a67c282d91b/9a2cce3b0b77 (derivation) — the one function every boot setting
+    TAP-IMPLEMENTS: req-boot-variable-resolution@1097b6e28dfe/9a2cce3b0b77 (derivation) — the one function every boot setting
         is resolved by: a flag over the environment over the record, with the source of the winner.
 
     Precedence: flag > env > profile > default. The flag layer is the flags the running command put
@@ -1595,6 +1595,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.schema_from_models and unread:
         # The query reads one setting and runs nothing; a flag it would drop is refused, not accepted.
         abort(logger, "preboot", f"--schema-from-models reads only install.schema_from_models; it takes no --set {unread[0]}")
+        return 1
+    if not args.schema_from_models and ("install", "schema_from_models") in flags:
+        # Only the query reads this setting, and the entrypoint runs it as its own process.
+        abort(
+            logger,
+            "preboot",
+            "--set install.schema_from_models is read only by the --schema-from-models query; give it to that "
+            f"call, or set {env_var_name('install', 'schema_from_models')} in the environment",
+        )
         return 1
     if (args.profile or "").strip():
         flags[("boot", "profile")] = args.profile.strip()

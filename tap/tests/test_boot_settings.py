@@ -183,3 +183,9 @@ def test_the_schema_query_refuses_a_flag_it_would_drop(
     argv = ["--profile", "any", "--schema-from-models", "--set", "install.snapshot_before_migrate=false"]
     assert preboot.main(argv) == 1
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.spec("req-boot-variable-resolution-5")
+def test_a_pre_boot_run_refuses_the_flag_only_the_schema_query_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(preboot, "run_preboot", lambda _pid: pytest.fail("pre-boot ran with a flag it would drop"))
+    assert preboot.main(["--profile", "any", "--set", "install.schema_from_models=false"]) == 1
