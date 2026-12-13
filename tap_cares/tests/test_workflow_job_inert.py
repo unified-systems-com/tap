@@ -1,8 +1,10 @@
-"""WorkflowJob is inert in PR 4: nothing in tap creates one outside tests (spec-tap-cares-workflow).
+"""WorkflowJob is inert in PR 4: nothing outside its own model file references it (spec-tap-cares-workflow).
 
-The first code that creates a WorkflowJob (PR 5's start call) must, in the same PR, wire it into
+The first code that refers to a WorkflowJob (PR 5's start call) must, in the same PR, wire it into
 run_lifecycle's sweep and abandonment, run-configuration status, model_links and the apps.py target
-lists. This guard fails the moment any non-test code creates one, so that wiring cannot be skipped.
+lists, and add the owner branch the guard in test_run_type_owner_guard.py requires. This guard fails the
+moment any non-test code outside the model's file references the model, by any path, so that wiring
+cannot be skipped.
 """
 
 from __future__ import annotations
@@ -29,10 +31,11 @@ SCAN_ROOTS = (
     "tap_web",
     "tap_ai",
 )
-# Creation of a WorkflowJob row, or a constructor call that would be saved: `WorkflowJob(` not after `class `.
-CREATE = re.compile(
-    r"WorkflowJob\.objects\.(create|get_or_create|update_or_create|bulk_create)\b|(?<!class )\bWorkflowJob\("
-)
+# Any reference to the model: its class name, its label (`tap_cares.workflowjob`), or its entity type as a
+# quoted string. Structural, not a list of call shapes, so a manager, a bulk path, or a raw insert cannot
+# pass by using a shape the guard did not list. Word boundaries keep unrelated names (GitHub's
+# `_workflow_jobs`) out of it.
+REFERENCE = re.compile(r"\bWorkflowJob\b|\bworkflowjob\b|[\"']workflow_job[\"']")
 
 
 def _non_test_sources() -> Iterator[Path]:
@@ -51,16 +54,21 @@ def _non_test_sources() -> Iterator[Path]:
                     yield Path(dirpath) / name
 
 
-def test_nothing_in_tap_creates_a_workflow_job_outside_tests():
+def test_nothing_outside_the_model_references_a_workflow_job() -> None:
     offenders = []
     for path in _non_test_sources():
+        if path.relative_to(REPO).as_posix() == "tap_cares/models.py":
+            continue  # the model's own file
         for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
-            if CREATE.search(line):
+            if REFERENCE.search(line):
                 offenders.append(f"{path.relative_to(REPO)}:{lineno}: {line.strip()}")
-    assert offenders == [], "PR 5 must wire WorkflowJob before creating one:\n" + "\n".join(offenders)
+    assert offenders == [], "nothing may reference WorkflowJob until PR 5 wires it:\n" + "\n".join(offenders)
 
 
-def test_the_guard_would_catch_a_creation():
-    assert CREATE.search("WorkflowJob.objects.create(entity_id=x)")
-    assert CREATE.search("job = WorkflowJob(status='running')")
-    assert not CREATE.search("class WorkflowJob(BaseModel, RunMixin):")
+def test_the_guard_would_catch_any_reference():
+    assert REFERENCE.search("WorkflowJob.objects.create(entity_id=x)")
+    assert REFERENCE.search("cls = WorkflowJob")
+    assert REFERENCE.search("apps.get_model('tap_cares.workflowjob')")
+    assert REFERENCE.search('ENTITY = "workflow_job"')
+    assert REFERENCE.search("_default_manager.bulk_create([WorkflowJob()])")
+    assert not REFERENCE.search("def _workflow_jobs(text): ...")
