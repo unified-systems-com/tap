@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import re
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -188,3 +192,46 @@ def test_a_shard_record_is_kept_only_after_the_instance_scan_passed() -> None:
         < names.index("Scan the instance's log and database for credentials")
         < names.index("Keep the shard record")
     )
+
+
+def _run_merge(tmp_path: Path) -> tuple[dict[str, float], str]:
+    """Run shard-plan's merge, exactly as the workflow holds it, against tmp_path/durations."""
+    run = _plan_step("Fetch the per-test durations to split by, once for every shard")["run"]
+    script = textwrap.dedent(run.split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0])
+    (tmp_path / "plan").mkdir()
+    done = subprocess.run(  # noqa: S603 - this interpreter, a script read from the repo's own workflow
+        [sys.executable, "-I", "-c", script],
+        env={"RUNNER_TEMP": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    merged: dict[str, float] = json.loads((tmp_path / "plan" / "split-durations.json").read_text(encoding="utf-8"))
+    return merged, done.stdout
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-15")
+def test_good_recorded_durations_are_merged(tmp_path: Path) -> None:
+    (tmp_path / "durations" / "test-durations-1").mkdir(parents=True)
+    (tmp_path / "durations" / "test-durations-1" / "test-durations.json").write_text(
+        '{"t.py::a": 1.5}', encoding="utf-8"
+    )
+    merged, out = _run_merge(tmp_path)
+    assert merged == {"t.py::a": 1.5} and "1 test durations to split by" in out
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-15")
+@pytest.mark.parametrize(
+    "body", ["{not json", '["t.py::a"]', '{"t.py::a": "slow"}'], ids=["malformed", "a list", "not seconds"]
+)
+def test_unusable_recorded_durations_fall_back_to_count_not_a_red_plan(tmp_path: Path, body: str) -> None:
+    """Review of PR# 1846 - tap: one bad file failed the plan, and every later run fetches the same file."""
+    (tmp_path / "durations" / "test-durations-1").mkdir(parents=True)
+    (tmp_path / "durations" / "test-durations-1" / "test-durations.json").write_text(
+        '{"t.py::a": 1.5}', encoding="utf-8"
+    )
+    (tmp_path / "durations" / "test-durations-2").mkdir()
+    (tmp_path / "durations" / "test-durations-2" / "test-durations.json").write_text(body, encoding="utf-8")
+    merged, out = _run_merge(tmp_path)
+    assert merged == {}
+    assert "::warning::the recorded durations are unusable" in out

@@ -141,8 +141,20 @@ jobs:
           import json, os, pathlib
           tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
           merged = {}
-          for f in sorted((tmp / "durations").rglob("*.json")):
-              merged.update(json.loads(f.read_text(encoding="utf-8")))
+          # Advisory input: a file that is not a map of test id to seconds means no timings at all
+          # (balanced by count), never a red plan that every later run would fetch again.
+          try:
+              for f in sorted((tmp / "durations").rglob("*.json")):
+                  data = json.loads(f.read_text(encoding="utf-8"))
+                  if not isinstance(data, dict) or not all(
+                      isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)
+                      for k, v in data.items()
+                  ):
+                      raise ValueError(f"{f.name} is not a map of test id to seconds")
+                  merged.update(data)
+          except (OSError, UnicodeDecodeError, ValueError) as exc:
+              merged = {}
+              print(f"::warning::the recorded durations are unusable ({exc}); the shards are balanced by test count")
           (tmp / "plan" / "split-durations.json").write_text(json.dumps(merged, sort_keys=True), encoding="utf-8")
           print(len(merged), "test durations to split by")
           PY
@@ -367,7 +379,7 @@ jobs:
       - name: Dump web logs on failure
         if: failure()
         run: docker compose --env-file .env logs web | tail -200
-  # Proof the shards ran the whole suite once (tap.shard_record, tap.shard_coverage): every group
+  # Proof the shards selected the whole suite once (tap.shard_record, tap.shard_coverage): every group
   # reported, no test ran in two shards, none ran in none. Green shards alone prove neither.
   shard-check:
     name: core_ci shard coverage

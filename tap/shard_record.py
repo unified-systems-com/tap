@@ -1,4 +1,4 @@
-"""Proof that the core_ci line's shards ran the whole suite, once (req-dev-validation-product-line-lanes-15).
+"""Proof that the core_ci line's shards selected the whole suite, once (req-dev-validation-product-line-lanes-15).
 
 A sharded line splits the core walk with pytest-split, and each shard is green on its own. Green
 shards prove nothing about coverage: a shard set that skipped a group, or two shards that split
