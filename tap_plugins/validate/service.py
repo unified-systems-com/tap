@@ -1,6 +1,6 @@
 """Plugin validation service.
 
-TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/a2f72969b183 (derivation) — the
+TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/78736ad4263d (derivation) — the
     validation capability's own package subtree, as the requirement locates it.
 
 Implements req-tap-plugin-validate-* from spec-tap-plugin-validation.md.
@@ -1530,7 +1530,7 @@ def _check_requires_tap(manifest: Any, result: ValidationResult, *, core_version
 def _run_loads_checks(manifest: Any, result: ValidationResult) -> None:
     """Run loads-level checks: class-path validation via Django imports.
 
-    TAP-IMPLEMENTS: req-tap-plugin-validate-loads@536872f47b7b/1414080f01fe (derivation) — the
+    TAP-IMPLEMENTS: req-tap-plugin-validate-loads@536872f47b7b/dcdb8b9da72b (derivation) — the
         loads level's import-and-contract checks.
     """
     _check_model_classes(manifest, result)
@@ -1542,6 +1542,7 @@ def _run_loads_checks(manifest: Any, result: ValidationResult) -> None:
     _check_history_opt_outs(manifest, result)
     _check_history_fields(manifest, result)
     _check_event_time_declarations(manifest, result)
+    _check_collector_versions(manifest, result)
     _check_edge_event_time(manifest, result)
     _check_model_version_records(manifest, result)
 
@@ -1634,6 +1635,43 @@ def _check_edge_event_time(manifest: Any, result: ValidationResult) -> None:
             check.fail(f"{edge.slug}: {problem}", path=edge.file_path)
     if check.status == "pass":
         check.info(f"{len(declared)} edge type(s) declare an event time on properties their schema defines")
+    result.checks.append(check)
+
+
+def _check_collector_versions(manifest: Any, result: ValidationResult) -> None:
+    """Every registered collector of this plugin declares COLLECTOR_VERSION in its own body (req-tap-cares-collector-version rule 1).
+
+    TEMPORARY SOFTENING of the spec, decided by George (Q91 a). The spec says a registered class with no
+    COLLECTOR_VERSION in its own body fails validation. Until the collector sweep (Issue# 1289 - tap) has
+    reached every plugin, a missing or inherited constant is reported at INFO severity, worded as a
+    warning, and the check passes; ``--strict`` would otherwise fail every plugin repository on the day
+    this lands. Making it a failure is a separate decision by George, after the sweep.
+
+    A constant that is present but is not an integer of 1 or more fails now: it is a mistake in
+    something the author wrote, not something not yet written.
+    """
+    from tap_cares.registry import collector_registry
+
+    check = CheckResult(id="collector-versions", name="Collectors declare COLLECTOR_VERSION in their own body")
+    collectors = collector_registry.all().get(manifest.slug, {})
+    undeclared: list[str] = []
+    for key, cls in sorted(collectors.items()):
+        if "COLLECTOR_VERSION" not in cls.__dict__:
+            undeclared.append(key)
+            check.info(
+                f"WARNING (not yet a failure; Issue# 1289 - tap): {key} declares no COLLECTOR_VERSION in its own "
+                "class body: state the authored version as a positive integer",
+                path=f"{cls.__module__}.{cls.__qualname__}",
+            )
+            continue
+        value = cls.__dict__["COLLECTOR_VERSION"]
+        if not (isinstance(value, int) and not isinstance(value, bool) and value >= 1):
+            check.fail(f"{key}: COLLECTOR_VERSION is {value!r}; it must be an integer of 1 or more")
+    if not collectors:
+        check.info("No collectors are registered for this plugin")
+    elif not undeclared and check.status == "pass":
+        check.info("Every collector declares COLLECTOR_VERSION in its own class body")
+    check.details = {"undeclared": undeclared}
     result.checks.append(check)
 
 
