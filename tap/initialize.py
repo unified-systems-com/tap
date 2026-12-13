@@ -442,9 +442,9 @@ def run(
     left in place and unused. A record that moves to ``mint`` on a volume holding no key mints one once
     and keeps it.
 
-    TAP-IMPLEMENTS: req-tap-bake-initializer@a62f73d5a78b/c598dd600866 (derivation) — the one place an installation
+    TAP-IMPLEMENTS: req-tap-bake-initializer@a62f73d5a78b/263df7b752b8 (derivation) — the one place an installation
         is classified and its road chosen, under the installation lock.
-    TAP-IMPLEMENTS: req-tap-bake-activate@7fbfc9c7f466/c598dd600866 (enforcement) — values are stored pending
+    TAP-IMPLEMENTS: req-tap-bake-activate@7fbfc9c7f466/263df7b752b8 (enforcement) — values are stored pending
         before any is applied, applied from the stored values, and never minted twice.
     """
     _first_admin_link_mode()  # refuse an undeclared first-admin road before anything is minted
@@ -503,7 +503,7 @@ def run(
             )
         for entry, outcome in minted_generators.ensure(store.root, mint):
             logger.info(
-                "[i1c1] initializer: secret %s (kind %s): %s",
+                "[i1c1] initializer: minted entry %s (kind %s): %s",
                 entry.qualified,
                 entry.kind,
                 "minted once, kept in the installation volume"

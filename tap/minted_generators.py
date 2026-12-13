@@ -104,7 +104,7 @@ def ensure(installation_dir: Path, entries: Iterable[MintEntry]) -> list[tuple[M
     :class:`MintedSecretError` with nothing written. The caller holds the installation lock, so two
     starts never mint the same secret.
 
-    TAP-IMPLEMENTS: req-tap-bake-minted-secrets@da722b9ffea5/8a4896cd5e51 (enforcement) — the one place a declared secret is
+    TAP-IMPLEMENTS: req-tap-bake-minted-secrets@9fa2ccc91056/8a4896cd5e51 (enforcement) — the one place a declared secret is
         minted: created when absent, never replaced, and refused when the stored one is damaged.
     """
     wanted = list(entries)

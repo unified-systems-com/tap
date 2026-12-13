@@ -179,7 +179,7 @@ def test_the_initializer_mints_once_and_a_restart_finds_it(
         initialize.run(store, target, declared_grid_id=None, mint_secret_key=True, handoff=handoff, mint=(ENTRY,))
     path = minted_secrets.envelope_path(store.root, "auth", "agent-oauth")
     first = path.read_bytes()
-    assert "secret auth:agent-oauth (kind oidc_signing_key): minted once" in caplog.text
+    assert "minted entry auth:agent-oauth (kind oidc_signing_key): minted once" in caplog.text
     assert "BEGIN PRIVATE KEY" not in caplog.text
     cluster.update(relations=50, tap_schema=True, rekeys=[], stamps=[])
     caplog.clear()
@@ -189,7 +189,7 @@ def test_the_initializer_mints_once_and_a_restart_finds_it(
             == "finish"
         )
     assert path.read_bytes() == first
-    assert "secret auth:agent-oauth (kind oidc_signing_key): found in the installation volume" in caplog.text
+    assert "minted entry auth:agent-oauth (kind oidc_signing_key): found in the installation volume" in caplog.text
 
 
 @pytest.mark.spec("req-tap-bake-minted-secrets-7")
@@ -233,7 +233,8 @@ def test_a_stored_key_below_the_size_floor_is_damaged(tmp_path: Path) -> None:
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
 
-    small = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    # A key below the floor on purpose: the test is that such a key is refused.
+    small = rsa.generate_private_key(public_exponent=65537, key_size=1024)  # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size
     pem = small.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
     ).decode()
