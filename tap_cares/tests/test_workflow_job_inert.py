@@ -35,7 +35,18 @@ SCAN_ROOTS = (
 # quoted string. Structural, not a list of call shapes, so a manager, a bulk path, or a raw insert cannot
 # pass by using a shape the guard did not list. Word boundaries keep unrelated names (GitHub's
 # `_workflow_jobs`) out of it.
-REFERENCE = re.compile(r"\bWorkflowJob\b|\bworkflowjob\b|[\"']workflow_job[\"']")
+REFERENCE = re.compile(r"\bWorkflowJob\b|\bworkflowjob\b|[\"']workflow_job[\"']|\btap_cares_workflow_job\b")
+MODEL_FILE = "tap_cares/models.py"
+
+
+def _outside_the_class(text: str) -> str:
+    """The model file with the WorkflowJob class definition blanked, so the rest of models.py is scanned."""
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("class WorkflowJob(")), None)
+    if start is None:
+        return text
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith(("class ", "def "))), len(lines))
+    return "\n".join(lines[:start] + [""] * (end - start) + lines[end:])
 
 
 def _non_test_sources() -> Iterator[Path]:
@@ -57,12 +68,24 @@ def _non_test_sources() -> Iterator[Path]:
 def test_nothing_outside_the_model_references_a_workflow_job() -> None:
     offenders = []
     for path in _non_test_sources():
-        if path.relative_to(REPO).as_posix() == "tap_cares/models.py":
-            continue  # the model's own file
-        for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if path.relative_to(REPO).as_posix() == MODEL_FILE:
+            text = _outside_the_class(text)  # only the WorkflowJob class definition is exempt
+        for lineno, line in enumerate(text.splitlines(), start=1):
             if REFERENCE.search(line):
                 offenders.append(f"{path.relative_to(REPO)}:{lineno}: {line.strip()}")
     assert offenders == [], "nothing may reference WorkflowJob until PR 5 wires it:\n" + "\n".join(offenders)
+
+
+def test_only_the_workflow_job_class_is_exempt_from_the_model_file():
+    text = "class WorkflowJob(BaseModel):\n    x = 1\n\nclass Other(BaseModel):\n    y = WorkflowJob\n"
+    outside = _outside_the_class(text)
+    assert "x = 1" not in outside
+    assert REFERENCE.search(outside), "a reference in another class of models.py is not exempt"
+
+
+def test_the_table_name_is_a_spelling():
+    assert REFERENCE.search('db_table = "tap_cares_workflow_job"')
 
 
 def test_the_guard_would_catch_any_reference():

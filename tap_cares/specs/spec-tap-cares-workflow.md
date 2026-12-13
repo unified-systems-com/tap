@@ -139,7 +139,7 @@ A workflow may start a workflow. Where the child runs is part of this requiremen
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-workflow-nested-wait-1 | Workflow Child Runs Inline | Proposed | A `workflow` step runs on its parent's thread as its own run row, with `parent_run_id` set. | |
 | req-tap-cares-workflow-nested-wait-2 | Other Kinds On Default Queue | Proposed | A `collector`, `emitter` or `action` step is enqueued on the default queue. | |
-| req-tap-cares-workflow-nested-wait-3 | Deeper Than The Pool Completes | Proposed | A workflow nesting deeper than the workflow queue's thread count completes. | Test target for PR 4. |
+| req-tap-cares-workflow-nested-wait-3 | Deeper Than The Pool Completes | Proposed | A workflow nesting deeper than the workflow queue's thread count completes. | Test target for PR 5. |
 | req-tap-cares-workflow-nested-wait-4 | Terminate Covers Inline Children | Proposed | `terminate` of a parent ends its inline children; a run whose process holds an unrelated run is still refused. | Amends `spec-tap-cares-run-cancel.md`. |
 
 ## Inert Job Model (PR 4)
