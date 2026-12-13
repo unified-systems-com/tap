@@ -44,6 +44,10 @@ def test_set_accepts_a_setting_the_command_reads() -> None:
         ("web.branding__name=Acme", "TAP_BOOT_WEB__BRANDING__NAME"),
         ("ai.bounds.window_seconds=60", "TAP_BOOT_AI__BOUNDS__WINDOW_SECONDS"),
         ("api.routes=mcp", "TAP_BOOT_API__ROUTES"),
+        # The ladder key and the record's own path are the same setting, refused the same way.
+        ("web.branding__glyph_plugin=acme", "TAP_BOOT_WEB__BRANDING__GLYPH_PLUGIN"),
+        ("web.branding.glyph.plugin=acme", "TAP_BOOT_WEB__BRANDING__GLYPH_PLUGIN"),
+        ("web.branding.glyph.path=a.svg", "TAP_BOOT_WEB__BRANDING__GLYPH_PATH"),
     ],
 )
 def test_a_flag_for_a_setting_the_running_server_reads_is_refused_and_names_the_variable(pair: str, env: str) -> None:
@@ -161,3 +165,21 @@ def test_preboot_takes_the_record_from_the_flag_then_the_environment_and_needs_o
     assert preboot.main([]) == 1
     assert seen == ["from_env", "from_flag"]
     capsys.readouterr()
+
+
+@pytest.mark.spec("req-boot-variable-resolution-6")
+def test_a_refusal_names_the_path_the_record_really_holds_the_setting_at() -> None:
+    with pytest.raises(BootFlagError, match=r"in the record as web\.branding\.glyph\.plugin\."):
+        parse_set_flags(["web.branding__glyph_plugin=acme"], command=READ_BY_BOOT)
+    with pytest.raises(BootFlagError, match=r"in the record as ai\.bounds\.window_seconds\."):
+        parse_set_flags(["ai.bounds__window_seconds=60"], command=READ_BY_BOOT)
+
+
+@pytest.mark.spec("req-boot-variable-resolution-5")
+def test_the_schema_query_refuses_a_flag_it_would_drop(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(preboot, "_read_profile", lambda _pid: {"install": {}})
+    argv = ["--profile", "any", "--schema-from-models", "--set", "install.snapshot_before_migrate=false"]
+    assert preboot.main(argv) == 1
+    assert capsys.readouterr().out == ""

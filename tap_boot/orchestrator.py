@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/267c9b6f34a6 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/cef45985b7c0 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/267c9b6f34a6 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/cef45985b7c0 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -374,6 +374,9 @@ def check_profile(profile: BootProfile | None, *, echo: Echo | None = None) -> i
     """
     say = echo or _SILENT
     profile_label = profile.profile_id if profile else "(none — auth only)"
+    if profile is not None:
+        # The same resolution the boot makes first, so a value the boot would refuse fails the check too.
+        _with_effective_on_failure(profile, NullBootRecord())
     api_routes = _resolve_api_routes(profile)
     if api_routes is not None:
         say(f"Profile '{profile_label}': route list ({api_routes.source}) resolved: {', '.join(api_routes.labels) or '(none)'}.")

@@ -67,10 +67,17 @@ class BootSetting:
     env_override: str = ""
     #: False for a setting that selects the record, or describes one launch and not the installation.
     in_record: bool = True
+    #: The record's own path, where it is not the key with ``__`` read as a dot (``web.branding.glyph.plugin``).
+    record_path: str = ""
 
     @property
     def name(self) -> str:
         return f"{self.section}.{self.key}"
+
+    @property
+    def record(self) -> str:
+        """Where the boot record holds it, as a dotted path."""
+        return self.record_path or self.name.replace("__", ".")
 
     @property
     def env(self) -> str:
@@ -98,8 +105,8 @@ SETTINGS: Final[tuple[BootSetting, ...]] = (
     BootSetting("web", "landing_entity_id", READ_BY_SERVER),
     BootSetting("web", "landing_slug", READ_BY_SERVER),
     BootSetting("web", "branding__name", READ_BY_SERVER),
-    BootSetting("web", "branding__glyph_plugin", READ_BY_SERVER),
-    BootSetting("web", "branding__glyph_path", READ_BY_SERVER),
+    BootSetting("web", "branding__glyph_plugin", READ_BY_SERVER, record_path="web.branding.glyph.plugin"),
+    BootSetting("web", "branding__glyph_path", READ_BY_SERVER, record_path="web.branding.glyph.path"),
     BootSetting("ai", "bounds__requests_per_window", READ_BY_SERVER),
     BootSetting("ai", "bounds__window_seconds", READ_BY_SERVER),
     BootSetting("ai", "bounds__concurrent_calls", READ_BY_SERVER),
@@ -108,6 +115,7 @@ SETTINGS: Final[tuple[BootSetting, ...]] = (
 )
 
 _BY_KEY: Final[dict[FlagKey, BootSetting]] = {(s.section, s.key): s for s in SETTINGS}
+_BY_RECORD_PATH: Final[dict[str, BootSetting]] = {s.record: s for s in SETTINGS}
 
 
 def setting(section: str, key: str) -> BootSetting | None:
@@ -153,7 +161,7 @@ def flags_in_force(flags: Mapping[FlagKey, str]) -> Iterator[None]:
 
 
 def _where(declared: BootSetting) -> str:
-    record = f", or in the record as {declared.name.replace('__', '.')}" if declared.in_record else ""
+    record = f", or in the record as {declared.record}" if declared.in_record else ""
     return f"set {declared.env} in the environment{record}"
 
 
@@ -171,8 +179,7 @@ def parse_set_flags(pairs: Sequence[str], *, command: str) -> dict[FlagKey, str]
         if not equals or not dot or not section or not rest:
             raise BootFlagError(f"--set {pair!r}: expected <section>.<key>=<value>")
         # The record's own path is accepted: `ai.bounds.window_seconds` is the key `bounds__window_seconds`.
-        key = rest.replace(".", "__")
-        declared = setting(section, key)
+        declared = setting(section, rest) or _BY_RECORD_PATH.get(name.strip())
         if declared is None:
             settable = ", ".join(s.name for s in SETTINGS if s.read_by == command and not s.named_flag)
             raise BootFlagError(f"--set {name.strip()}: not a boot setting. {_COMMAND[command]} can set: {settable}.")
@@ -193,7 +200,8 @@ def parse_set_flags(pairs: Sequence[str], *, command: str) -> dict[FlagKey, str]
         problem = value_problem(declared, value)
         if problem:
             raise BootFlagError(f"--set {declared.name}: {problem}")
-        if (section, key) in flags and flags[(section, key)] != value.strip():
+        key = (declared.section, declared.key)
+        if key in flags and flags[key] != value.strip():
             raise BootFlagError(f"--set {declared.name}: given twice with different values")
-        flags[(section, key)] = value.strip()
+        flags[key] = value.strip()
     return flags

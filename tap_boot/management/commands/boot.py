@@ -1,6 +1,6 @@
 """`manage.py boot` — the canonical TAP standup (req-boot-app).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/ea061b219c5f (surface) — the one canonical standup
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/b2966a69c794 (surface) — the one canonical standup
     command; dev and customer deployments both enter here.
 
 One explicit command stands a fresh, migrated database up to a populated, usable
@@ -109,7 +109,7 @@ class Command(BaseCommand):
     def handle(self, *args: Any, **options: Any) -> None:
         """Put this run's flags in force, resolve the two named settings, then run.
 
-        TAP-IMPLEMENTS: req-boot-variable-resolution@d21e5951c6a8/e3dccee23494 (surface) — the boot command's flag layer: the
+        TAP-IMPLEMENTS: req-boot-variable-resolution@7a67c282d91b/724b7637d859 (surface) — the boot command's flag layer: the
             generic ``--set`` and the two named flags enter the one ladder here, and a refused flag
             stops the command before any write or record.
         """
@@ -117,6 +117,9 @@ class Command(BaseCommand):
             flags = boot_settings.parse_set_flags(options["set_flags"], command=boot_settings.READ_BY_BOOT)
         except boot_settings.BootFlagError as exc:
             raise CommandError(str(exc)) from exc
+        if options["check"] and flags:
+            # A --check applies nothing, so a flag it accepted would be dropped. Refused, not accepted.
+            raise CommandError("--check resolves the record and applies nothing; it takes no --set.")
         if (options["profile"] or "").strip():
             flags[("boot", "profile")] = options["profile"].strip()
         if options["collections"]:

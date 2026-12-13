@@ -1066,3 +1066,12 @@ def test_an_on_failure_the_environment_misspells_aborts_the_boot_before_any_phas
     with pytest.raises(BootError, match=r"population.on_failure \(source: env\): 'ignore' is not one of abort, continue"):
         run_boot(_profile(), record=log)
     assert log.variables == [] and len(log.aborted) == 1
+
+
+@pytest.mark.spec("req-boot-variable-resolution-8")
+def test_the_check_fails_on_an_on_failure_the_boot_would_refuse(monkeypatch):
+    monkeypatch.setenv("TAP_BOOT_POPULATION__ON_FAILURE", "ignore")
+    with pytest.raises(BootError, match="population.on_failure"):
+        orchestrator.check_profile(_profile())
+    monkeypatch.setenv("TAP_BOOT_POPULATION__ON_FAILURE", "continue")
+    assert orchestrator.check_profile(_profile()) == 0

@@ -114,3 +114,10 @@ def test_a_set_flag_is_in_force_for_the_run_and_gone_after_it(_boot_seen, monkey
     call_command("boot", "--profile", "p", "--set", "population.on_failure=continue")
     assert during == ["continue"]
     assert boot_settings.flag_value("population", "on_failure") is None
+
+
+@pytest.mark.spec("req-boot-variable-resolution-5")
+def test_a_check_refuses_a_flag_it_would_drop(_boot_seen):
+    with pytest.raises(CommandError, match="--check resolves the record and applies nothing; it takes no --set"):
+        call_command("boot", "--profile", "p", "--check", "--set", "population.on_failure=continue")
+    assert _boot_seen == {"variables": [], "runs": []}
