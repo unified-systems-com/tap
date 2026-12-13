@@ -4,7 +4,8 @@ This proves the split, not execution: a record is written at collection time, so
 selected test then passed is the shard's own pytest verdict, which the gate also needs (tap.shard_record).
 
 Stdlib only, so the shard-check job runs it on a bare runner. See ``tap.shard_record`` for what a
-record holds and why (req-dev-validation-product-line-lanes-15).
+record holds and why (req-dev-validation-product-line-lanes-15). A record holds no test id, only
+``opaque(id)``, so a problem names a hash: to find the test, hash the collected ids the same way.
 """
 
 from __future__ import annotations
@@ -15,6 +16,15 @@ import json
 import sys
 from pathlib import Path
 from typing import Any
+
+
+def opaque(nodeid: str) -> str:
+    """What a shard record holds for a test: its node id's sha256, never the id itself.
+
+    A node id can carry a value a test builds at collection time, which no tree scan saw, and the
+    record is published as an artifact (George, 2026-12-13, tap#1855). The check needs only identity.
+    """
+    return hashlib.sha256(nodeid.encode("utf-8")).hexdigest()
 
 
 def check(record_dir: Path, shards: int) -> list[str]:
