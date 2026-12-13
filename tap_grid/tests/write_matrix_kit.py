@@ -578,7 +578,8 @@ def _world(scenario: Scenario, built: Built, engine: str, into: Run, clock: _Clo
                     into.fallback_logged = True
 
         handler = _Fallbacks(level=logging.WARNING)
-        # On the logger the buffer writes to, by its name: whether its record propagates to the root
+        # On the logger the buffer writes to, by its name (a public surface, unlike the module):
+        # whether its record propagates to the root
         # depends on whoever configured logging last (production's config stops tap_grid propagating,
         # and a test that left it so failed A-29/31/46 in later tests, tap#1843).
         buffer_log = logging.getLogger("tap_grid.write_buffer")
