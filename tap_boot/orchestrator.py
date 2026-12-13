@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/7ee6f40bf2d2 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/17f136b6a188 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/7ee6f40bf2d2 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/17f136b6a188 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -213,6 +213,19 @@ def run_boot(
     say(f"Boot starting (profile: {profile_label}).")
 
     try:
+        # The record's route list is resolved and checked against the installed mounts before any
+        # write, as an unknown plugin or collector key is (req-boot-api-routes-4).
+        api_routes = _resolve_api_routes(profile)
+        if api_routes is not None and (profile is None or not profile.digest or not getattr(rec, "run_id", None)):
+            # The record's act is stored with the record's digest and the boot run
+            # (req-boot-api-routes-3). A caller that supplies neither cannot have a route list applied.
+            raise BootError(
+                "api.routes: a route list is applied only by a boot of a loaded record with a boot record: "
+                "the switch is stored with the record's digest and the boot run, and this boot has "
+                f"{'no digest' if profile is None or not profile.digest else 'no boot run id'}. "
+                "Aborting before any write."
+            )
+
         # Posture first: a deployment whose security posture is unsafe must not reach
         # any write, and the answer does not depend on the profile (tap#272). Hoisted
         # out of the auth section, where it ran for one of five shipped profiles.
@@ -270,6 +283,7 @@ def run_boot(
                     _reconcile_collectors(say)
                 logger.info("[2c71] boot: no population steps; standup complete")
                 say("No population steps — standup complete.")
+                _phase_api(profile, api_routes, say, rec)
             with rec.phase("web"):
                 _phase_web(profile, say, rec)
             rec.finish_ok()
@@ -278,8 +292,26 @@ def run_boot(
         # The boot actor is resolved after sync_auth mints it and bound for every
         # population write (req-boot-phases-3: no boot write is User=None).
         bootloader = get_builtin_actor(BOOTLOADER)
-        with acting_as(bootloader), rec.phase("population"):
-            _phase_population(profile, bootloader, say, rec, defer_collections=collections == COLLECTIONS_DEFER)
+        # A failed population still reaches the API step: the record's run configurations are applied
+        # early in the phase, and a route the record can no longer vouch for must end this boot off
+        # whether or not the start continues (req-boot-api-routes-6). Any failure counts, not only a
+        # BootError. The population failure is raised afterwards, unchanged.
+        population_error: Exception | None = None
+        try:
+            with acting_as(bootloader), rec.phase("population"):
+                _phase_population(profile, bootloader, say, rec, defer_collections=collections == COLLECTIONS_DEFER)
+        except Exception as exc:
+            population_error = exc
+        try:
+            # After a failed population the step only takes away: the record's settings may not have
+            # been applied, so a passing preflight may be reading an earlier boot's.
+            _phase_api(profile, api_routes, say, rec, may_switch_on=population_error is None)
+        except Exception as exc:
+            if population_error is None:
+                raise
+            logger.error("[b7e2] boot: the API step also failed after a failed population: %s", exc)
+        if population_error is not None:
+            raise population_error
 
         # The pages exist now: verify the operator's landing decision against them
         # (req-boot-web-section-4). A wrong declaration aborts; undeclared logs.
@@ -316,6 +348,9 @@ def check_profile(profile: BootProfile | None, *, echo: Echo | None = None) -> i
     """
     say = echo or _SILENT
     profile_label = profile.profile_id if profile else "(none — auth only)"
+    api_routes = _resolve_api_routes(profile)
+    if api_routes is not None:
+        say(f"Profile '{profile_label}': route list ({api_routes.source}) resolved: {', '.join(api_routes.labels) or '(none)'}.")
     if profile is None or not profile.has_population:
         say(f"Profile '{profile_label}': no population steps to resolve (auth-only).")
         return 0
@@ -544,6 +579,109 @@ def _phase_web(profile: BootProfile | None, say: Echo, rec: NullBootRecord) -> N
         raise BootError(f"web.landing does not resolve: {landing.describe()}", detail=landing.context())
     logger.info("[b018] boot web phase: %s", landing.describe())
     say(f"Landing page: {landing.describe()}")
+
+
+def _resolve_api_routes(profile: BootProfile | None) -> Any | None:
+    """The effective route list (req-boot-api-routes), checked against the installed mounts; None when no layer gives one.
+
+    Reads no database and writes nothing, so it runs before the first write and under ``--check``.
+    A boot with no profile switches nothing: there is no record to name as the actor.
+    """
+    if profile is None:
+        return None
+    from tap_api.boot import RouteListError, routes_from_section, unknown_labels
+
+    try:
+        effective = routes_from_section(profile.api)
+    except RouteListError as exc:
+        raise BootError(f"api.routes: {exc}") from exc
+    if effective is None:
+        return None
+    unknown = unknown_labels(effective)
+    if unknown:
+        raise BootError(
+            f"api.routes (source: {effective.source}) names {', '.join(unknown)}, which is not an installed "
+            "mount that accepts a non-session credential (req-boot-api-routes-4). Aborting before any write."
+        )
+    return effective
+
+
+def _phase_api(
+    profile: BootProfile | None, effective: Any | None, say: Echo, rec: NullBootRecord, *, may_switch_on: bool = True
+) -> None:
+    """api phase: make the route switches match the record's list, as the record's act (req-boot-api-routes).
+
+    The act is stored as the record's (req-boot-record-operator-2): the profile id, the record's digest,
+    the boot run and the list's source, beside the bootloader actor.
+
+    Every switched mount is made safe first (a named route whose preflight fails is switched off, a
+    mount the list omits is switched off), and only then does a refused route fail the phase. A switch
+    write that raises is that mount's own recorded step; the other mounts are still applied, and the
+    phase fails.
+    """
+    if profile is None or effective is None:
+        logger.info("[b7e0] boot: no route list from the record or the environment; route switches left as they are")
+        return
+    from tap_api.boot import KEY_ROUTES, SECTION, apply_routes
+
+    with rec.phase("api"):
+        rec.record_variable(SECTION, KEY_ROUTES, list(effective.labels), effective.source)
+        act = {
+            "profile": profile.profile_id,
+            "digest": profile.digest,
+            "run_id": getattr(rec, "run_id", None),
+            "source": effective.source,
+        }
+        outcomes = apply_routes(effective, actor=get_builtin_actor(BOOTLOADER), act=act, may_switch_on=may_switch_on)
+        refused: dict[str, list[str]] = {}
+        unwritten: dict[str, list[str]] = {}
+        revocation_unresolved = any(
+            o.write_failed and not o.named and (o.serving or o.state_unknown) for o in outcomes
+        )
+        for outcome in outcomes:
+            if outcome.write_failed:
+                now = "state unknown" if outcome.state_unknown else f"still {'on' if outcome.serving else 'off'}"
+                status = f"write failed, {now}"
+                unwritten[outcome.label] = list(outcome.problems)
+            elif outcome.refused:
+                status = "refused"
+                refused[outcome.label] = list(outcome.problems)
+            else:
+                status = "on" if outcome.serving else "off"
+            note = "" if outcome.changed or outcome.write_failed else " (already)"
+            if outcome.held:
+                why = "the population phase failed" if not may_switch_on else "a route the list takes away is still on"
+                note = f" (not switched on: {why})"
+            say(f"  [api-route] /api/{outcome.label}/: {status}{note} (source: {effective.source})")
+            for problem in outcome.problems:
+                say(f"      - {problem}")
+            logger.info("[b7e1] boot api route %s: %s%s (source: %s)", outcome.label, status, note, effective.source)
+            step: dict[str, Any] = {
+                "type": "api-route",
+                "label": outcome.label,
+                "status": "failed" if outcome.refused or outcome.write_failed else "ok",
+                "serving": outcome.serving,
+                "changed": outcome.changed,
+                "source": effective.source,
+                "problems": list(outcome.problems),
+            }
+            if outcome.state_unknown:
+                # Not known is not off: the step carries no serving value, and its problems say why.
+                del step["serving"]
+            rec.record_step(step)
+        if refused or unwritten:
+            lines = []
+            if refused:
+                lines.append(f"API routes refused by their preflight and switched off: {', '.join(refused)}.")
+            if unwritten:
+                held = " No route was newly switched on." if revocation_unresolved else ""
+                lines.append(f"API route switches that could not be written: {', '.join(unwritten)}.{held}")
+            both = {**refused, **unwritten}
+            lines += [f"  /api/{label}/: {problem}" for label, problems in both.items() for problem in problems]
+            detail: dict[str, Any] = {"refused_routes": refused}
+            if unwritten:
+                detail["unwritten_routes"] = unwritten
+            raise BootError("\n".join(lines), detail=detail)
 
 
 def _reconcile_collectors(say: Echo) -> None:

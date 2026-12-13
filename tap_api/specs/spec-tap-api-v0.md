@@ -417,7 +417,9 @@ keeps this flag and drops the rest of the receiver activation machinery).
   switched on at boot through this same preflight, recorded with the record as the actor
   (`req-boot-api-routes`, `specs/spec-tap-boot-v0.md`). Where no layer supplies a route list, boot changes nothing:
   stored state stays as it is. Where one does, it is the whole truth, and a mount it omits is switched
-  off (D3, owner ruling 2026-12-13, Q86).
+  off (D3, owner ruling 2026-12-13, Q86). The row stores whose act its last flip was (`record_act`: null
+  for a person; the profile id, the record's digest, the boot run and the list's source for a record), and
+  the row's history keeps it for every flip beside the user.
 - **Off answers 404:** a gated operation of an off mount answers Ninja's plain `404 Not Found`, before
   any credential is looked at. That covers an explicit credential to an operation that accepts a
   non-session kind, and also a request with no credential at all to an operation that does not accept

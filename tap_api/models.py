@@ -17,6 +17,10 @@ class ApiRoute(models.Model):
     app_label = models.CharField(max_length=100, unique=True)
     serving = models.BooleanField(default=False)
     changed_at = models.DateTimeField(auto_now=True)
+    #: Set when the last flip was a boot record's act, not a person's (req-boot-record-operator-2):
+    #: ``{"profile", "digest", "run_id", "source"}``. Null when a person made it. History keeps it
+    #: per flip beside the user, so a record's act never reads as the bootloader actor's alone.
+    record_act = models.JSONField(null=True, blank=True)
     history = HistoricalRecords()
 
     class Meta:

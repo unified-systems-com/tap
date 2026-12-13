@@ -4,9 +4,9 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 14 |
+| mapped | 16 |
 | excluded | 1 |
-| unbuilt | 10 |
+| unbuilt | 8 |
 | unaccounted | 8 |
 | 0-ACID (payable) | 0 |
 
@@ -23,9 +23,11 @@ Reasons verbatim from each `Trace:` line; ⚠ marks zero-ACID exempt.
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
 | `req-boot-ai-section` | Implemented | Verified | `bounds_from_section` | `req-boot-ai-section-1`, `req-boot-ai-section-2`, `req-boot-ai-section-3`, `req-boot-ai-section-4`, `req-boot-ai-section-5`, `req-boot-ai-section-6` |
+| `req-boot-api-routes` | In Development | Verified | `apply_routes` | `req-boot-api-routes-2`, `req-boot-api-routes-3`, `req-boot-api-routes-4`, `req-boot-api-routes-5`, `req-boot-api-routes-6`, `req-boot-api-routes-7`, `req-boot-api-routes-8` |
 | `req-boot-app` | Implemented | Implemented | `<module>`, `<module>` | — |
 | `req-boot-phases` | Implemented | Verified | `<module>` | `req-boot-phases-5`, `req-boot-phases-6`, `req-boot-phases-7`, `req-boot-phases-8` |
 | `req-boot-profile` | Implemented | Verified | `<module>` | `req-boot-profile-6` |
+| `req-boot-record-operator` | Proposed | Tested | — | `req-boot-record-operator-1`, `req-boot-record-operator-2` |
 | `req-boot-release-tagged-last` | Implemented | Tested | — | `req-boot-release-tagged-last-1`, `req-boot-release-tagged-last-2`, `req-boot-release-tagged-last-3`, `req-boot-release-tagged-last-4`, `req-boot-release-tagged-last-5` |
 | `req-boot-required-secrets` | Implemented | Verified | `<module>` | `req-boot-required-secrets-10`, `req-boot-required-secrets-3`, `req-boot-required-secrets-4`, `req-boot-required-secrets-7`, `req-boot-required-secrets-8`, `req-boot-required-secrets-9` |
 | `req-boot-reset-baselines` | In Development | Tested | — | `req-boot-reset-baselines-1`, `req-boot-reset-baselines-2`, `req-boot-reset-baselines-3` |
