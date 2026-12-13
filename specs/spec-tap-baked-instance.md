@@ -92,7 +92,7 @@ initialize or serve names a product.
 | req-tap-bake-activate | [Activating A New Installation](#activating-a-new-installation) | In Development | Separate from loading: new grid id, lineage, secrets and per-installation roles, for a seed load or a clone |
 | req-tap-bake-installation-identity | [Identity Belongs To The Installation](#identity-belongs-to-the-installation) | In Development | Secrets live in the installation's store; replicas and replacement hosts consume them, never rotate them |
 | req-tap-bake-identity-declared | [The Record Declares The Identity](#the-record-declares-the-identity) | Implemented | Every boot record's required `identity` block: grid id `mint`, a named UUIDv7 or `environment`; secret key `mint`, a `secrets` pointer or `environment`. A named grid id is adopted only by its own installation. Nothing inferred from the image (tap#1731, aws-box Q113) |
-| req-tap-bake-minted-secrets | [The Install Mints What It Can Generate](#the-install-mints-what-it-can-generate) | Proposed | **Owner ruling 2026-12-13, Q79b.** A `secrets` entry may declare `source: "mint"` for a kind that declares a generator; the initializer makes it once and keeps it in the installation volume (tap#1904) |
+| req-tap-bake-minted-secrets | [The Install Mints What It Can Generate](#the-install-mints-what-it-can-generate) | In Development | **Owner ruling 2026-12-13, Q79b.** A `secrets` entry may declare `source: "mint"` for a kind that declares a generator; the initializer makes it once and keeps it in the installation volume (tap#1904) |
 | req-tap-bake-crypto-bom | [The Crypto Verdict Travels With The Image](#the-crypto-verdict-travels-with-the-image) | Proposed | Scan at build, attested against the final image digest and the policy inputs; runtime self-check kept |
 | req-tap-bake-startup | [Django Starts Once](#django-starts-once) | Proposed | One initializer process instead of several; import cost profiled; preloading decided deliberately |
 | req-tap-bake-hosts | [One Lifecycle, Every Host](#one-lifecycle-every-host) | Proposed | Codespaces, `spawn-session.sh`, dedicated managed Postgres, shared clusters, replicas |
@@ -717,7 +717,9 @@ Examples:
 ----
 RID: `req-tap-bake-minted-secrets`
 
-Status: `Proposed`
+Status: `In Development`
+
+> **Built 2026-12-13 (tap#1904), short of one run.** `tap/minted_secrets.py` holds the generators and the create-if-absent write; `tap.initialize` calls it under the installation lock; `tap_boot.profile` and the schema accept and check `source: "mint"`; the minted envelopes are loaded from `<TAP_INSTALLATION_DIR>/secrets` beside `TAP_SECRETS_ROOT` (`tap.secrets_root.minted`, `tap_cares.secrets.loader.load_secrets(extra_roots=…)`, `tap_auth.idp_adapter`). Not yet run: a whole start of a product image whose record declares it (`-1`); the first is the playground's local compose stack.
 
 Some secrets are issued by an outside party (an API token, a client secret). Others the installation can make for itself: its Django signing key already is (`secret_key: mint`), and the agent authorization server's RSA signing key (kind `oidc_signing_key`, `req-tap-auth-oauth-server`) could be, but today only the dev command `mint_dev_oidc_signing_key` makes one. So a record-defined install cannot turn that server on.
 
@@ -731,9 +733,11 @@ Owner ruling 2026-12-13, Q79, verbatim: "Q79: a yes, b yes, c yes, d yes, e expl
 #### Implementation
 
 - **A source, beside `disk` and `aws_secrets_manager`.** `mint` is declared on a `secrets` entry. Core supplies it; it is not a plugin's source.
+- **Stored as an ordinary envelope, in a second place.** The minted secret is a standard `<scope>/<key>.secret.json` envelope with inline data, under `<TAP_INSTALLATION_DIR>/secrets`, never under `TAP_SECRETS_ROOT`, which a stack mounts read-only and a compose stack may not have at all. The runtime loads both places. A `scope:key` present in both is refused, never chosen between: the loader records the second as a duplicate and the signing-key reader stops, naming it.
+- **Only where an initializer runs.** A record whose identity is wholly `environment` runs no initializer, so a `mint` entry there is refused at profile load.
 - **A kind opts in** by declaring a generator with its parameters. A record naming `mint` for a kind with no generator is refused at profile load, naming the kind. The one kind with a generator at first is `oidc_signing_key` (RSA, the size `mint_dev_oidc_signing_key` makes today and never below the 2048 bits `req-tap-auth-oauth-server` requires).
 - **Not the Django secret key.** `django_secret_key` declares no generator: that key is minted only by `identity.secret_key: "mint"`, and an `identity.secret_key` pointer still resolves only through a `disk` or `aws_secrets_manager` envelope and keeps nothing (`req-tap-bake-identity-declared`). A pointer that names a `mint` entry is refused at profile load.
-- **Create if absent, never replace.** Owner note 2026-12-13, verbatim: "it should not overwrite an existing secret if it was set on a previous boot." The initializer makes the secret on the first start whose record declares it, under the installation lock, and keeps it in the installation volume with the same file mode and reader as the minted secret key (`req-tap-bake-identity-declared`). On every later start it finds the stored secret, leaves it byte for byte as it is, and the boot record says "found", not "minted". A valid secret of that kind already at that place is kept whoever put it there, an earlier boot or a person restoring a volume. So a second boot never invalidates what the first one's key signed.
+- **Create if absent, never replace.** Owner note 2026-12-13, verbatim: "it should not overwrite an existing secret if it was set on a previous boot." The initializer makes the secret on the first start whose record declares it, under the installation lock, and keeps it in the installation volume with the same file mode and reader as the minted secret key (`req-tap-bake-identity-declared`). On every later start it finds the stored secret, leaves it byte for byte as it is, and the initializer's log says "found", not "minted" (line `[i1c1]`, which names the secret and its kind and never its value). A valid secret of that kind already at that place is kept whoever put it there, an earlier boot or a person restoring a volume. So a second boot never invalidates what the first one's key signed.
 - **A stored secret that cannot be read, or is not valid for its kind, stops the start (D8, decided).** Owner ruling 2026-12-13, Q86. The start stops, naming the file and why, and mints nothing: a replacement would silently invalidate every token the old key signed and hide the damage.
 - **Not on the ladder.** A `secrets` entry's `source` is one entry of a list of objects, so it is the record's alone (`req-boot-record-operator`); no environment variable or flag turns minting on.
 - **Never in a record, an image or a prebuild.** The value is created after the prebuild guard (`req-tap-bake-hosts-1`), so two Codespaces from one prebuild hold different keys.
@@ -743,13 +747,13 @@ Owner ruling 2026-12-13, Q79, verbatim: "Q79: a yes, b yes, c yes, d yes, e expl
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-bake-minted-secrets-1 | Minted At First Start | Proposed | A record declaring an `oidc_signing_key` with `source: "mint"` and `auth.agent_oauth` enabled starts with the authorization server on, with no envelope placed and no command run; a second start uses the same key. | Owner ruling 2026-12-13, Q79b. |
-| req-tap-bake-minted-secrets-2 | Two Installations Differ | Proposed | Two installations from one image and record hold different minted keys. | As `req-tap-bake-installation-identity-2`. |
-| req-tap-bake-minted-secrets-3 | Only Kinds That Declare A Generator | Proposed | `source: "mint"` on a kind with no generator fails profile validation, naming the kind. | |
+| req-tap-bake-minted-secrets-1 | Minted At First Start | In Development | A record declaring an `oidc_signing_key` with `source: "mint"` and `auth.agent_oauth` enabled starts with the authorization server on, with no envelope placed and no command run; a second start uses the same key. | Owner ruling 2026-12-13, Q79b. |
+| req-tap-bake-minted-secrets-2 | Two Installations Differ | Implemented | Two installations from one image and record hold different minted keys. | As `req-tap-bake-installation-identity-2`. |
+| req-tap-bake-minted-secrets-3 | Only Kinds That Declare A Generator | Implemented | `source: "mint"` on a kind with no generator fails profile validation, naming the kind. | |
 | req-tap-bake-minted-secrets-4 | A Prebuild Mints Nothing | Proposed | A Codespace prebuild's start creates no minted secret. | `req-tap-bake-hosts-1`. |
-| req-tap-bake-minted-secrets-5 | A Second Boot Keeps The Key | Proposed | After two boots of one installation the stored key is byte-identical, and the second boot record says it was found. | Owner note 2026-12-13. |
-| req-tap-bake-minted-secrets-6 | An Existing Secret Is Not Replaced | Proposed | A valid secret of the kind placed at the minted secret's place before the first start is kept unchanged, and nothing is minted. | Owner note 2026-12-13. |
-| req-tap-bake-minted-secrets-7 | A Damaged Secret Stops The Start | Proposed | With the stored secret unreadable or invalid for its kind, the start stops naming it and the file is left as it was. | D8, owner ruling 2026-12-13, Q86. |
+| req-tap-bake-minted-secrets-5 | A Second Boot Keeps The Key | Implemented | After two boots of one installation the stored key is byte-identical, and the second boot record says it was found. | Owner note 2026-12-13. |
+| req-tap-bake-minted-secrets-6 | An Existing Secret Is Not Replaced | Implemented | A valid secret of the kind placed at the minted secret's place before the first start is kept unchanged, and nothing is minted. | Owner note 2026-12-13. |
+| req-tap-bake-minted-secrets-7 | A Damaged Secret Stops The Start | Implemented | With the stored secret unreadable or invalid for its kind, the start stops naming it and the file is left as it was. | D8, owner ruling 2026-12-13, Q86. |
 
 ---
 

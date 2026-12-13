@@ -1,0 +1,103 @@
+"""The secrets an installation minted are loaded beside the provisioned ones (req-tap-bake-minted-secrets)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tap import minted_secrets, secrets_root
+from tap.minted_secrets import MintEntry
+from tap.registry import ScopedRegistry
+from tap_cares.exceptions import SecretLoadError
+from tap_cares.secrets.loader import load_secrets
+from tap_cares.secrets.registry import SecretLoadReport
+from tap_cares.tests.test_secrets import _fresh_registry
+
+ENTRY = MintEntry(scope="auth", key="agent-oauth", kind="oidc_signing_key")
+
+
+def _load(root: Path | None, extra: tuple[Path, ...]) -> tuple[list[str], SecretLoadReport, ScopedRegistry[Any]]:
+    registry: ScopedRegistry[Any] = _fresh_registry()
+    report = SecretLoadReport()
+    refs = load_secrets(root, registry=registry, report=report, extra_roots=extra)
+    return [ref.qualified for ref in refs], report, registry
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets-1")
+def test_a_minted_secret_loads_with_no_secrets_root_at_all(tmp_path: Path) -> None:
+    minted_secrets.ensure(tmp_path, [ENTRY])
+    loaded, report, _ = _load(None, (minted_secrets.minted_root(tmp_path),))
+    assert loaded == ["auth:agent-oauth"] and report.failures == []
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets-1")
+def test_a_minted_root_that_does_not_exist_is_skipped(tmp_path: Path) -> None:
+    loaded, report, _ = _load(tmp_path / "no-root", (tmp_path / "no-minted",))
+    assert loaded == [] and report.failures == []
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets")
+def test_the_same_secret_minted_and_provisioned_is_a_recorded_duplicate(tmp_path: Path) -> None:
+    """Neither silently shadows the other: the second is recorded and skipped."""
+    installation, provisioned = tmp_path / "installation", tmp_path / "provisioned"
+    minted_secrets.ensure(installation, [ENTRY])
+    source = minted_secrets.envelope_path(installation, "auth", "agent-oauth")
+    (provisioned / "auth").mkdir(parents=True)
+    (provisioned / "auth" / "agent-oauth.secret.json").write_text(source.read_text())
+    loaded, report, _ = _load(provisioned, (minted_secrets.minted_root(installation),))
+    assert loaded == ["auth:agent-oauth"]
+    assert len(report.failures) == 1 and "Duplicate" in report.failures[0].reason
+
+
+def test_a_minted_root_that_is_a_file_is_a_loud_misconfiguration(tmp_path: Path) -> None:
+    bad = tmp_path / "secrets"
+    bad.write_text("x")
+    with pytest.raises(SecretLoadError, match="minted secrets root"):
+        _load(None, (bad,))
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets")
+def test_the_minted_root_is_read_from_the_installation_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("TAP_INSTALLATION_DIR", raising=False)
+    assert secrets_root.minted() is None
+    monkeypatch.setenv("TAP_INSTALLATION_DIR", str(tmp_path))
+    assert secrets_root.minted() == tmp_path / "secrets"
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets-1")
+def test_the_signing_key_is_read_from_what_the_installation_minted(
+    monkeypatch: pytest.MonkeyPatch, settings: Any, tmp_path: Path
+) -> None:
+    from tap_auth.idp_adapter import SigningKeyError, load_signing_key_pem
+
+    settings.TAP_SECRETS_ROOT = str(tmp_path / "absent")
+    monkeypatch.setenv("TAP_INSTALLATION_DIR", str(tmp_path))
+    with pytest.raises(SigningKeyError):
+        load_signing_key_pem("agent-oauth")
+    minted_secrets.ensure(tmp_path, [ENTRY])
+    pem = load_signing_key_pem("agent-oauth")
+    stored = json.loads(minted_secrets.envelope_path(tmp_path, "auth", "agent-oauth").read_text())
+    assert pem == stored["data"]["private_key_pem"]
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets")
+def test_a_signing_key_both_minted_and_provisioned_is_refused(
+    monkeypatch: pytest.MonkeyPatch, settings: Any, tmp_path: Path
+) -> None:
+    from tap_auth.idp_adapter import SigningKeyError, load_signing_key_pem
+
+    installation, provisioned = tmp_path / "installation", tmp_path / "provisioned"
+    minted_secrets.ensure(installation, [ENTRY])
+    provisioned.mkdir()
+    (provisioned / "agent-oauth.secret.json").write_text(
+        minted_secrets.envelope_path(installation, "auth", "agent-oauth").read_text()
+    )
+    settings.TAP_SECRETS_ROOT = str(provisioned)
+    monkeypatch.setenv("TAP_INSTALLATION_DIR", str(installation))
+    with pytest.raises(SigningKeyError, match="remove one"):
+        load_signing_key_pem("agent-oauth")

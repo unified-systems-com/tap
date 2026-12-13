@@ -113,7 +113,7 @@ def _secrets_entries(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 def parse_declaration(record: Mapping[str, Any], profile_id: str) -> IdentityDeclaration:
     """The record's ``identity`` block, validated, or :class:`IdentityError` naming what is wrong.
 
-    TAP-IMPLEMENTS: req-tap-bake-identity-declared@16cb1e0b7487/ada3048dc5b1 (derivation) — the one reader of the declaration,
+    TAP-IMPLEMENTS: req-tap-bake-identity-declared@16cb1e0b7487/2f33a7f785a9 (derivation) — the one reader of the declaration,
         shared by the entrypoint, the initializer, settings and the validated loader.
     """
     where = f"boot record {profile_id!r}"
@@ -168,6 +168,13 @@ def parse_declaration(record: Mapping[str, Any], profile_id: str) -> IdentityDec
             f"a secret key's entry has kind {SECRET_KEY_KIND!r}"
         )
     source = entry.get("source", DISK_SOURCE)
+    if source == MINT:
+        # The Django key is minted only by `secret_key: "mint"`; a pointer resolves a provisioned
+        # envelope and keeps nothing (req-tap-bake-minted-secrets, "Not the Django secret key").
+        raise IdentityError(
+            f"{where}: identity.secret_key points at secret {ref!r}, whose source is {MINT!r}; "
+            f'declare identity.secret_key "{MINT}" to have the installation mint its key'
+        )
     secret_id = entry.get("secret_id", "")
     if not isinstance(source, str) or not source or not isinstance(secret_id, str):
         raise IdentityError(f"{where}: the secrets entry {ref!r} declares no usable source")
@@ -181,8 +188,8 @@ def _profile_id_from_env(environ: Mapping[str, str]) -> str:
     return profile_id
 
 
-def read_declaration(profile_id: str) -> IdentityDeclaration:
-    """Read ``boot/<profile_id>.boot.json`` as plain JSON and parse its declaration."""
+def read_record(profile_id: str) -> dict[str, Any]:
+    """Read ``boot/<profile_id>.boot.json`` as plain JSON."""
     if not _PROFILE_ID.match(profile_id) or ".." in profile_id:
         raise IdentityError(f"{profile_id!r} does not name a boot record")
     path = REPO_ROOT / "boot" / f"{profile_id}{_RECORD_SUFFIX}"
@@ -194,7 +201,12 @@ def read_declaration(profile_id: str) -> IdentityDeclaration:
         raise IdentityError(f"boot record {profile_id!r} unreadable: {exc}") from None
     if not isinstance(record, dict):
         raise IdentityError(f"boot record {profile_id!r} is not a JSON object")
-    return parse_declaration(record, profile_id)
+    return record
+
+
+def read_declaration(profile_id: str) -> IdentityDeclaration:
+    """Read ``boot/<profile_id>.boot.json`` as plain JSON and parse its declaration."""
+    return parse_declaration(read_record(profile_id), profile_id)
 
 
 def environment_grid_id(environ: Mapping[str, str]) -> str:

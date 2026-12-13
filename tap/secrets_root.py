@@ -45,6 +45,22 @@ def resolve() -> Path | None:
     return Path(raw) if raw else None
 
 
+INSTALLATION_ENV_VAR = "TAP_INSTALLATION_DIR"
+
+
+def minted() -> Path | None:
+    """Where this installation keeps the secrets it minted, or None when it has no installation volume.
+
+    The second place a runtime reads secret envelopes from (req-tap-bake-minted-secrets): the
+    initializer writes there, under the installation volume, and never under ``TAP_SECRETS_ROOT``,
+    which a stack mounts read-only. The one place the environment is consulted for it.
+    """
+    from tap.minted_secrets import minted_root
+
+    raw = os.environ.get(INSTALLATION_ENV_VAR)
+    return minted_root(Path(raw)) if raw else None
+
+
 def for_host_tool(explicit: Path | None = None) -> Path:
     """The store a host tool must use: an explicit flag, else the env, else the host default.
 

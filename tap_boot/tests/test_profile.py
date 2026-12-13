@@ -415,3 +415,44 @@ def test_a_pointer_to_no_entry_or_the_wrong_kind_is_refused_at_load(boot_dir):
     _write(boot_dir, "p", {"version": 1, "identity": _POINTER, "secrets": [{**_KEY_ENTRY, "kind": "github_pat"}]})
     with pytest.raises(BootProfileError, match="django_secret_key"):
         load_profile("p")
+
+
+_MINT_IDENTITY = {"grid_id": "mint", "secret_key": "mint"}
+_MINT_AUTH = {
+    "agent_oauth": {
+        "enabled": True,
+        "access_token_lifetime_seconds": 3600,
+        "refresh_token_lifetime_seconds": 2592000,
+        "signing_key_secret": "agent-oauth",
+    }
+}
+
+
+def _mint_secret(**over: str) -> dict[str, str]:
+    return {"scope": "auth", "key": "agent-oauth", "kind": "oidc_signing_key", "note": "n", "source": "mint", **over}
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets-1")
+def test_a_record_may_have_its_signing_key_minted(boot_dir) -> None:
+    _write(boot_dir, "p", {"version": 1, "identity": _MINT_IDENTITY, "auth": _MINT_AUTH, "secrets": [_mint_secret()]})
+    (entry,) = load_profile("p").required_secrets
+    assert (entry.scope, entry.key, entry.kind, entry.source) == ("auth", "agent-oauth", "oidc_signing_key", "mint")
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets-3")
+def test_minting_a_kind_with_no_generator_is_refused_at_load(boot_dir) -> None:
+    _write(
+        boot_dir,
+        "p",
+        {"version": 1, "identity": _MINT_IDENTITY, "auth": _MINT_AUTH, "secrets": [_mint_secret(kind="github_pat")]},
+    )
+    with pytest.raises(BootProfileError, match="kind 'github_pat' has no generator"):
+        load_profile("p")
+
+
+@pytest.mark.spec("req-tap-bake-minted-secrets")
+def test_minting_on_a_record_with_no_initializer_is_refused_at_load(boot_dir) -> None:
+    """With both identity fields `environment` no initializer runs, so nothing would ever mint it."""
+    _write(boot_dir, "p", {"version": 1, "auth": _MINT_AUTH, "secrets": [_mint_secret()]})
+    with pytest.raises(BootProfileError, match="no initializer runs"):
+        load_profile("p")
