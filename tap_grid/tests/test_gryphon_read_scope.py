@@ -470,3 +470,101 @@ class TestStaticGuard:
 
         source = 'def f():\n    """Hop 1 crosses `to_entity__edges_out`."""\n    return 1\n'
         assert read_scope_offenders(source, "probe.py") == []
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "search_readonly"])
+class TestScopeOfKeyedReadsAndProjections:
+    """A WHERE bracket key and an ordinary RETURN projection are scoped like any other read.
+
+    Test-only: it pins what the read scope already does for these shapes, and adds no capability.
+    The spy records what `_unscoped_aliases` returns for every compiled query the executor runs,
+    so an empty list is a property observed on the real compiled query, and the non-vacuity
+    check pins that the spy saw a query and that the helper can report a problem at all.
+    """
+
+    KEY = "aws:autoscaling:groupName"
+
+    def _graph(self) -> None:
+        """A live node and a tombstoned node, carrying the same bracket-key tag value."""
+        import uuid
+        from dataclasses import replace
+
+        from django.utils import timezone
+        from tap_plugin.grid_fixtures.models import PgNode
+
+        from tap_grid.caller_context import get_caller_context, set_caller_context
+        from tap_grid.models import Entity
+
+        ambient = get_caller_context()
+        assert ambient is not None  # nosec B101
+        set_caller_context(replace(ambient, batch_id=str(uuid.uuid4())))
+
+        tags = {"env": "test", self.KEY: "web-asg"}
+        live = Entity.objects.create(entity_type=NODE, name="alpha")
+        PgNode.objects.create(entity=live, name="alpha", kind="island", tags=tags)
+        gone = Entity.objects.create(entity_type=NODE, name="omega")
+        PgNode.objects.create(entity=gone, name="omega", kind="island", tags=dict(tags))
+        # Tombstone the spine row directly, as the retired-element tests do: the read scope must
+        # hold on a grid that breaks the write rule, so the state is built by hand here.
+        Entity.objects.filter(pk=gone.pk).update(deleted_at=timezone.now())
+
+    def _run_spied(self, monkeypatch: pytest.MonkeyPatch, query: str) -> tuple[dict[str, Any], list[list[str]]]:
+        from tap_grid.gryphon import read_scope
+
+        seen: list[list[str]] = []
+        real = read_scope._unscoped_aliases
+
+        def spy(compiled: Any) -> list[str]:
+            problems = real(compiled)
+            seen.append(problems)
+            return problems
+
+        monkeypatch.setattr(read_scope, "_unscoped_aliases", spy)
+        return _run(query), seen
+
+    @pytest.mark.spec("req-grid-traversal-exec-read-scope-9")
+    def test_where_bracket_key_compiles_scoped_and_hides_the_tombstone(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._graph()
+        query = f'MATCH (n:{NODE}) WHERE n.data.tags["{self.KEY}"] = "web-asg" RETURN n.name AS n'
+
+        result, seen = self._run_spied(monkeypatch, query)
+
+        assert seen, "the spy saw no compiled query, so the check was not exercised"  # nosec B101
+        assert all(problems == [] for problems in seen), seen  # nosec B101
+        assert [row["n"] for row in result["rows"]] == ["alpha"]  # nosec B101
+
+    @pytest.mark.spec("req-grid-traversal-exec-read-scope-9")
+    def test_ordinary_return_projection_compiles_scoped_and_hides_the_tombstone(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._graph()
+        query = f'MATCH (n:{NODE}) RETURN n.name AS n, n.data.tags.env AS env, n.entity_id AS id'
+
+        result, seen = self._run_spied(monkeypatch, query)
+
+        assert seen, "the spy saw no compiled query, so the check was not exercised"  # nosec B101
+        assert all(problems == [] for problems in seen), seen  # nosec B101
+        assert [(row["n"], row["env"]) for row in result["rows"]] == [("alpha", "test")]  # nosec B101
+
+    @pytest.mark.spec("req-grid-traversal-exec-read-scope-9")
+    def test_a_bracket_key_for_a_tombstone_is_neither_matched_nor_returned(self) -> None:
+        """The tombstone shares the live node's tag value, so only the scope keeps it out."""
+        self._graph()
+
+        matched = _run(f'MATCH (n:{NODE}) WHERE n.data.tags["{self.KEY}"] = "web-asg" RETURN n.name AS n')
+        projected = _run(f"MATCH (n:{NODE}) RETURN n.name AS n")
+
+        assert [row["n"] for row in matched["rows"]] == ["alpha"]  # nosec B101
+        assert [row["n"] for row in projected["rows"]] == ["alpha"]  # nosec B101
+
+    @pytest.mark.spec("req-grid-traversal-exec-read-scope-9")
+    def test_the_helper_reports_an_unscoped_query_so_the_passes_mean_something(self) -> None:
+        """Non-vacuity: an unscoped spine queryset is reported, so an empty list elsewhere is a real answer."""
+        from tap_grid.gryphon import read_scope
+        from tap_grid.models import Entity
+
+        compiled = Entity._base_manager.filter(entity_type=NODE).query.chain()
+        # Compile as assert_query_scoped does, so the spine alias is in alias_map to be judged.
+        compiled.get_compiler(using="default").as_sql()
+
+        assert read_scope._unscoped_aliases(compiled), "the helper reported nothing for an unscoped query"  # nosec B101
