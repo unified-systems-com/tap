@@ -26,7 +26,7 @@ Version 1 is lean by design. The aim is a workflow that works end to end. Anythi
 | --- | --- | :---: | --- |
 | req-tap-cares-workflow-kind | [A Separate Kind](#a-separate-kind) | Proposed | Workflow is its own kind with its own copy of the action checks; actions are untouched |
 | req-tap-cares-workflow-declaration | [Declared Choices](#declared-choices) | Proposed | `WORKFLOW_VERSION`, deadline, configuration, secrets, self-test, overlap, manifest and `on_step_failure` declared in the class body |
-| req-tap-cares-workflow-manifest | [Manifest Of Reach](#manifest-of-reach) | Proposed | Entries name kind, key and a required version range; checked at self-test and start; collector entries refused until `COLLECTOR_VERSION` exists (Q71, Q72a) |
+| req-tap-cares-workflow-manifest | [Manifest Of Reach](#manifest-of-reach) | Proposed | Entries name kind, key and a required version range; checked at self-test and start; collector entries use `COLLECTOR_VERSION`, built with workflows (Q71, Q72a) |
 | req-tap-cares-workflow-start | [Starting A Step Run](#starting-a-step-run) | Proposed | `ctx.start_run` starts one step with a name and an explicit configuration and waits for it |
 | req-tap-cares-workflow-parent | [Parent Link](#parent-link) | Proposed | Each step run records its parent and its step name |
 | req-tap-cares-workflow-authority | [Run Capability Checked](#run-capability-checked) | Proposed | The start checks the workflow actor and the requester each hold the step kind's run capability |
@@ -81,7 +81,7 @@ Version constants by kind, as they stand today:
 - **action:** `ACTION_VERSION`, built.
 - **emitter:** `EMITTER_VERSION`, built.
 - **workflow:** `WORKFLOW_VERSION`, this spec.
-- **collector:** none today. `COLLECTOR_VERSION` is a Proposed requirement (`req-tap-cares-collector-version`, `spec-tap-cares-collector.md`), and no collector declares one. Until it is settled (Q72a, below), an entry naming a collector is refused at registration, naming the missing constant. This spec does not invent one.
+- **collector:** `COLLECTOR_VERSION`, built as part of this workflow work (Q72a, ruled: build it now). It is the collector's own class-body integer, with the rules of `req-tap-cares-collector-version` (`spec-tap-cares-collector.md`), which are in scope here. Once it exists, collector reach entries are allowed and check against it like the others. Until then an entry naming a collector is refused at registration, naming the missing constant.
 
 Checks:
 
@@ -199,7 +199,7 @@ These were open in the draft and are now ruled by George (Q68, Q69, 2026-12-12) 
 - **Q69c (live view): ruled status only for v1.** The view shows status, timing and errors from the run rows. The progress read source is in Future.
 - **Q70 (`on_step_failure`): ruled, required.** Every workflow declares its own `on_step_failure` method. There is no inherited default, and a workflow without one is refused at registration.
 - **Q71 (reach version): ruled yes.** Each manifest entry carries a required `(min, max)` version range, checked against the target's declared version constant at self-test and at start. A mismatch refuses, naming both versions. No default range (Q85c).
-- **Q72a (collector version): NOT YET APPLIED, needs George.** atc2 relays the ruling as "COLLECTOR_VERSION is built as part of workflows, collector reach entries are allowed". George's own words were "a yes", and the question offered two options: refuse collector entries until `req-tap-cares-collector-version` lands (the recommendation), or add the constant now. Those two readings do the opposite things, so this spec does not yet build the constant or allow collector entries. Until George or atc2 confirms which, collector entries are refused, as the manifest section says.
+- **Q72a (collector version): ruled, build now.** `COLLECTOR_VERSION` is built as part of this work, and the rules of `req-tap-cares-collector-version` are in scope. Collector reach entries are allowed once it exists. The question was framed as "build it as part of workflows, so reach entries can name collectors?" and George answered yes.
 - **Q72b (viz background): ruled.** The viewer uses the standard graph panel. The graph panel gains a dot-background option (`req-viz-panel-background`), modelled on the administrivia plugin system view's dots, which that view draws with its own CSS rather than the graph panel. The option is general, not workflow-specific.
 - **Q72c (viewer model): ruled.** The viewer is modelled on the administrivia plugin system view (declared and used nodes and edges), not the entity viewer.
 - **Q72d (recent runs page size): ruled 25 per page.**
