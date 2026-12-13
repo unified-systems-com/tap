@@ -321,11 +321,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          # NOT into the runtime-output directory the credential scan reads: test ids are built from
-          # this repository's test source, which the tree's secret scan already covers with its
-          # allowlists, and some ids carry synthetic secret-shaped fixture values. Scanning them here
-          # flagged exactly those (2 "leaks" on the first sharded trial, 2026-12-07), so tap#1817's
-          # scan-before-upload is replaced by this reasoning; the upload stays advisory.
+          # NOT into the runtime-output directory the instance scan reads: some test ids carry synthetic
+          # secret-shaped fixture values, and that scan decides the lane (2 "leaks" on the first sharded
+          # trial, 2026-12-07). The ids get their own scan below, which decides only the upload.
           out="$RUNNER_TEMP/test-durations.json"
           if ! docker compose --env-file .env exec -T web cat /tmp/test-durations.json > "$out"; then
             rm -f "$out"
@@ -340,7 +338,7 @@ jobs:
           # planned value must not overwrite another shard's fresh one (review of PR# 1846 - tap, tap#1855).
           if [ "${{ strategy.job-total }}" != "1" ]; then
             python3 - <<'PY'
-          import json, os, pathlib
+          import hashlib, json, os, pathlib
           tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
           out = tmp / "test-durations.json"
           records = sorted((tmp / "shard-record").rglob("shard-record-*.json"))
@@ -355,7 +353,8 @@ jobs:
               for record in records:
                   kept.update(json.loads(record.read_text(encoding="utf-8"))["kept"])
               durations = json.loads(out.read_text(encoding="utf-8"))
-              fresh = {k: v for k, v in durations.items() if k in kept}
+              # The record holds each id's sha256 (tap.shard_coverage.opaque), never the id.
+              fresh = {k: v for k, v in durations.items() if hashlib.sha256(k.encode("utf-8")).hexdigest() in kept}
           except Exception as exc:  # any failure at all: deep nesting raises RecursionError, not ValueError
               out.unlink()
               # The exception's type only: a decode error's repr carries the input bytes, test ids this
@@ -388,6 +387,41 @@ jobs:
           # --redact so a true positive is not re-disclosed in a public CI log.
           gitleaks dir "$out" --config .gitleaks.toml --no-banner --redact --exit-code 1
 
+      # The durations keep real test ids, because pytest-split reads them by id, so the ids are scanned
+      # before they leave the runner (George, 2026-12-13, tap#1855). One id per line, so a finding names
+      # its line. Ids from test files the tree scan allowlists (.gitleaks.toml's [allowlist] paths) are
+      # left out, for the reason the tree scan leaves those files out: their credential shapes are the
+      # point of the test. A finding, or a scan that cannot run, drops the upload with a warning (the
+      # next run balances by count); the instance scan above still decides the lane.
+      - name: Scan the per-test durations' test ids
+        id: idscan
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          [ -f "$RUNNER_TEMP/test-durations.json" ] || exit 0
+          mkdir -p "$RUNNER_TEMP/durations-scan"
+          python3 -I - <<'PY'
+          import json, os, pathlib, re, tomllib
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          durations = tmp / "test-durations.json"
+          try:
+              allow = tomllib.loads(pathlib.Path(".gitleaks.toml").read_text(encoding="utf-8"))["allowlist"]["paths"]
+              ids = sorted(json.loads(durations.read_text(encoding="utf-8")))
+              scanned = [i for i in ids if not any(re.fullmatch(p, i.split("::", 1)[0]) for p in allow)]
+          except Exception as exc:  # the type only: a decode error's repr carries the input bytes
+              durations.unlink()
+              print(f"::warning::the durations' test ids could not be listed ({type(exc).__name__}); this run keeps no durations")
+              raise SystemExit(0)
+          (tmp / "durations-scan" / "test-ids.txt").write_text("".join(i + "\n" for i in scanned), encoding="utf-8")
+          print(len(scanned), "of", len(ids), "test ids to scan;", len(ids) - len(scanned), "from files the tree scan allowlists")
+          PY
+          [ -f "$RUNNER_TEMP/test-durations.json" ] || exit 0
+          if ! gitleaks dir "$RUNNER_TEMP/durations-scan" --config .gitleaks.toml --no-banner --redact --exit-code 1; then
+            rm -f "$RUNNER_TEMP/test-durations.json"
+            echo "::warning::the durations' test ids hold a credential shape (redacted above), or the scan could not run; this run keeps no durations"
+          fi
+
       # Kept only when the instance scan above passed, like the durations: its node ids can carry a
       # value a test built at run time, which no tree scan saw (review of PR# 1846 - tap). A lane
       # whose scan failed is red already, and its missing record fails the coverage check too.
@@ -403,7 +437,7 @@ jobs:
       # The durations are advisory input to the next split, not a verdict, so an artifact-service
       # error warns instead of failing a lane whose tests passed (tap#1817).
       - name: Keep the per-test durations
-        if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.scan.outcome == 'success' && steps.idscan.outcome == 'success' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

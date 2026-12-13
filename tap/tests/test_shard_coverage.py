@@ -66,3 +66,30 @@ def test_records_that_disagree_on_the_collection_fail(tmp_path: Path) -> None:
     _write(tmp_path, 1, ["t.py::a", "t.py::b"])
     _write(tmp_path, 2, ["t.py::c", "t.py::d"], collected=(*FULL, "t.py::e"), digest=_digest(FULL))
     assert any("disagree on what was collected" in problem for problem in check(tmp_path, 2))
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-15")
+def test_a_shard_record_holds_hashes_never_test_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """George, 2026-12-13 (tap#1855): the record is published, and an id can carry a value built at
+    collection time, so it records each id's sha256; the check still proves the partition."""
+    from types import SimpleNamespace
+
+    from tap import shard_record
+    from tap.shard_coverage import opaque
+
+    monkeypatch.setenv(shard_record.ENV, str(tmp_path))
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
+    items = [SimpleNamespace(nodeid=n) for n in FULL]
+    config = SimpleNamespace(getoption=lambda name, default=None: 1)
+    hook = shard_record.pytest_collection_modifyitems(config, items)  # type: ignore[arg-type]
+    next(hook)
+    items[:] = items[:2]
+    with pytest.raises(StopIteration):
+        next(hook)
+    (path,) = tmp_path.glob("shard-record-1-*.json")
+    text = path.read_text(encoding="utf-8")
+    assert not any(n in text for n in FULL)
+    record = json.loads(text)
+    assert record["kept"] == sorted(opaque(n) for n in FULL[:2])
+    assert record["collected"] == sorted(opaque(n) for n in FULL)
+    assert record["collection"] == hashlib.sha256("\n".join(sorted(opaque(n) for n in FULL)).encode()).hexdigest()
