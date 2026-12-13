@@ -485,6 +485,35 @@ Prefer explicit failure or warning surfaces over silent partial behavior that le
 #### Future
 Define richer diagnostics, telemetry, and operator-facing debugging tools once the runtime matures.
 
+
+### Background Pattern
+
+RID: `req-viz-panel-background`
+
+Status: `Proposed`
+
+A graph panel draws its backdrop as the grid it draws today, or as dots. The choice is a panel config key, `background`, with the values `grid` or `dots`. Dots are the backdrop the administrivia plugin system view draws (`plugin_taxonomy.css`, the `.tap-tax__stage` rule: a 1px dot on an 18px pitch over a light ground), now available to any graph panel instead of that view alone.
+
+#### Status Details
+The administrivia plugin system view rolled its own graph and its own dot backdrop, and does not use the graph panel. This requirement moves the dot backdrop into the standard panel so a page that wants dots does not need a second graph. The grid stays the default so existing panels draw as they do now.
+
+#### Implementation
+- `background` is an optional panel config key (`req-viz-panel-config`), accepting `grid` or `dots`.
+- `dots` draws a CSS radial-gradient of 1px dots on an 18px pitch, in the panel's existing grid colour token, on the existing ground. The grid's CSS in `tap_viz/static/tap_viz/css/panel-graph.css` (`.tap-cy-static-grid`) is not changed.
+- The backdrop is a fixed layer under the canvas. It does not track pan or zoom, the same as the grid.
+
+#### Development
+The option is general to every graph panel. A workflow's viewer uses it, and so does any other panel that wants dots.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-viz-panel-background-1 | Option Values | Proposed | `background` accepts `grid` or `dots`; any other value is refused at config validation. | |
+| req-viz-panel-background-2 | Dots Replace The Grid | Proposed | With `dots`, the backdrop is dots and draws no grid lines. | |
+| req-viz-panel-background-3 | Grid Without The Key | Proposed | Without the key the panel draws the grid as it does today. | The default is a decision point: an explicit required key would change every existing panel config. |
+| req-viz-panel-background-4 | Static Backdrop | Proposed | The backdrop does not move with pan or zoom. | |
+
 ## Deferred Areas
 
 The following items are intentionally deferred:

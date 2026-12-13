@@ -64,9 +64,7 @@ Status: `Proposed`
 
 A workflow declares in its class body: `WORKFLOW_VERSION` (an integer of 1 or more), `DEADLINE`, configuration, secrets, self-test, overlap, its manifest (below) and its `on_step_failure` method. Its declaration checks are its own copy (A Separate Kind). Registration refuses a class missing any of them. Nothing is inferred from absence.
 
-**`on_step_failure` method.** A method on the workflow class, `on_step_failure(self, step)`, where the workflow's own handling of a step that ends other than `complete` lives (Q68d, option a). It is called once for each such step, after the step has closed. It is declared, not inherited: a base-class no-op would be a silent default, which Q85c forbids, so a workflow that wants no handling writes an empty method.
-
-**Decision point (flagged, George to confirm):** this spec reads "declared" as "defined on the workflow class" with no inherited body. If George meant an inherited no-op, this conflicts with Q85c and the wording changes.
+**`on_step_failure` method (required, Q70 ruled).** A method on the workflow class, `on_step_failure(self, step)`, where the workflow's own handling of a step that ends other than `complete` lives (Q68d, option a). It is called once for each such step, after the step has closed. It is required on every workflow. There is no inherited default: a workflow without its own `on_step_failure` is refused at registration. A workflow that wants no handling writes an empty method, so the choice is always visible in the class.
 
 ## Manifest Of Reach
 
@@ -83,7 +81,7 @@ Version constants by kind, as they stand today:
 - **action:** `ACTION_VERSION`, built.
 - **emitter:** `EMITTER_VERSION`, built.
 - **workflow:** `WORKFLOW_VERSION`, this spec.
-- **collector:** none. `COLLECTOR_VERSION` is a Proposed requirement (`req-tap-cares-collector-version`, `spec-tap-cares-collector.md`), and no collector declares one. An entry naming a collector cannot be declared until it lands: registration refuses it and names the missing constant. This spec does not invent one (Q72a).
+- **collector:** none today. `COLLECTOR_VERSION` is a Proposed requirement (`req-tap-cares-collector-version`, `spec-tap-cares-collector.md`), and no collector declares one. Until it is settled (Q72a, below), an entry naming a collector is refused at registration, naming the missing constant. This spec does not invent one.
 
 Checks:
 
@@ -91,7 +89,7 @@ Checks:
 - **At start:** the same version check, because a target can be redeployed between self-test and start.
 - **On mismatch:** the start is refused, naming the declared range and the target's actual version.
 
-No default range is allowed (Q85c): an entry without a range is refused at registration. The manifest is still the grant, reviewed with the workflow in code. The version range itself is proposed, pending George's confirmation (Q71).
+No default range is allowed (Q85c): an entry without a range is refused at registration. The manifest is still the grant, reviewed with the workflow in code. The required version range is ruled yes (Q71).
 
 ## Starting A Step Run
 
@@ -166,27 +164,30 @@ RID: `req-tap-cares-workflow-generic-viewer`
 
 Status: `Proposed`
 
-A workflow with no shipped layout gets a generic viewer page, generated from its declaration and its runs. This is a first pass: its contents are a starting list, not a frozen design, and will be changed once real workflows exist.
+A workflow with no shipped layout gets a generic viewer page, generated from its declaration and its runs. It is modelled on the administrivia plugin system view (the page you get by clicking a plugin: its declared and used nodes and edges, `plugin_taxonomy.html` and `plugin_taxonomy.js` in the administrivia plugin). It is a first pass: its contents are a starting list, not a frozen design, and will be changed once real workflows exist.
 
 **Job.** An operator opens a workflow to learn whether its latest run worked, where it failed if it did not, and what it is allowed to start.
 
-**Shape.** A profile (one object in full), not a board.
+**Shape.** A profile of one workflow, drawn as a graph with its tables beside it, as the plugin system view does. The graph and the tables come from the same server-side facts, so they cannot disagree.
 
-**Contents (starting list):**
+**Graph (the plugin system view's model):**
+
+- **Declared:** each manifest entry (its kind, key and version range) is a node, the workflow's reach.
+- **Used:** each step is a node, and each parent-to-step link is an edge.
+- **Count states, as the plugin system view draws them:** a declared entry no run has used yet is drawn dashed (never observed); a step that ran is drawn solid (observed); a target that cannot be observed is drawn ghosted (not observable). The legend names each state, as the plugin system view's legend does.
+
+**Contents (starting list, beside the graph):**
 
 - **Header:** the workflow's name, its `WORKFLOW_VERSION`, and its latest run's status as a badge. A failed latest run is the one loud element on the page.
 - **Summary tiles:** latest status, step count, steps that did not complete, and manifest entries.
 - **Steps:** each step's name, kind, key, the manifest entry it came from, and the entry's version range against the target's actual version.
-- **How the steps connect:** the parent-link tree, drawn as a graph with steps as nodes and parent-to-step links as edges.
 - **Latest run, per step:** status, start and finish times (viewer-local), `closed_by`, `failure_kind`, and the errors in the sealed report.
-- **Recent runs:** the latest runs of this workflow, newest first, with status, timing and an error summary. How many to show by default is a number George sets (Q72d); the page pages through the rest rather than refusing (`paginate, don't refuse`).
+- **Recent runs:** the 25 most recent runs of this workflow per page, newest first, with status, timing and an error summary. The page pages through older runs rather than refusing them (`paginate, don't refuse`). The page size is 25 (Q72d, ruled).
 - **Provenance, collapsed:** the manifest source, the run sources, and the time basis.
 
-**Reuse, not new.** It is built the way the generic viewer is built: a synthetic page from a GRIFT subgraph, served by the route pattern of `object_view` (`tap_web/views.py`, with `tap_web/data/entity-viewer.grift.json` as the model). It uses a Search over the workflow's run tree, the graph panel (`tap_viz/panels/graph_panel`) for the steps, and the viewer panel (`tap_web/panels/viewer_panel.html`) for the field and table sections. The graph's backdrop is the graph panel's existing one, whatever that is (Q72b). No new projection engine and no new layout engine.
+**Reuse.** The viewer is the standard graph panel (`tap_viz/panels/graph_panel`) with the viewer panel (`tap_web/panels/viewer_panel.html`) for the tables, on a synthetic page served the way `object_view` serves its pages. It does not roll its own graph. The panel's dot background is a panel option (`req-viz-panel-background`), not a viewer-local style (Q72b, ruled: the standard graph panel, with an option to draw dots). The graph's placement is data: stage is a step's depth in the parent-link tree and order is `started_at`, both stamped by the search. Whether the graph runtime can place by a stamped stage without new JavaScript is not verified. If it cannot, the gap is a tap_viz capability, asked for as a follow-on.
 
-**Layout.** The steps graph is placed by data: stage is a step's depth in the parent-link tree and order is `started_at`, both stamped by the search. Whether the graph runtime can place by a stamped stage without new JavaScript is not verified. If it cannot, the gap is a tap_viz capability, not a viewer-local layout (Q72c).
-
-**Design (design-page).** A profile. The header answers "what is this and should I worry" in two seconds. The subject block holds the facts a reader would otherwise scroll for: name, version, latest status, and the latest run's start and finish. The steps and their connections come next. The recent-runs table is the widest section and what a return visit scrolls to. Every section opens with a meaning line. Three states stay distinct: a step not observed in any run (not observable), a step observed with no errors (observed empty), and a step that failed. Times are viewer-local. The workflow's own `ENTITY_ICON` sits beside the title (`tap_grid/specs/spec-grid-icon.md`).
+**Design (design-page).** A profile. The header answers "what is this and should I worry" in two seconds. The subject block holds the facts a reader would otherwise scroll for: name, version, latest status, and the latest run's start and finish. The graph and its legend come next, then the steps table, then the recent-runs table, which is what a return visit scrolls to. Every section opens with a meaning line. Three states stay distinct: a declared entry never used, a step observed, and a target not observable. Times are viewer-local. The workflow's own `ENTITY_ICON` sits beside the title (`tap_grid/specs/spec-grid-icon.md`).
 
 ## Decisions
 
@@ -196,11 +197,13 @@ These were open in the draft and are now ruled by George (Q68, Q69, 2026-12-12) 
 - **Q69a (requester check): ruled yes.** Whoever starts a workflow must also hold the run capability of each step kind it starts.
 - **Q69b (worker queue): ruled yes, with the number open.** Workflow runs use a separate queue, so a waiting parent never holds a collector thread. **Decision point:** the worker pool size for that queue is George's to set. It is an explicit, required deployment setting with no default (Q85c), and this spec picks no number.
 - **Q69c (live view): ruled status only for v1.** The view shows status, timing and errors from the run rows. The progress read source is in Future.
-- **Q71 (reach version): proposed yes, George to confirm.** Each manifest entry carries a required version range checked against the target's declared version constant, at self-test and at start. Mismatches refuse, naming both versions. No default range (Q85c).
-- **Q72a (collector version): new question.** Collectors declare no version constant today (`req-tap-cares-collector-version` is Proposed). Recommended: a collector entry is refused until that requirement lands. The alternative is to add a constant now, which would be inventing one before its rules exist.
-- **Q72b (viz backdrop): new question.** The note said the viz uses dots in the background. On origin/main the graph backdrop is a 40px grid (`tap_viz/static/tap_viz/css/panel-graph.css`, `.tap-cy-static-grid`), and no dot pattern exists in the repo, specs or branches checked. Is the dot version on a branch not yet merged, or is the note wrong? This spec names no pattern and reuses whatever the graph panel uses.
-- **Q72c (generic viewer model): new question.** The only generic viewer on main is the entity viewer (`object_view`, `tap_web/data/entity-viewer.grift.json`). No plugin-specific viewer page was found. Is the entity viewer the page meant? Also: can the graph runtime place steps by a stamped stage with no new JavaScript? If not, that is a tap_viz capability to ask for.
-- **Q72d (recent runs page size): new question.** The generic viewer shows recent runs one page at a time. The page size is a limit George must set (no arbitrary limits without asking); the spec picks none.
+- **Q70 (`on_step_failure`): ruled, required.** Every workflow declares its own `on_step_failure` method. There is no inherited default, and a workflow without one is refused at registration.
+- **Q71 (reach version): ruled yes.** Each manifest entry carries a required `(min, max)` version range, checked against the target's declared version constant at self-test and at start. A mismatch refuses, naming both versions. No default range (Q85c).
+- **Q72a (collector version): NOT YET APPLIED, needs George.** atc2 relays the ruling as "COLLECTOR_VERSION is built as part of workflows, collector reach entries are allowed". George's own words were "a yes", and the question offered two options: refuse collector entries until `req-tap-cares-collector-version` lands (the recommendation), or add the constant now. Those two readings do the opposite things, so this spec does not yet build the constant or allow collector entries. Until George or atc2 confirms which, collector entries are refused, as the manifest section says.
+- **Q72b (viz background): ruled.** The viewer uses the standard graph panel. The graph panel gains a dot-background option (`req-viz-panel-background`), modelled on the administrivia plugin system view's dots, which that view draws with its own CSS rather than the graph panel. The option is general, not workflow-specific.
+- **Q72c (viewer model): ruled.** The viewer is modelled on the administrivia plugin system view (declared and used nodes and edges), not the entity viewer.
+- **Q72d (recent runs page size): ruled 25 per page.**
+- **Q69c, Q68d and the rest:** as above.
 
 ## Known Gaps
 
