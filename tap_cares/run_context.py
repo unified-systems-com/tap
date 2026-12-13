@@ -62,7 +62,7 @@ class RunContext:
     def scratch_dir(self) -> Any:
         """This run's private scratch directory, created on first call; core removes it when the run ends.
 
-        TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@d67f27ba439b/241497ed9373 (surface) — every kind of
+        TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@2921fe9dd444/241497ed9373 (surface) — every kind of
             component gets the one call, with no declaration in its manifest.
 
         Raises ``ScratchUnavailable`` for a context with no run behind it (there is no fallback to the

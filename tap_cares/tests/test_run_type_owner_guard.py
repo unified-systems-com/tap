@@ -63,7 +63,7 @@ def _isolate_sweep(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 def test_the_sweep_refuses_as_a_whole_and_names_the_type_on_its_report(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """With one unreadable run type, the sweep removes nothing and the report carries the refusal, naming it."""
+    """With one unreadable run type, the scratch sweep removes no scratch, staging is still swept, and the report names it."""
     import uuid
 
     # A finished run's scratch directory, so the sweep has something it would remove if it were not refused.
@@ -71,11 +71,15 @@ def test_the_sweep_refuses_as_a_whole_and_names_the_type_on_its_report(
     stale = tmp_path / "scratch_roots" / "some_plugin" / str(uuid.uuid4())
     stale.mkdir(parents=True)
     monkeypatch.setattr(run_lifecycle, "run_types", lambda: [WorkflowJob])
+    import tap_plugins.datadir as datadir
+
+    monkeypatch.setattr(datadir, "sweep_staging", lambda _declared: ["staging_swept"])
     swept = run_lifecycle.sweep_run_storage()
-    assert swept["scratch"] == [], "a refused sweep removes nothing"
+    assert swept["scratch"] == [], "a refused scratch sweep removes no scratch"
+    assert swept["staging"] == ["staging_swept"], "staging is swept as before"
     assert stale.exists(), "the stale directory is left for a sweep that can read every type"
     warnings = swept["warnings"]
-    assert any(w.startswith("run scratch sweep refused as a whole, removing nothing") for w in warnings), warnings
+    assert any(w.startswith("run scratch sweep refused as a whole, removing no scratch") for w in warnings), warnings
     assert any("tap_cares.workflowjob could not be read (TypeError)" in w for w in warnings), warnings
     # The report never carries the exception's text, which can quote row values.
     assert not any("owner job type" in w for w in warnings), warnings
