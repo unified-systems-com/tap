@@ -355,3 +355,26 @@ class TestTheSameChokepointAsARedirectLogin:
             resp = views_device.device_poll(request)
         assert b'"ok"' in resp.content
 
+
+@pytest.mark.django_db
+class TestDevicePageSaysToComeBack:
+    """GitHub's last page says nothing about returning, so this page does (Issue# 1899 - tap)."""
+
+    @pytest.mark.spec("req-tap-auth-github-device-flow-4")
+    def test_the_page_names_the_way_back_and_brings_the_next_poll_forward(self, settings, client):
+        settings.TAP_AUTH_PROVIDERS = [_provider()]
+        resp = client.get("/auth/device/")
+        assert resp.status_code == 200
+        page = resp.content.decode()
+        # The third numbered step, after the two the visitor acts on.
+        assert page.index("Step 1.") < page.index("Step 2.") < page.index("Step 3.")
+        assert "Come back to this tab." in page and "It signs you in by itself once GitHub confirms" in page
+        # The tab strip says where to return to while the visitor is on GitHub's tab.
+        assert 'const WAITING_TITLE = "Return here to finish signing in";' in page
+        assert "document.title = WAITING_TITLE;" in page and "document.title = originalTitle;" in page
+        # Shown again: the next poll is brought forward, never ahead of GitHub's interval.
+        assert 'document.addEventListener("visibilitychange", pollWhenShown);' in page
+        assert "schedule(lastPollAt + Math.max(1, intervalSeconds) * 1000 - Date.now());" in page
+        # One request at a time, and the link to GitHub keeps this page out of the new tab's reach.
+        assert "if (!waiting || inFlight) return;" in page
+        assert 'rel="noopener noreferrer"' in page
