@@ -389,10 +389,12 @@ jobs:
 
       # The durations keep real test ids, because pytest-split reads them by id, so the ids are scanned
       # before they leave the runner (George, 2026-12-13, tap#1855). One id per line, so a finding names
-      # its line. Ids from test files the tree scan allowlists (.gitleaks.toml's [allowlist] paths) are
-      # left out, for the reason the tree scan leaves those files out: their credential shapes are the
-      # point of the test. A finding, or a scan that cannot run, drops the upload with a warning (the
-      # next run balances by count); the instance scan above still decides the lane.
+      # its line. Tests from files the tree scan allowlists (.gitleaks.toml's [allowlist] paths), whose
+      # credential shapes are the point of the test, are left out of the upload as well as the scan, so
+      # every id that leaves the runner was scanned; those few tests split by the average. The file is
+      # rewritten from a checked map of id to seconds, so nothing but scanned ids and numbers leaves
+      # (review of PR# 1915 - tap). A finding, or a scan that cannot run, drops the upload with a warning
+      # (the next run balances by count); the instance scan above still decides the lane.
       - name: Scan the per-test durations' test ids
         id: idscan
         if: ${{ !cancelled() }}
@@ -407,14 +409,19 @@ jobs:
           durations = tmp / "test-durations.json"
           try:
               allow = tomllib.loads(pathlib.Path(".gitleaks.toml").read_text(encoding="utf-8"))["allowlist"]["paths"]
-              ids = sorted(json.loads(durations.read_text(encoding="utf-8")))
-              scanned = [i for i in ids if not any(re.fullmatch(p, i.split("::", 1)[0]) for p in allow)]
+              data = json.loads(durations.read_text(encoding="utf-8"))
+              if not isinstance(data, dict) or not all(
+                  isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool) for k, v in data.items()
+              ):
+                  raise ValueError("not a map of test id to seconds")
+              kept = {k: v for k, v in data.items() if not any(re.fullmatch(p, k.split("::", 1)[0]) for p in allow)}
           except Exception as exc:  # the type only: a decode error's repr carries the input bytes
               durations.unlink()
               print(f"::warning::the durations' test ids could not be listed ({type(exc).__name__}); this run keeps no durations")
               raise SystemExit(0)
-          (tmp / "durations-scan" / "test-ids.txt").write_text("".join(i + "\n" for i in scanned), encoding="utf-8")
-          print(len(scanned), "of", len(ids), "test ids to scan;", len(ids) - len(scanned), "from files the tree scan allowlists")
+          durations.write_text(json.dumps(kept, sort_keys=True), encoding="utf-8")
+          (tmp / "durations-scan" / "test-ids.txt").write_text("".join(i + "\n" for i in sorted(kept)), encoding="utf-8")
+          print(len(kept), "of", len(data), "test ids to scan and keep;", len(data) - len(kept), "left out, from files the tree scan allowlists")
           PY
           [ -f "$RUNNER_TEMP/test-durations.json" ] || exit 0
           if ! gitleaks dir "$RUNNER_TEMP/durations-scan" --config .gitleaks.toml --no-banner --redact --exit-code 1; then
