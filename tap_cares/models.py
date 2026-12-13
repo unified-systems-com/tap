@@ -1711,3 +1711,65 @@ def arming_write(config_id: uuid.UUID) -> Iterator[None]:
         yield
     finally:
         _ARMING_WRITE.reset(token)
+
+
+class WorkflowJob(BaseModel, RunMixin):
+    """The run record of one workflow run (req-tap-cares-workflow-kind, spec-tap-cares-workflow).
+
+    INERT in this version (PR 4): nothing creates a WorkflowJob outside tests. The first code that
+    creates one (PR 5's start call) must, in the same PR, wire it into run_lifecycle's sweep and
+    abandonment, run-configuration status, model_links and the apps.py target lists (one branch per
+    site, each tested; no kind table). Until then no run convention applies to a WorkflowJob row.
+
+    Its own owner job: `owner_job_id` is its entity id, written in the same create.
+    Spec: tap_cares/specs/spec-tap-cares-workflow.md
+    """
+
+    ENTITY_TYPE: ClassVar[str] = "workflow_job"
+    MODEL_VERSION: ClassVar[int] = 1
+    SELF_OWNING: ClassVar[bool] = True
+    ENTITY_NAME: ClassVar[str] = "Workflow Job"
+    ENTITY_DESCRIPTION: ClassVar[str] = (
+        "One run of a workflow: the workflow version and plugin build it ran with, and its status."
+    )
+    NATURAL_KEY: ClassVar[Keyless] = KEYLESS
+    NATURAL_KEY_REASON: ClassVar[str] = "a run: an act of this grid"
+    EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "workflow_job"}
+    INTERNAL_ONLY: ClassVar[bool] = True
+    HAS_DEADLINE: ClassVar[bool] = True
+
+    FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        **RUN_FIELD_CRUD_SCHEMA,
+        "workflow_version": {"type": ["integer", "null"], "minimum": 1},
+        "plugin_slug": {"type": "string", "maxLength": 255},
+        "plugin_release": {"type": "string", "maxLength": 64},
+        "plugin_commit": {"type": "string", "maxLength": 64},
+        "source_hash": {"type": "string", "maxLength": 64},
+        "requested_by": {"type": ["integer", "null"], "minimum": 1},
+        "deadline_at": {"type": ["string", "null"], "format": "date-time"},
+        "enqueued_at": {"type": ["string", "null"], "format": "date-time"},
+        "task_started_at": {"type": ["string", "null"], "format": "date-time"},
+    }
+    FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        **RUN_FIELD_VALIDATION_SCHEMA,
+    }
+
+    workflow_version = models.PositiveIntegerField(null=True, blank=True)
+    plugin_slug = models.CharField(max_length=255, blank=True, default="")
+    plugin_release = models.CharField(max_length=64, blank=True, default="")
+    plugin_commit = models.CharField(max_length=64, blank=True, default="")
+    source_hash = models.CharField(max_length=64, blank=True, default="")
+    requested_by = models.BigIntegerField(null=True, blank=True)
+    deadline_at = models.DateTimeField(null=True, blank=True)
+    enqueued_at = models.DateTimeField(null=True, blank=True)
+    task_started_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta(BaseModel.Meta):
+        db_table = "tap_cares_workflow_job"
+
+    def get_name(self) -> str:
+        return f"Workflow job {self.entity_id}"
+
+    def __str__(self) -> str:
+        return self.get_name()

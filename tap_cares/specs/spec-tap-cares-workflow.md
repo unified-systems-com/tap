@@ -142,6 +142,19 @@ A workflow may start a workflow. Where the child runs is part of this requiremen
 | req-tap-cares-workflow-nested-wait-3 | Deeper Than The Pool Completes | Proposed | A workflow nesting deeper than the workflow queue's thread count completes. | Test target for PR 4. |
 | req-tap-cares-workflow-nested-wait-4 | Terminate Covers Inline Children | Proposed | `terminate` of a parent ends its inline children; a run whose process holds an unrelated run is still refused. | Amends `spec-tap-cares-run-cancel.md`. |
 
+## Inert Job Model (PR 4)
+
+The `WorkflowJob` run model and its migration are in tap, and nothing creates one. This is deliberate: a run model is wired into the lifecycle, and an unwired one would orphan its rows on a crash, so the model lands first and inert.
+
+**The first code that creates a `WorkflowJob` (PR 5's start call) must, in the same PR, wire it into:**
+
+1. the run lifecycle's sweep and abandonment (`tap_cares/run_lifecycle.py`), so an abandoned workflow run is closed by the mop-up;
+2. run-configuration status (`tap_cares/run_configuration_status.py`), so its occupancy and counts are read;
+3. `model_links` (`tap_cares/model_links.py`);
+4. the target lists in `tap_cares/apps.py`.
+
+Each is one branch per site, each tested (no kind table). `tap_cares/tests/test_workflow_job_inert.py` fails the moment non-test code creates a `WorkflowJob`, so this cannot be skipped. Until then the rows that need the wiring stay Proposed.
+
 ## Parent Link
 
 RID: `req-tap-cares-workflow-parent`
