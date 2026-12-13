@@ -157,14 +157,16 @@ class TestLegacySearchRoleRetired:
     """A database that still holds the role's previous name loses its grants on the next reconcile."""
 
     def test_provision_revokes_the_legacy_roles_grants_in_this_database(self):
+        from psycopg import sql
+
         from tap_grid.search_role import LEGACY_SEARCH_ROLE
 
         conn = connections["default"]
         with conn.cursor() as cur:
             cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", [LEGACY_SEARCH_ROLE])
             if cur.fetchone() is None:
-                cur.execute(f'CREATE ROLE "{LEGACY_SEARCH_ROLE}" NOLOGIN')
-            cur.execute(f'GRANT SELECT ON tap_entity TO "{LEGACY_SEARCH_ROLE}"')
+                cur.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(LEGACY_SEARCH_ROLE)))
+            cur.execute(sql.SQL("GRANT SELECT ON tap_entity TO {}").format(sql.Identifier(LEGACY_SEARCH_ROLE)))
         _provision()
         with conn.cursor() as cur:
             cur.execute(

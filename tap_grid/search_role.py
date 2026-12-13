@@ -1,6 +1,6 @@
 """Provisioning for the least-privilege read-only search role (``tap_search_ro``).
 
-TAP-IMPLEMENTS: req-boot-search-role@17ad9c7308fb/18b54c4fe4d7 (derivation) — the
+TAP-IMPLEMENTS: req-boot-search-role@17ad9c7308fb/319621275007 (derivation) — the
     least-privilege search-role provisioning the boot grid-infra phase calls.
 
 ``req-grid-search-readonly-role.sec`` + ``req-boot-search-role``. The ``search_readonly``
@@ -101,6 +101,13 @@ def search_role_grant_tables() -> list[str]:
     return sorted(_validate_identifier(t) for t in _grant_tables())
 
 
+def _sql(template: str, *identifiers: str) -> Any:
+    """A statement with each ``{}`` filled by a quoted identifier (psycopg composition, not string formatting)."""
+    from psycopg import sql
+
+    return sql.SQL(template).format(*(sql.Identifier(name) for name in identifiers))
+
+
 # The search role's previous name. It was renamed to ``tap_search_ro`` on 2026-12-13 because it
 # serves more than one subsystem; a database provisioned before the rename still holds this role,
 # with grants, and it is retired on the next reconcile.
@@ -124,13 +131,13 @@ def _retire_legacy_role(connection: Any, role_name: str, database: str) -> None:
         cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", [LEGACY_SEARCH_ROLE])
         if cur.fetchone() is None:
             return
-        cur.execute(f'REVOKE ALL ON ALL TABLES IN SCHEMA public FROM "{legacy}"')
-        cur.execute(f'REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM "{legacy}"')
-        cur.execute(f'REVOKE USAGE ON SCHEMA public FROM "{legacy}"')
-        cur.execute(f'REVOKE CONNECT ON DATABASE "{db}" FROM "{legacy}"')
+        cur.execute(_sql("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {}", legacy))
+        cur.execute(_sql("REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM {}", legacy))
+        cur.execute(_sql("REVOKE USAGE ON SCHEMA public FROM {}", legacy))
+        cur.execute(_sql("REVOKE CONNECT ON DATABASE {} FROM {}", db, legacy))
     try:
         with transaction.atomic(using=connection.alias), connection.cursor() as cur:
-            cur.execute(f'DROP ROLE "{legacy}"')
+            cur.execute(_sql("DROP ROLE {}", legacy))
     except InternalError as exc:
         logger.warning(
             "[e91e] legacy search role %s still holds privileges elsewhere on this server, so it is not "

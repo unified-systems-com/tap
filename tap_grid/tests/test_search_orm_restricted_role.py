@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 from django.conf import settings
 from django.db import ProgrammingError, connections
+from psycopg import sql
 
 from tap_grid.gryphon import execute_gryphon_raw
 from tap_grid.models import Search
@@ -43,7 +44,7 @@ def _as_search_role() -> Iterator[None]:
     """Run the enclosed searches on the search alias as the restricted role, then restore."""
     conn = connections[_SEARCH_ALIAS]
     with conn.cursor() as cur:
-        cur.execute(f'SET ROLE "{search_role_name()}"')
+        cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(search_role_name())))
     try:
         yield
     finally:
