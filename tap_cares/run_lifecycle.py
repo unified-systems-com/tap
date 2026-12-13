@@ -176,8 +176,7 @@ def _overrides_on_abort(cls: type[Any] | None) -> bool:
     if issubclass(cls, ActionBase):
         return getattr(cls, "on_abort", None) is not ActionBase.on_abort
     raise TypeError(
-        f"{cls.__name__} is not a collector, an emitter or an action class; whether it supplies on_abort cannot "
-        "be read"
+        f"{cls.__name__} is not a collector, an emitter or an action class; whether it supplies on_abort cannot be read"
     )
 
 
@@ -333,17 +332,32 @@ def live_run_ids() -> set[str]:
 def sweep_run_storage() -> dict[str, list[str]]:
     """The scratch and staging sweep: run at boot and by the scheduler's mop-up each tick. Never raises.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3d68a2b3093d/934994da8717 (enforcement) — the backstop
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3d68a2b3093d/94bf41e262a0 (enforcement) — the backstop
         for a run whose process died: its scratch goes once its run is no longer running.
     """
     from tap_plugins.datadir import sweep_scratch, sweep_staging
     from tap_plugins.datadir._placement import declared_directories
 
-    swept: dict[str, list[str]] = {"scratch": [], "staging": []}
+    swept: dict[str, list[str]] = {"scratch": [], "staging": [], "warnings": []}
+    refusals: list[str] = []
+
+    def _live_or_refuse() -> set[str]:
+        # The sweep refuses as a whole when any run type cannot be read (fail closed: a type left out of
+        # the live set would have its live scratch removed). The refusal is kept on the report, naming the
+        # type, so boot prints it and the scheduler's tick logs it; it is never only a log line.
+        try:
+            return live_run_ids()
+        except Exception as exc:  # noqa: BLE001 — the refusal, with the type named, is reported below
+            refusals.append(str(exc))
+            raise
+
     try:
-        swept["scratch"] = sweep_scratch(live_run_ids)
+        swept["scratch"] = sweep_scratch(_live_or_refuse)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[5c22] run scratch sweep failed: %s", type(exc).__name__)
+    for reason in refusals:
+        swept["warnings"].append(f"run scratch sweep refused as a whole, removing nothing: {reason}")
+        logger.warning("[5c24] %s", swept["warnings"][-1])
     try:
         swept["staging"] = sweep_staging(declared_directories())
     except Exception as exc:  # noqa: BLE001
