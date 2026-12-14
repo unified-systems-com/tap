@@ -1,0 +1,37 @@
+{
+  "plugins": {
+    "github_core": {
+      "source": "github-core-tap checkout at tag v0.15.5 (tap_plugin/github_core/models/*.py)",
+      "models": [
+        "ActionsArtifact",
+        "ActionsCache",
+        "ActionsSecret",
+        "AppInstallation",
+        "CodeScanningAlert",
+        "CodeScanningAnalysis",
+        "CollectionScope",
+        "CommitObservation",
+        "DependabotAlert",
+        "GithubAccount",
+        "GithubAction",
+        "GithubActionsJob",
+        "GithubActionsRun",
+        "GithubApp",
+        "GithubCustomProperty",
+        "GithubEnvironment",
+        "GithubPackage",
+        "GithubPackageVersion",
+        "GithubPlatform",
+        "GithubRelease",
+        "GithubRepository",
+        "GithubRuleset",
+        "GithubRunner",
+        "GithubWorkflow",
+        "PullRequest",
+        "RuleSuite",
+        "StatusCheck",
+        "WorkflowJob"
+      ]
+    }
+  }
+}
