@@ -1,5 +1,7 @@
 # Grid User SAML2 Specification
 
+> **Superseded by `tap_auth/specs/spec-tap-auth-saml-v0.md` (George, Q134c, 2026-12-14).** SAML sign-in is a `saml` provider type in `tap_auth`, beside `openid_connect`. That spec's § Folded From The SAML Backlog Spec says where each requirement below went, and keeps the multi-IdP routing and per-field sync notes as backlog. `spec-tap-auth-v0.md` § Supersedes already listed this file. The text below is kept for context only.
+
 ## Philosophy
 
 SAML2 is an authentication source for TAP users, not a replacement for the TAP user model. A SAML login proves identity through an external Identity Provider, then resolves that identity into the same canonical Django user record the rest of the application already understands.
