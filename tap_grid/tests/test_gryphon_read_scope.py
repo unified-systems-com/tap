@@ -575,6 +575,8 @@ class TestScopeOfKeyedReadsAndProjections:
 
         compiled = Entity._base_manager.filter(entity_type=NODE).query.chain()
         # Compile as assert_query_scoped does, so the spine alias is in alias_map to be judged.
-        compiled.get_compiler(using="default").as_sql()
+        # Compiled only so Django adds its joins; the SQL string is discarded, never executed, and
+        # holds no caller text (the same reviewed call as read_scope.assert_query_scoped).
+        compiled.get_compiler(using="default").as_sql()  # nosemgrep
 
         assert read_scope._unscoped_aliases(compiled), "the helper reported nothing for an unscoped query"  # nosec B101
