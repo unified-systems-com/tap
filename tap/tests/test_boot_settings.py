@@ -48,6 +48,8 @@ def test_set_accepts_a_setting_the_command_reads() -> None:
         ("web.branding__glyph_plugin=acme", "TAP_BOOT_WEB__BRANDING__GLYPH_PLUGIN"),
         ("web.branding.glyph.plugin=acme", "TAP_BOOT_WEB__BRANDING__GLYPH_PLUGIN"),
         ("web.branding.glyph.path=a.svg", "TAP_BOOT_WEB__BRANDING__GLYPH_PATH"),
+        ("auth.agent_oauth.enabled=true", "TAP_BOOT_AUTH__AGENT_OAUTH__ENABLED"),
+        ("auth.agent_oauth__signing_key_secret=k", "TAP_BOOT_AUTH__AGENT_OAUTH__SIGNING_KEY_SECRET"),
     ],
 )
 def test_a_flag_for_a_setting_the_running_server_reads_is_refused_and_names_the_variable(pair: str, env: str) -> None:
@@ -107,6 +109,7 @@ def test_every_setting_the_server_side_readers_resolve_is_declared_as_server_rea
     """A reader's key missing from the table would get "not a boot setting" instead of the pointer to its variable."""
     from tap_ai import boot as ai_boot
     from tap_api import boot as api_boot
+    from tap_auth import boot as auth_boot
     from tap_web import boot as web_boot
 
     keys = [
@@ -117,6 +120,7 @@ def test_every_setting_the_server_side_readers_resolve_is_declared_as_server_rea
         (web_boot.SECTION, web_boot.KEY_BRAND_GLYPH_PATH),
         (api_boot.SECTION, api_boot.KEY_ROUTES),
         *((ai_boot.SECTION, f"{ai_boot.BOUNDS_BLOCK}__{name}") for name in ai_boot.BOUND_KEYS),
+        *((auth_boot.SECTION, auth_boot.agent_oauth_ladder_key(name)) for name in auth_boot.AGENT_OAUTH_KEYS),
     ]
     for section, key in keys:
         declared = boot_settings.setting(section, key)

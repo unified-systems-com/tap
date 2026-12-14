@@ -8,7 +8,7 @@ to, and which flags a command accepts.
 A flag reaches only the process it is given to. So a flag is accepted only by the command that
 reads the setting, and refused everywhere else with a message that names the layer to use instead:
 
-- a setting the **running server** reads (``web``, ``ai``, ``api``) takes no flag at all. A flag
+- a setting the **running server** reads (``web``, ``ai``, ``api``, ``auth.agent_oauth``) takes no flag at all. A flag
   on ``manage.py boot`` would change what the boot checks and leave every web worker reading the
   old value, which is the divergence the ladder exists to prevent (owner ruling 2026-12-13, Q88b);
 - a setting the **pre-boot stage** reads is set on ``python -m tap.preboot``;
@@ -112,6 +112,10 @@ SETTINGS: Final[tuple[BootSetting, ...]] = (
     BootSetting("ai", "bounds__concurrent_calls", READ_BY_SERVER),
     BootSetting("ai", "bounds__statement_timeout_ms", READ_BY_SERVER),
     BootSetting("api", "routes", READ_BY_SERVER),
+    BootSetting("auth", "agent_oauth__enabled", READ_BY_SERVER, values=BOOL_WORDS),
+    BootSetting("auth", "agent_oauth__access_token_lifetime_seconds", READ_BY_SERVER),
+    BootSetting("auth", "agent_oauth__refresh_token_lifetime_seconds", READ_BY_SERVER),
+    BootSetting("auth", "agent_oauth__signing_key_secret", READ_BY_SERVER),
 )
 
 _BY_KEY: Final[dict[FlagKey, BootSetting]] = {(s.section, s.key): s for s in SETTINGS}

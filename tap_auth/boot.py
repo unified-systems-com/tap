@@ -22,12 +22,15 @@ key (req-tap-auth-providers-3).
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from tap.boot_naming import profile_path
 from tap.jsonfiles import JsonFileError, load_json_file, validate_json
+from tap.preboot import env_var_name, resolve_var
 
 logger = logging.getLogger(__name__)
 
@@ -89,28 +92,132 @@ def initial_admins_for_settings(profile_id: str) -> list[str]:
     return admins if isinstance(admins, list) else []
 
 
-def agent_oauth_for_settings(profile_id: str) -> dict[str, Any]:
-    """The profile's ``auth.agent_oauth`` block when it ENABLES the agent authorization server, else ``{}``.
+SECTION: Final = "auth"
+AGENT_OAUTH_BLOCK: Final = "agent_oauth"
+_KEY_PREFIX: Final = f"{AGENT_OAUTH_BLOCK}__"
+KEY_ENABLED: Final = "enabled"
+KEY_ACCESS_LIFETIME: Final = "access_token_lifetime_seconds"
+KEY_REFRESH_LIFETIME: Final = "refresh_token_lifetime_seconds"
+KEY_SIGNING_KEY: Final = "signing_key_secret"
+#: The four agent authorization server settings on the ladder (req-boot-variable-resolution).
+AGENT_OAUTH_KEYS: Final[tuple[str, ...]] = (KEY_ENABLED, KEY_ACCESS_LIFETIME, KEY_REFRESH_LIFETIME, KEY_SIGNING_KEY)
+_LIFETIME_KEYS: Final = (KEY_ACCESS_LIFETIME, KEY_REFRESH_LIFETIME)
 
-    req-tap-auth-oauth-server: an install that does not declare the block, or declares it with
-    ``enabled: false``, has no authorization server. Tolerant like the other settings-time readers:
-    a block that says enabled but lacks a stated lifetime or signing key is returned as ``{}`` here
-    (so the server stays off) and refused loudly by ``manage.py boot``'s schema validation, which
-    requires both lifetimes and the key whenever ``enabled`` is true; nothing is defaulted
-    (req-tap-auth-oauth-lifetimes-1; owner ruling 2026-12-06, Q3a).
+_TRUE_WORDS: Final = ("true", "1", "yes", "on")
+_FALSE_WORDS: Final = ("false", "0", "no", "off")
+_INTEGER: Final = re.compile(r"[0-9]+")
+# The same pattern the schema holds the record's value to.
+_SECRET_KEY_NAME: Final = re.compile(r"[a-z][a-z0-9-]*")
+
+
+def agent_oauth_ladder_key(name: str) -> str:
+    """The ladder key of one agent authorization server setting (``agent_oauth__enabled``)."""
+    return f"{_KEY_PREFIX}{name}"
+
+
+@dataclass(frozen=True)
+class AgentOAuth:
+    """The agent authorization server's four settings as resolved, each with the layer it came from."""
+
+    #: Only the settings some layer set; a setting no layer set is absent, never defaulted.
+    values: dict[str, Any]
+    #: ``env``, ``profile`` or ``default`` (unset) for each of the four.
+    source: dict[str, str]
+    #: Why the server cannot serve as resolved. Empty when it is off, or on and complete.
+    problems: tuple[str, ...]
+
+    @property
+    def enabled(self) -> bool:
+        return self.values.get(KEY_ENABLED) is True
+
+    @property
+    def serving(self) -> bool:
+        """On, with both lifetimes and the signing key stated and usable as values."""
+        return self.enabled and not self.problems
+
+
+def _where(name: str) -> str:
+    return f"{env_var_name(SECTION, agent_oauth_ladder_key(name))} or the record's auth.agent_oauth.{name}"
+
+
+def _from_env(name: str, raw: Any) -> Any:
+    """An environment value in the type the record would hold; unchanged when it does not read as one."""
+    text = str(raw).strip()
+    if name == KEY_ENABLED:
+        if text.lower() in _TRUE_WORDS:
+            return True
+        return False if text.lower() in _FALSE_WORDS else text
+    if name in _LIFETIME_KEYS:
+        if _INTEGER.fullmatch(text):
+            try:
+                return int(text)
+            except ValueError:  # past Python's int-digit limit: kept as text, so it is refused below
+                return text
+        return text
+    return text
+
+
+def agent_oauth_from_section(section: dict[str, Any] | None) -> AgentOAuth:
+    """Resolve ``auth.agent_oauth`` through the environment over the record, setting by setting.
+
+    The environment names follow the one rule: ``TAP_BOOT_AUTH__AGENT_OAUTH__ENABLED``,
+    ``…__ACCESS_TOKEN_LIFETIME_SECONDS``, ``…__REFRESH_TOKEN_LIFETIME_SECONDS`` and
+    ``…__SIGNING_KEY_SECRET``. The running server reads these, so no flag is accepted for them
+    (req-boot-variable-resolution-6). The last rung is absent: nothing is defaulted, and a server
+    that is on with a lifetime or the key unset by every layer is a problem, not a guess
+    (req-tap-auth-oauth-lifetimes-1). Settings and the boot both call this, so they cannot disagree.
+
+    An environment value for ``enabled`` that is not a true or false word is a problem and is never
+    read as on. The signing key is a name in the ``auth`` secret scope; the secret itself stays the
+    record's to declare.
     """
-    block = read_auth_section(profile_id).get("agent_oauth")
-    if not isinstance(block, dict) or block.get("enabled") is not True:
+    raw_block = (section or {}).get(AGENT_OAUTH_BLOCK)
+    block = raw_block if isinstance(raw_block, dict) else {}
+    flat = {agent_oauth_ladder_key(name): block[name] for name in AGENT_OAUTH_KEYS if name in block}
+    values: dict[str, Any] = {}
+    source: dict[str, str] = {}
+    for name in AGENT_OAUTH_KEYS:
+        resolved = resolve_var(SECTION, agent_oauth_ladder_key(name), profile_section=flat, default=None)
+        source[name] = resolved.source
+        if resolved.source == "default":
+            continue
+        values[name] = _from_env(name, resolved.value) if resolved.source == "env" else resolved.value
+
+    problems: list[str] = []
+    enabled = values.get(KEY_ENABLED)
+    if KEY_ENABLED in values and not isinstance(enabled, bool):
+        problems.append(
+            f"{_where(KEY_ENABLED)} is {enabled!r}, which is not one of {', '.join((*_TRUE_WORDS, *_FALSE_WORDS))}"
+        )
+    if enabled is True:
+        for name in _LIFETIME_KEYS:
+            if name not in values:
+                problems.append(f"the server is enabled but {_where(name)} is not stated")
+            elif type(values[name]) is not int or values[name] < 1:
+                problems.append(f"{_where(name)} is {values[name]!r}, which is not a whole number of seconds, 1 or more")
+        key = values.get(KEY_SIGNING_KEY)
+        if KEY_SIGNING_KEY not in values:
+            problems.append(f"the server is enabled but {_where(KEY_SIGNING_KEY)} is not stated")
+        elif not isinstance(key, str) or not _SECRET_KEY_NAME.fullmatch(key):
+            problems.append(f"{_where(KEY_SIGNING_KEY)} is not the name of a secret (lower case letters, digits, '-')")
+    return AgentOAuth(values, source, tuple(problems))
+
+
+def agent_oauth_for_settings(profile_id: str) -> dict[str, Any]:
+    """The effective ``auth.agent_oauth`` settings when they ENABLE the agent authorization server, else ``{}``.
+
+    req-tap-auth-oauth-server: an install where no layer enables the server has no authorization
+    server. Tolerant like the other settings-time readers: a server that is enabled but lacks a
+    stated lifetime or signing key is returned as ``{}`` here (so the server stays off) and refused
+    loudly by ``manage.py boot``; nothing is defaulted (req-tap-auth-oauth-lifetimes-1; owner
+    ruling 2026-12-06, Q3a). The values ride the ladder (`agent_oauth_from_section`).
+    """
+    resolved = agent_oauth_from_section(read_auth_section(profile_id))
+    for problem in resolved.problems:
+        logger.warning("[7c41] agent authorization server stays off: %s", problem)
+    if not resolved.serving:
         return {}
-    for key in ("access_token_lifetime_seconds", "refresh_token_lifetime_seconds"):
-        value = block.get(key)
-        if type(value) is not int or value < 1:
-            logger.warning("[7c41] auth.agent_oauth is enabled but %s is not stated; the server stays off", key)
-            return {}
-    if not isinstance(block.get("signing_key_secret"), str) or not block["signing_key_secret"]:
-        logger.warning("[7c42] auth.agent_oauth is enabled but signing_key_secret is not stated; the server stays off")
-        return {}
-    return block
+    return {name: resolved.values[name] for name in AGENT_OAUTH_KEYS}
 
 
 # The role a bare ``initial_admins`` email is sugar for (kept as a literal here so
@@ -213,18 +320,24 @@ def validate_auth_section(section: dict[str, Any]) -> None:
         raise AuthBootError(str(exc)) from exc
 
 
-def _validate_agent_oauth_signing_key(section: dict[str, Any], *, echo: Echo) -> None:
-    """When the agent authorization server is enabled, its signing key must load now, not at the first token.
+def check_agent_oauth(section: dict[str, Any], *, echo: Echo) -> AgentOAuth:
+    """Refuse agent authorization server settings that cannot serve, and load the signing key now.
 
-    A missing, unreadable, non-RSA or undersized key aborts boot, dev and deploy alike, naming the secret and
-    the problem, never key material (PR #1796 review; owner ruling Q11a: named loudly until it is minted).
+    Works on the effective settings (`agent_oauth_from_section`), so a value the environment
+    supplied is checked exactly as the record's is. A server that is on with a lifetime or the key
+    unset, or a value that is not usable, aborts boot naming the setting and both places it can be
+    set (req-tap-auth-oauth-lifetimes-1). A missing, unreadable, non-RSA or undersized key aborts
+    boot, dev and deploy alike, naming the secret and the problem, never key material (PR #1796
+    review; owner ruling Q11a: named loudly until it is minted).
     """
-    block = section.get("agent_oauth")
-    if not isinstance(block, dict) or block.get("enabled") is not True:
-        return
+    resolved = agent_oauth_from_section(section)
+    if resolved.problems:
+        raise AuthBootError("agent authorization server: " + "; ".join(resolved.problems))
+    if not resolved.enabled:
+        return resolved
     from tap_auth.idp_adapter import SigningKeyError, load_signing_key_pem
 
-    key = str(block.get("signing_key_secret") or "")
+    key = str(resolved.values[KEY_SIGNING_KEY])
     try:
         load_signing_key_pem(key)
     except SigningKeyError as exc:
@@ -233,6 +346,7 @@ def _validate_agent_oauth_signing_key(section: dict[str, Any], *, echo: Echo) ->
             "a deployment provisions it (provision-secrets)."
         ) from None
     echo(f"  [auth] agent authorization server: signing key auth:{key} loads")
+    return resolved
 
 
 def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo) -> None:
@@ -248,7 +362,7 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
     validate_auth_section(section)
     _validate_initial_grants(section)
     _validate_group_roles(section)
-    _validate_agent_oauth_signing_key(section, echo=echo)
+    check_agent_oauth(section, echo=echo)
 
     providers = section.get("providers") or []
     for raw in providers:
