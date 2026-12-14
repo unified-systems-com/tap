@@ -485,7 +485,11 @@ class TestScopeOfKeyedReadsAndProjections:
     KEY = "aws:autoscaling:groupName"
 
     def _graph(self) -> None:
-        """A live node and a tombstoned node, carrying the same bracket-key tag value."""
+        """A live node and a tombstoned node share the bracket-key value; a second live node differs.
+
+        The differing live node is what makes a dropped WHERE predicate visible: without it, the
+        scope alone would hide the tombstone and the WHERE assertion would pass either way.
+        """
         import uuid
         from dataclasses import replace
 
@@ -502,6 +506,8 @@ class TestScopeOfKeyedReadsAndProjections:
         tags = {"env": "test", self.KEY: "web-asg"}
         live = Entity.objects.create(entity_type=NODE, name="alpha")
         PgNode.objects.create(entity=live, name="alpha", kind="island", tags=tags)
+        other = Entity.objects.create(entity_type=NODE, name="beta")
+        PgNode.objects.create(entity=other, name="beta", kind="island", tags={"env": "prod", self.KEY: "other-asg"})
         gone = Entity.objects.create(entity_type=NODE, name="omega")
         PgNode.objects.create(entity=gone, name="omega", kind="island", tags=dict(tags))
         # Tombstone the spine row directly, as the retired-element tests do: the read scope must
@@ -544,18 +550,22 @@ class TestScopeOfKeyedReadsAndProjections:
 
         assert seen, "the spy saw no compiled query, so the check was not exercised"  # nosec B101
         assert all(problems == [] for problems in seen), seen  # nosec B101
-        assert [(row["n"], row["env"]) for row in result["rows"]] == [("alpha", "test")]  # nosec B101
+        assert sorted((row["n"], row["env"]) for row in result["rows"]) == [("alpha", "test"), ("beta", "prod")]  # nosec B101
 
     @pytest.mark.spec("req-grid-traversal-exec-read-scope-9")
-    def test_a_bracket_key_for_a_tombstone_is_neither_matched_nor_returned(self) -> None:
+    def test_a_bracket_key_for_a_tombstone_is_neither_matched_nor_returned(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The tombstone shares the live node's tag value, so only the scope keeps it out."""
         self._graph()
 
-        matched = _run(f'MATCH (n:{NODE}) WHERE n.data.tags["{self.KEY}"] = "web-asg" RETURN n.name AS n')
-        projected = _run(f"MATCH (n:{NODE}) RETURN n.name AS n")
+        matched, matched_seen = self._run_spied(
+            monkeypatch, f'MATCH (n:{NODE}) WHERE n.data.tags["{self.KEY}"] = "web-asg" RETURN n.name AS n'
+        )
+        projected, projected_seen = self._run_spied(monkeypatch, f"MATCH (n:{NODE}) RETURN n.name AS n")
 
+        assert matched_seen and projected_seen, "the spy saw no compiled query"  # nosec B101
+        assert all(p == [] for p in matched_seen + projected_seen), (matched_seen, projected_seen)  # nosec B101
         assert [row["n"] for row in matched["rows"]] == ["alpha"]  # nosec B101
-        assert [row["n"] for row in projected["rows"]] == ["alpha"]  # nosec B101
+        assert sorted(row["n"] for row in projected["rows"]) == ["alpha", "beta"]  # nosec B101
 
     @pytest.mark.spec("req-grid-traversal-exec-read-scope-9")
     def test_the_helper_reports_an_unscoped_query_so_the_passes_mean_something(self) -> None:
