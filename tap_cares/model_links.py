@@ -173,6 +173,10 @@ LINKS: dict[str, TypeLinks] = {
             # 8: `instance_kind`, `instance_name`, `instance_id` (owner ruling IR5). A record stated below 8
             # confirmed no instance, and nothing is derived for it: the fields stay null.
             8: Step(_unchanged),
+            # 9: `parent_run_id` and `step_name`, the parent link a workflow step carries (PR 5b, the
+            # start call; spec-tap-cares-workflow, "Parent Link"). A top-level run has no parent, so a
+            # record stated below 9 names none and nothing is derived for it: both stay null or empty.
+            9: Step(_unchanged),
         },
         oldest=3,
     ),
@@ -184,6 +188,8 @@ LINKS: dict[str, TypeLinks] = {
             3: Step(_unchanged),
             # 4: the confirmed instance (owner ruling IR5), as collection_job 8.
             4: Step(_unchanged),
+            # 5: `parent_run_id` and `step_name` (PR 5b, the parent link): a record below 5 has no parent.
+            5: Step(_unchanged),
         },
         oldest=1,
     ),
@@ -248,8 +254,10 @@ LINKS: dict[str, TypeLinks] = {
     # 2: `effects`, the list of announced effects (req-tap-cares-action-context-8). A record stated at
     # version 1 names no effect, and nothing is derived for it: the field stays unsent.
     # 3: `request_provenance` (owner ruling 2026-12-06, Q13c), as collection_job 7.
-    "action_job": TypeLinks({2: Step(_unchanged), 3: Step(_unchanged)}, oldest=1),
-    "workflow_job": TypeLinks({2: Step(_unchanged)}, oldest=1),
+    # 4: `parent_run_id` and `step_name` (PR 5b, the parent link): a record below 4 has no parent.
+    "action_job": TypeLinks({2: Step(_unchanged), 3: Step(_unchanged), 4: Step(_unchanged)}, oldest=1),
+    # 3: `parent_run_id` and `step_name` (PR 5b): a record below 3 has no parent.
+    "workflow_job": TypeLinks({2: Step(_unchanged), 3: Step(_unchanged)}, oldest=1),
     # 2: the target may also be an action (req-tap-cares-runconfig-action). The endpoint rule widened
     # (no live edge is refused by it) and the edge carries no properties.
     # 3: the target may also be a receiver (req-tap-cares-receiver-amendments). The endpoint rule

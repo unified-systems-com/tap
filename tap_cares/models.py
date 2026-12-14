@@ -35,7 +35,14 @@ from django.db import models
 
 from tap_cares.exceptions import InvalidCollectorRegistryKeyError
 from tap_cares.registry import _validate_collector_token
-from tap_cares.runs import RUN_FIELD_CRUD_SCHEMA, RUN_FIELD_VALIDATION_SCHEMA, RunMixin
+from tap_cares.runs import (
+    PARENT_LINK_CRUD_SCHEMA,
+    PARENT_LINK_VALIDATION_SCHEMA,
+    RUN_FIELD_CRUD_SCHEMA,
+    RUN_FIELD_VALIDATION_SCHEMA,
+    ParentLinkMixin,
+    RunMixin,
+)
 from tap_grid.event_time import NO_EVENT_TIME, NoEventTime
 from tap_grid.models import BaseModel
 from tap_grid.natural_key import KEYLESS, Keyless
@@ -341,7 +348,7 @@ class CollectionJobRunMode(models.TextChoices):
     SELF_TEST_ONLY = "self_test_only", "Self-test only"
 
 
-class CollectionJob(BaseModel, RunMixin):
+class CollectionJob(BaseModel, RunMixin, ParentLinkMixin):
     """The on-grid run record for one attempted execution of a Collector.
 
     A run under the run convention (req-tap-cares-run-collection-job): it carries `RunMixin` as
@@ -388,7 +395,7 @@ class CollectionJob(BaseModel, RunMixin):
     # (owner ruling 2026-12-06, Q13c).
     # Version 8: `instance_kind`, `instance_name`, `instance_id`, the instance confirmed by
     # `confirm_instance` (owner ruling IR5).
-    MODEL_VERSION: ClassVar[int] = 8
+    MODEL_VERSION: ClassVar[int] = 9
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "collection_job"}
     SELF_OWNING: ClassVar[bool] = True
     INTERNAL_ONLY: ClassVar[bool] = True
@@ -400,6 +407,7 @@ class CollectionJob(BaseModel, RunMixin):
 
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         **RUN_FIELD_CRUD_SCHEMA,
+        **PARENT_LINK_CRUD_SCHEMA,
         "request_provenance": {"type": "object"},
         "instance_kind": {"type": ["string", "null"]},
         "instance_name": {"type": ["string", "null"]},
@@ -449,6 +457,7 @@ class CollectionJob(BaseModel, RunMixin):
 
     FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         **RUN_FIELD_VALIDATION_SCHEMA,
+        **PARENT_LINK_VALIDATION_SCHEMA,
         "run_mode": {
             "validation": "jsonschema",
             "schema": {"type": "string", "enum": [m.value for m in CollectionJobRunMode]},
@@ -577,7 +586,7 @@ class EmissionRunMode(models.TextChoices):
     SELF_TEST_ONLY = "self_test_only", "Self-test only"
 
 
-class EmissionJob(BaseModel, RunMixin):
+class EmissionJob(BaseModel, RunMixin, ParentLinkMixin):
     """The run record of one emitter run, and a run under the run convention (req-tap-cares-v0-emitter-2).
 
     Its own owner job: `owner_job_id` is its entity id, written in the same create
@@ -597,7 +606,7 @@ class EmissionJob(BaseModel, RunMixin):
     # (owner ruling 2026-12-06, Q13c).
     # Version 4: `instance_kind`, `instance_name`, `instance_id`, the instance confirmed by
     # `confirm_instance` (owner ruling IR5).
-    MODEL_VERSION: ClassVar[int] = 4
+    MODEL_VERSION: ClassVar[int] = 5
     SELF_OWNING: ClassVar[bool] = True
     ENTITY_NAME: ClassVar[str] = "Emission Job"
     ENTITY_DESCRIPTION: ClassVar[str] = (
@@ -621,6 +630,7 @@ class EmissionJob(BaseModel, RunMixin):
 
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         **RUN_FIELD_CRUD_SCHEMA,
+        **PARENT_LINK_CRUD_SCHEMA,
         "request_provenance": {"type": "object"},
         "instance_kind": {"type": ["string", "null"]},
         "instance_name": {"type": ["string", "null"]},
@@ -659,6 +669,7 @@ class EmissionJob(BaseModel, RunMixin):
     CREATE_REQUIRED: ClassVar[list[str]] = ["name"]
     FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         **RUN_FIELD_VALIDATION_SCHEMA,
+        **PARENT_LINK_VALIDATION_SCHEMA,
         "outcome": {"validation": "jsonschema", "schema": FIELD_CRUD_SCHEMA["outcome"]},
         "dry_run_reason": {"validation": "jsonschema", "schema": FIELD_CRUD_SCHEMA["dry_run_reason"]},
         "run_mode": {"validation": "jsonschema", "schema": FIELD_CRUD_SCHEMA["run_mode"]},
@@ -744,7 +755,7 @@ class ActionRunMode(models.TextChoices):
     SELF_TEST_ONLY = "self_test_only", "Self-test only"
 
 
-class ActionJob(BaseModel, RunMixin):
+class ActionJob(BaseModel, RunMixin, ParentLinkMixin):
     """The run record of one action run, and a run under the run convention (req-tap-cares-action-job).
 
     Its own owner job: `owner_job_id` is its entity id, written in the same create
@@ -762,7 +773,7 @@ class ActionJob(BaseModel, RunMixin):
     # (req-tap-cares-action-context-8).
     # Version 3: `request_provenance`, the credential provenance of the request that started the run
     # (owner ruling 2026-12-06, Q13c).
-    MODEL_VERSION: ClassVar[int] = 3
+    MODEL_VERSION: ClassVar[int] = 4
     SELF_OWNING: ClassVar[bool] = True
     ENTITY_NAME: ClassVar[str] = "Action Job"
     ENTITY_DESCRIPTION: ClassVar[str] = (
@@ -786,6 +797,7 @@ class ActionJob(BaseModel, RunMixin):
 
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         **RUN_FIELD_CRUD_SCHEMA,
+        **PARENT_LINK_CRUD_SCHEMA,
         "request_provenance": {"type": "object"},
         "name": {"type": "string"},
         "description": {"type": "string"},
@@ -816,6 +828,7 @@ class ActionJob(BaseModel, RunMixin):
     CREATE_REQUIRED: ClassVar[list[str]] = ["name"]
     FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         **RUN_FIELD_VALIDATION_SCHEMA,
+        **PARENT_LINK_VALIDATION_SCHEMA,
         "run_mode": {"validation": "jsonschema", "schema": FIELD_CRUD_SCHEMA["run_mode"]},
     }
 
@@ -1713,7 +1726,7 @@ def arming_write(config_id: uuid.UUID) -> Iterator[None]:
         _ARMING_WRITE.reset(token)
 
 
-class WorkflowJob(BaseModel, RunMixin):
+class WorkflowJob(BaseModel, RunMixin, ParentLinkMixin):
     """The record of one workflow run (req-tap-cares-workflow-kind, spec-tap-cares-workflow).
 
     A run type since PR 5a: it carries RunMixin, so the mop-up sweep enrols it, and its owner branch is
@@ -1724,7 +1737,7 @@ class WorkflowJob(BaseModel, RunMixin):
 
     ENTITY_TYPE: ClassVar[str] = "workflow_job"
     # Version 2: the run convention (RunMixin) joins the record (PR 5a). Its apply_version migration is 0027.
-    MODEL_VERSION: ClassVar[int] = 2
+    MODEL_VERSION: ClassVar[int] = 3
     SELF_OWNING: ClassVar[bool] = True
     ENTITY_NAME: ClassVar[str] = "Workflow Job"
     ENTITY_DESCRIPTION: ClassVar[str] = (
@@ -1740,6 +1753,7 @@ class WorkflowJob(BaseModel, RunMixin):
 
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         **RUN_FIELD_CRUD_SCHEMA,
+        **PARENT_LINK_CRUD_SCHEMA,
         "workflow_version": {"type": ["integer", "null"], "minimum": 1},
         "plugin_slug": {"type": "string", "maxLength": 255},
         "plugin_release": {"type": "string", "maxLength": 64},
@@ -1753,6 +1767,7 @@ class WorkflowJob(BaseModel, RunMixin):
 
     FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         **RUN_FIELD_VALIDATION_SCHEMA,
+        **PARENT_LINK_VALIDATION_SCHEMA,
     }
 
     workflow_version = models.PositiveIntegerField(null=True, blank=True)

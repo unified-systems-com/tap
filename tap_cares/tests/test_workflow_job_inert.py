@@ -43,7 +43,7 @@ WIRING_ALLOWED: dict[str, tuple[re.Pattern[str], ...]] = {
         re.compile(r"from tap_cares\.models import ActionJob, CollectionJob, EmissionJob, ReceptionJob, WorkflowJob"),
         re.compile(r"elif model is WorkflowJob:"),
     ),
-    "tap_cares/model_links.py": (re.compile(r'"workflow_job": TypeLinks\(\{2: Step\(_unchanged\)\}, oldest=1\),'),),
+    "tap_cares/model_links.py": (re.compile(r'"workflow_job": TypeLinks\(\{2: Step\(_unchanged\), 3: Step\(_unchanged\)\}, oldest=1\),'),),
     "tap_auth/sync.py": (
         re.compile(
             r"\"The shared workflow execution actor: a workflow run's own bookkeeping \(its WorkflowJob\) is written as \""
@@ -124,7 +124,7 @@ def test_the_allowed_wiring_lines_pass_and_nothing_else_in_those_files_does():
     run_lifecycle = "    from tap_cares.models import ActionJob, CollectionJob, EmissionJob, ReceptionJob, WorkflowJob\n    elif model is WorkflowJob:\n"
     assert offenders_in("tap_cares/run_lifecycle.py", run_lifecycle) == []
     assert (
-        offenders_in("tap_cares/model_links.py", '    "workflow_job": TypeLinks({2: Step(_unchanged)}, oldest=1),\n')
+        offenders_in("tap_cares/model_links.py", '    "workflow_job": TypeLinks({2: Step(_unchanged), 3: Step(_unchanged)}, oldest=1),\n')
         == []
     )
     # A reference that is not the exact wiring line is refused, even in an allowed file.
