@@ -44,7 +44,7 @@ from tap_cares.runs import (
     RunMixin,
 )
 from tap_grid.event_time import NO_EVENT_TIME, NoEventTime
-from tap_grid.models import BaseModel
+from tap_grid.models import BaseModel, Entity
 from tap_grid.natural_key import KEYLESS, Keyless
 
 
@@ -1769,6 +1769,16 @@ class WorkflowJob(BaseModel, RunMixin, ParentLinkMixin):
         **RUN_FIELD_VALIDATION_SCHEMA,
         **PARENT_LINK_VALIDATION_SCHEMA,
     }
+
+    # The reverse accessor on Entity. The base link's default name is the lowercased class name, which
+    # github_core's own WorkflowJob also takes: the Entity.workflowjob clash fails the system check on any
+    # install that has both (fields.E304/E305). Explicit, so this model's name is its own. The name is
+    # checked against every recorded plugin model name in tap_grid/tests/test_reverse_names.py.
+    entity = models.OneToOneField(
+        Entity,
+        on_delete=models.CASCADE,
+        related_name="cares_workflow_job",
+    )
 
     workflow_version = models.PositiveIntegerField(null=True, blank=True)
     plugin_slug = models.CharField(max_length=255, blank=True, default="")
