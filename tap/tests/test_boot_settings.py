@@ -189,3 +189,15 @@ def test_the_schema_query_refuses_a_flag_it_would_drop(
 def test_a_pre_boot_run_refuses_the_flag_only_the_schema_query_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(preboot, "run_preboot", lambda _pid: pytest.fail("pre-boot ran with a flag it would drop"))
     assert preboot.main(["--profile", "any", "--set", "install.schema_from_models=false"]) == 1
+
+
+@pytest.mark.spec("req-boot-variable-resolution-7")
+@pytest.mark.parametrize("blank", ["", " "])
+def test_preboot_refuses_a_blank_profile_flag_and_never_uses_the_environments(
+    monkeypatch: pytest.MonkeyPatch, blank: str
+) -> None:
+    monkeypatch.setattr(preboot, "run_preboot", lambda _pid: pytest.fail("pre-boot ran the environment's record"))
+    monkeypatch.setattr(preboot, "_read_profile", lambda _pid: pytest.fail("the query read the environment's record"))
+    monkeypatch.setenv("TAP_BOOT_PROFILE", "from_env")
+    assert preboot.main(["--profile", blank]) == 1
+    assert preboot.main(["--profile", blank, "--schema-from-models"]) == 1

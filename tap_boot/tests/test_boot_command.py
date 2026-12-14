@@ -47,6 +47,9 @@ def _boot_seen(monkeypatch):
         def record_variable(self, section, key, value, source):
             seen["variables"].append((section, key, value, source))
 
+        def finish_aborted(self, domain, reason, **_):
+            seen.setdefault("aborted", []).append((domain, reason))
+
     monkeypatch.setattr(
         command,
         "load_profile",
@@ -92,6 +95,37 @@ def test_the_record_and_the_split_are_resolved_by_the_ladder_and_recorded_with_t
         ("boot", "profile", "from_env", "env"),
         ("population", "collections", "run", "flag"),
     ]
+
+
+@pytest.mark.spec("req-boot-variable-resolution-7")
+@pytest.mark.parametrize("blank", ["", " "])
+def test_a_blank_profile_flag_is_refused_and_never_falls_through_to_the_environment(_boot_seen, monkeypatch, blank):
+    monkeypatch.setenv("TAP_BOOT_PROFILE", "from_env")
+    with pytest.raises(CommandError, match="--profile is blank"):
+        call_command("boot", "--profile", blank)
+    with pytest.raises(CommandError, match="--profile is blank"):
+        call_command("boot", "--profile", blank, "--allow-empty")
+    assert _boot_seen == {"variables": [], "runs": []}
+
+
+@pytest.mark.spec("req-boot-variable-resolution-7")
+def test_a_boot_that_cannot_load_its_record_still_records_where_the_name_came_from(_boot_seen, monkeypatch):
+    from tap_boot.management.commands import boot as command
+    from tap_boot.profile import BootProfileError
+
+    def _unloadable(pid):
+        raise BootProfileError(f"no such record {pid}")
+
+    monkeypatch.setattr(command, "load_profile", _unloadable)
+    monkeypatch.setenv("TAP_BOOT_POPULATION__COLLECTIONS", "defer")
+    with pytest.raises(CommandError, match="no such record missing"):
+        call_command("boot", "--profile", "missing")
+    assert _boot_seen["variables"] == [
+        ("boot", "profile", "missing", "flag"),
+        ("population", "collections", "defer", "env"),
+    ]
+    assert _boot_seen["aborted"] == [("boot", "profile load failed: no such record missing")]
+    assert _boot_seen["runs"] == []
 
 
 @pytest.mark.spec("req-boot-variable-resolution-7")

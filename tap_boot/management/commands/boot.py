@@ -1,6 +1,6 @@
 """`manage.py boot` — the canonical TAP standup (req-boot-app).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/5c9ebbd34ce9 (surface) — the one canonical standup
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/2a7ba4ba3247 (surface) — the one canonical standup
     command; dev and customer deployments both enter here.
 
 One explicit command stands a fresh, migrated database up to a populated, usable
@@ -109,7 +109,7 @@ class Command(BaseCommand):
     def handle(self, *args: Any, **options: Any) -> None:
         """Put this run's flags in force, resolve the two named settings, then run.
 
-        TAP-IMPLEMENTS: req-boot-variable-resolution@1097b6e28dfe/39e8e187e793 (surface) — the boot command's flag layer: the
+        TAP-IMPLEMENTS: req-boot-variable-resolution@bf9e24bbd929/f94dca6cf658 (surface) — the boot command's flag layer: the
             generic ``--set`` and the two named flags enter the one ladder here, and a refused flag
             stops the command before any write or record.
         """
@@ -120,7 +120,14 @@ class Command(BaseCommand):
         if options["check"] and flags:
             # A --check applies nothing, so a flag it accepted would be dropped. Refused, not accepted.
             raise CommandError("--check resolves the record and applies nothing; it takes no --set.")
-        if (options["profile"] or "").strip():
+        if options["profile"] is not None:
+            if not options["profile"].strip():
+                # A blank --profile names no record. Falling through to the environment would boot a
+                # record the operator did not name on this command line, so it is refused.
+                raise CommandError(
+                    "--profile is blank: name a boot record, or leave the flag out to use "
+                    f"{env_var_name('boot', 'profile')}."
+                )
             flags[("boot", "profile")] = options["profile"].strip()
         if options["collections"]:
             flags[("population", "collections")] = options["collections"]
@@ -186,9 +193,12 @@ class Command(BaseCommand):
                 try:
                     # A --check is resolve-only: its record never names a first half.
                     mode = None if options["check"] else options["collections"]
-                    maybe_boot_record(profile_id, collections=mode).finish_aborted(
-                        "boot", f"profile load failed: {exc}"
-                    )
+                    aborted = maybe_boot_record(profile_id, collections=mode)
+                    # The record that could not be loaded was still named by a flag or the environment,
+                    # and this record says which (req-boot-variable-resolution-7).
+                    aborted.record_variable("boot", "profile", profile_id, resolved_profile.source)
+                    aborted.record_variable("population", "collections", collections.value, collections.source)
+                    aborted.finish_aborted("boot", f"profile load failed: {exc}")
                 except BootRecordUnwritable as record_exc:
                     # The profile error is the one to report; the record failure rides along.
                     logger.error("[1a24] boot: the profile-load abort could not be recorded: %s", record_exc)

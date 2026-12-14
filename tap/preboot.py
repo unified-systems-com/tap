@@ -156,7 +156,7 @@ def resolve_var(
 ) -> ResolvedVar:
     """Resolve a boot variable by the precedence ladder (`req-boot-variable-resolution-1`).
 
-    TAP-IMPLEMENTS: req-boot-variable-resolution@1097b6e28dfe/9a2cce3b0b77 (derivation) — the one function every boot setting
+    TAP-IMPLEMENTS: req-boot-variable-resolution@bf9e24bbd929/9a2cce3b0b77 (derivation) — the one function every boot setting
         is resolved by: a flag over the environment over the record, with the source of the winner.
 
     Precedence: flag > env > profile > default. The flag layer is the flags the running command put
@@ -1605,7 +1605,15 @@ def main(argv: list[str] | None = None) -> int:
             f"call, or set {env_var_name('install', 'schema_from_models')} in the environment",
         )
         return 1
-    if (args.profile or "").strip():
+    if args.profile is not None:
+        if not args.profile.strip():
+            # A blank --profile names no record; the environment's is not used in its place.
+            abort(
+                logger,
+                "preboot",
+                f"--profile is blank: name a boot record, or leave the flag out to use {env_var_name('boot', 'profile')}",
+            )
+            return 1
         flags[("boot", "profile")] = args.profile.strip()
 
     with boot_settings.flags_in_force(flags):
