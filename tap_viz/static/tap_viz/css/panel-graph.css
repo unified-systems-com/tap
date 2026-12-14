@@ -17,6 +17,14 @@
     background-size: 40px 40px;
 }
 
+/* The dot backdrop (req-viz-panel-background, `background: dots`): 1px dots on an 18px pitch, in the grid's colour
+   token, on the same ground. Static under pan and zoom, like the grid: it is on the container, not the canvas. */
+.tap-cy-static-dots {
+    background-color: rgb(var(--tap-graph-bg));
+    background-image: radial-gradient(rgb(var(--tap-graph-grid)) 1px, transparent 1px);
+    background-size: 18px 18px;
+}
+
 
 .tap-cy-toolbar {
     position: absolute;

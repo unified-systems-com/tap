@@ -183,6 +183,11 @@ ZOOM_SETTLE_SCHEMA: dict[str, Any] = {
     },
 }
 
+#: The backdrop class of the graph container, by the panel's `background` config (req-viz-panel-background).
+#: Grid is the default (Q78: an explicit required key would change every existing panel config). `dots` draws
+#: the dot backdrop in its place; the grid CSS is not changed.
+_BACKGROUND_CLASSES: dict[str, str] = {"grid": "tap-cy-static-grid", "dots": "tap-cy-static-dots"}
+
 #: Panel.config of a Graph panel. Keys the panel reads; others pass through untouched.
 GRAPH_CONFIG_SCHEMA: dict[str, Any] = {
     "description": "Config of a Graph panel. Only the keys named here are read; any other key is ignored.",
@@ -199,8 +204,28 @@ GRAPH_CONFIG_SCHEMA: dict[str, Any] = {
             "description": "Declarative node-click navigation: the first rule matching a node yields its URL.",
         },
         "zoom_settle": ZOOM_SETTLE_SCHEMA,
+        "background": {
+            "type": "string",
+            "enum": list(_BACKGROUND_CLASSES),
+            "description": "Backdrop of the graph: `grid` (default, the grid lines) or `dots` (a dot on an 18px pitch).",
+        },
     },
 }
+
+
+def _background_class(config: Any) -> str:
+    """The backdrop class for the panel's `background` config: `dots` only when asked for, `grid` otherwise.
+
+    A value the schema refuses (anything but grid or dots) falls back to the grid, the default, and is logged:
+    the schema is where it is refused (req-viz-panel-background-1), and the view still renders.
+    """
+    raw = (config or {}).get("background") if isinstance(config, dict) else None
+    if raw is None:
+        return _BACKGROUND_CLASSES["grid"]
+    if raw in _BACKGROUND_CLASSES:
+        return _BACKGROUND_CLASSES[raw]
+    logger.warning("[b7e2] Graph panel background config ignored: %r is not grid or dots", raw)
+    return _BACKGROUND_CLASSES["grid"]
 
 
 def _zoom_settle_attr(config: Any) -> str:
@@ -411,6 +436,7 @@ class GraphPanelType:
             "graph_nesting_enabled": nesting_enabled,
             "graph_height": _sanitize_panel_height((panel.config or {}).get("height")),
             "graph_zoom_settle": _zoom_settle_attr(panel.config),
+            "graph_background_class": _background_class(panel.config),
             "graph_error": None,
         }
 
@@ -470,6 +496,7 @@ class GraphPanelType:
             "graph_nesting_enabled": False,
             "graph_height": _sanitize_panel_height((panel.config or {}).get("height")),
             "graph_zoom_settle": _zoom_settle_attr(panel.config),
+            "graph_background_class": _background_class(panel.config),
             "graph_error": None,
         }
 
@@ -591,5 +618,6 @@ def _error_ctx(message: str) -> dict[str, Any]:
         "graph_placement": "cytoscape:cose",
         "graph_height": _DEFAULT_PANEL_HEIGHT,
         "graph_zoom_settle": "",
+        "graph_background_class": _BACKGROUND_CLASSES["grid"],
         "graph_error": message,
     }
