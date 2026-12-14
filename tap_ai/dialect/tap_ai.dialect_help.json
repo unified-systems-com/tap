@@ -163,7 +163,7 @@
       "notes": [
         "RETURN omitted, or naming only bare variables, returns a graph: the matched nodes (and, for a pattern with edges, the edges) in grid.query's nodes and edges. RETURN a, b returns only those variables' nodes plus the edges connecting them. Repeating a variable (RETURN a, a) is accepted and returns the same graph as RETURN a: a graph is a set of nodes, so nothing is lost and it is not refused.",
         "RETURN of field paths returns rows. Give each column an alias with AS; the alias is the row's key. Without AS the key is the path's last dot-step name (n.data.kind is kind), so two unaliased paths ending in the same name collide. Two RETURN items with the same key are refused, never merged.",
-        "Aggregates are COUNT, MIN and MAX only, and every aggregate must carry AS <alias>. COUNT takes a variable or a single dot-step; MIN / MAX take a typed data-lane field (integer, number, date-time or date) of a labelled node. SUM, AVG, COUNT(*) and COUNT(DISTINCT ...) are refused.",
+        "Aggregates are COUNT, MIN and MAX only, and every aggregate must carry AS <alias>. COUNT takes a variable or a single dot-step; MIN / MAX take a typed data-lane field (integer, number, date-time or date) of a labelled node. SUM, AVG, COUNT(*) and COUNT(DISTINCT ...) are refused. COUNT(x) counts the matched paths through x, not distinct entities: an entity reached by two paths is counted once per path, so a count across a fan-out edge over-counts.",
         "With any aggregate present, the non-aggregate RETURN items are the GROUP BY keys (implicit grouping, as in Cypher). A RETURN of only aggregates is one row, even over an empty match (COUNT 0, MIN / MAX null).",
         "MIN / MAX ignore nulls; a group of only nulls is null. A date-time result is an ISO-8601 UTC string ending in Z.",
         "Row values are primitives only (string, number, boolean, null).",
@@ -192,7 +192,8 @@
         "refusal.mixed-return",
         "refusal.union-row-projection",
         "refusal.return-path-bracket",
-        "refusal.return-path-dimensions"
+        "refusal.return-path-dimensions",
+        "refusal.count-distinct"
       ]
     },
     {
@@ -473,6 +474,8 @@
         "Null: comparing with the null literal is FALSE; full three-valued logic is not claimed.",
         "MIN / MAX accept only integer, number, date-time and date fields; COUNT, MIN and MAX are the only aggregates and each needs AS.",
         "Not available: WITH, UNWIND, CALL, UNION, SKIP, CASE, DISTINCT, path variables, variable-length paths, shortestPath, EXISTS { } without NOT, comma-separated patterns, functions, arithmetic outside the temporal offset, write clauses.",
+        "Not-equal is != in Gryphon, not <>. A <> in a predicate is a parse error, and the parse error does not name != (write != instead).",
+        "COUNT(x) counts matched paths through x, not distinct entities. There is no COUNT(DISTINCT ...), and no WITH or sub-query to build one in a single query, so a count across a fan-out edge over-counts. See the refusal.count-distinct entry.",
         "Gryphon adds what Cypher lacks: IS KNOWN / IS UNKNOWN (observed vs unobserved), the spine / data / display lanes, dimension scoping, the $p IS NULL optional filter folded before execution, and the LOOKUP + hours() deadline test."
       ],
       "spec_refs": ["req-grid-traversal-lang-cypher-divergence", "req-grid-traversal-lang-cypher-credit"],
@@ -540,6 +543,18 @@
         "params": {}
       },
       "spec_refs": ["req-grid-traversal-exec-row-materialization-16"]
+    },
+    {
+      "id": "refusal.count-distinct",
+      "title": "COUNT(DISTINCT ...)",
+      "message": "COUNT(DISTINCT ...) is not supported",
+      "cause": "Gryphon has no distinct count. COUNT(x) counts the matched paths through x, so a fan-out edge repeats x once per path and over-counts the entities it reaches.",
+      "remedy": "This projection gives one row per matched path, not one row per entity: an entity reached by two paths appears in two rows. General rule for a distinct count per group: return the group key and the counted value (for an entity, its entity id; for a field, the field value) as RETURN columns. In the caller, drop rows where the counted value is null, dedupe on (group key, counted value), and count per key. An empty group counts 0; re-add it from the key list if zero rows are needed. Deduping on the value alone is wrong: a value that belongs to two groups would be dropped from one of them. A distinct count is a Gryphon capability not built yet.",
+      "trigger": {
+        "query": "MATCH (a:grid_fixtures__node) RETURN COUNT(DISTINCT a.entity_id) AS c",
+        "params": {}
+      },
+      "spec_refs": ["req-grid-gryphon-count-5", "req-grid-gryphon-distinct-13"]
     },
     {
       "id": "refusal.parse-error",
