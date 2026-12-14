@@ -49,6 +49,7 @@ GROUP_COLLECTOR = "tap_cares.collector"
 GROUP_EMITTER = "tap_cares.emitter"
 GROUP_ACTION = "tap_cares.action"
 GROUP_RECEIVER = "tap_cares.receiver"
+GROUP_WORKFLOW = "tap_cares.workflow"
 
 ACTOR_BOOTLOADER = "tap_bootloader"
 ACTOR_SCHEDULER = "tap_cares.scheduler"
@@ -56,6 +57,7 @@ ACTOR_COLLECTOR = "tap_cares.collector"
 ACTOR_EMITTER = "tap_cares.emitter"
 ACTOR_ACTION = "tap_cares.action"
 ACTOR_RECEIVER = "tap_cares.receiver"
+ACTOR_WORKFLOW = "tap_cares.workflow"
 ACTOR_TEST = "tap_test"
 
 # Built-in program-actor descriptions, flowed (hard-synced) to User.description so
@@ -94,6 +96,11 @@ _ACTOR_DESCRIPTIONS: dict[str, str] = {
         "once at the top of each batch (req-tap-cares-receiver-actor). Interim and deliberately "
         "global; per-receiver actors are deferred."
     ),
+    ACTOR_WORKFLOW: (
+        "The shared workflow execution actor: a workflow run's own bookkeeping (its WorkflowJob) is written as "
+        "it. It starts no run in 5a; the start capabilities arrive with the start call (PR 5b), checked against "
+        "the requester (Q69a)."
+    ),
     ACTOR_TEST: (
         "Test-only program actor (TAP_TEST_MODE): a tap_admin member used as the authorized actor "
         "for the test suite."
@@ -116,6 +123,7 @@ _GROUP_BUNDLES: dict[str, tuple[str, ...]] = {
         GROUP_EMITTER,
         GROUP_ACTION,
         GROUP_RECEIVER,
+        GROUP_WORKFLOW,
     )
 }
 
@@ -331,6 +339,7 @@ def sync_builtin_actors() -> None:
         _ensure_program_actor(ACTOR_EMITTER, GROUP_EMITTER)
         _ensure_program_actor(ACTOR_ACTION, GROUP_ACTION)
         _ensure_program_actor(ACTOR_RECEIVER, GROUP_RECEIVER)
+        _ensure_program_actor(ACTOR_WORKFLOW, GROUP_WORKFLOW)
 
         if getattr(settings, "TAP_TEST_MODE", False):
             # tap_test is a program actor in tap_admin (broad fixture).

@@ -37,6 +37,10 @@ SCAN_ROOTS = (
 # `_workflow_jobs`) out of it.
 REFERENCE = re.compile(r"\bWorkflowJob\b|\bworkflowjob\b|[\"']workflow_job[\"']|\btap_cares_workflow_job\b")
 MODEL_FILE = "tap_cares/models.py"
+# PR 5a wiring, not creation: the owner branch in run_lifecycle._as_owner binds the workflow program actor
+# to WorkflowJob; model_links registers the type's version; tap_auth/sync.py describes the actor's rows.
+# PR 5b, the first creator, removes this allowance with the start call (Q113 conditions).
+OWNER_BRANCH_WIRING = frozenset({"tap_cares/run_lifecycle.py", "tap_cares/model_links.py", "tap_auth/sync.py"})
 
 
 def _outside_the_class(text: str) -> str:
@@ -69,7 +73,10 @@ def test_nothing_outside_the_model_references_a_workflow_job() -> None:
     offenders = []
     for path in _non_test_sources():
         text = path.read_text(encoding="utf-8", errors="replace")
-        if path.relative_to(REPO).as_posix() == MODEL_FILE:
+        rel = path.relative_to(REPO).as_posix()
+        if rel in OWNER_BRANCH_WIRING:
+            continue  # PR 5a: the owner branch names the model to bind its actor; it creates nothing
+        if rel == MODEL_FILE:
             text = _outside_the_class(text)  # only the WorkflowJob class definition is exempt
         for lineno, line in enumerate(text.splitlines(), start=1):
             if REFERENCE.search(line):

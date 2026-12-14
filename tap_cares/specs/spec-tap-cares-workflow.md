@@ -155,6 +155,10 @@ The `WorkflowJob` model and its migration are in tap, and nothing creates one. T
 
 Each is one branch per site, each tested (no kind table). `tap_cares/tests/test_workflow_job_inert.py` fails the moment non-test code creates a `WorkflowJob`, so this cannot be skipped. Until then the rows that need the wiring stay Proposed.
 
+## PR 5a: The Run Type And Its Actor
+
+`WorkflowJob` carries `RunMixin` from PR 5a, so the mop-up sweep enrols it, and `run_lifecycle._as_owner` binds it to the workflow program actor `tap_cares.workflow` (group `tap_cares.workflow`, bundle `grid.read` and `grid.write`, seeded at boot). The model is at version 2 (migration 0026 for the fields, 0027 for the version step). PR 5a is inert: no code path creates a `WorkflowJob`. Its wiring allowance in the inert guard covers the owner branch, the model-link record and the actor description, and PR 5b, the first creator, removes that allowance with the start call. The start capabilities (`cares.run_collectors`, `cares.run_emitters`, `cares.run_actions`, the workflow run capability) join the role in PR 5b, with the requester check (Q69a) as the real limit.
+
 ## Parent Link
 
 RID: `req-tap-cares-workflow-parent`

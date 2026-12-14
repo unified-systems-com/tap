@@ -249,6 +249,7 @@ LINKS: dict[str, TypeLinks] = {
     # version 1 names no effect, and nothing is derived for it: the field stays unsent.
     # 3: `request_provenance` (owner ruling 2026-12-06, Q13c), as collection_job 7.
     "action_job": TypeLinks({2: Step(_unchanged), 3: Step(_unchanged)}, oldest=1),
+    "workflow_job": TypeLinks({2: Step(_unchanged)}, oldest=1),
     # 2: the target may also be an action (req-tap-cares-runconfig-action). The endpoint rule widened
     # (no live edge is refused by it) and the edge carries no properties.
     # 3: the target may also be a receiver (req-tap-cares-receiver-amendments). The endpoint rule
