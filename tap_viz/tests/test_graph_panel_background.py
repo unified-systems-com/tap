@@ -38,8 +38,10 @@ class TestOptionValues:
             jsonschema.validate({"background": value}, GRAPH_CONFIG_SCHEMA)
 
     @pytest.mark.spec("req-viz-panel-background-1")
-    def test_a_refused_value_degrades_to_the_grid_in_the_view(self):
-        assert _background_class({"background": "stripes"}) == "tap-cy-static-grid"
+    @pytest.mark.parametrize("value", ["stripes", [], ["dots"], {}, {"dots": True}, 1, True])
+    def test_a_refused_value_degrades_to_the_grid_in_the_view(self, value):
+        # A stored list or dict must fall back too: it is unhashable, so a membership test on it would raise.
+        assert _background_class({"background": value}) == "tap-cy-static-grid"
 
     @pytest.mark.spec("req-viz-panel-background-1")
     def test_the_schema_describes_the_option(self):

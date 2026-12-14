@@ -222,7 +222,8 @@ def _background_class(config: Any) -> str:
     raw = (config or {}).get("background") if isinstance(config, dict) else None
     if raw is None:
         return _BACKGROUND_CLASSES["grid"]
-    if raw in _BACKGROUND_CLASSES:
+    # A stored list or dict is unhashable: the membership test must not see it (it would raise, not fall back).
+    if isinstance(raw, str) and raw in _BACKGROUND_CLASSES:
         return _BACKGROUND_CLASSES[raw]
     logger.warning("[b7e2] Graph panel background config ignored: %r is not grid or dots", raw)
     return _BACKGROUND_CLASSES["grid"]
