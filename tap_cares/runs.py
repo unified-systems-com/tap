@@ -141,7 +141,9 @@ class ParentLinkMixin(models.Model):
 
     parent_run_id = models.UUIDField(null=True, blank=True, db_index=True)
     # Unbounded, as the house stores vendor-given text (no cap without a measured limit; George's rule).
-    step_name = models.TextField(blank=True, default="")
+    # db_default as request_provenance does (0020): an older state's writer, which predates this column,
+    # still inserts a row, and the column is NOT NULL.
+    step_name = models.TextField(blank=True, default="", db_default="")
 
     class Meta:
         abstract = True
