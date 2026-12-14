@@ -134,7 +134,8 @@ class TestInertOnMain:
         finally:
             workflow_registry._reset_for_testing(before)
 
-    def test_the_workflow_job_model_does_not_exist_yet(self):
+    def test_the_workflow_job_model_exists_but_nothing_creates_one(self):
+        # PR 4 adds the inert model; test_workflow_job_inert.py guards that nothing creates a row.
         import tap_cares.models as models
 
-        assert not hasattr(models, "WorkflowJob"), "WorkflowJob is PR 4; PR 3 must not depend on it"
+        assert hasattr(models, "WorkflowJob")

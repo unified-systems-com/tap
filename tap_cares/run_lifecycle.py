@@ -176,8 +176,7 @@ def _overrides_on_abort(cls: type[Any] | None) -> bool:
     if issubclass(cls, ActionBase):
         return getattr(cls, "on_abort", None) is not ActionBase.on_abort
     raise TypeError(
-        f"{cls.__name__} is not a collector, an emitter or an action class; whether it supplies on_abort cannot "
-        "be read"
+        f"{cls.__name__} is not a collector, an emitter or an action class; whether it supplies on_abort cannot be read"
     )
 
 
@@ -293,7 +292,7 @@ def abandon(model: type[Any], run_id: uuid.UUID | str, failure_kind: str, why: s
 def _remove_scratch_on_commit(run_id: Any) -> None:
     """Remove the run's scratch once its terminal status is committed (req-tap-plugin-datadir-scratch).
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3d68a2b3093d/eebb57da6507 (enforcement) — a run's
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@2921fe9dd444/eebb57da6507 (enforcement) — a run's
         scratch goes with the run, at its own close and at the mop-up's abandon alike.
 
     After the commit, so a rolled-back close never leaves a running run without its scratch. Never
@@ -311,39 +310,64 @@ def _remove_scratch_on_commit(run_id: Any) -> None:
     transaction.on_commit(_remove)
 
 
+class RunTypeUnreadable(RuntimeError):
+    """A run type the live-run read could not bind or read. The message names the type and the exception's
+    class only, never its text: exception text can quote row values, and this one is logged and printed."""
+
+
 def live_run_ids() -> set[str]:
     """Every run id whose row is ``running`` now, across every run type, each read as its owner's actor.
 
     Read exactly as the mop-up reads each type (`_as_owner`), not as one actor for all of them, so a run
     type another actor cannot see is never silently read as "nothing running" and its live scratch swept
-    (PR #1857 review, Grok). Any failure raises, and the sweep then removes nothing.
+    (PR #1857 review, Grok). Any failure raises, and the scratch sweep then removes no scratch (staging is swept as before).
     """
     from tap_auth.capabilities import READ_CAPABILITY
 
     live: set[str] = set()
     for model in run_types():
-        with _as_owner(model, READ_CAPABILITY):
-            running = (
-                cast("Any", model).objects.filter(status=RunStatus.RUNNING.value).values_list("entity_id", flat=True)
-            )
-            live.update(str(i) for i in running)
+        try:
+            with _as_owner(model, READ_CAPABILITY):
+                running = (
+                    cast("Any", model)
+                    .objects.filter(status=RunStatus.RUNNING.value)
+                    .values_list("entity_id", flat=True)
+                )
+                live.update(str(i) for i in running)
+        except Exception as exc:  # noqa: BLE001 — re-raised naming the type; the text is never carried
+            raise RunTypeUnreadable(f"{_label(model)} could not be read ({type(exc).__name__})") from None
     return live
 
 
 def sweep_run_storage() -> dict[str, list[str]]:
     """The scratch and staging sweep: run at boot and by the scheduler's mop-up each tick. Never raises.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3d68a2b3093d/934994da8717 (enforcement) — the backstop
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@2921fe9dd444/68713bd3c247 (enforcement) — the backstop
         for a run whose process died: its scratch goes once its run is no longer running.
     """
     from tap_plugins.datadir import sweep_scratch, sweep_staging
     from tap_plugins.datadir._placement import declared_directories
 
-    swept: dict[str, list[str]] = {"scratch": [], "staging": []}
+    swept: dict[str, list[str]] = {"scratch": [], "staging": [], "warnings": []}
+    refusals: list[str] = []
+
+    def _live_or_refuse() -> set[str]:
+        # The sweep refuses as a whole when any run type cannot be read (fail closed: a type left out of
+        # the live set would have its live scratch removed). The refusal is kept on the report, naming the
+        # type, so boot prints it and the scheduler's tick logs it; it is never only a log line.
+        try:
+            return live_run_ids()
+        except Exception as exc:  # noqa: BLE001 — the refusal, with the type named, is reported below
+            refusals.append(type(exc).__name__ if not isinstance(exc, RunTypeUnreadable) else str(exc))
+            raise
+
     try:
-        swept["scratch"] = sweep_scratch(live_run_ids)
+        swept["scratch"] = sweep_scratch(_live_or_refuse)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[5c22] run scratch sweep failed: %s", type(exc).__name__)
+    for reason in refusals:
+        swept["warnings"].append(f"run scratch sweep refused as a whole, removing no scratch: {reason}")
+        logger.warning("[5c24] %s", swept["warnings"][-1])
     try:
         swept["staging"] = sweep_staging(declared_directories())
     except Exception as exc:  # noqa: BLE001

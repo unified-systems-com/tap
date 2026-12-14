@@ -1,9 +1,16 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/cef45985b7c0 (derivation) — run_boot is the single
+<<<<<<< ours
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/aa0a6b406ef1 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/cef45985b7c0 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/aa0a6b406ef1 (derivation) — the fixed,
+=======
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/aa0a6b406ef1 (derivation) — run_boot is the single
+    canonical standup path the command and the spawn bridge both invoke.
+
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/aa0a6b406ef1 (derivation) — the fixed,
+>>>>>>> theirs
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -379,7 +386,9 @@ def check_profile(profile: BootProfile | None, *, echo: Echo | None = None) -> i
         _with_effective_on_failure(profile, NullBootRecord())
     api_routes = _resolve_api_routes(profile)
     if api_routes is not None:
-        say(f"Profile '{profile_label}': route list ({api_routes.source}) resolved: {', '.join(api_routes.labels) or '(none)'}.")
+        say(
+            f"Profile '{profile_label}': route list ({api_routes.source}) resolved: {', '.join(api_routes.labels) or '(none)'}."
+        )
     if profile is None or not profile.has_population:
         say(f"Profile '{profile_label}': no population steps to resolve (auth-only).")
         return 0
@@ -426,6 +435,8 @@ def _sweep_run_storage(say: Echo) -> None:
     from tap_cares.run_lifecycle import sweep_run_storage
 
     swept = sweep_run_storage()
+    for warning in swept["warnings"]:
+        say(f"WARNING: {warning}")
     if swept["scratch"] or swept["staging"]:
         say(
             f"Plugin data: removed {len(swept['scratch'])} run scratch director(ies) and "
@@ -664,9 +675,7 @@ def _phase_api(
         outcomes = apply_routes(effective, actor=get_builtin_actor(BOOTLOADER), act=act, may_switch_on=may_switch_on)
         refused: dict[str, list[str]] = {}
         unwritten: dict[str, list[str]] = {}
-        revocation_unresolved = any(
-            o.write_failed and not o.named and (o.serving or o.state_unknown) for o in outcomes
-        )
+        revocation_unresolved = any(o.write_failed and not o.named and (o.serving or o.state_unknown) for o in outcomes)
         for outcome in outcomes:
             if outcome.write_failed:
                 now = "state unknown" if outcome.state_unknown else f"still {'on' if outcome.serving else 'off'}"
