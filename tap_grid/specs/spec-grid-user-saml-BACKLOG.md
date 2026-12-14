@@ -1,5 +1,7 @@
 # Grid User SAML2 Specification
 
+> **Superseded by `tap_auth/specs/spec-tap-auth-saml-v0.md` (George, Q134c, 2026-12-14).** SAML sign-in is a `saml` provider type in `tap_auth`, beside `openid_connect`. That spec's § Folded From The SAML Backlog Spec says where each requirement below went, and keeps the multi-IdP routing and per-field sync notes as backlog. `spec-tap-auth-v0.md` § Supersedes already listed this file. Its requirements are marked `Retired`, the status the traceability accounting counts as withdrawn (`RETIRED_STATUSES` in `tap/spec_trace.py`), so none of them reads as work still to build. The text below, including provisioning's "finds or creates", is kept for context only and does not describe TAP.
+
 ## Philosophy
 
 SAML2 is an authentication source for TAP users, not a replacement for the TAP user model. A SAML login proves identity through an external Identity Provider, then resolves that identity into the same canonical Django user record the rest of the application already understands.
@@ -20,12 +22,12 @@ The design goal is to support enterprise SAML integrations in a way that feels n
 
 | RID | Name | Status | Notes |
 | --- | --- | :---: | --- |
-| req-grid-usersaml-backend | [SAML Authentication Backend Integration](#saml-authentication-backend-integration) | Proposed | SAML participates through Django auth backend/session flow |
-| req-grid-usersaml-linkage | [External SAML Identity Linkage](#external-saml-identity-linkage) | Proposed | SAML provider identifiers are stored separately from the core user |
-| req-grid-usersaml-mapping | [Attribute Mapping Policy](#attribute-mapping-policy) | Proposed | SAML assertions map into TAP users through explicit field rules |
-| req-grid-usersaml-provision | [Provisioning and Account Resolution](#provisioning-and-account-resolution) | Proposed | Login finds or creates the canonical TAP user under controlled rules |
-| req-grid-usersaml-authz | [Post-Login Django Semantics](#post-login-django-semantics) | Proposed | After SAML login the app sees a normal Django user and permissions |
-| req-grid-usersaml-multiidp | [Multiple Identity Providers](#multiple-identity-providers) | Backlog | Multi-IdP support is part of the long-term contract but may not ship first |
+| req-grid-usersaml-backend | [SAML Authentication Backend Integration](#saml-authentication-backend-integration) | Retired | SAML participates through Django auth backend/session flow |
+| req-grid-usersaml-linkage | [External SAML Identity Linkage](#external-saml-identity-linkage) | Retired | SAML provider identifiers are stored separately from the core user |
+| req-grid-usersaml-mapping | [Attribute Mapping Policy](#attribute-mapping-policy) | Retired | SAML assertions map into TAP users through explicit field rules |
+| req-grid-usersaml-provision | [Provisioning and Account Resolution](#provisioning-and-account-resolution) | Retired | Login finds or creates the canonical TAP user under controlled rules |
+| req-grid-usersaml-authz | [Post-Login Django Semantics](#post-login-django-semantics) | Retired | After SAML login the app sees a normal Django user and permissions |
+| req-grid-usersaml-multiidp | [Multiple Identity Providers](#multiple-identity-providers) | Retired | Multi-IdP support is part of the long-term contract but may not ship first |
 
 ## Explanation
 
@@ -44,7 +46,7 @@ In practice, SAML is expected to be primarily a `human` user authentication path
 ----
 RID: `req-grid-usersaml-backend`
 
-Status: `Proposed`
+Status: `Retired`
 
 TAP should integrate SAML through Django's standard authentication backend and session mechanisms.
 
@@ -70,9 +72,9 @@ This is the important mental model for the rest of the stack: after login, SAML 
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grid-usersaml-backend-1 | Uses Django Auth Backend | Proposed | SAML authentication is implemented through Django's auth backend/login flow rather than a parallel request identity mechanism. | |
-| req-grid-usersaml-backend-2 | Session Produces Request User | Proposed | A successful SAML login results in a normal authenticated Django session and `request.user`. | |
-| req-grid-usersaml-backend-3 | App Code Stays Protocol-Agnostic | Proposed | Ordinary application and service code do not need direct awareness of SAML assertions after authentication completes. | |
+| req-grid-usersaml-backend-1 | Uses Django Auth Backend | Retired | SAML authentication is implemented through Django's auth backend/login flow rather than a parallel request identity mechanism. | |
+| req-grid-usersaml-backend-2 | Session Produces Request User | Retired | A successful SAML login results in a normal authenticated Django session and `request.user`. | |
+| req-grid-usersaml-backend-3 | App Code Stays Protocol-Agnostic | Retired | Ordinary application and service code do not need direct awareness of SAML assertions after authentication completes. | |
 
 #### Future
 Later work may add stateless API tokens or bearer flows for APIs, but those should still resolve to the same canonical TAP user model.
@@ -81,7 +83,7 @@ Later work may add stateless API tokens or bearer flows for APIs, but those shou
 ----
 RID: `req-grid-usersaml-linkage`
 
-Status: `Proposed`
+Status: `Retired`
 
 SAML-specific provider identity should be stored in dedicated linkage records rather than copied wholesale into the canonical user model.
 
@@ -106,9 +108,9 @@ Email is useful for lookup and human recognition, but many enterprises treat it 
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grid-usersaml-linkage-1 | Separate Linkage Record | Proposed | TAP stores SAML provider identity in a dedicated linkage model or equivalent extension rather than only in the core user row. | |
-| req-grid-usersaml-linkage-2 | Stable Upstream Subject Used | Proposed | Account linkage is anchored on a stable upstream SAML identifier rather than relying only on email or display name. | |
-| req-grid-usersaml-linkage-3 | Canonical User Remains Primary | Proposed | SAML linkage records point to the canonical TAP user as the primary application actor. | |
+| req-grid-usersaml-linkage-1 | Separate Linkage Record | Retired | TAP stores SAML provider identity in a dedicated linkage model or equivalent extension rather than only in the core user row. | |
+| req-grid-usersaml-linkage-2 | Stable Upstream Subject Used | Retired | Account linkage is anchored on a stable upstream SAML identifier rather than relying only on email or display name. | |
+| req-grid-usersaml-linkage-3 | Canonical User Remains Primary | Retired | SAML linkage records point to the canonical TAP user as the primary application actor. | |
 
 #### Future
 This same pattern should generalize cleanly to OIDC subject linkage so TAP does not need one-off identity tables per protocol forever.
@@ -117,7 +119,7 @@ This same pattern should generalize cleanly to OIDC subject linkage so TAP does 
 ----
 RID: `req-grid-usersaml-mapping`
 
-Status: `Proposed`
+Status: `Retired`
 
 SAML attributes should map into TAP user fields through explicit, provider-aware rules rather than implicit field overwrites.
 
@@ -142,9 +144,9 @@ This is where many integrations get messy. The spec should make provider-specifi
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grid-usersaml-mapping-1 | Subject Mapping Explicit | Proposed | The attribute used as the durable upstream identity is explicitly configured. | |
-| req-grid-usersaml-mapping-2 | Profile Field Mapping Explicit | Proposed | Email/name and similar profile fields are mapped through explicit configuration rather than assumed by convention alone. | |
-| req-grid-usersaml-mapping-3 | TAP-Owned Fields Protected | Proposed | The mapping policy distinguishes between provider-managed profile fields and TAP-owned fields that should not be overwritten automatically. | |
+| req-grid-usersaml-mapping-1 | Subject Mapping Explicit | Retired | The attribute used as the durable upstream identity is explicitly configured. | |
+| req-grid-usersaml-mapping-2 | Profile Field Mapping Explicit | Retired | Email/name and similar profile fields are mapped through explicit configuration rather than assumed by convention alone. | |
+| req-grid-usersaml-mapping-3 | TAP-Owned Fields Protected | Retired | The mapping policy distinguishes between provider-managed profile fields and TAP-owned fields that should not be overwritten automatically. | |
 
 #### Future
 Later work may add per-field sync policies such as "write once," "sync always," or "sync if blank" once real provider diversity shows where the sharp edges are.
@@ -153,7 +155,7 @@ Later work may add per-field sync policies such as "write once," "sync always," 
 ----
 RID: `req-grid-usersaml-provision`
 
-Status: `Proposed`
+Status: `Retired`
 
 SAML login should resolve an assertion to an existing TAP user when possible and create a new TAP user only under explicit provisioning rules.
 
@@ -179,11 +181,11 @@ This is where enterprise expectations vary most. The spec should support both pe
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grid-usersaml-provision-1 | Existing Linked Account Preferred | Proposed | SAML login first attempts resolution through an existing provider-linked identity record. | |
-| req-grid-usersaml-provision-2 | Controlled Reconciliation | Proposed | Secondary matching such as email reconciliation happens only through explicit policy rather than hidden assumptions. | |
-| req-grid-usersaml-provision-3 | Provisioning Policy Explicit | Proposed | TAP supports an explicit policy choice between automatic user creation and admin-controlled provisioning. | |
-| req-grid-usersaml-provision-4 | SAML Defaults To Human Users | Proposed | SAML-provisioned users default to `user_kind=human` unless a more explicit trusted flow intentionally provisions a different kind. | |
-| req-grid-usersaml-provision-5 | Local Disablement Still Applies | Proposed | A TAP user marked inactive cannot log in through SAML even if upstream authentication succeeds. | |
+| req-grid-usersaml-provision-1 | Existing Linked Account Preferred | Retired | SAML login first attempts resolution through an existing provider-linked identity record. | |
+| req-grid-usersaml-provision-2 | Controlled Reconciliation | Retired | Secondary matching such as email reconciliation happens only through explicit policy rather than hidden assumptions. | |
+| req-grid-usersaml-provision-3 | Provisioning Policy Explicit | Retired | TAP supports an explicit policy choice between automatic user creation and admin-controlled provisioning. | |
+| req-grid-usersaml-provision-4 | SAML Defaults To Human Users | Retired | SAML-provisioned users default to `user_kind=human` unless a more explicit trusted flow intentionally provisions a different kind. | |
+| req-grid-usersaml-provision-5 | Local Disablement Still Applies | Retired | A TAP user marked inactive cannot log in through SAML even if upstream authentication succeeds. | |
 
 #### Future
 Future enterprise work may add domain allowlists, JIT group assignment, or quarantine flows for ambiguous identity matches.
@@ -192,7 +194,7 @@ Future enterprise work may add domain allowlists, JIT group assignment, or quara
 ----
 RID: `req-grid-usersaml-authz`
 
-Status: `Proposed`
+Status: `Retired`
 
 Once a SAML assertion has been resolved to a TAP user and login succeeds, the rest of the system should treat that session like any other Django-authenticated session.
 
@@ -215,9 +217,9 @@ This is what keeps the product from growing separate "SAML user" and "local user
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grid-usersaml-authz-1 | Canonical User After Login | Proposed | Successful SAML login yields the same canonical TAP user object used by the rest of the app. | |
-| req-grid-usersaml-authz-2 | Standard Authz Still Applies | Proposed | Django permissions, groups, and account flags continue to govern authorization after SAML login. | |
-| req-grid-usersaml-authz-3 | User-Owned Features Remain Stable | Proposed | User context and other user-owned TAP features attach to the canonical user regardless of login source. | |
+| req-grid-usersaml-authz-1 | Canonical User After Login | Retired | Successful SAML login yields the same canonical TAP user object used by the rest of the app. | |
+| req-grid-usersaml-authz-2 | Standard Authz Still Applies | Retired | Django permissions, groups, and account flags continue to govern authorization after SAML login. | |
+| req-grid-usersaml-authz-3 | User-Owned Features Remain Stable | Retired | User context and other user-owned TAP features attach to the canonical user regardless of login source. | |
 
 #### Future
 If TAP later exposes last-auth-source or provider metadata in admin, that should be treated as informational metadata rather than a new application principal type.
@@ -226,7 +228,7 @@ If TAP later exposes last-auth-source or provider metadata in admin, that should
 ----
 RID: `req-grid-usersaml-multiidp`
 
-Status: `Backlog`
+Status: `Retired`
 
 TAP should reserve support for multiple SAML Identity Providers, but the first implementation may start with one configured provider.
 
@@ -250,8 +252,8 @@ Even if only one IdP is configured on day one, assuming global uniqueness of a S
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grid-usersaml-multiidp-1 | Provider Identity Part Of Linkage | Backlog | The linkage design includes provider identity as part of the uniqueness contract. | |
-| req-grid-usersaml-multiidp-2 | Single-Provider V1 Does Not Block Multi-Provider Future | Backlog | A first implementation with one IdP does not make schema or mapping assumptions that prevent later multi-IdP support. | |
+| req-grid-usersaml-multiidp-1 | Provider Identity Part Of Linkage | Retired | The linkage design includes provider identity as part of the uniqueness contract. | |
+| req-grid-usersaml-multiidp-2 | Single-Provider V1 Does Not Block Multi-Provider Future | Retired | A first implementation with one IdP does not make schema or mapping assumptions that prevent later multi-IdP support. | |
 
 #### Future
 OIDC and SAML multi-provider administration may eventually want a shared "external auth provider" abstraction above protocol-specific details.
