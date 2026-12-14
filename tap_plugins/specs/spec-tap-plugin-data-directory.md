@@ -723,6 +723,8 @@ runs belong to core, not to the plugin, and need no declaration.
 | req-tap-plugin-datadir-scratch-10 | Never Across A Mount | Implemented | Core's automatic removal (a run's close, an abandon, a stage's exit and the sweeps) never enters a directory on another device beneath the tree. The tree is left, with a log record naming it. | tap#1859: the purge walker's device check, reused. |
 | req-tap-plugin-datadir-scratch-7 | Reported, Not A Stray | Implemented | The plugin report's `scratch` object validates against the report schema and counts the run directories present; `.tap-runs` is never listed as an orphan or a stray. | |
 
+The sweep's report carries any refusal. When a run type cannot be read, the scratch sweep removes no scratch, staging is swept as before, and the refusal names the type and the exception's class only, never the exception's text, which can quote row values. The refusal is a `warnings` entry on the sweep's report: boot prints it, and the scheduler's tick logs it at WARNING (`[5c24]`). It is never only a log line. Pinned by `tap_cares/tests/test_run_type_owner_guard.py`.
+
 ### The Scratch Environment
 ----
 RID: `req-tap-plugin-datadir-scratch-env`
