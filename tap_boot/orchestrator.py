@@ -1,16 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-<<<<<<< ours
 TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/aa0a6b406ef1 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
 TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/aa0a6b406ef1 (derivation) — the fixed,
-=======
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/aa0a6b406ef1 (derivation) — run_boot is the single
-    canonical standup path the command and the spawn bridge both invoke.
-
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/aa0a6b406ef1 (derivation) — the fixed,
->>>>>>> theirs
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,

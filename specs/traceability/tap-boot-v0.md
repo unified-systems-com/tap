@@ -24,8 +24,8 @@ Reasons verbatim from each `Trace:` line; ⚠ marks zero-ACID exempt.
 | --- | --- | --- | --- | --- |
 | `req-boot-ai-section` | Implemented | Verified | `bounds_from_section` | `req-boot-ai-section-1`, `req-boot-ai-section-2`, `req-boot-ai-section-3`, `req-boot-ai-section-4`, `req-boot-ai-section-5`, `req-boot-ai-section-6` |
 | `req-boot-api-routes` | In Development | Verified | `apply_routes` | `req-boot-api-routes-2`, `req-boot-api-routes-3`, `req-boot-api-routes-4`, `req-boot-api-routes-5`, `req-boot-api-routes-6`, `req-boot-api-routes-7`, `req-boot-api-routes-8` |
-| `req-boot-app` | Implemented | Implemented | `<module>`, `<module>`, `<module>` | — |
-| `req-boot-phases` | Implemented | Verified | `<module>`, `<module>` | `req-boot-phases-5`, `req-boot-phases-6`, `req-boot-phases-7`, `req-boot-phases-8` |
+| `req-boot-app` | Implemented | Implemented | `<module>`, `<module>` | — |
+| `req-boot-phases` | Implemented | Verified | `<module>` | `req-boot-phases-5`, `req-boot-phases-6`, `req-boot-phases-7`, `req-boot-phases-8` |
 | `req-boot-profile` | Implemented | Verified | `<module>` | `req-boot-profile-6` |
 | `req-boot-record-operator` | Proposed | Tested | — | `req-boot-record-operator-1`, `req-boot-record-operator-2` |
 | `req-boot-release-tagged-last` | Implemented | Tested | — | `req-boot-release-tagged-last-1`, `req-boot-release-tagged-last-2`, `req-boot-release-tagged-last-3`, `req-boot-release-tagged-last-4`, `req-boot-release-tagged-last-5` |
