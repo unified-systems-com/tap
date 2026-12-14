@@ -156,7 +156,7 @@ def resolve_var(
 ) -> ResolvedVar:
     """Resolve a boot variable by the precedence ladder (`req-boot-variable-resolution-1`).
 
-    TAP-IMPLEMENTS: req-boot-variable-resolution@f3d6bf5deee4/9a2cce3b0b77 (derivation) — the one function every boot setting
+    TAP-IMPLEMENTS: req-boot-variable-resolution@c4b616355688/9a2cce3b0b77 (derivation) — the one function every boot setting
         is resolved by: a flag over the environment over the record, with the source of the winner.
 
     Precedence: flag > env > profile > default. The flag layer is the flags the running command put

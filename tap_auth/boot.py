@@ -209,7 +209,8 @@ def agent_oauth_from_section(section: dict[str, Any] | None) -> AgentOAuth:
         problem = _value_problem(name, value)
         if problem:
             unusable.append(name)
-            problems.append(f"{_where(name)} is {problem}")
+            layer = "the environment" if resolved.source == "env" else "the record"
+            problems.append(f"{_where(name)}, set by {layer}, is {problem}")
         else:
             values[name] = value
 
@@ -218,6 +219,21 @@ def agent_oauth_from_section(section: dict[str, Any] | None) -> AgentOAuth:
             if source[name] == "default":
                 problems.append(f"the server is enabled but {_where(name)} is not stated")
     return AgentOAuth(values, source, tuple(problems), tuple(unusable))
+
+
+def record_agent_oauth(section: dict[str, Any] | None, record_variable: Callable[[str, str, Any, str], None]) -> None:
+    """Hand each agent authorization server setting some layer set to ``record_variable``, with its source.
+
+    A setting no layer set is not recorded. The signing key entry is the secret's name, never key
+    material: a value that was refused is recorded as `UNUSABLE_VALUE` with its source, never as
+    given, because it may be a key pasted where its name belongs (req-boot-variable-resolution-9).
+    """
+    resolved = agent_oauth_from_section(section)
+    for name in AGENT_OAUTH_KEYS:
+        if name in resolved.values:
+            record_variable(SECTION, agent_oauth_ladder_key(name), resolved.values[name], resolved.source[name])
+        elif name in resolved.unusable:
+            record_variable(SECTION, agent_oauth_ladder_key(name), UNUSABLE_VALUE, resolved.source[name])
 
 
 def agent_oauth_for_settings(profile_id: str) -> dict[str, Any]:

@@ -1,6 +1,6 @@
 """`manage.py boot` — the canonical TAP standup (req-boot-app).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/2a7ba4ba3247 (surface) — the one canonical standup
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/25efec48207b (surface) — the one canonical standup
     command; dev and customer deployments both enter here.
 
 One explicit command stands a fresh, migrated database up to a populated, usable
@@ -109,7 +109,7 @@ class Command(BaseCommand):
     def handle(self, *args: Any, **options: Any) -> None:
         """Put this run's flags in force, resolve the two named settings, then run.
 
-        TAP-IMPLEMENTS: req-boot-variable-resolution@f3d6bf5deee4/f94dca6cf658 (surface) — the boot command's flag layer: the
+        TAP-IMPLEMENTS: req-boot-variable-resolution@c4b616355688/f94dca6cf658 (surface) — the boot command's flag layer: the
             generic ``--set`` and the two named flags enter the one ladder here, and a refused flag
             stops the command before any write or record.
         """
@@ -198,6 +198,11 @@ class Command(BaseCommand):
                     # and this record says which (req-boot-variable-resolution-7).
                     aborted.record_variable("boot", "profile", profile_id, resolved_profile.source)
                     aborted.record_variable("population", "collections", collections.value, collections.source)
+                    # So are the agent sign-in settings, when the record can be read at all: a load
+                    # refused for one of them still says which layer set each (req-boot-variable-resolution-9).
+                    from tap_auth.boot import read_auth_section, record_agent_oauth
+
+                    record_agent_oauth(read_auth_section(profile_id), aborted.record_variable)
                     aborted.finish_aborted("boot", f"profile load failed: {exc}")
                 except BootRecordUnwritable as record_exc:
                     # The profile error is the one to report; the record failure rides along.

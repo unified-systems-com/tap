@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/540d5129dc27 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/de3d17c3ae03 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/540d5129dc27 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/de3d17c3ae03 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -278,7 +278,7 @@ def run_boot(
             _phase_spine_columns(say)
 
         # Before the phase that checks them, so a boot the check stops still records where each came from.
-        _record_agent_oauth(profile, rec)
+        _record_agent_oauth((profile.auth if profile is not None else None) or {}, rec)
         with rec.phase("auth"):
             _phase_auth(profile, say)
         _record_ai_bounds(profile, rec)
@@ -584,28 +584,15 @@ def _record_ai_bounds(profile: BootProfile | None, rec: NullBootRecord) -> None:
         rec.record_variable("ai", f"bounds__{name}", value, resolved["source"][name])
 
 
-def _record_agent_oauth(profile: BootProfile | None, rec: NullBootRecord) -> None:
+def _record_agent_oauth(auth_section: dict[str, Any], rec: NullBootRecord) -> None:
     """Record each agent authorization server setting some layer set, with the layer it came from.
 
-    Recorded, not verified: the auth phase's ``check_agent_oauth`` is the one validator. A setting no
-    layer set is absent from the record. The signing key entry is the secret's name, never key material:
-    a value that was refused is recorded as unusable with its source, never as given.
+    Recorded, not verified: the auth phase's ``check_agent_oauth`` is the one validator. The reading
+    and the never-record-a-refused-value rule are ``tap_auth.boot.record_agent_oauth``'s.
     """
-    from tap_auth.boot import (
-        AGENT_OAUTH_KEYS,
-        SECTION,
-        UNUSABLE_VALUE,
-        agent_oauth_from_section,
-        agent_oauth_ladder_key,
-    )
+    from tap_auth.boot import record_agent_oauth
 
-    resolved = agent_oauth_from_section((profile.auth if profile is not None else None) or {})
-    for name in AGENT_OAUTH_KEYS:
-        if name in resolved.values:
-            rec.record_variable(SECTION, agent_oauth_ladder_key(name), resolved.values[name], resolved.source[name])
-        elif name in resolved.unusable:
-            # The layer that gave it is recorded; the refused value is not (it may be a pasted key).
-            rec.record_variable(SECTION, agent_oauth_ladder_key(name), UNUSABLE_VALUE, resolved.source[name])
+    record_agent_oauth(auth_section, rec.record_variable)
 
 
 def _phase_web(profile: BootProfile | None, say: Echo, rec: NullBootRecord) -> None:

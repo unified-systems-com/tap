@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@16f73031a630/f5f4c1abd677 (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@16f73031a630/b3190bdb1826 (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@08569e4a374d/f5f4c1abd677 (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@08569e4a374d/b3190bdb1826 (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a
@@ -364,6 +364,7 @@ def _parse(profile_id: str, data: dict[str, Any]) -> BootProfile:
             for e in data.get("configurations", [])
         ),
     )
+    _refuse_unusable_signing_key_name(profile_id, data)
     consumers = list(_auth_and_install_consumers(data))
     if identity.secret_ref:
         # The secret key's pointer consumes its entry (rule B); parse_declaration already refused a
@@ -434,6 +435,23 @@ def _secret_entries(profile_id: str, data: dict[str, Any]) -> tuple[RequiredSecr
     return tuple(entries)
 
 
+def _refuse_unusable_signing_key_name(profile_id: str, data: dict[str, Any]) -> None:
+    """Refuse a signing key name that is not a name before the secrets rules run (req-boot-variable-resolution-9).
+
+    A refused name is no consumer, so with nothing else naming its entry the stale-entry rule would
+    fail first and tell the operator to remove an entry, when the fix is the setting. The refusal
+    names the setting and the layer that set it, never the value.
+    """
+    from tap_auth.boot import KEY_SIGNING_KEY, agent_oauth_from_section
+
+    auth = data.get("auth")
+    resolved = agent_oauth_from_section(auth if isinstance(auth, dict) else None)
+    if KEY_SIGNING_KEY in resolved.unusable:
+        raise BootProfileError(
+            f"Boot profile '{profile_id}': agent authorization server: " + "; ".join(resolved.problems)
+        )
+
+
 def _auth_and_install_consumers(data: dict[str, Any]) -> Iterator[tuple[str, str]]:
     """``(ref, consumer label)`` for the secret consumers outside population (req-tap-aws-secrets).
 
@@ -461,10 +479,13 @@ def _auth_and_install_consumers(data: dict[str, Any]) -> Iterator[tuple[str, str
 
     effective = agent_oauth_from_section(auth if isinstance(auth, dict) else None)
     effective_key = effective.values.get(KEY_SIGNING_KEY)
-    if isinstance(effective_key, str) and effective_key and effective_key != declared_key:
-        # The key the environment names is a consumer too, so a record with no entry for it is reported.
-        # Counted with the server on or off, as the record's own is above: turning the server off by
-        # the environment must not make the entry stale. Only a usable name reaches here.
+    from_environment = effective.source.get(KEY_SIGNING_KEY) == "env"
+    if from_environment and isinstance(effective_key, str) and effective_key and effective_key != declared_key:
+        # The key the ENVIRONMENT names is a consumer too, so a record with no entry for it is reported.
+        # Counted with the server on or off: turning the server off by the environment must not make
+        # the entry stale. A name the record gives is counted above and only while the record enables
+        # the server, as before; a disabled record's key name consumes nothing. Only a usable name
+        # reaches here.
         yield f"{AUTH_CONSUMER_SCOPE}:{effective_key}", "agent authorization server signing key (environment)"
     for plugin in (data.get("install") or {}).get("plugins") or []:
         if not isinstance(plugin, dict) or not step_enabled(plugin):

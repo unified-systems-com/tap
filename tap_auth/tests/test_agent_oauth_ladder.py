@@ -150,7 +150,7 @@ def test_the_boot_record_carries_each_effective_value_and_its_source(monkeypatch
     seen: list[tuple[str, str, object, str]] = []
     rec = SimpleNamespace(record_variable=lambda s, k, v, src: seen.append((s, k, v, src)))
     monkeypatch.setenv(REFRESH, "86400")
-    _record_agent_oauth(SimpleNamespace(auth=RECORD), rec)  # type: ignore[arg-type]
+    _record_agent_oauth(RECORD, rec)  # type: ignore[arg-type]
     assert seen == [
         ("auth", "agent_oauth__enabled", True, "profile"),
         ("auth", "agent_oauth__access_token_lifetime_seconds", 3600, "profile"),
@@ -158,7 +158,7 @@ def test_the_boot_record_carries_each_effective_value_and_its_source(monkeypatch
         ("auth", "agent_oauth__signing_key_secret", "agent-oauth-dev", "profile"),
     ]
     seen.clear()
-    _record_agent_oauth(SimpleNamespace(auth=None), rec)  # type: ignore[arg-type]
+    _record_agent_oauth({}, rec)  # type: ignore[arg-type]
     assert seen == [("auth", "agent_oauth__refresh_token_lifetime_seconds", 86400, "env")]
 
 
@@ -193,7 +193,7 @@ def test_a_refused_value_reaches_no_boot_record_and_no_message(monkeypatch: pyte
     monkeypatch.setenv(name, _LEAK_CANARY)
     seen: list[tuple[str, str, object, str]] = []
     rec = SimpleNamespace(record_variable=lambda s, k, v, src: seen.append((s, k, v, src)))
-    _record_agent_oauth(SimpleNamespace(auth=RECORD), rec)  # type: ignore[arg-type]
+    _record_agent_oauth(RECORD, rec)  # type: ignore[arg-type]
     assert "canary" not in repr(seen)
     assert (auth_boot.UNUSABLE_VALUE, "env") in [(value, source) for _s, _k, value, source in seen]
 
@@ -244,3 +244,59 @@ def test_turning_off_a_server_the_environment_turned_on_leaves_its_secrets_entry
         monkeypatch.setenv(ENABLED, enabled)
         profile = load_profile("env_only_agent")
         assert "auth:agent-oauth-dev" in {entry.ref for entry in profile.required_secrets}
+
+
+@pytest.mark.spec("req-boot-variable-resolution-9")
+def test_a_key_name_the_record_gives_while_it_leaves_the_server_off_consumes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, settings
+) -> None:
+    """Only the environment's key name is the added consumer; a disabled record's name keeps no entry alive."""
+    import json
+    from pathlib import Path
+
+    from tap_boot.profile import BootProfileError, _auth_and_install_consumers, load_profile
+
+    disabled = {"agent_oauth": {"description": "off", "enabled": False, "signing_key_secret": "agent-oauth-dev"}}
+    assert list(_auth_and_install_consumers({"auth": disabled})) == []
+
+    source = json.loads((Path(settings.BASE_DIR) / "boot" / "core_dev_agent.boot.json").read_text())
+    source["auth"]["agent_oauth"] = disabled["agent_oauth"]
+    (tmp_path / "record_off.boot.json").write_text(json.dumps(source))
+    monkeypatch.setattr("tap_boot.profile.boot_dir", lambda: tmp_path)
+    with pytest.raises(BootProfileError, match="req-boot-required-secrets-4"):
+        load_profile("record_off")
+
+
+@pytest.mark.spec("req-boot-variable-resolution-9")
+def test_a_key_name_that_is_not_a_name_is_what_the_operator_is_told_not_a_stale_entry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, settings
+) -> None:
+    """With the environment's name the entry's only consumer, a refused name is reported as the setting to fix."""
+    import json
+    from pathlib import Path
+
+    from tap_boot.profile import BootProfileError, load_profile
+
+    source = json.loads((Path(settings.BASE_DIR) / "boot" / "core_dev_agent.boot.json").read_text())
+    del source["auth"]["agent_oauth"]
+    (tmp_path / "env_only_agent.boot.json").write_text(json.dumps(source))
+    monkeypatch.setattr("tap_boot.profile.boot_dir", lambda: tmp_path)
+    monkeypatch.setenv(ENABLED, "true")
+    monkeypatch.setenv(ACCESS, "3600")
+    monkeypatch.setenv(REFRESH, "86400")
+    monkeypatch.setenv(KEY, "Not A Name")
+    with pytest.raises(BootProfileError) as refused:
+        load_profile("env_only_agent")
+    message = str(refused.value)
+    assert KEY in message and "set by the environment" in message and "not the name of a secret" in message
+    assert "req-boot-required-secrets-4" not in message and "Not A Name" not in message
+
+
+@pytest.mark.spec("req-boot-variable-resolution-9")
+def test_a_boot_that_cannot_load_its_record_still_records_the_refused_settings_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(KEY, "Not A Name")
+    seen: list[tuple[str, str, object, str]] = []
+    auth_boot.record_agent_oauth({}, lambda s, k, v, src: seen.append((s, k, v, src)))
+    assert seen == [("auth", "agent_oauth__signing_key_secret", auth_boot.UNUSABLE_VALUE, "env")]
