@@ -118,6 +118,37 @@ RUN_FIELD_CRUD_SCHEMA: dict[str, dict[str, Any]] = {
     },
 }
 
+# The parent link a workflow step carries (spec-tap-cares-workflow, "Parent Link"): the run that started
+# this one, and the name the parent gave it in `ctx.start_run`. Null and empty for a top-level run. Plain
+# UUID, no foreign key, the same convention as `run_id` on run-minted nodes.
+PARENT_LINK_CRUD_SCHEMA: dict[str, dict[str, Any]] = {
+    "parent_run_id": {"type": ["string", "null"], "format": "uuid"},
+    "step_name": {"type": "string"},
+}
+
+PARENT_LINK_VALIDATION_SCHEMA: dict[str, dict[str, Any]] = {
+    name: {"validation": "jsonschema", "schema": schema} for name, schema in PARENT_LINK_CRUD_SCHEMA.items()
+}
+
+
+class ParentLinkMixin(models.Model):
+    """The parent link of a run that a workflow started (spec-tap-cares-workflow, "Parent Link").
+
+    Abstract: the four run types a workflow can start or be (collection, emission, action, workflow)
+    carry it. `(parent_run_id, step_name)` identifies a step within its parent; the run tree is a search
+    over `parent_run_id`.
+    """
+
+    parent_run_id = models.UUIDField(null=True, blank=True, db_index=True)
+    # Unbounded, as the house stores vendor-given text (no cap without a measured limit; George's rule).
+    # db_default as request_provenance does (0020): an older state's writer, which predates this column,
+    # still inserts a row, and the column is NOT NULL.
+    step_name = models.TextField(blank=True, default="", db_default="")
+
+    class Meta:
+        abstract = True
+
+
 RUN_FIELD_VALIDATION_SCHEMA: dict[str, dict[str, Any]] = {
     "status": {"validation": "jsonschema", "schema": RUN_FIELD_CRUD_SCHEMA["status"]},
     "closed_by": {"validation": "jsonschema", "schema": RUN_FIELD_CRUD_SCHEMA["closed_by"]},
