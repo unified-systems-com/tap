@@ -1711,3 +1711,57 @@ def arming_write(config_id: uuid.UUID) -> Iterator[None]:
         yield
     finally:
         _ARMING_WRITE.reset(token)
+
+
+class WorkflowJob(BaseModel):
+    """The record of one workflow run, as a plain BaseModel in PR 4 (req-tap-cares-workflow-kind).
+
+    INERT (PR 4): it does NOT carry RunMixin, so the mop-up sweep does not enrol it, and nothing creates
+    one outside tests. PR 5 adds RunMixin and makes it a run type, together with its owner branch in
+    run_lifecycle._as_owner and the sweep, status, model_links and target wiring, in the same PR.
+    Spec: tap_cares/specs/spec-tap-cares-workflow.md, "Inert Job Model (PR 4)".
+    """
+
+    ENTITY_TYPE: ClassVar[str] = "workflow_job"
+    MODEL_VERSION: ClassVar[int] = 1
+    SELF_OWNING: ClassVar[bool] = True
+    ENTITY_NAME: ClassVar[str] = "Workflow Job"
+    ENTITY_DESCRIPTION: ClassVar[str] = (
+        "The record of one workflow run: the workflow version and plugin build it ran with. Inert until PR 5."
+    )
+    NATURAL_KEY: ClassVar[Keyless] = KEYLESS
+    NATURAL_KEY_REASON: ClassVar[str] = "a run: an act of this grid"
+    EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "workflow_job"}
+    INTERNAL_ONLY: ClassVar[bool] = True
+
+    FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        "workflow_version": {"type": ["integer", "null"], "minimum": 1},
+        "plugin_slug": {"type": "string", "maxLength": 255},
+        "plugin_release": {"type": "string", "maxLength": 64},
+        "plugin_commit": {"type": "string", "maxLength": 64},
+        "source_hash": {"type": "string", "maxLength": 64},
+        "requested_by": {"type": ["integer", "null"], "minimum": 1},
+        "deadline_at": {"type": ["string", "null"], "format": "date-time"},
+        "enqueued_at": {"type": ["string", "null"], "format": "date-time"},
+        "task_started_at": {"type": ["string", "null"], "format": "date-time"},
+    }
+
+    workflow_version = models.PositiveIntegerField(null=True, blank=True)
+    plugin_slug = models.CharField(max_length=255, blank=True, default="")
+    plugin_release = models.CharField(max_length=64, blank=True, default="")
+    plugin_commit = models.CharField(max_length=64, blank=True, default="")
+    source_hash = models.CharField(max_length=64, blank=True, default="")
+    requested_by = models.BigIntegerField(null=True, blank=True)
+    deadline_at = models.DateTimeField(null=True, blank=True)
+    enqueued_at = models.DateTimeField(null=True, blank=True)
+    task_started_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta(BaseModel.Meta):
+        db_table = "tap_cares_workflow_job"
+
+    def get_name(self) -> str:
+        return f"Workflow job {self.entity_id}"
+
+    def __str__(self) -> str:
+        return self.get_name()

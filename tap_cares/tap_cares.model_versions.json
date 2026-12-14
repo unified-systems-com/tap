@@ -12942,6 +12942,127 @@
         "fingerprint": "300b53001a5c37847cb9e27e45e0a03c9a5918ea83a52e3d3a905dee1121b7a8",
         "version": 4
       }
+    ],
+    "workflow_job": [
+      {
+        "definition": {
+          "constraints": [],
+          "edge_rules": {
+            "inbound": null,
+            "outbound": null
+          },
+          "event_time": {
+            "shape": "none"
+          },
+          "fields": {
+            "deadline_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "enqueued_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "id": {
+              "null": false,
+              "primary_key": true,
+              "type": "BigAutoField"
+            },
+            "plugin_commit": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "plugin_release": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "plugin_slug": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "requested_by": {
+              "null": true,
+              "type": "BigIntegerField"
+            },
+            "source_hash": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "task_started_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "workflow_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            }
+          },
+          "key": "keyless",
+          "service_schema": {
+            "create_required": [],
+            "fields": {
+              "deadline_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "enqueued_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "plugin_commit": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "plugin_release": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "plugin_slug": {
+                "maxLength": 255,
+                "type": "string"
+              },
+              "requested_by": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "source_hash": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "task_started_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "workflow_version": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "validation": {}
+          }
+        },
+        "fingerprint": "f00b73f44063537155f1a81423ffa2ddf7ec7a2513015acf75ec251d60bbdb69",
+        "version": 1
+      }
     ]
   }
 }
