@@ -35,6 +35,8 @@ Version 1 is lean by design. The aim is a workflow that works end to end. Anythi
 | req-tap-cares-workflow-view | [Shipped View](#shipped-view) | Proposed | An optional run layout a workflow may ship; administrivia uses it when present |
 | req-tap-cares-workflow-admin-list | [Administrivia Workflow List](#administrivia-workflow-list) | Proposed | The CARES page lists each workflow with its version and latest run |
 | req-tap-cares-workflow-generic-viewer | [Generic Workflow Viewer](#generic-workflow-viewer) | Proposed | A workflow with no shipped layout gets a generic profile page built from its declaration and runs |
+| req-tap-cares-workflow-node | [Workflow Node And Reach Edge](#workflow-node-and-reach-edge) | Proposed | A registered workflow has a `Workflow` node, reconciled at boot, with `HAS_WORKFLOW_JOB` written at start |
+| req-tap-cares-workflow-reach-edge | [Workflow Node And Reach Edge](#workflow-node-and-reach-edge) | Proposed | A `REACHES` edge from the workflow node to each registered manifest target, reconciled from `MANIFEST` |
 
 ## A Separate Kind
 
@@ -158,6 +160,17 @@ Status: `Proposed`
 
 Each run model gains `parent_run_id`: a nullable plain UUID, indexed, with no foreign key, the same convention as `run_id` on run-minted nodes. A top-level run has it null. A step run also stores `step_name`, the name given to `ctx.start_run`, beside it. The run tree is a search over `parent_run_id`, and `(parent_run_id, step_name)` identifies a step within its parent.
 
+## First Creator Checklist
+
+The start call (PR 5b-2) is the first code that creates a `WorkflowJob`. In the same PR it must wire, and test, each of these:
+
+1. the run lifecycle's sweep and abandonment, so an abandoned workflow run is closed by the mop-up (already wired by PR 5a's owner branch);
+2. run-configuration status (`tap_cares/run_configuration_status.py`), so its occupancy and counts are read;
+3. model links (already recorded by PR 5a and PR 5b-1);
+4. the target lists in `tap_cares/apps.py`.
+
+It also writes `HAS_WORKFLOW_JOB` (`req-tap-cares-workflow-node-2`) and removes the wiring allowance in `tap_cares/tests/test_workflow_job_inert.py`. Source: tap#1936 item 2.
+
 ## Run Capability Checked
 
 RID: `req-tap-cares-workflow-authority`
@@ -196,6 +209,13 @@ Status: `Proposed`
 
 The CARES page gains a Workflows section: a simple list, one row per registered workflow, showing its name, its `WORKFLOW_VERSION`, its latest run's status and time, and a link to its viewer. It sits in the Future Subsystems area of the CARES homepage (`spec-tap-cares-administrivia.md`), beside receivers, emitters and actions. A more elegant listing is a later change.
 
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-workflow-admin-list-1 | One Row Per Workflow | Proposed | The Workflows section has one row per registered workflow, and shows its name, key, `WORKFLOW_VERSION` and manifest size. | Declared from `workflow_registry`. |
+| req-tap-cares-workflow-admin-list-2 | Latest Run Shown | Proposed | Each row shows the latest run's status and start time, from its `WorkflowJob`, or "never run" when there is none. | Reads the workflow node (`req-tap-cares-workflow-node`) and its `HAS_WORKFLOW_JOB` edges. |
+| req-tap-cares-workflow-admin-list-3 | Links To The Viewer | Proposed | Each row links to its generic viewer page (`req-tap-cares-workflow-generic-viewer`), or to its shipped layout when one exists (`req-tap-cares-workflow-view`). | |
+| req-tap-cares-workflow-admin-list-4 | Empty State | Proposed | With no workflow registered, the section says so in words and shows no table. | |
+
 ## Generic Workflow Viewer
 
 RID: `req-tap-cares-workflow-generic-viewer`
@@ -223,9 +243,48 @@ A workflow with no shipped layout gets a generic viewer page, generated from its
 - **Recent runs:** the 25 most recent runs of this workflow per page, newest first, with status, timing and an error summary. The page pages through older runs rather than refusing them (`paginate, don't refuse`). The page size is 25 (Q72d, ruled).
 - **Provenance, collapsed:** the manifest source, the run sources, and the time basis.
 
-**Reuse.** The viewer is the standard graph panel (`tap_viz/panels/graph_panel`) with the viewer panel (`tap_web/panels/viewer_panel.html`) for the tables, on a synthetic page served the way `object_view` serves its pages. It does not roll its own graph. The panel's dot background is a panel option (`req-viz-panel-background`), not a viewer-local style (Q72b, ruled: the standard graph panel, with an option to draw dots). The graph's placement is data: stage is a step's depth in the parent-link tree and order is `started_at`, both stamped by the search. Whether the graph runtime can place by a stamped stage without new JavaScript is not verified. If it cannot, the gap is a tap_viz capability, asked for as a follow-on.
+**Reuse.** The viewer is the standard graph panel (`tap_viz/panels/graph_panel`) with the viewer panel (`tap_web/panels/viewer_panel.html`) for the tables, on a synthetic page served the way `object_view` serves its pages. It does not roll its own graph. The panel's dot background is a panel option (`req-viz-panel-background`), not a viewer-local style (Q72b, ruled: the standard graph panel, with an option to draw dots). The graph's placement is data: stage is a step's depth in the parent-link tree and order is `started_at`. The viewer's layout module stamps both (`data._stage`, `data._order`), and the stage-column layout of `spec-viz-nested-projection.md` places by them. A Search cannot stamp them, so the stamping belongs to the layout module, not the search. If a stamped stage cannot be placed without new JavaScript, the gap is a tap_viz capability, asked for as a follow-on.
+
+**Search binding (Q117a, ruled).** The graph panel binds a Search rooted at the workflow node (`req-tap-cares-workflow-node`). The Search returns that node, the nodes its `REACHES` edges point at (`req-tap-cares-workflow-reach-edge`), and, after PR 5b-2, the step job rows. Count states are drawn only for nodes the Search returns. A declared target with no registered node is listed in the manifest table, not drawn (not observable). Steps are table-only until grid hotlinks or a tap_viz capability can draw a parent-to-step link: until then the parent link is a field, not an edge.
+
+**First-pass acceptance criteria.** The viewer's contents are the list above. Each is an acceptance criterion:
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-workflow-generic-viewer-1 | Declaration Header | Proposed | The page header shows the workflow's name, `WORKFLOW_VERSION`, and its latest run's status badge. | |
+| req-tap-cares-workflow-generic-viewer-2 | Manifest Table | Proposed | The manifest table shows each entry's kind, key, required range, the target's actual version, and whether the target is registered. | |
+| req-tap-cares-workflow-generic-viewer-3 | Declared Reach Graph | Proposed | The graph draws the workflow node and its `REACHES` targets, with the three count states and a legend. | Through the search binding above. |
+| req-tap-cares-workflow-generic-viewer-4 | Recent Runs Paged | Proposed | Recent runs show 25 per page, newest first, with pagination to older runs. | Q72d. |
+| req-tap-cares-workflow-generic-viewer-5 | Failure From The Sealed Report | Proposed | The latest run's errors come from its sealed report, `failure` and `failure_kind`. | |
+| req-tap-cares-workflow-generic-viewer-6 | In-Progress Shown By Status | Proposed | A running or queued run shows its status, and no per-step progress beyond status. | Q69c: status only for v1. |
+| req-tap-cares-workflow-generic-viewer-7 | Steps Table After 5b | Proposed | After PR 5b-2, each step's job row appears in the steps table with its name, kind, key and the range against the target's version. | Table only; the graph draws steps only once a parent-to-step edge exists. |
+| req-tap-cares-workflow-generic-viewer-8 | Provenance Collapsed | Proposed | Provenance (manifest source, run sources, time basis) is collapsed at the foot of the page. | |
 
 **Design (design-page).** A profile. The header answers "what is this and should I worry" in two seconds. The subject block holds the facts a reader would otherwise scroll for: name, version, latest status, and the latest run's start and finish. The graph and its legend come next, then the steps table, then the recent-runs table, which is what a return visit scrolls to. Every section opens with a meaning line. Three states stay distinct: a declared entry never used, a step observed, and a target not observable. Times are viewer-local. The workflow's own `ENTITY_ICON` sits beside the title (`tap_grid/specs/spec-grid-icon.md`).
+
+## Workflow Node And Reach Edge
+
+RID: `req-tap-cares-workflow-node`
+
+Status: `Proposed`
+
+A registered workflow has an on-grid `Workflow` node, mirroring the `Action` node: its NATURAL_KEY is the workflow registry key, and it is reconciled from `workflow_registry` at boot, as `reconcile_action_nodes` does for actions. Its fields are `name`, `workflow_registry`, `workflow_version`, `deadline_seconds`, and `secret_kinds`. Each workflow run is linked to its node by `HAS_WORKFLOW_JOB`, which is written at start (the start call, PR 5b-2), so "latest run of this workflow" is an edge query. Ruled by George as Q116 a.
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-workflow-node-1 | Node Per Registered Workflow | Proposed | Boot reconciles one `Workflow` node per registered workflow, keyed by the registry key. | Mirrors `req-tap-cares-action-node`. |
+| req-tap-cares-workflow-node-2 | Run Linked At Start | Proposed | Starting a run writes a `HAS_WORKFLOW_JOB` edge from the workflow node to the run's `WorkflowJob`. | Written by the start call (PR 5b-2). |
+
+RID: `req-tap-cares-workflow-reach-edge`
+
+Status: `Proposed`
+
+Each registered manifest target a workflow declares gets a `REACHES` edge from the workflow node to that target's collector, emitter, action or workflow node. Boot writes the edges from the workflow's `MANIFEST`, and removes an edge when its entry leaves the manifest. Targets with no registered node get no edge, and the viewer lists them as not observable. Ruled by George as Q117 a.
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-workflow-reach-edge-1 | Edge Per Registered Target | Proposed | Each manifest entry whose target is registered has one `REACHES` edge from the workflow node. | |
+| req-tap-cares-workflow-reach-edge-2 | Edge Removed With Its Entry | Proposed | An edge whose manifest entry has left the workflow's `MANIFEST` is removed at the next boot reconcile. | |
 
 ## Decisions
 
