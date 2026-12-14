@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@16f73031a630/b3190bdb1826 (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@16f73031a630/0c46d7196959 (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@08569e4a374d/b3190bdb1826 (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@08569e4a374d/0c46d7196959 (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a
@@ -479,14 +479,17 @@ def _auth_and_install_consumers(data: dict[str, Any]) -> Iterator[tuple[str, str
 
     effective = agent_oauth_from_section(auth if isinstance(auth, dict) else None)
     effective_key = effective.values.get(KEY_SIGNING_KEY)
-    from_environment = effective.source.get(KEY_SIGNING_KEY) == "env"
-    if from_environment and isinstance(effective_key, str) and effective_key and effective_key != declared_key:
-        # The key the ENVIRONMENT names is a consumer too, so a record with no entry for it is reported.
-        # Counted with the server on or off: turning the server off by the environment must not make
-        # the entry stale. A name the record gives is counted above and only while the record enables
-        # the server, as before; a disabled record's key name consumes nothing. Only a usable name
-        # reaches here.
-        yield f"{AUTH_CONSUMER_SCOPE}:{effective_key}", "agent authorization server signing key (environment)"
+    named_by_environment = effective.source.get(KEY_SIGNING_KEY) == "env"
+    uncounted = isinstance(effective_key, str) and bool(effective_key) and effective_key != declared_key
+    # Three rules, and a name is counted once. Above: the record's name while the RECORD enables the
+    # server. Here: (1) the name the ENVIRONMENT gives, with the server on or off, so turning the
+    # server off by the environment never makes its entry stale; (2) the effective name while the
+    # server is effectively ON, whichever layer gave it, because that is the key the server will load
+    # (a record that leaves the server off and names a key, turned on by the environment alone). A
+    # disabled record's name with the server off consumes nothing. Only a usable name reaches here.
+    if uncounted and (named_by_environment or effective.enabled):
+        label = "environment" if named_by_environment else "enabled by the environment"
+        yield f"{AUTH_CONSUMER_SCOPE}:{effective_key}", f"agent authorization server signing key ({label})"
     for plugin in (data.get("install") or {}).get("plugins") or []:
         if not isinstance(plugin, dict) or not step_enabled(plugin):
             continue

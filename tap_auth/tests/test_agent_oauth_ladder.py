@@ -300,3 +300,31 @@ def test_a_boot_that_cannot_load_its_record_still_records_the_refused_settings_s
     seen: list[tuple[str, str, object, str]] = []
     auth_boot.record_agent_oauth({}, lambda s, k, v, src: seen.append((s, k, v, src)))
     assert seen == [("auth", "agent_oauth__signing_key_secret", auth_boot.UNUSABLE_VALUE, "env")]
+
+
+@pytest.mark.spec("req-boot-variable-resolution-9")
+def test_a_record_that_leaves_the_server_off_boots_when_the_environment_alone_turns_it_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, settings
+) -> None:
+    """The key the server will load is a secrets consumer, whichever layer named it."""
+    import json
+    from pathlib import Path
+
+    from tap_boot.profile import BootProfileError, _auth_and_install_consumers, load_profile
+
+    off = {**RECORD["agent_oauth"], "enabled": False}
+    source = json.loads((Path(settings.BASE_DIR) / "boot" / "core_dev_agent.boot.json").read_text())
+    source["auth"]["agent_oauth"] = off
+    (tmp_path / "record_off.boot.json").write_text(json.dumps(source))
+    monkeypatch.setattr("tap_boot.profile.boot_dir", lambda: tmp_path)
+    # Off by every layer: the entry is stale, as before.
+    with pytest.raises(BootProfileError, match="req-boot-required-secrets-4"):
+        load_profile("record_off")
+
+    monkeypatch.setenv(ENABLED, "true")
+    assert agent_oauth_from_section({"agent_oauth": off}).serving
+    assert [ref for ref, _ in _auth_and_install_consumers({"auth": {"agent_oauth": off}})] == ["auth:agent-oauth-dev"]
+    profile = load_profile("record_off")
+    assert "auth:agent-oauth-dev" in {entry.ref for entry in profile.required_secrets}
+    # And a record enabled by itself is still counted once.
+    assert [ref for ref, _ in _auth_and_install_consumers({"auth": RECORD})] == ["auth:agent-oauth-dev"]
