@@ -1713,21 +1713,22 @@ def arming_write(config_id: uuid.UUID) -> Iterator[None]:
         _ARMING_WRITE.reset(token)
 
 
-class WorkflowJob(BaseModel):
-    """The record of one workflow run, as a plain BaseModel in PR 4 (req-tap-cares-workflow-kind).
+class WorkflowJob(BaseModel, RunMixin):
+    """The record of one workflow run (req-tap-cares-workflow-kind, spec-tap-cares-workflow).
 
-    INERT (PR 4): it does NOT carry RunMixin, so the mop-up sweep does not enrol it, and nothing creates
-    one outside tests. PR 5 adds RunMixin and makes it a run type, together with its owner branch in
-    run_lifecycle._as_owner and the sweep, status, model_links and target wiring, in the same PR.
-    Spec: tap_cares/specs/spec-tap-cares-workflow.md, "Inert Job Model (PR 4)".
+    A run type since PR 5a: it carries RunMixin, so the mop-up sweep enrols it, and its owner branch is
+    run_lifecycle._as_owner with the workflow program actor. Still inert: nothing creates one until the
+    start call (PR 5b), which must also wire run configuration status and the target lists in apps.py.
+    Spec: tap_cares/specs/spec-tap-cares-workflow.md, "Inert Job Model".
     """
 
     ENTITY_TYPE: ClassVar[str] = "workflow_job"
-    MODEL_VERSION: ClassVar[int] = 1
+    # Version 2: the run convention (RunMixin) joins the record (PR 5a). Its apply_version migration is 0027.
+    MODEL_VERSION: ClassVar[int] = 2
     SELF_OWNING: ClassVar[bool] = True
     ENTITY_NAME: ClassVar[str] = "Workflow Job"
     ENTITY_DESCRIPTION: ClassVar[str] = (
-        "The record of one workflow run: the workflow version and plugin build it ran with. Inert until PR 5."
+        "The record of one workflow run: the workflow version and plugin build it ran with. Nothing creates one until the start call (PR 5b)."
     )
     NATURAL_KEY: ClassVar[Keyless] = KEYLESS
     NATURAL_KEY_REASON: ClassVar[str] = "a run: an act of this grid"
@@ -1735,7 +1736,10 @@ class WorkflowJob(BaseModel):
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "workflow_job"}
     INTERNAL_ONLY: ClassVar[bool] = True
 
+    HAS_DEADLINE: ClassVar[bool] = True
+
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        **RUN_FIELD_CRUD_SCHEMA,
         "workflow_version": {"type": ["integer", "null"], "minimum": 1},
         "plugin_slug": {"type": "string", "maxLength": 255},
         "plugin_release": {"type": "string", "maxLength": 64},
@@ -1745,6 +1749,10 @@ class WorkflowJob(BaseModel):
         "deadline_at": {"type": ["string", "null"], "format": "date-time"},
         "enqueued_at": {"type": ["string", "null"], "format": "date-time"},
         "task_started_at": {"type": ["string", "null"], "format": "date-time"},
+    }
+
+    FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        **RUN_FIELD_VALIDATION_SCHEMA,
     }
 
     workflow_version = models.PositiveIntegerField(null=True, blank=True)

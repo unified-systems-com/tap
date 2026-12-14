@@ -187,7 +187,7 @@ def _actor_for(kind: str) -> Any:
     capability, and it is closed by the collector's actor, as it was before an action existed. Any
     other kind is refused.
     """
-    from tap_auth.actors import ACTION, COLLECTOR, EMITTER, RECEIVER, get_builtin_actor
+    from tap_auth.actors import ACTION, COLLECTOR, EMITTER, RECEIVER, WORKFLOW, get_builtin_actor
 
     if kind == "collector":
         return get_builtin_actor(COLLECTOR)
@@ -197,6 +197,8 @@ def _actor_for(kind: str) -> Any:
         return get_builtin_actor(ACTION)
     if kind == "receiver":
         return get_builtin_actor(RECEIVER)
+    if kind == "workflow":
+        return get_builtin_actor(WORKFLOW)
     if kind == "":
         return get_builtin_actor(COLLECTOR)
     raise ValueError(
@@ -221,7 +223,7 @@ def _as_owner(model: type[Any], capability: str = "grid.write") -> Any:
 
     from tap_auth.actors import acting_as
     from tap_auth.enforcement import authorized
-    from tap_cares.models import ActionJob, CollectionJob, EmissionJob, ReceptionJob
+    from tap_cares.models import ActionJob, CollectionJob, EmissionJob, ReceptionJob, WorkflowJob
     from tap_grid.caller_context import CallerContext
 
     if model is CollectionJob:
@@ -232,6 +234,8 @@ def _as_owner(model: type[Any], capability: str = "grid.write") -> Any:
         actor = _actor_for("action")
     elif model is ReceptionJob:
         actor = _actor_for("receiver")
+    elif model is WorkflowJob:
+        actor = _actor_for("workflow")
     elif model.SELF_OWNING:
         raise TypeError(
             f"{_label(model)} is an owner job type that is not a collection, an emission or an action job; no "

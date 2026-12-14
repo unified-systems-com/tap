@@ -124,6 +124,16 @@
       "assignable_to": [
         "program"
       ]
+    },
+    "tap_cares.workflow": {
+      "description": "The shared bundle for ALL workflow runs in 5a: the run's own bookkeeping (WorkflowJob) and the grid reads that bookkeeping needs. It holds no run capability in 5a: a workflow cannot start a collector, emitter, action or workflow run until PR 5b adds those, with the requester check as the real limit (Q69a). No import, delete, file or reconcile capability. Program-only.",
+      "capabilities": [
+        "grid.read",
+        "grid.write"
+      ],
+      "assignable_to": [
+        "program"
+      ]
     }
   }
 }
