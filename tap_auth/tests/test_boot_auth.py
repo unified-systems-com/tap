@@ -198,11 +198,18 @@ def test_an_enabled_agent_server_with_no_usable_key_fails_boot(settings, tmp_pat
     """PR #1796 review (Codex): the signing key is checked at boot, not at the first token request."""
     import pytest
 
-    from tap_auth.boot import AuthBootError, _validate_agent_oauth_signing_key
+    from tap_auth.boot import AuthBootError, check_agent_oauth
 
     settings.TAP_SECRETS_ROOT = str(tmp_path)
-    block = {"agent_oauth": {"enabled": True, "signing_key_secret": "agent-oauth-dev"}}
+    block = {
+        "agent_oauth": {
+            "enabled": True,
+            "access_token_lifetime_seconds": 3600,
+            "refresh_token_lifetime_seconds": 2592000,
+            "signing_key_secret": "agent-oauth-dev",
+        }
+    }
     with pytest.raises(AuthBootError, match="mint_dev_oidc_signing_key"):
-        _validate_agent_oauth_signing_key(block, echo=lambda _line: None)
-    _validate_agent_oauth_signing_key({"agent_oauth": {"enabled": False}}, echo=lambda _line: None)
-    _validate_agent_oauth_signing_key({}, echo=lambda _line: None)
+        check_agent_oauth(block, echo=lambda _line: None)
+    check_agent_oauth({"agent_oauth": {"enabled": False}}, echo=lambda _line: None)
+    check_agent_oauth({}, echo=lambda _line: None)
