@@ -2450,9 +2450,8 @@
               "type": "CharField"
             },
             "step_name": {
-              "max_length": 128,
               "null": false,
-              "type": "CharField"
+              "type": "TextField"
             },
             "task_result_id": {
               "max_length": 128,
@@ -2710,7 +2709,6 @@
                 "type": "string"
               },
               "step_name": {
-                "maxLength": 128,
                 "type": "string"
               },
               "task_result_id": {
@@ -2797,7 +2795,6 @@
               },
               "step_name": {
                 "schema": {
-                  "maxLength": 128,
                   "type": "string"
                 },
                 "validation": "jsonschema"
@@ -2805,7 +2802,7 @@
             }
           }
         },
-        "fingerprint": "87bb79e581bb6c41cce941f4a1d2b93f2936614c4f68252dfa00ae1b5ac3ef18",
+        "fingerprint": "e7d061adf85021a1f608001db21be73d8414d25835c3f0799a93bc0e63bb7073",
         "version": 4
       }
     ],
@@ -6641,9 +6638,8 @@
               "type": "CharField"
             },
             "step_name": {
-              "max_length": 128,
               "null": false,
-              "type": "CharField"
+              "type": "TextField"
             },
             "task_result_id": {
               "max_length": 128,
@@ -6901,7 +6897,6 @@
                 "type": "string"
               },
               "step_name": {
-                "maxLength": 128,
                 "type": "string"
               },
               "task_result_id": {
@@ -6994,7 +6989,6 @@
               },
               "step_name": {
                 "schema": {
-                  "maxLength": 128,
                   "type": "string"
                 },
                 "validation": "jsonschema"
@@ -7009,7 +7003,7 @@
             }
           }
         },
-        "fingerprint": "6e1c64efa7c47afcccb8ac3abc562146794c847062d59f648b3b30ae3cb1caec",
+        "fingerprint": "14b99a602ea48033bb5e6cd727c87ea3d4c46cf940e81de07caa5a32804d532e",
         "version": 9
       }
     ],
@@ -10239,9 +10233,8 @@
               "type": "CharField"
             },
             "step_name": {
-              "max_length": 128,
               "null": false,
-              "type": "CharField"
+              "type": "TextField"
             },
             "task_result_id": {
               "max_length": 128,
@@ -10544,7 +10537,6 @@
                 "type": "string"
               },
               "step_name": {
-                "maxLength": 128,
                 "type": "string"
               },
               "task_result_id": {
@@ -10657,7 +10649,6 @@
               },
               "step_name": {
                 "schema": {
-                  "maxLength": 128,
                   "type": "string"
                 },
                 "validation": "jsonschema"
@@ -10665,7 +10656,7 @@
             }
           }
         },
-        "fingerprint": "3f4b1c878582d98b78cb39a3c2561267ddec23685a6f9737d73000e5fd93f546",
+        "fingerprint": "f1de7a4bd859f441d5f2869879a97a76c91b94fcacffc73f468f5fc726b4e453",
         "version": 5
       }
     ],
@@ -15540,9 +15531,8 @@
               "type": "CharField"
             },
             "step_name": {
-              "max_length": 128,
               "null": false,
-              "type": "CharField"
+              "type": "TextField"
             },
             "task_started_at": {
               "null": true,
@@ -15712,7 +15702,6 @@
                 "type": "string"
               },
               "step_name": {
-                "maxLength": 128,
                 "type": "string"
               },
               "task_started_at": {
@@ -15792,7 +15781,6 @@
               },
               "step_name": {
                 "schema": {
-                  "maxLength": 128,
                   "type": "string"
                 },
                 "validation": "jsonschema"
@@ -15800,7 +15788,7 @@
             }
           }
         },
-        "fingerprint": "124ac8c681636abe11bff42a71595baae64e3de0e8cc2baf6a6e64d5f3181ce1",
+        "fingerprint": "8e63aa3d08ac4d419992a189ce974d54d2bc355cef9e6688398f13098c8b6f8d",
         "version": 3
       }
     ]

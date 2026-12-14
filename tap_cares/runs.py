@@ -123,7 +123,7 @@ RUN_FIELD_CRUD_SCHEMA: dict[str, dict[str, Any]] = {
 # UUID, no foreign key, the same convention as `run_id` on run-minted nodes.
 PARENT_LINK_CRUD_SCHEMA: dict[str, dict[str, Any]] = {
     "parent_run_id": {"type": ["string", "null"], "format": "uuid"},
-    "step_name": {"type": "string", "maxLength": 128},
+    "step_name": {"type": "string"},
 }
 
 PARENT_LINK_VALIDATION_SCHEMA: dict[str, dict[str, Any]] = {
@@ -140,7 +140,8 @@ class ParentLinkMixin(models.Model):
     """
 
     parent_run_id = models.UUIDField(null=True, blank=True, db_index=True)
-    step_name = models.CharField(max_length=128, blank=True, default="")
+    # Unbounded, as the house stores vendor-given text (no cap without a measured limit; George's rule).
+    step_name = models.TextField(blank=True, default="")
 
     class Meta:
         abstract = True
