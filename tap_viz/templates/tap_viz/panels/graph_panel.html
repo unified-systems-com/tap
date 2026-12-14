@@ -20,7 +20,7 @@
 {% else %}
 
 <div id="tap-graph-container-{{ panel.entity_id }}"
-     class="tap-cy-static-grid relative w-full border border-slate-200 rounded-lg {% if graph_height == '100%' %}flex-1 min-h-0{% endif %}"
+     class="{{ graph_background_class }} relative w-full border border-slate-200 rounded-lg {% if graph_height == '100%' %}flex-1 min-h-0{% endif %}"
      style="height: {{ graph_height }};"
      data-placement="{{ graph_placement }}"
      data-nesting="{{ graph_nesting_enabled|yesno:'true,false' }}"{% if graph_zoom_settle %}

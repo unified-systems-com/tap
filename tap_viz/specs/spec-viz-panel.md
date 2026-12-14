@@ -501,6 +501,7 @@ The administrivia plugin system view rolled its own graph and its own dot backdr
 - `background` is an optional panel config key (`req-viz-panel-config`), accepting `grid` or `dots`.
 - `dots` draws a CSS radial-gradient of 1px dots on an 18px pitch, in the panel's existing grid colour token, on the existing ground. The grid's CSS in `tap_viz/static/tap_viz/css/panel-graph.css` (`.tap-cy-static-grid`) is not changed.
 - The backdrop is a fixed layer under the canvas. It does not track pan or zoom, the same as the grid.
+- The backdrop class is chosen in the panel's view context (`graph_background_class`, from `background`), so the template carries it and the graph's JavaScript is unchanged. An unknown value is refused by the config schema and degrades to the grid in the view.
 
 #### Development
 The option is general to every graph panel. A workflow's viewer uses it, and so does any other panel that wants dots.
@@ -511,7 +512,7 @@ The option is general to every graph panel. A workflow's viewer uses it, and so 
 | --- | --- | :---: | --- | --- |
 | req-viz-panel-background-1 | Option Values | Proposed | `background` accepts `grid` or `dots`; any other value is refused at config validation. | |
 | req-viz-panel-background-2 | Dots Replace The Grid | Proposed | With `dots`, the backdrop is dots and draws no grid lines. | |
-| req-viz-panel-background-3 | Grid Without The Key | Proposed | Without the key the panel draws the grid as it does today. | The default is a decision point: an explicit required key would change every existing panel config. |
+| req-viz-panel-background-3 | Grid Without The Key | Proposed | Without the key the panel draws the grid as it does today. | Ruled (Q78): the grid is the default. An explicit required key would change every existing panel config. The default is a cosmetic exception to Q85c. |
 | req-viz-panel-background-4 | Static Backdrop | Proposed | The backdrop does not move with pan or zoom. | |
 
 ## Deferred Areas
