@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/84a77d148fb3 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/540d5129dc27 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/84a77d148fb3 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/540d5129dc27 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -588,13 +588,24 @@ def _record_agent_oauth(profile: BootProfile | None, rec: NullBootRecord) -> Non
     """Record each agent authorization server setting some layer set, with the layer it came from.
 
     Recorded, not verified: the auth phase's ``check_agent_oauth`` is the one validator. A setting no
-    layer set is absent from the record. The signing key entry is the secret's name, never key material.
+    layer set is absent from the record. The signing key entry is the secret's name, never key material:
+    a value that was refused is recorded as unusable with its source, never as given.
     """
-    from tap_auth.boot import SECTION, agent_oauth_from_section, agent_oauth_ladder_key
+    from tap_auth.boot import (
+        AGENT_OAUTH_KEYS,
+        SECTION,
+        UNUSABLE_VALUE,
+        agent_oauth_from_section,
+        agent_oauth_ladder_key,
+    )
 
     resolved = agent_oauth_from_section((profile.auth if profile is not None else None) or {})
-    for name, value in resolved.values.items():
-        rec.record_variable(SECTION, agent_oauth_ladder_key(name), value, resolved.source[name])
+    for name in AGENT_OAUTH_KEYS:
+        if name in resolved.values:
+            rec.record_variable(SECTION, agent_oauth_ladder_key(name), resolved.values[name], resolved.source[name])
+        elif name in resolved.unusable:
+            # The layer that gave it is recorded; the refused value is not (it may be a pasted key).
+            rec.record_variable(SECTION, agent_oauth_ladder_key(name), UNUSABLE_VALUE, resolved.source[name])
 
 
 def _phase_web(profile: BootProfile | None, say: Echo, rec: NullBootRecord) -> None:

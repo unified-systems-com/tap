@@ -99,6 +99,8 @@ KEY_ENABLED: Final = "enabled"
 KEY_ACCESS_LIFETIME: Final = "access_token_lifetime_seconds"
 KEY_REFRESH_LIFETIME: Final = "refresh_token_lifetime_seconds"
 KEY_SIGNING_KEY: Final = "signing_key_secret"
+#: What the boot record holds in place of a value that was refused: the value itself is never written.
+UNUSABLE_VALUE: Final = "(unusable value, not recorded)"
 #: The four agent authorization server settings on the ladder (req-boot-variable-resolution).
 AGENT_OAUTH_KEYS: Final[tuple[str, ...]] = (KEY_ENABLED, KEY_ACCESS_LIFETIME, KEY_REFRESH_LIFETIME, KEY_SIGNING_KEY)
 _LIFETIME_KEYS: Final = (KEY_ACCESS_LIFETIME, KEY_REFRESH_LIFETIME)
@@ -119,12 +121,16 @@ def agent_oauth_ladder_key(name: str) -> str:
 class AgentOAuth:
     """The agent authorization server's four settings as resolved, each with the layer it came from."""
 
-    #: Only the settings some layer set; a setting no layer set is absent, never defaulted.
+    #: Only the settings some layer set with a usable value; a setting no layer set is absent, never defaulted.
     values: dict[str, Any]
     #: ``env``, ``profile`` or ``default`` (unset) for each of the four.
     source: dict[str, str]
-    #: Why the server cannot serve as resolved. Empty when it is off, or on and complete.
+    #: Why the settings cannot be used as resolved. Empty when every supplied value is usable and
+    #: the server is off, or on and complete.
     problems: tuple[str, ...]
+    #: The settings a layer supplied with a value that was refused. Such a value is in ``values``
+    #: nowhere and in no problem text; ``source`` still says which layer gave it.
+    unusable: tuple[str, ...] = ()
 
     @property
     def enabled(self) -> bool:
@@ -157,6 +163,19 @@ def _from_env(name: str, raw: Any) -> Any:
     return text
 
 
+def _value_problem(name: str, value: Any) -> str | None:
+    """Why ``value`` is not one this setting takes, or None. The text never repeats the value."""
+    if name == KEY_ENABLED:
+        if isinstance(value, bool):
+            return None
+        return f"not one of {', '.join((*_TRUE_WORDS, *_FALSE_WORDS))}"
+    if name in _LIFETIME_KEYS:
+        return None if type(value) is int and value >= 1 else "not a whole number of seconds, 1 or more"
+    if isinstance(value, str) and _SECRET_KEY_NAME.fullmatch(value):
+        return None
+    return "not the name of a secret (lower case letters, digits, '-')"
+
+
 def agent_oauth_from_section(section: dict[str, Any] | None) -> AgentOAuth:
     """Resolve ``auth.agent_oauth`` through the environment over the record, setting by setting.
 
@@ -167,40 +186,38 @@ def agent_oauth_from_section(section: dict[str, Any] | None) -> AgentOAuth:
     that is on with a lifetime or the key unset by every layer is a problem, not a guess
     (req-tap-auth-oauth-lifetimes-1). Settings and the boot both call this, so they cannot disagree.
 
-    An environment value for ``enabled`` that is not a true or false word is a problem and is never
-    read as on. The signing key is a name in the ``auth`` secret scope; the secret itself stays the
-    record's to declare.
+    Every value a layer supplies is checked, with the server on or off; only being stated at all
+    depends on the server being on. A value that is not one the setting takes is a problem, is never
+    read as on, and is kept nowhere (``unusable`` names the setting). The signing key is a name in
+    the ``auth`` secret scope; the secret itself stays the record's to declare.
     """
     raw_block = (section or {}).get(AGENT_OAUTH_BLOCK)
     block = raw_block if isinstance(raw_block, dict) else {}
     flat = {agent_oauth_ladder_key(name): block[name] for name in AGENT_OAUTH_KEYS if name in block}
     values: dict[str, Any] = {}
     source: dict[str, str] = {}
+    unusable: list[str] = []
+    problems: list[str] = []
     for name in AGENT_OAUTH_KEYS:
         resolved = resolve_var(SECTION, agent_oauth_ladder_key(name), profile_section=flat, default=None)
         source[name] = resolved.source
         if resolved.source == "default":
             continue
-        values[name] = _from_env(name, resolved.value) if resolved.source == "env" else resolved.value
+        value = _from_env(name, resolved.value) if resolved.source == "env" else resolved.value
+        # Every supplied value is checked, server on or off. One that fails is dropped here and
+        # never repeated: a key pasted where its name belongs must reach no message and no record.
+        problem = _value_problem(name, value)
+        if problem:
+            unusable.append(name)
+            problems.append(f"{_where(name)} is {problem}")
+        else:
+            values[name] = value
 
-    problems: list[str] = []
-    enabled = values.get(KEY_ENABLED)
-    if KEY_ENABLED in values and not isinstance(enabled, bool):
-        problems.append(
-            f"{_where(KEY_ENABLED)} is {enabled!r}, which is not one of {', '.join((*_TRUE_WORDS, *_FALSE_WORDS))}"
-        )
-    if enabled is True:
-        for name in _LIFETIME_KEYS:
-            if name not in values:
+    if values.get(KEY_ENABLED) is True:
+        for name in (*_LIFETIME_KEYS, KEY_SIGNING_KEY):
+            if source[name] == "default":
                 problems.append(f"the server is enabled but {_where(name)} is not stated")
-            elif type(values[name]) is not int or values[name] < 1:
-                problems.append(f"{_where(name)} is {values[name]!r}, which is not a whole number of seconds, 1 or more")
-        key = values.get(KEY_SIGNING_KEY)
-        if KEY_SIGNING_KEY not in values:
-            problems.append(f"the server is enabled but {_where(KEY_SIGNING_KEY)} is not stated")
-        elif not isinstance(key, str) or not _SECRET_KEY_NAME.fullmatch(key):
-            problems.append(f"{_where(KEY_SIGNING_KEY)} is not the name of a secret (lower case letters, digits, '-')")
-    return AgentOAuth(values, source, tuple(problems))
+    return AgentOAuth(values, source, tuple(problems), tuple(unusable))
 
 
 def agent_oauth_for_settings(profile_id: str) -> dict[str, Any]:

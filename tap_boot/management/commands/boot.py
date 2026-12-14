@@ -109,7 +109,7 @@ class Command(BaseCommand):
     def handle(self, *args: Any, **options: Any) -> None:
         """Put this run's flags in force, resolve the two named settings, then run.
 
-        TAP-IMPLEMENTS: req-boot-variable-resolution@f903e266fc3b/f94dca6cf658 (surface) — the boot command's flag layer: the
+        TAP-IMPLEMENTS: req-boot-variable-resolution@f3d6bf5deee4/f94dca6cf658 (surface) — the boot command's flag layer: the
             generic ``--set`` and the two named flags enter the one ladder here, and a refused flag
             stops the command before any write or record.
         """

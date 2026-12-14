@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@16f73031a630/ad9ebf898db4 (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@16f73031a630/f5f4c1abd677 (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@08569e4a374d/ad9ebf898db4 (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@08569e4a374d/f5f4c1abd677 (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a
@@ -461,8 +461,10 @@ def _auth_and_install_consumers(data: dict[str, Any]) -> Iterator[tuple[str, str
 
     effective = agent_oauth_from_section(auth if isinstance(auth, dict) else None)
     effective_key = effective.values.get(KEY_SIGNING_KEY)
-    if effective.enabled and isinstance(effective_key, str) and effective_key and effective_key != declared_key:
+    if isinstance(effective_key, str) and effective_key and effective_key != declared_key:
         # The key the environment names is a consumer too, so a record with no entry for it is reported.
+        # Counted with the server on or off, as the record's own is above: turning the server off by
+        # the environment must not make the entry stale. Only a usable name reaches here.
         yield f"{AUTH_CONSUMER_SCOPE}:{effective_key}", "agent authorization server signing key (environment)"
     for plugin in (data.get("install") or {}).get("plugins") or []:
         if not isinstance(plugin, dict) or not step_enabled(plugin):

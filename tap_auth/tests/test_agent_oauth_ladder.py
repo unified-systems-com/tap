@@ -98,7 +98,7 @@ def test_an_enabled_server_with_a_setting_no_layer_sets_stays_off_and_fails_boot
 @pytest.mark.parametrize(
     "name,value,message",
     [
-        (ENABLED, "flase", "is not one of true"),
+        (ENABLED, "flase", "not one of true"),
         (ACCESS, "0", "not a whole number of seconds"),
         (ACCESS, "-5", "not a whole number of seconds"),
         (REFRESH, "an hour", "not a whole number of seconds"),
@@ -172,6 +172,75 @@ def test_the_key_the_environment_names_is_a_secret_consumer_and_the_records_stay
     assert [ref for ref, _ in _auth_and_install_consumers(data)] == ["auth:agent-oauth-dev"]
     monkeypatch.setenv(KEY, "other-key")
     assert [ref for ref, _ in _auth_and_install_consumers(data)] == ["auth:agent-oauth-dev", "auth:other-key"]
-    monkeypatch.delenv(KEY)
     monkeypatch.setenv(ENABLED, "false")
+    assert [ref for ref, _ in _auth_and_install_consumers(data)] == ["auth:agent-oauth-dev", "auth:other-key"]
+    monkeypatch.delenv(KEY)
     assert [ref for ref, _ in _auth_and_install_consumers(data)] == ["auth:agent-oauth-dev"]
+
+
+# Stands for key material pasted where a setting belongs; it matches no setting's form.
+_LEAK_CANARY = "canary-5f1c-must-not-escape/MIIEvQIBADANBg+not+a+name"
+
+
+@pytest.mark.spec("req-boot-variable-resolution-9")
+@pytest.mark.parametrize("name", [ENABLED, ACCESS, REFRESH, KEY])
+def test_a_refused_value_reaches_no_boot_record_and_no_message(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """A key pasted where a setting belongs is recorded as unusable with its source, never as given."""
+    from types import SimpleNamespace
+
+    from tap_boot.orchestrator import _record_agent_oauth
+
+    monkeypatch.setenv(name, _LEAK_CANARY)
+    seen: list[tuple[str, str, object, str]] = []
+    rec = SimpleNamespace(record_variable=lambda s, k, v, src: seen.append((s, k, v, src)))
+    _record_agent_oauth(SimpleNamespace(auth=RECORD), rec)  # type: ignore[arg-type]
+    assert "canary" not in repr(seen)
+    assert (auth_boot.UNUSABLE_VALUE, "env") in [(value, source) for _s, _k, value, source in seen]
+
+    resolved = agent_oauth_from_section(RECORD)
+    assert "canary" not in repr(resolved)
+    with pytest.raises(AuthBootError) as refused:
+        check_agent_oauth(RECORD, echo=lambda _line: None)
+    assert "canary" not in str(refused.value) and name in str(refused.value)
+
+
+@pytest.mark.spec("req-boot-variable-resolution-9")
+@pytest.mark.parametrize("name,value", [(ACCESS, "soon"), (REFRESH, "0"), (KEY, "Not A Name"), (ENABLED, "maybe")])
+def test_a_malformed_value_is_refused_while_the_server_is_off(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    """Being stated depends on the server being on; being usable does not."""
+    monkeypatch.setenv(ENABLED, "false")
+    monkeypatch.setenv(name, value)
+    with pytest.raises(AuthBootError, match=name):
+        check_agent_oauth({}, echo=lambda _line: None)
+    # Off with nothing else stated is still fine.
+    monkeypatch.delenv(name)
+    monkeypatch.setenv(ENABLED, "false")
+    assert not check_agent_oauth({}, echo=lambda _line: None).enabled
+
+
+@pytest.mark.spec("req-boot-variable-resolution-9")
+def test_turning_off_a_server_the_environment_turned_on_leaves_its_secrets_entry_referenced(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, settings
+) -> None:
+    """A record with no agent_oauth block and a secrets entry only the environment's key name uses loads on and off."""
+    import json
+    from pathlib import Path
+
+    from tap_boot.profile import BootProfileError, load_profile
+
+    source = json.loads((Path(settings.BASE_DIR) / "boot" / "core_dev_agent.boot.json").read_text())
+    del source["auth"]["agent_oauth"]
+    (tmp_path / "env_only_agent.boot.json").write_text(json.dumps(source))
+    monkeypatch.setattr("tap_boot.profile.boot_dir", lambda: tmp_path)
+    # With no layer naming the key, the entry is stale: this is the rule the environment's name satisfies.
+    with pytest.raises(BootProfileError, match="req-boot-required-secrets-4"):
+        load_profile("env_only_agent")
+    monkeypatch.setenv(KEY, "agent-oauth-dev")
+    monkeypatch.setenv(ACCESS, "3600")
+    monkeypatch.setenv(REFRESH, "86400")
+    for enabled in ("true", "false"):
+        monkeypatch.setenv(ENABLED, enabled)
+        profile = load_profile("env_only_agent")
+        assert "auth:agent-oauth-dev" in {entry.ref for entry in profile.required_secrets}
