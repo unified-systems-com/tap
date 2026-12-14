@@ -142,18 +142,9 @@ A workflow may start a workflow. Where the child runs is part of this requiremen
 | req-tap-cares-workflow-nested-wait-3 | Deeper Than The Pool Completes | Proposed | A workflow nesting deeper than the workflow queue's thread count completes. | Test target for PR 5. |
 | req-tap-cares-workflow-nested-wait-4 | Terminate Covers Inline Children | Proposed | `terminate` of a parent ends its inline children; a run whose process holds an unrelated run is still refused. | Amends `spec-tap-cares-run-cancel.md`. |
 
-## Inert Job Model (PR 4)
+## Inert Job Model (PR 4, history)
 
-The `WorkflowJob` model and its migration are in tap, and nothing creates one. The model is a plain `BaseModel` in PR 4 and does **not** carry `RunMixin`. That matters: the mop-up sweep enrols every `RunMixin` type (`tap_cares/run_lifecycle.py`, `run_types()`), and an enrolled type with no owner branch in `_as_owner` makes the scratch sweep refuse the whole instance (`tap_plugins/datadir/_scratch.py:262`). So the record stays a plain model here. **PR 5 adds `RunMixin` and makes `WorkflowJob` a run type, with its owner branch and the wiring below, in the same PR.**
-
-**The first code that creates a `WorkflowJob` (PR 5's start call) must, in the same PR, wire it into:**
-
-1. the run lifecycle's sweep and abandonment (`tap_cares/run_lifecycle.py`), so an abandoned workflow run is closed by the mop-up;
-2. run-configuration status (`tap_cares/run_configuration_status.py`), so its occupancy and counts are read;
-3. `model_links` (`tap_cares/model_links.py`);
-4. the target lists in `tap_cares/apps.py`.
-
-Each is one branch per site, each tested (no kind table). `tap_cares/tests/test_workflow_job_inert.py` fails the moment non-test code creates a `WorkflowJob`, so this cannot be skipped. Until then the rows that need the wiring stay Proposed.
+PR 4 merged the `WorkflowJob` model and its migration as a plain `BaseModel`, and nothing created one. That is history: PR 5a (see "PR 5a" below) makes it a run type with `RunMixin`, and the start call in PR 5b is the first code that creates a row. The rule for that first creator is the start call's (PR 5b, Q113 conditions) and it is enforced by the guard `tap_cares/tests/test_workflow_job_inert.py`, which allows only the PR 5a wiring lines by exact text and fails any creation shape.
 
 ## PR 5a: The Run Type And Its Actor
 

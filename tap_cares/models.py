@@ -1718,7 +1718,7 @@ class WorkflowJob(BaseModel, RunMixin):
 
     A run type since PR 5a: it carries RunMixin, so the mop-up sweep enrols it, and its owner branch is
     run_lifecycle._as_owner with the workflow program actor. Still inert: nothing creates one until the
-    start call (PR 5b), which must also wire run configuration status, model links and the target lists.
+    start call (PR 5b), which must also wire run configuration status and the target lists in apps.py.
     Spec: tap_cares/specs/spec-tap-cares-workflow.md, "Inert Job Model".
     """
 
@@ -1728,7 +1728,7 @@ class WorkflowJob(BaseModel, RunMixin):
     SELF_OWNING: ClassVar[bool] = True
     ENTITY_NAME: ClassVar[str] = "Workflow Job"
     ENTITY_DESCRIPTION: ClassVar[str] = (
-        "The record of one workflow run: the workflow version and plugin build it ran with. Inert until PR 5."
+        "The record of one workflow run: the workflow version and plugin build it ran with. Nothing creates one until the start call (PR 5b)."
     )
     NATURAL_KEY: ClassVar[Keyless] = KEYLESS
     NATURAL_KEY_REASON: ClassVar[str] = "a run: an act of this grid"

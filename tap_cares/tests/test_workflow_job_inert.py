@@ -1,10 +1,9 @@
-"""WorkflowJob is inert in PR 4: nothing outside its own model file references it (spec-tap-cares-workflow).
+"""Nothing creates a WorkflowJob until the start call (PR 5b); spec-tap-cares-workflow, "Inert Job Model".
 
-The first code that refers to a WorkflowJob (PR 5's start call) must, in the same PR, wire it into
-run_lifecycle's sweep and abandonment, run-configuration status, model_links and the apps.py target
-lists, and add the owner branch the guard in test_run_type_owner_guard.py requires. This guard fails the
-moment any non-test code outside the model's file references the model, by any path, so that wiring
-cannot be skipped.
+Any non-test code that references the model fails this guard, except the exact wiring lines PR 5a adds
+in three files: the owner branch in run_lifecycle, the model-link version record, and the actor's
+description. Those lines are allowed by exact text, so every other line of those files is still scanned
+for a creation shape. PR 5b, the first creator, removes the allowance with the start call.
 """
 
 from __future__ import annotations
@@ -37,10 +36,24 @@ SCAN_ROOTS = (
 # `_workflow_jobs`) out of it.
 REFERENCE = re.compile(r"\bWorkflowJob\b|\bworkflowjob\b|[\"']workflow_job[\"']|\btap_cares_workflow_job\b")
 MODEL_FILE = "tap_cares/models.py"
-# PR 5a wiring, not creation: the owner branch in run_lifecycle._as_owner binds the workflow program actor
-# to WorkflowJob; model_links registers the type's version; tap_auth/sync.py describes the actor's rows.
-# PR 5b, the first creator, removes this allowance with the start call (Q113 conditions).
-OWNER_BRANCH_WIRING = frozenset({"tap_cares/run_lifecycle.py", "tap_cares/model_links.py", "tap_auth/sync.py"})
+# PR 5a wiring, not creation, allowed by exact line only (Q113 condition 1). Each pattern is matched against
+# the whole stripped line, so a creation added to one of these files is a different line and fails.
+WIRING_ALLOWED: dict[str, tuple[re.Pattern[str], ...]] = {
+    "tap_cares/run_lifecycle.py": (
+        re.compile(r"from tap_cares\.models import ActionJob, CollectionJob, EmissionJob, ReceptionJob, WorkflowJob"),
+        re.compile(r"elif model is WorkflowJob:"),
+    ),
+    "tap_cares/model_links.py": (re.compile(r'"workflow_job": TypeLinks\(\{2: Step\(_unchanged\)\}, oldest=1\),'),),
+    "tap_auth/sync.py": (
+        re.compile(
+            r"\"The shared workflow execution actor: a workflow run's own bookkeeping \(its WorkflowJob\) is written as \""
+        ),
+    ),
+}
+# Creation shapes on a line that names the model. Refused in every scanned file, wiring lines included.
+CREATION = re.compile(
+    r"\bWorkflowJob\s*\(|\.(objects|_default_manager)\.(create|bulk_create|get_or_create|update_or_create)\("
+)
 
 
 def _outside_the_class(text: str) -> str:
@@ -69,19 +82,54 @@ def _non_test_sources() -> Iterator[Path]:
                     yield Path(dirpath) / name
 
 
+def offenders_in(rel: str, text: str) -> list[str]:
+    """The lines of one file that reference the model outside its allowed wiring, or that create a row."""
+    if rel == MODEL_FILE:
+        text = _outside_the_class(text)  # only the WorkflowJob class definition is exempt
+    allowed = WIRING_ALLOWED.get(rel, ())
+    found = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        if not REFERENCE.search(line):
+            continue
+        if CREATION.search(line):
+            found.append(f"{rel}:{lineno}: creates a WorkflowJob: {stripped}")
+        elif not any(p.fullmatch(stripped) for p in allowed):
+            found.append(f"{rel}:{lineno}: {stripped}")
+    return found
+
+
 def test_nothing_outside_the_model_references_a_workflow_job() -> None:
-    offenders = []
+    offenders: list[str] = []
     for path in _non_test_sources():
-        text = path.read_text(encoding="utf-8", errors="replace")
         rel = path.relative_to(REPO).as_posix()
-        if rel in OWNER_BRANCH_WIRING:
-            continue  # PR 5a: the owner branch names the model to bind its actor; it creates nothing
-        if rel == MODEL_FILE:
-            text = _outside_the_class(text)  # only the WorkflowJob class definition is exempt
-        for lineno, line in enumerate(text.splitlines(), start=1):
-            if REFERENCE.search(line):
-                offenders.append(f"{path.relative_to(REPO)}:{lineno}: {line.strip()}")
-    assert offenders == [], "nothing may reference WorkflowJob until PR 5 wires it:\n" + "\n".join(offenders)
+        offenders += offenders_in(rel, path.read_text(encoding="utf-8", errors="replace"))
+    assert offenders == [], "only the PR 5a wiring lines may reference WorkflowJob until PR 5b:\n" + "\n".join(
+        offenders
+    )
+
+
+def test_a_creation_seeded_into_a_wiring_file_fails_the_guard():
+    # Condition 1: the three wiring files are scanned line by line, so a creation added to any of them fails.
+    seeded = {
+        "tap_cares/run_lifecycle.py": "def _x():\n    WorkflowJob.objects.create(entity_id=1)\n",
+        "tap_cares/model_links.py": "_ = WorkflowJob.objects.bulk_create([])\n",
+        "tap_auth/sync.py": "def sync():\n    WorkflowJob.objects.get_or_create(entity_id=1)\n",
+    }
+    for rel, text in seeded.items():
+        assert offenders_in(rel, text), f"a WorkflowJob creation in {rel} must fail the guard"
+
+
+def test_the_allowed_wiring_lines_pass_and_nothing_else_in_those_files_does():
+    run_lifecycle = "    from tap_cares.models import ActionJob, CollectionJob, EmissionJob, ReceptionJob, WorkflowJob\n    elif model is WorkflowJob:\n"
+    assert offenders_in("tap_cares/run_lifecycle.py", run_lifecycle) == []
+    assert (
+        offenders_in("tap_cares/model_links.py", '    "workflow_job": TypeLinks({2: Step(_unchanged)}, oldest=1),\n')
+        == []
+    )
+    # A reference that is not the exact wiring line is refused, even in an allowed file.
+    assert offenders_in("tap_cares/run_lifecycle.py", "    x = WorkflowJob\n")
+    assert offenders_in("tap_cares/model_links.py", "    y = WorkflowJob\n")
 
 
 def test_only_the_workflow_job_class_is_exempt_from_the_model_file():
