@@ -6,6 +6,7 @@ session `sync_auth` baseline runs first; each `run_boot` then converges it again
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from pathlib import Path
 from typing import Any
@@ -16,8 +17,10 @@ from django.core.management.base import BaseCommand
 from tap.plugin_testing import requires_plugins
 from tap_auth.actors import BOOTLOADER
 from tap_auth.models import Capability
+from tap_boot import orchestrator
 from tap_boot.orchestrator import BootError, run_boot
 from tap_boot.profile import BootProfile, FireCollectorStep, RequiredSecret, SeedPluginStep
+from tap_boot.record import NullBootRecord
 from tap_grid.grift.upgrade import build_header
 
 
@@ -1013,3 +1016,62 @@ def test_a_failed_deferred_collection_aborts_under_abort(monkeypatch):
 def test_an_unknown_collections_mode_is_refused():
     with pytest.raises(BootError, match="collections must be one of"):
         run_boot(None, collections="later")
+
+
+# --- population.on_failure on the ladder (req-boot-variable-resolution-8) ----------------------
+
+
+class _VariableLog(NullBootRecord):
+    def __init__(self) -> None:
+        self.variables: list[tuple[str, str, Any, str]] = []
+        self.aborted: list[str] = []
+
+    def record_variable(self, section: str, key: str, value: Any, source: str) -> None:
+        self.variables.append((section, key, value, source))
+
+    def finish_aborted(self, domain: str, reason: str, *, data: dict[str, Any] | None = None) -> None:
+        self.aborted.append(reason)
+
+
+@pytest.mark.spec("req-boot-variable-resolution-8")
+def test_on_failure_resolves_flag_over_environment_over_record_and_is_recorded(monkeypatch):
+    from tap import boot_settings
+
+    resolve = orchestrator._with_effective_on_failure
+    declared = _profile(on_failure="abort")
+    silent = dataclasses.replace(declared, on_failure_declared=False)
+    monkeypatch.delenv("TAP_BOOT_POPULATION__ON_FAILURE", raising=False)
+
+    log = _VariableLog()
+    assert resolve(silent, log).on_failure == "abort"
+    assert resolve(declared, log).on_failure == "abort"
+    monkeypatch.setenv("TAP_BOOT_POPULATION__ON_FAILURE", "Continue")
+    assert resolve(declared, log).on_failure == "continue"
+    with boot_settings.flags_in_force({("population", "on_failure"): "abort"}):
+        assert resolve(declared, log).on_failure == "abort"
+    assert log.variables == [
+        ("population", "on_failure", "abort", "default"),
+        ("population", "on_failure", "abort", "profile"),
+        ("population", "on_failure", "continue", "env"),
+        ("population", "on_failure", "abort", "flag"),
+    ]
+
+
+@pytest.mark.spec("req-boot-variable-resolution-8")
+def test_an_on_failure_the_environment_misspells_aborts_the_boot_before_any_phase(monkeypatch):
+    monkeypatch.setenv("TAP_BOOT_POPULATION__ON_FAILURE", "ignore")
+    monkeypatch.setattr(orchestrator, "_check_boot_invocation_context", lambda: None)
+    monkeypatch.setattr(orchestrator, "_phase_posture", lambda say: pytest.fail("a phase ran"))
+    log = _VariableLog()
+    with pytest.raises(BootError, match=r"population.on_failure \(source: env\): 'ignore' is not one of abort, continue"):
+        run_boot(_profile(), record=log)
+    assert log.variables == [] and len(log.aborted) == 1
+
+
+@pytest.mark.spec("req-boot-variable-resolution-8")
+def test_the_check_fails_on_an_on_failure_the_boot_would_refuse(monkeypatch):
+    monkeypatch.setenv("TAP_BOOT_POPULATION__ON_FAILURE", "ignore")
+    with pytest.raises(BootError, match="population.on_failure"):
+        orchestrator.check_profile(_profile())
+    monkeypatch.setenv("TAP_BOOT_POPULATION__ON_FAILURE", "continue")
+    assert orchestrator.check_profile(_profile()) == 0

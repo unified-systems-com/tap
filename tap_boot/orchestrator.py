@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/c52c9a596847 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/aa0a6b406ef1 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/c52c9a596847 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/aa0a6b406ef1 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -33,6 +33,7 @@ built here (spec v0 Scope).
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import sys
 import time
@@ -43,11 +44,12 @@ from typing import Any, cast
 from django.conf import settings
 from django.core.management.base import BaseCommand
 
+from tap import boot_settings
 from tap.flaws import HANDLING_OBSERVE_CONTINUE, flaw_class_for_path
 from tap.preboot import resolve_var
 from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor
 from tap_auth.sync import ensure_initial_admin, sync_auth
-from tap_boot.profile import BootProfile, FireCollectorStep, PopulationStep, SeedPluginStep
+from tap_boot.profile import DEFAULT_ON_FAILURE, BootProfile, FireCollectorStep, PopulationStep, SeedPluginStep
 from tap_boot.record import NullBootRecord
 
 logger = logging.getLogger(__name__)
@@ -175,6 +177,24 @@ COLLECTIONS_ONLY = "only"
 COLLECTIONS_MODES = (COLLECTIONS_RUN, COLLECTIONS_DEFER, COLLECTIONS_ONLY)
 
 
+def _with_effective_on_failure(profile: BootProfile, rec: NullBootRecord) -> BootProfile:
+    """The profile with ``population.on_failure`` resolved through the ladder, and the result recorded.
+
+    A flag over ``TAP_BOOT_POPULATION__ON_FAILURE`` over the record's value; a record that does not
+    say keeps the loader's ``abort``. Every later read of ``profile.on_failure`` sees the one
+    effective value, so no step can act on a different one than the boot record names.
+    """
+    declared = boot_settings.SETTING_ON_FAILURE
+    section = {"on_failure": profile.on_failure} if profile.on_failure_declared else {}
+    resolved = resolve_var("population", "on_failure", profile_section=section, default=DEFAULT_ON_FAILURE)
+    value = str(resolved.value).strip().lower() if isinstance(resolved.value, str) else resolved.value
+    problem = boot_settings.value_problem(declared, str(value))
+    if problem:
+        raise BootError(f"population.on_failure (source: {resolved.source}): {problem}. Aborting before any write.")
+    rec.record_variable("population", "on_failure", value, resolved.source)
+    return dataclasses.replace(profile, on_failure=value)
+
+
 def run_boot(
     profile: BootProfile | None,
     *,
@@ -205,6 +225,12 @@ def run_boot(
         raise BootError(f"collections must be one of {', '.join(COLLECTIONS_MODES)}; got {collections!r}")
     say = echo or _SILENT
     rec = record if record is not None else NullBootRecord()
+    if profile is not None:
+        try:
+            profile = _with_effective_on_failure(profile, rec)
+        except BootError as exc:
+            rec.finish_aborted("boot", str(exc))
+            raise
     if collections == COLLECTIONS_ONLY:
         _run_deferred_collections(profile, say=say, rec=rec, prior_record=prior_record)
         return
@@ -348,6 +374,9 @@ def check_profile(profile: BootProfile | None, *, echo: Echo | None = None) -> i
     """
     say = echo or _SILENT
     profile_label = profile.profile_id if profile else "(none — auth only)"
+    if profile is not None:
+        # The same resolution the boot makes first, so a value the boot would refuse fails the check too.
+        _with_effective_on_failure(profile, NullBootRecord())
     api_routes = _resolve_api_routes(profile)
     if api_routes is not None:
         say(

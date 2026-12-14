@@ -82,7 +82,7 @@
           "section": {"description": "Profile section the variable belongs to (e.g. 'population').", "type": "string"},
           "key": {"description": "Variable key within its section (e.g. 'collector_preflight').", "type": "string"},
           "value": {"description": "The effective value that won the precedence ladder."},
-          "source": {"description": "Where the winning value came from: flag (reserved) / env / profile / default.", "type": "string", "enum": ["flag", "env", "profile", "default"]}
+          "source": {"description": "Where the winning value came from: flag / env / profile / default.", "type": "string", "enum": ["flag", "env", "profile", "default"]}
         }
       }
     },

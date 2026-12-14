@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@16f73031a630/a4b809b15468 (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@16f73031a630/ae8c6ab976b0 (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@08569e4a374d/a4b809b15468 (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@08569e4a374d/ae8c6ab976b0 (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a
@@ -172,6 +172,9 @@ class BootProfile:
     description: str
     on_failure: str
     steps: tuple[PopulationStep, ...]
+    # False when the record's population section does not say, and `on_failure` holds the loader's
+    # default. The boot resolves the effective value by the ladder and records which it was.
+    on_failure_declared: bool = True
     # Raw `population.collector_preflight` value, when the profile declares one.
     # None = not declared; the orchestrator resolves the effective value via the
     # boot-variable ladder (env > profile > default true, req-boot-obs-preflight-4).
@@ -337,6 +340,7 @@ def _parse(profile_id: str, data: dict[str, Any]) -> BootProfile:
         version=data["version"],
         description=data.get("description", ""),
         on_failure=population.get("on_failure", DEFAULT_ON_FAILURE),
+        on_failure_declared="on_failure" in population,
         steps=tuple(steps),
         collector_preflight=population.get("collector_preflight"),
         auth=data.get("auth"),

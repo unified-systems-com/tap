@@ -8,7 +8,7 @@ The profile declares them as::
                       "concurrent_calls": 4, "statement_timeout_ms": 30000}}
 
 Each bound rides the boot-variable ladder key by key (``req-boot-variable-resolution``: flag > env >
-profile > default, the flag layer reserved), with env names flattened the way ``web.branding`` is:
+profile > default; a flag is refused, the running server reads these), with env names flattened the way ``web.branding`` is:
 ``TAP_BOOT_AI__BOUNDS__REQUESTS_PER_WINDOW`` and so on. The last rung is ABSENT, never a value: a bound
 neither the environment nor the profile sets stays unset (``req-tap-ai-bounds-1``, owner ruling
 2026-12-07: "the right way to do it is in the boot profile").
@@ -84,7 +84,7 @@ def _coerce_env(raw: Any) -> Any:
 def bounds_from_section(section: dict[str, Any] | None) -> dict[str, Any]:
     """Resolve ``ai.bounds`` through the env > profile ladder, key by key; absent means unset.
 
-    TAP-IMPLEMENTS: req-boot-ai-section@a0a445139e28/62c39f478d6a (derivation) — the one place the
+    TAP-IMPLEMENTS: req-boot-ai-section@fba57798b3d6/62c39f478d6a (derivation) — the one place the
         profile's ``ai.bounds`` block and the ``TAP_BOOT_AI__BOUNDS__*`` variables become effective
         tool bounds with provenance; settings and the boot record both call it.
 

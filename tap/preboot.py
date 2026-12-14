@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from tap import git_pin, plugin_deps, product_image
+from tap import boot_settings, git_pin, plugin_deps, product_image
 from tap.boot_naming import profile_not_found_message, profile_path, step_enabled
 from tap.flaws import HANDLING_OBSERVE_CONTINUE, AppFlaw, InstanceFlaw
 from tap.git_pin import COMMIT_SHA_PATTERN, TAG_MATCHES, TAG_NOT_OBSERVABLE, TagCheck, check_pin
@@ -131,12 +131,15 @@ class ResolvedVar:
     """A resolved boot variable plus the provenance of the winning value."""
 
     value: Any
-    source: str  # "env" | "profile" | "default"  (flag layer reserved)
+    source: str  # "flag" | "env" | "profile" | "default"
 
 
 def env_var_name(section: str, key: str) -> str:
-    """Systematic env mapping ``TAP_BOOT_<SECTION>__<KEY>`` (`req-boot-variable-resolution-2`)."""
-    return f"TAP_BOOT_{section.upper()}__{key.upper()}"
+    """Systematic env mapping ``TAP_BOOT_<SECTION>__<KEY>`` (`req-boot-variable-resolution-2`).
+
+    One setting keeps a name that predates the rule (``TAP_BOOT_PROFILE``); `tap.boot_settings` holds it.
+    """
+    return boot_settings.env_name(section, key)
 
 
 def _coerce_bool(raw: str) -> bool:
@@ -153,11 +156,19 @@ def resolve_var(
 ) -> ResolvedVar:
     """Resolve a boot variable by the precedence ladder (`req-boot-variable-resolution-1`).
 
-    Precedence: flag > env > profile > default. The flag layer is reserved for the
-    MVP (no CLI-flag override yet), so the effective ladder is env > profile > default.
+    TAP-IMPLEMENTS: req-boot-variable-resolution@bf9e24bbd929/9a2cce3b0b77 (derivation) — the one function every boot setting
+        is resolved by: a flag over the environment over the record, with the source of the winner.
+
+    Precedence: flag > env > profile > default. The flag layer is the flags the running command put
+    in force (`tap.boot_settings.flags_in_force`), already checked against the settings table, so a
+    flag exists here only for a setting this command reads.
     Resolve-once: this returns a single effective value plus its source so the caller
     records it (no silent profile divergence, `req-boot-variable-resolution-3`).
     """
+    raw_flag = boot_settings.flag_value(section, key)
+    if raw_flag is not None:
+        return ResolvedVar(_coerce_bool(raw_flag) if is_bool else raw_flag, boot_settings.SOURCE_FLAG)
+
     env_name = env_var_name(section, key)
     raw_env = os.environ.get(env_name)
     # An empty/whitespace-only env value means "unset" — docker-compose materializes
@@ -1554,7 +1565,20 @@ def run_preboot(profile_id: str) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     configure_script_logging()
     parser = argparse.ArgumentParser(prog="tap.preboot", description="TAP settings-free pre-boot stage.")
-    parser.add_argument("--profile", required=True, help="boot profile id (boot/<id>.boot.json)")
+    parser.add_argument(
+        "--profile",
+        default=None,
+        help="boot profile id (boot/<id>.boot.json). Overrides $TAP_BOOT_PROFILE; one of the two is required.",
+    )
+    parser.add_argument(
+        "--set",
+        dest="set_flags",
+        action="append",
+        default=[],
+        metavar="SECTION.KEY=VALUE",
+        help="set one boot setting this stage reads, over the environment and the record; repeatable "
+        "(install.snapshot_before_migrate, install.schema_from_models).",
+    )
     parser.add_argument(
         "--schema-from-models",
         action="store_true",
@@ -1562,20 +1586,57 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if args.schema_from_models:
+    try:
+        flags = boot_settings.parse_set_flags(args.set_flags, command=boot_settings.READ_BY_PREBOOT)
+    except boot_settings.BootFlagError as exc:
+        abort(logger, "preboot", str(exc))
+        return 1
+    unread = sorted(f"{s}.{k}" for s, k in flags if (s, k) != ("install", "schema_from_models"))
+    if args.schema_from_models and unread:
+        # The query reads one setting and runs nothing; a flag it would drop is refused, not accepted.
+        abort(logger, "preboot", f"--schema-from-models reads only install.schema_from_models; it takes no --set {unread[0]}")
+        return 1
+    if not args.schema_from_models and ("install", "schema_from_models") in flags:
+        # Only the query reads this setting, and the entrypoint runs it as its own process.
+        abort(
+            logger,
+            "preboot",
+            "--set install.schema_from_models is read only by the --schema-from-models query; give it to that "
+            f"call, or set {env_var_name('install', 'schema_from_models')} in the environment",
+        )
+        return 1
+    if args.profile is not None:
+        if not args.profile.strip():
+            # A blank --profile names no record; the environment's is not used in its place.
+            abort(
+                logger,
+                "preboot",
+                f"--profile is blank: name a boot record, or leave the flag out to use {env_var_name('boot', 'profile')}",
+            )
+            return 1
+        flags[("boot", "profile")] = args.profile.strip()
+
+    with boot_settings.flags_in_force(flags):
+        profile = resolve_var("boot", "profile", profile_section=None, default=None)
+        if profile.value is None:
+            abort(logger, "preboot", "a boot profile is required: pass --profile <id> or set $TAP_BOOT_PROFILE")
+            return 1
+        profile_id = str(profile.value).strip()
+
+        if args.schema_from_models:
+            try:
+                resolved = resolve_schema_from_models(profile_id)
+            except PrebootError as exc:
+                abort(logger, "preboot", str(exc))
+                return 1
+            print("true" if resolved.value else "false")
+            return 0
+
         try:
-            resolved = resolve_schema_from_models(args.profile)
+            app_configs = run_preboot(profile_id)
         except PrebootError as exc:
             abort(logger, "preboot", str(exc))
             return 1
-        print("true" if resolved.value else "false")
-        return 0
-
-    try:
-        app_configs = run_preboot(args.profile)
-    except PrebootError as exc:
-        abort(logger, "preboot", str(exc))
-        return 1
 
     # stdout carries ONLY the TAP_PLUGINS value (space-separated) for the entrypoint.
     print(" ".join(app_configs))
