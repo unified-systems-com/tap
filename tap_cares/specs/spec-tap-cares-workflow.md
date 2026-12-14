@@ -274,7 +274,9 @@ A registered workflow has an on-grid `Workflow` node, mirroring the `Action` nod
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-workflow-node-1 | Node Per Registered Workflow | Proposed | Boot reconciles one `Workflow` node per registered workflow, keyed by the registry key. | Mirrors `req-tap-cares-action-node`. |
-| req-tap-cares-workflow-node-2 | Run Linked At Start | Proposed | Starting a run writes a `HAS_WORKFLOW_JOB` edge from the workflow node to the run's `WorkflowJob`. | Written by the start call (PR 5b-2). |
+| req-tap-cares-workflow-node-2 | Run Linked At Start | Proposed | Starting a run writes a `HAS_WORKFLOW_JOB` edge from the workflow node to the run's `WorkflowJob`. | Deferred from the start call (Future note below). |
+
+Future (George, Q127, 2026-12-14): the `HAS_WORKFLOW_JOB` edge is deferred out of the start call. The 0.8 MVP needs a workflow to run, not a node to show it, and the node and edge follow once a run exists. Until then a run has no edge to its workflow node, and the viewer and the admin list wait for it.
 
 RID: `req-tap-cares-workflow-reach-edge`
 
