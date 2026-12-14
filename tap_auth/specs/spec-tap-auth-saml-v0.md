@@ -57,7 +57,8 @@ All of the following is **read** from allauth 65.23.0 unless marked. It is what 
 - **No group gate and no role mapping.** allauth's SAML provider has neither. TAP's adapter already has both, for any provider type (below).
 - **Security settings.** allauth builds python3-saml's security block from an `advanced` dict. Its defaults: `strict` true, `want_assertion_signed` false, `want_message_signed` false, `reject_deprecated_algorithm` true, `reject_idp_initiated_sso` true, `want_name_id` false, `want_attribute_statement` true, SHA-256 signature and digest.
 - **Request state.** An SP-initiated login stashes its request id in the session, and `finish_acs` unstashes it once against the Response's `InResponseTo`. There is no cache of assertion IDs.
-- **ACS.** The ACS view is CSRF-exempt and stores the POST in a short-lived login session, then redirects to `acs/finish/`, which does the checks. The ACS URL is built from the request's `Host` (`build_sp_config`).
+- **ACS.** The ACS view is CSRF-exempt. It stores the POST, the raw `SAMLResponse` included, in a separate temporary session (`LoginSession`, a row in Django's session store under its own cookie), then redirects to `acs/finish/`. `finish_acs` reads that session and deletes it before doing the checks (`acs_session.delete()`, **read**). The ACS URL, the SP metadata and the AuthnRequest's ACS URL are all built from the request's `Host` header (`build_sp_config`, `request.build_absolute_uri`, **read**).
+- **State consumption is not atomic.** `statekit.unstash_state` reads the session's stashed states, deletes the one it finds, and saves the session (**read**). With TAP's database session backend (`SESSION_ENGINE = ...backends.db`, **read**) nothing locks the session row between that read and that save, so two overlapping `finish_acs` requests in one browser session can both find the same state (**inferred**).
 - **SP entity ID** is `advanced`-independent: `sp.entity_id` if set, otherwise the metadata URL built from the request's host.
 - **Clock skew** is python3-saml's `ALLOWED_CLOCK_DRIFT = 300` seconds (**read**, 1.16.0).
 
@@ -112,10 +113,11 @@ Status: `Proposed`
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-auth-saml-dependency-1 | One OpenSSL Core | Proposed | In a `TAP_FIPS=1` image with a `saml` provider configured, after `xmlsec` is imported, the process maps exactly one OpenSSL core and boot's FIPS check passes. | |
-| req-tap-auth-saml-dependency-2 | FIPS Governs Signatures | Proposed | Under `TAP_FIPS=1`, an RSA-SHA256 signed assertion verifies and an RSA-SHA1 signed one is refused. | |
+| req-tap-auth-saml-dependency-2 | FIPS Governs Signatures | Proposed | Under `TAP_FIPS=1`, an RSA-SHA256 signed assertion verifies through `xmlsec`, and an RSA-SHA1 signature is refused by the crypto backend itself: the test calls `xmlsec` directly, with python3-saml's `reject_deprecated_algorithm` bypassed. | |
 | req-tap-auth-saml-dependency-3 | Built From Source | Proposed | `xmlsec` and `lxml` are in `no-binary-package`, and the image build fails if either resolves to a wheel. | |
 | req-tap-auth-saml-dependency-4 | Fail Loud At Boot | Proposed | A record naming a `saml` provider on an image where `xmlsec` cannot be imported fails boot with the provider id and the reason. | |
 | req-tap-auth-saml-dependency-5 | Scanned | Proposed | The SBOM lists libxml2, libxmlsec1, `lxml`, `xmlsec` and `python3-saml`, and the release CVE scan covers them. | |
+| req-tap-auth-saml-dependency-6 | Policy Refuses SHA-1 | Proposed | With the FIPS provider not loaded, an RSA-SHA1 signed assertion is refused by the application policy (`reject_deprecated_algorithm: true`) on its own. | |
 
 ---
 
@@ -132,6 +134,7 @@ Status: `Proposed`
   - `idp_entity_id`: the IdP's entity ID. allauth needs it beside the metadata URL to pick the IdP out of the metadata.
   - `idp_metadata_url`: an `https://` URL. A plain `http://` URL is refused at boot.
   - `sp_entity_id`: TAP's entity ID as registered at the IdP. Declared, because allauth would otherwise use a URL built from the request's host.
+  - `want_message_signed`: `true` or `false`, whether the IdP signs the whole Response as well as the assertion. Required with no default, because what an IdP signs differs by IdP; an absent value fails boot (Q85c). The assertion signature is required either way (Assertion Checks).
   - `subject_attribute`: the SAML attribute name that carries the identity key (see Identity And Linking).
   - `email_attribute`: the attribute name for the email, or `none` to declare that the IdP sends none.
   - `auto_provision`: must be stated, and must be `false`. The schema refuses `true` and refuses an absent field for this type.
@@ -147,18 +150,24 @@ Status: `Proposed`
 - **The `advanced` block is written in full by TAP**, so no allauth default is relied on. The values are in Assertion Checks. The SP fields (`x509cert`, `private_key`) are left out: TAP does not sign requests or decrypt assertions (S4, ruled no). So the type has no secret, and `resolve_secrets` returns nothing.
 - **`attribute_mapping` is written in full by TAP** from the declared fields: `uid` from `subject_attribute`, `email` from `email_attribute`. `use_nameid_for_email` is set false. allauth's default mapping is never used.
 - **TAP's SP metadata** is served at `saml_metadata`, so an IdP can register TAP from it. The ACS URL in it is `<canonical origin>/auth/saml/<provider id>/acs/`.
+- **Every SAML URL comes from the canonical origin, never from the request's `Host`.**
+  - The origin is TAP's existing `canonical_origin()` (`tap_auth/origin.py`), the same one the agent OAuth issuer uses. It must be `https://`. No new field is added.
+  - allauth builds the ACS URL, the SP metadata and the AuthnRequest's ACS URL from `Host` (above). `req-tap-serving-proxy-1` makes the scheme trustworthy, because the forwarded scheme header is believed only from a declared proxy. It does nothing for the host: forwarded host is not trusted (`USE_X_FORWARDED_HOST` stays off), and `ALLOWED_HOSTS` may list more than one name. So the `Host` header alone cannot be trusted to be TAP's public address.
+  - TAP therefore refuses any request to the four SAML routes whose scheme and host are not the canonical origin's, with a 400, before allauth builds anything. Every URL allauth builds on an accepted request is then the canonical one. Python3-saml's Destination check, which compares against the same host-derived URL, never compares against a host the client chose.
+  - `sp_entity_id` must also start with the canonical origin, or boot fails.
 - **Routes.** `saml_login`, `saml_acs`, `saml_finish_acs` and `saml_metadata` join `req-tap-auth-allauth-surface`'s enumerated set, each with a disposition. `saml_sls` is closed: v0 does no SAML single logout.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-auth-saml-provider-1 | Declared Fields | Proposed | A `saml` entry missing any required field, with an `http://` metadata URL, or with `auto_provision` absent or `true`, fails schema validation at boot. | Q85c |
+| req-tap-auth-saml-provider-1 | Declared Fields | Proposed | A `saml` entry missing any required field (including `want_message_signed`), with an `http://` metadata URL, with an `sp_entity_id` outside the canonical origin, or with `auto_provision` absent or `true`, fails schema validation at boot. | Q85c |
 | req-tap-auth-saml-provider-2 | Settings Stated | Proposed | The built allauth app has `attribute_mapping`, `use_nameid_for_email` and every `advanced` key in Assertion Checks stated explicitly; a test reads them back. | |
 | req-tap-auth-saml-provider-3 | Metadata Failure | Proposed | When the metadata URL is unreachable or returns no matching entity, login shows the sign-in-unavailable page with no server error, and the log names the provider. | |
 | req-tap-auth-saml-provider-4 | Enumerated Routes | Proposed | Only the four named SAML routes mount, and only for a configured provider; `saml_sls` never mounts. | |
 | req-tap-auth-saml-provider-5 | No Role Mapping | Proposed | A `saml` entry with `group_roles` fails boot in v0. | S5 |
 | req-tap-auth-saml-provider-6 | Metadata Fetch Bounds | Proposed | The metadata fetch refuses an `http://` URL and any redirect, gives up after 10 seconds, and is not repeated within 1 hour of a successful fetch. | S13, S14 |
+| req-tap-auth-saml-provider-7 | Canonical ACS URL | Proposed | A request to any SAML route whose `Host` (or scheme) is not the canonical origin's gets a 400, and no host-derived URL appears in a response, the SP metadata or an AuthnRequest; on the canonical host, the advertised and requested ACS URLs are `<canonical origin>/auth/saml/<provider id>/acs/`. | `req-tap-serving-proxy-1` |
 
 ---
 
@@ -173,6 +182,10 @@ Status: `Proposed`
 - **The key** is the provider id plus the value of `subject_attribute`, as `req-tap-auth-external-identity` already says for SAML ("NameID or configured stable subject", **read**).
   - allauth falls back to the NameID when the attribute is absent. TAP refuses that instead: an assertion without the declared attribute is refused with `subject_missing`. There is no NameID option in v0, because no IdP in scope needs it.
   - The attribute must be stable for a person. Which attribute that is depends on the IdP, and the record says it.
+- **A link is bound to the IdP it was made under.** Each link records the `idp_entity_id` in force when it was made (a column beside the subject on the external identity). A login matches only a link whose provider id, entity ID and subject all agree.
+  - So repointing a provider at a different IdP (a changed `idp_entity_id` under the same provider id) carries no existing link over. The old links stop matching; nobody from the new IdP signs in as a person linked under the old one, even with an equal subject value.
+  - Boot reports how many links of each provider were made under another entity ID, as a warning naming the provider. The operator clears them with `unlink_external_identity` and relinks, through the command or the record's `links`.
+  - This is separate from signing-certificate rotation. A new certificate under the same entity ID changes nothing about links.
 - **Email is a profile field**, never a key (`req-tap-auth-email-not-identity`). SAML carries no `email_verified`, so TAP treats a SAML email as unverified. It does not feed `initial_admins` or `initial_grants`, which are keyed on a verified email.
 - **No sign-up.** `evaluate_access` refuses an assertion whose subject is not linked to a TAP user, with the reason `identity_not_linked`, before allauth's signup step. So the still-served `socialaccount_signup` form is never reached from a `saml` provider. The log carries the provider id and a hashed subject. The page says an administrator must link the person.
 - **The record links its first operator** (S2, ruled: "recond also link the first operator, this should be able to come up from boot ready to go").
@@ -200,6 +213,7 @@ Status: `Proposed`
 | req-tap-auth-saml-identity-3 | Explicit Link | Proposed | After `link_external_identity`, the same assertion signs in as the linked user; the link carries an audit record naming the administrator and the reason. | |
 | req-tap-auth-saml-identity-4 | No Email Linking | Proposed | An assertion for a new subject whose email matches an existing user is refused, not linked. | `req-tap-auth-external-identity` |
 | req-tap-auth-saml-identity-5 | No NameID Fallback | Proposed | An assertion without the declared subject attribute is refused with `subject_missing`, even when it carries a NameID. | Q85c |
+| req-tap-auth-saml-identity-6 | Links Bound To The IdP | Proposed | After a provider's `idp_entity_id` changes, an assertion from the new IdP with a subject linked under the old one is refused with `identity_not_linked`, and boot warns with the provider and the count of such links; after a signing-certificate change with the same entity ID, the same link still signs in. | |
 
 ---
 
@@ -217,7 +231,7 @@ TAP writes allauth's `advanced` block in full:
 | --- | --- | --- | --- |
 | `strict` | true | true | Destination, Audience, Issuer, time window and SubjectConfirmation are checked (python3-saml strict mode, **inferred** from its documentation) |
 | `want_assertion_signed` | true | false | The assertion itself must be signed; a signed Response around an unsigned assertion is the shape of XML-signature wrapping |
-| `want_message_signed` | per IdP, declared | false | Set to what the IdP actually signs (**to verify** for Teleport) |
+| `want_message_signed` | the record's required `want_message_signed` | false | Set to what the IdP actually signs; no default (**to verify** for Teleport) |
 | `reject_deprecated_algorithm` | true | true | SHA-1 refused; FIPS refuses it too |
 | `signature_algorithm`, `digest_algorithm` | RSA-SHA256, SHA-256 | the same | Stated |
 | `reject_idp_initiated_sso` | true | true | Replay defence, below |
@@ -227,10 +241,14 @@ TAP writes allauth's `advanced` block in full:
 
 - **SP-initiated only.** A person starting from the IdP's app tile reaches TAP's URL, and TAP sends them to the IdP. IdP-initiated responses are refused.
   - Every accepted Response's `InResponseTo` must match request state stashed in this browser's session, used once (`unstash_redirect_state`, **read**). So a captured assertion cannot be replayed into another session, nor twice into the same one.
+  - Used once has to hold under concurrency too, and allauth's consume does not guarantee it (What allauth's SAML provider already does). TAP consumes the state atomically: in `finish_acs`, the browser session's row is locked (`SELECT ... FOR UPDATE` on that session key) for the read-check-delete of the state, so a second overlapping completion finds it gone. This uses state TAP itself issued, in the session it already has.
   - No cache of assertion IDs is added (S6, ruled no).
 - **Clock skew** is python3-saml's 300 s (S7, ruled yes). The spec records the number; it is not overridden.
-- **Host.** The ACS URL is built from the request's `Host` and scheme. Behind a proxy, the `Host` TAP receives must be TAP's public address and the scheme https through `TAP_SECURE_PROXY_SSL_HEADER` and `TAP_TRUSTED_PROXY_IPS` (`req-tap-serving-proxy-1`). Otherwise the Destination check refuses every login, which fails closed.
-- **Errors** are logged with the reason, never the assertion. Raw assertions are not stored (`req-tap-auth-external-identity`).
+- **Host.** Every SAML URL comes from the canonical origin, and a request on another host is refused (The saml Provider Type). Behind a proxy, the proxy must therefore send TAP's public host, and the scheme must arrive as https through `TAP_SECURE_PROXY_SSL_HEADER` and `TAP_TRUSTED_PROXY_IPS` (`req-tap-serving-proxy-1`). Otherwise every login is refused, which fails closed.
+- **Raw assertions.**
+  - The only place a raw `SAMLResponse` is kept is allauth's temporary ACS session. It lives from the ACS POST to `finish_acs`, which deletes it before checking. An abandoned one expires with the session store's own cleanup. Nothing else in TAP stores a raw assertion (`req-tap-auth-external-identity`).
+  - Errors are logged with the reason, never the assertion or its attributes.
+  - A real assertion captured from an IdP (First Build Step) never goes into a log, an issue, a PR or a committed fixture. Committed tests use synthetic assertions signed by a test key. Anything kept from a real capture is redacted first: subject, email, other attribute values and signature values removed, only the structure left.
 
 #### Acceptance Criteria
 
@@ -241,6 +259,8 @@ TAP writes allauth's `advanced` block in full:
 | req-tap-auth-saml-assertion-3 | No Replay | Proposed | The same Response posted twice, or into a second browser session, is refused; an IdP-initiated Response is refused. | |
 | req-tap-auth-saml-assertion-4 | Expiry | Proposed | An assertion past NotOnOrAfter plus 300 s is refused. | S7 |
 | req-tap-auth-saml-assertion-5 | Group Gate | Proposed | With `required_groups`, an assertion whose groups attribute names none of them is refused with the existing group-gate reason. | S5 |
+| req-tap-auth-saml-assertion-6 | One Login Per State | Proposed | Two overlapping `finish_acs` requests carrying the same valid Response in the same browser session produce at most one login; the other is refused. | S6 |
+| req-tap-auth-saml-assertion-7 | Temporary ACS State Only | Proposed | After `finish_acs`, whether it succeeds or fails, no session row holds the raw `SAMLResponse`, and no log line from a refused assertion contains its attribute values. | |
 
 ---
 
@@ -258,7 +278,7 @@ This covers Q132's "TAP reachable only through the IdP's proxy" generically. It 
 - **What TAP does: every other login method stated.** A record may declare `auth.only_provider: <id>`, naming a `saml` provider. It must then also state each of these, and boot refuses the record if any is unstated:
   - `local_password_enabled`: false, or true.
   - `passkeys_enabled`: a new field. Passkeys have no switch in the record today (**read**), and `LOGIN_URL` is the passkey page.
-  - each other `providers` entry: `also_allowed: true`, or the record is refused.
+  - each other `providers` entry: `also_allowed: true` or `also_allowed: false`. An entry that leaves it unstated is refused. With `false`, that provider's login and callback routes are not mounted (404) and it is not offered on any page.
 - **The login wall** sends a signed-out person to that provider's `saml_login`, so they go straight to the IdP. This is what makes one sign-in the only sign-in (Q134b): a person already signed in at the IdP gets an assertion back without a prompt (**to verify** for Teleport, in the first build step) and lands on the page they asked for. They never see a TAP login page.
 - **Recovery** with every other method off is the out-of-band management command, as `req-tap-auth-local` already says. Nothing new is added.
 
@@ -267,7 +287,7 @@ This covers Q132's "TAP reachable only through the IdP's proxy" generically. It 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-auth-saml-lockdown-1 | Unstated Is Refused | Proposed | A record with `auth.only_provider` that leaves `local_password_enabled`, `passkeys_enabled` or another provider's `also_allowed` unstated fails boot. | Q85c |
-| req-tap-auth-saml-lockdown-2 | Other Doors Closed | Proposed | With the others off, the password and passkey login pages and their POST endpoints return 404, and the login wall redirects to the SAML login. | |
+| req-tap-auth-saml-lockdown-2 | Other Doors Closed | Proposed | With the others off, the password and passkey login pages and their POST endpoints return 404; every provider with `also_allowed: false` has its login and callback routes return 404; and the login wall redirects to the SAML login. | |
 | req-tap-auth-saml-lockdown-3 | One Sign-In | Proposed | With `auth.only_provider` set, a signed-out request for a TAP page, from a browser already signed in at the IdP, ends on that page signed in, with no TAP login page shown. | Q134b |
 
 ---
@@ -340,6 +360,7 @@ This section is an example configuration and a list of facts to check. It adds n
     "idp_entity_id": "<from Teleport's metadata>",
     "idp_metadata_url": "https://<proxy>/enterprise/saml-idp/metadata",
     "sp_entity_id": "<TAP's public origin>/auth/saml/teleport/metadata/",
+    "want_message_signed": "<true or false, from the captured assertion>",
     "subject_attribute": "urn:oid:0.9.2342.19200300.100.1.1",
     "email_attribute": "email",
     "groups_attribute": "urn:oid:1.3.6.1.4.1.5923.1.1.1.1",
@@ -380,4 +401,4 @@ This section is an example configuration and a list of facts to check. It adds n
 
 ## First Build Step, Once Approved
 
-Before any TAP code: register a test service provider on George's Enterprise cluster and capture one real assertion and the metadata. That settles the Teleport **to verify** items and the Wolfi package names. The spec is then corrected to match before implementation starts.
+Before any TAP code: register a test service provider on George's Enterprise cluster and capture one real assertion and the metadata. The capture stays on the capturing machine and out of logs, issues, PRs and commits; what the spec or tests need from it is copied over redacted (Assertion Checks, Raw assertions). That settles the Teleport **to verify** items and the Wolfi package names. The spec is then corrected to match before implementation starts.
