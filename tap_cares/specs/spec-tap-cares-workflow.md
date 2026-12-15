@@ -35,6 +35,7 @@ Version 1 is lean by design. The aim is a workflow that works end to end. Anythi
 | req-tap-cares-workflow-view | [Shipped View](#shipped-view) | Proposed | An optional run layout a workflow may ship; administrivia uses it when present |
 | req-tap-cares-workflow-admin-list | [Administrivia Workflow List](#administrivia-workflow-list) | Proposed | The CARES page lists each workflow with its version; its latest-run column is Deferred with node-2 (Q127) |
 | req-tap-cares-workflow-generic-viewer | [Generic Workflow Viewer](#generic-workflow-viewer) | Proposed | A workflow with no shipped layout gets a generic profile page built from its declaration and runs |
+| req-tap-cares-workflow-queue | [Workflow Queue](#workflow-queue) | Proposed | The workflow queue's pool is a required boot setting, 4 (Q128a), outside the queue thread table |
 | req-tap-cares-workflow-node | [Workflow Node And Reach Edge](#workflow-node-and-reach-edge) | Proposed | A registered workflow has a `Workflow` node, reconciled at boot (its `HAS_WORKFLOW_JOB` edge is deferred, node-2) |
 | req-tap-cares-workflow-reach-edge | [Workflow Node And Reach Edge](#workflow-node-and-reach-edge) | Proposed | A `REACHES` edge from the workflow node to each registered manifest target, reconciled from `MANIFEST` |
 
@@ -267,6 +268,19 @@ A workflow with no shipped layout gets a generic viewer page, generated from its
 
 **Design (design-page).** A profile. The header answers "what is this and should I worry" in two seconds. The subject block holds the facts a reader would otherwise scroll for: name, version, latest status and the latest run's start and finish (both Deferred with node-2). The graph and its legend come next, then the steps table, then the recent-runs table, which is what a return visit scrolls to. Every section opens with a meaning line. Three states stay distinct: a declared edge never reached (dashed), an edge reached by a run (solid), and a manifest target not observable (listed in the table, never drawn). Times are viewer-local. The workflow's own `ENTITY_ICON` sits beside the title (`tap_grid/specs/spec-grid-icon.md`).
 
+## Workflow Queue
+
+RID: `req-tap-cares-workflow-queue`
+
+Status: `Proposed`
+
+Workflow runs run on their own queue, so a waiting parent never holds a collector thread (Q69b). The queue's pool is a required boot setting with no code default, outside the queue thread table, and is 4 (Q128a, George, 2026-12-14). It is declared as `TAP_WORKFLOW_POOL` (`docker-compose.yml`, `tap/serving.py` `workflow_pool()`); the settings and the entrypoint refuse a stack that does not declare it, and the connection budget counts it.
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-workflow-queue-1 | Pool Is Required | Proposed | `TAP_WORKFLOW_POOL` is required: a missing, zero, negative or non-integer value refuses, with no code default. | Built in PR 5d. |
+| req-tap-cares-workflow-queue-2 | Pool Outside The Thread Table | Proposed | The workflow queue is not in `QUEUE_THREADS`; the connection budget and the production worker configuration both count it at the declared pool. | Built in PR 5d. |
+
 ## Workflow Node And Reach Edge
 
 RID: `req-tap-cares-workflow-node`
@@ -302,7 +316,7 @@ These were open in the draft and are now ruled by George (Q68, Q69, 2026-12-12) 
 - **Q68d (step failure): ruled ii, refined by option a.** No per-call policy parameter. The start call returns the step's final status. The workflow's own handling lives in the `on_step_failure` method on the class, which is required (Declared Choices). Alternative (i), a declared per-call policy (`fail_parent`, `continue`, `cancel_parent`), is kept in Future if real workflows need one.
 - **Q69a (requester check): ruled yes.** Whoever starts a workflow must also hold the run capability of each step kind it starts.
 - **Q69b (worker queue): ruled yes.** Workflow runs use a separate queue, so a waiting parent never holds a collector thread. The pool is 4 (Q128a, below): an explicit, required boot setting with no default (Q85c).
-  - **Q128a (2026-12-14, George, 4):** the pool size is 4, a required boot setting with no code default, kept out of `QUEUE_THREADS`, and set to 4 in every shipped profile and the docs. This lands with PR 5d; until then no shipped profile carries the setting. It supersedes the starting value 2 of Q81.
+  - **Q128a (2026-12-14, George, 4):** the pool size is 4, a required boot setting with no code default, kept out of `QUEUE_THREADS`, and set to 4 in every shipped profile and the docs. This lands with PR 5d; until then no shipped profile carries the setting. It supersedes the starting value 2 of Q81. PR 5d declares it as `TAP_WORKFLOW_POOL` (`docker-compose.yml`; `tap/serving.py` `workflow_pool()`); the settings and the entrypoint refuse a stack that does not declare it.
 - **Q69c (live view): ruled status only for v1.** The view shows status, timing and errors from the run rows. The progress read source is in Future.
 - **Q70 (`on_step_failure`): ruled, required.** Every workflow declares its own `on_step_failure` method. There is no inherited default, and a workflow without one is refused at registration.
 - **Q71 (reach version): ruled yes.** Each manifest entry carries a required `(min, max)` version range, checked against the target's declared version constant at self-test and at start. A mismatch refuses, naming both versions. No default range (Q85c).

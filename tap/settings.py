@@ -1144,7 +1144,7 @@ TASKS = {
     "default": {
         "BACKEND": "steady_queue.backend.SteadyQueueBackend",
         # Every queue a worker serves, from the one queue table (tap.serving.QUEUE_THREADS).
-        "QUEUES": list(serving.QUEUE_THREADS),
+        "QUEUES": list(serving.queue_threads(serving.workflow_pool())),
         "OPTIONS": {},
     },
 }
@@ -1183,9 +1183,13 @@ if _queue_supervisor not in ("", serving.QUEUE_SUPERVISOR_PREFLIGHT, serving.QUE
         f"{serving.QUEUE_SUPERVISOR_ENV} must be '{serving.QUEUE_SUPERVISOR_PREFLIGHT}' or "
         f"'{serving.QUEUE_SUPERVISOR_FULL}'; got {_queue_supervisor!r}"
     )
+# The workflow queue's pool (Q128a): required, read here so a deployment without it does not start. The full
+# supervisor serves it; the preflight supervisor does not.
+_workflow_pool = serving.workflow_pool()
+_all_queue_threads = serving.queue_threads(_workflow_pool)
 _queue_workers = {
     queue: threads
-    for queue, threads in serving.QUEUE_THREADS.items()
+    for queue, threads in _all_queue_threads.items()
     if _queue_supervisor == ""
     or (_queue_supervisor == serving.QUEUE_SUPERVISOR_PREFLIGHT) == (queue == serving.PREFLIGHT_QUEUE)
 }

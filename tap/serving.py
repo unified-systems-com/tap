@@ -497,6 +497,34 @@ CONTAINER_STOP_GRACE_SECONDS = 30
 #: setting; the dependency therefore runs the other way.)
 QUEUE_THREADS: dict[str, int] = {"preflight": 1, "scheduler": 1, "default": 3}
 
+#: The workflow queue (req-tap-cares-workflow-queue-1, Q128a). Its pool size is NOT in QUEUE_THREADS: it is a required boot
+#: setting with no code default, read from TAP_WORKFLOW_POOL by `workflow_pool()`, and set to 4 in every shipped
+#: deployment (docker-compose.yml, and any record that carries the queue setting; George Q128a, 2026-12-14).
+WORKFLOW_QUEUE = "workflow"
+WORKFLOW_POOL_ENV = "TAP_WORKFLOW_POOL"
+
+
+def workflow_pool(raw: str | None = None) -> int:
+    """The workflow queue's pool size: required, a whole number of at least 1, with no default (Q128a, Q85c).
+
+    `raw` is the value to read; by default it is the environment's. A missing or malformed value raises, so a
+    deployment that does not declare the pool does not start, rather than running with a guessed size.
+    """
+    import os
+
+    value = (os.environ.get(WORKFLOW_POOL_ENV, "") if raw is None else raw).strip()
+    if not value:
+        raise ValueError(f"{WORKFLOW_POOL_ENV} is required (the workflow queue's pool size, Q128a) and has no default")
+    if not value.isdigit() or int(value) < 1:
+        raise ValueError(f"{WORKFLOW_POOL_ENV} must be a whole number of at least 1; got {value!r}")
+    return int(value)
+
+
+def queue_threads(pool: int) -> dict[str, int]:
+    """Every queue a worker serves: the thread table, plus the workflow queue at its declared pool."""
+    return {**QUEUE_THREADS, WORKFLOW_QUEUE: pool}
+
+
 #: The queue collector `self_test_only` runs go to (req-tap-aws-runtime-8). Its worker is the
 #: only one running in stage 2, so a self-test can complete while no real job can run.
 PREFLIGHT_QUEUE = "preflight"
@@ -614,7 +642,9 @@ def connection_budget(
     to observe and is NOT observed by anything that calls this function.
     """
     running_workers = worker_count() if web_workers is None else web_workers
-    holders = running_workers + QUEUE_PROCESSES + QUEUE_DISPATCHERS + sum(QUEUE_THREADS.values())
+    threads = queue_threads(workflow_pool())
+    queue_processes = QUEUE_SUPERVISORS + len(threads)
+    holders = running_workers + queue_processes + QUEUE_DISPATCHERS + sum(threads.values())
     alias_count = len(ALL_ALIASES) if aliases is None else aliases
     serving_demand = holders * alias_count * RESTART_OVERLAP_FACTOR
     test_demand = test_lane_workers * (alias_count + TEST_LANE_MAINTENANCE_CONNECTIONS_PER_WORKER)

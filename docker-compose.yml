@@ -75,7 +75,7 @@ services:
     command:
       - "postgres"
       - "-c"
-      - "max_connections=162"
+      - "max_connections=182"
       - "-c"
       - "max_locks_per_transaction=512"
       - "-c"
@@ -407,6 +407,10 @@ services:
       # Who fires stage 3 of the queue start (req-tap-aws-runtime-8): development stacks fire it
       # in the entrypoint; the single box's compose declares `host`.
       TAP_QUEUE_STAGE3_TRIGGER: entrypoint
+
+      # The workflow queue's pool size (Q128a, George 2026-12-14): required, no code default, 4 here. A
+      # deployment without it does not start (tap/serving.py workflow_pool).
+      TAP_WORKFLOW_POOL: "4"
 
       # The account that owns this instance, as JSON — {"login": ..., "user_id": ...} —
       # for a provider declaring `owner_only` (req-tap-auth-github-oauth). DERIVED by the

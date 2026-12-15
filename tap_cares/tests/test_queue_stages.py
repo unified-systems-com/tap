@@ -45,7 +45,7 @@ def test_stage_two_runs_only_the_preflight_worker_and_nothing_scheduled() -> Non
 @pytest.mark.spec("req-tap-aws-runtime-8")
 def test_stage_three_runs_everything_but_the_preflight_worker() -> None:
     options = _steady_queue_for(serving.QUEUE_SUPERVISOR_FULL)
-    assert _queues(options) == {"scheduler", "default"}
+    assert _queues(options) == {"scheduler", "default", serving.WORKFLOW_QUEUE}
     assert len(options.dispatchers) == serving.QUEUE_DISPATCHERS
     assert not options.only_work and not options.skip_recurring
 
