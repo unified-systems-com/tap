@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/de3d17c3ae03 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/109030f528ce (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/de3d17c3ae03 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/109030f528ce (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -279,6 +279,7 @@ def run_boot(
 
         # Before the phase that checks them, so a boot the check stops still records where each came from.
         _record_agent_oauth((profile.auth if profile is not None else None) or {}, rec)
+        _record_django_admin((profile.auth if profile is not None else None) or {}, rec)
         with rec.phase("auth"):
             _phase_auth(profile, say)
         _record_ai_bounds(profile, rec)
@@ -504,12 +505,13 @@ def _phase_auth(profile: BootProfile | None, say: Echo) -> None:
         except AuthBootError as exc:
             raise BootError(f"auth section: {exc}") from exc
     else:
-        # A record with no auth section can still have the agent authorization server set by the
-        # environment (req-boot-variable-resolution), so its settings are checked here too.
-        from tap_auth.boot import AuthBootError, check_agent_oauth
+        # A record with no auth section can still have the agent authorization server and Django
+        # admin set by the environment (req-boot-variable-resolution), so their settings are checked here too.
+        from tap_auth.boot import AuthBootError, check_agent_oauth, check_django_admin
 
         try:
             check_agent_oauth({}, echo=say)
+            check_django_admin({}, echo=say)
         except AuthBootError as exc:
             raise BootError(f"auth section: {exc}") from exc
 
@@ -593,6 +595,13 @@ def _record_agent_oauth(auth_section: dict[str, Any], rec: NullBootRecord) -> No
     from tap_auth.boot import record_agent_oauth
 
     record_agent_oauth(auth_section, rec.record_variable)
+
+
+def _record_django_admin(auth_section: dict[str, Any], rec: NullBootRecord) -> None:
+    """Record whether Django admin is mounted, with the layer that decided it (req-tap-auth-django-admin)."""
+    from tap_auth.boot import record_django_admin
+
+    record_django_admin(auth_section, rec.record_variable)
 
 
 def _phase_web(profile: BootProfile | None, say: Echo, rec: NullBootRecord) -> None:

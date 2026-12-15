@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://tap.dev/schemas/tap.auth.boot-section.schema.json",
   "title": "TAP Boot Profile — Auth Section",
-  "description": "The reusable 'auth' section of a TAP boot profile (req-tap-auth-boot). tap_auth OWNS this fragment; the bootloader composes it rather than copying auth schema into the monolithic boot schema. It declares the external login providers, the initial-admin emails, the local-password toggle, and the admin-lockout break-glass. Secrets are NEVER here — providers reference an auth-scoped *.secret.json by key (req-tap-auth-providers-3). Boot validates this section, runs provider self-tests (live for a deploy profile), enforces the last-admin invariant, and gates on the Django deploy posture before serving.",
+  "description": "The reusable 'auth' section of a TAP boot profile (req-tap-auth-boot). tap_auth OWNS this fragment; the bootloader composes it rather than copying auth schema into the monolithic boot schema. It declares the external login providers, the initial-admin emails, the local-password toggle, whether Django admin is mounted, and the admin-lockout break-glass. Secrets are NEVER here — providers reference an auth-scoped *.secret.json by key (req-tap-auth-providers-3). Boot validates this section, runs provider self-tests (live for a deploy profile), enforces the last-admin invariant, and gates on the Django deploy posture before serving.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -283,6 +283,10 @@
     },
     "local_password_enabled": {
       "description": "true (default): local Django password login is available (dev + recovery). false: password login is disabled everywhere including Django admin (req-tap-auth-local) — does NOT deactivate users or invalidate sessions. Customer profiles disable it once IdP login is ready.",
+      "type": "boolean"
+    },
+    "django_admin_enabled": {
+      "description": "true: Django admin is mounted at /admin/ with its own staff login. false or omitted: it is not mounted, every /admin/ path answers 404 and no admin URL name exists (req-tap-auth-django-admin). Off when omitted by the owner's ruling (Q150, 2026-12-15), an explicit exception to declaring every choice: TAP's own user management and manage.py on the host (createsuperuser, changepassword) cover what admin did, so a live host exposes no admin login. Development records turn it on; a shipped or customer record leaves it off. The environment TAP_BOOT_AUTH__DJANGO_ADMIN_ENABLED overrides this value.",
       "type": "boolean"
     },
     "allow_admin_lockout": {

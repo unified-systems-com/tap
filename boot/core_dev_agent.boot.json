@@ -17,7 +17,8 @@
     }
   ],
   "auth": {
-    "description": "This profile exists to run the agent authorization server on a dev stack (owner rulings 2026-12-06, Q11a and Q18a). No login provider is declared: local password login and the dev passkey bootstrap stay as they are.",
+    "description": "This profile exists to run the agent authorization server on a dev stack (owner rulings 2026-12-06, Q11a and Q18a). No login provider is declared: local password login and the dev passkey bootstrap stay as they are. Django admin is mounted at /admin/, as in core_dev (req-tap-auth-django-admin; development only, owner ruling Q150).",
+    "django_admin_enabled": true,
     "agent_oauth": {
       "description": "On in dev, with TAP's documented lifetimes (owner ruling 2026-12-06, Q3b): one hour for access tokens, thirty days for refresh tokens. The signing key is the shared dev key declared in secrets.",
       "enabled": true,

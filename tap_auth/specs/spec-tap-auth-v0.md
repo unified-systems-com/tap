@@ -79,6 +79,7 @@ This spec supersedes the user/auth architecture previously parked under `tap_gri
 | req-tap-auth-github-device-flow | [GitHub Device Flow](#github-device-flow) | Proposed | Secretless sign-in for a deployment whose hostname is generated per instance: no callback, no wildcard, no client_secret — a public client_id only. Token acquisition only; identity and policy stay on the existing github_oauth chokepoint |
 | req-tap-auth-github-oauth | [GitHub OAuth Provider](#github-oauth-provider) | Implemented | Second provider type; plain OAuth 2.0 (GitHub is not an OIDC IdP for user login); identity AND policy keyed on the numeric user id; allowed_user_ids/owner_only policy; live credential-adjudication self-test |
 | req-tap-auth-local | [Local Password Auth](#local-password-auth) | Implemented | Dev/default recovery path; disable (both backends) separate from user deactivation |
+| req-tap-auth-django-admin | [Django Admin Off Unless Declared](#django-admin-off-unless-declared) | Implemented | `/admin/` is mounted only when the boot profile's `auth.django_admin_enabled` turns it on; off when undeclared (Q150); recovery is `manage.py` on the host |
 | req-tap-auth-allauth-surface | [Allauth URL Surface](#allauth-url-surface) | Implemented | The allauth routes TAP mounts are enumerated with a per-route disposition, not inherited wholesale; the local-password-mint routes are closed unconditionally; a route-inventory test pins the exact set |
 | req-tap-auth-external-identity | [External Identity Linkage](#external-identity-linkage) | Implemented | Provider ID + subject; no v1 account linking; TAP social adapter enforces |
 | req-tap-auth-sessions | [Session Invalidation](#session-invalidation) | Implemented | Global/per-user/per-session; capability-gated + audited; separate from disabling login |
@@ -462,6 +463,7 @@ authorize(
 - Django admin's native "superuser sees/does everything" is left intact **by design** for accounts and auth objects — it is the deliberate bottom turtle: the break-glass recovery floor beneath TAP's own authorization. There must always be something under the last turtle. TAP therefore runs two authorization universes on purpose: (1) Django admin over accounts and auth objects, where `is_superuser` is god and operator recovery happens; (2) the TAP service boundary, where only explicit capabilities + `tap_admin` grant access and `is_superuser` means nothing. Graph rows stay in the second universe even when admin shows them: admin reads them only for an actor holding `grid.read` and never writes them (`req-tap-auth-policy-6`; Issue# 957 - tap, Issue# 961 - tap). Recovery is of accounts and access, not of grid rows, which change only through the write pipeline. Outside the grid, TAP does **not** attempt to neuter the superuser bypass inside Django admin/DRF — doing so would remove the recovery floor and fight the framework. This split is intentional and documented, not an inconsistency.
 - **The recovery floor must stay reachable.** Django-admin-superuser-is-god only helps if an operator can actually reach a login, and local password auth can be disabled everywhere *including admin* (`req-tap-auth-local`) — so the *stated* Django-admin floor can itself be configured away (if external IdP is simultaneously broken, there is no way in). The real bottom turtle in v0 is therefore **host/container shell + management-command access**: an operator with shell can always re-enable local auth, mint a superuser, or reset a password out-of-band. v0/v1 single-tenant deployments are operated with exactly that access, so it is the dependable floor. The standing invariant is that no boot/config may converge to *no reachable admin path* — a live Django-admin login **or** out-of-band management-command access must always remain. `emergency_only` local auth (Backlog) is the promotion path the moment a genuinely no-shell-access customer deployment is real; it is the floor for that future shape, not needed while the operator holds the shell.
   > **Reconciliation (2026-07-07):** for **passwordless-primary** deployments, `spec-tap-auth-passkey-v0.md` (`req-tap-auth-passkey-recovery`) makes shell the *sole* floor explicit: passwords retire including admin, and unauthenticated `/admin/` is fronted by the passkey login rather than a password form. The two-universes split above is unchanged in capability (superuser is still god *inside* admin, `policy.can` still ignores `is_superuser` at the service boundary) — only the *credential* to reach an admin session changes from password to passkey-or-shell. This supersedes the "live Django-admin password login" half of the reachable-floor invariant, re-founding it wholly on out-of-band `manage.py` access.
+  > **Reconciliation (2026-12-15):** Django admin is now not mounted at all unless the boot profile turns it on (`req-tap-auth-django-admin`, owner ruling Q150), so on an install that does not, the floor is out-of-band `manage.py` access alone. Where a profile turns admin on, the two-universes split above holds unchanged.
 - Denied decisions are logged from day one with structured `message_data` including:
   - actor
   - actor kind
@@ -944,6 +946,73 @@ Local Django password auth remains available for dev and recovery, but customer 
 | req-tap-auth-local-5 | Spawn Bridge | Implemented | Spawn-created `admin` joins `tap_admin`. | |
 
 ---
+
+### Django Admin Off Unless Declared
+----
+RID: `req-tap-auth-django-admin`
+
+Status: `Implemented`
+
+Django admin (`/admin/`) is served only when the boot profile turns it on. TAP has its own user
+management (`spec-tap-auth-user-management-v0.md`), and an operator of a TAP install has
+`manage.py` on the host, so the admin login is a second password login surface a live host gains
+nothing from exposing. The owner asked, 2026-12-15: "why do we need to expose the django admin
+login at all? we've built our own system for user management and we presume that we've got access
+to the manage.py on the host. could we just make enabling django admin a configuration option,
+default to off? there's no reason to expose it on live hosts at this time." and ruled (Q150):
+"a a, b yes, c yes, d a".
+
+**Off when undeclared, by ruling.** TAP's standing rule is that a choice is declared and never
+inferred from absence (Q85c). This setting is an explicit exception: the owner chose off as the
+value when no layer sets it (Q150 a). Off is the side that serves less, so an install that says
+nothing exposes no admin login.
+
+**No login throttle replaces it.** The django-axes throttle proposed for the admin login and
+`/auth/login/` (PR# 1966 - tap) is closed with nothing in its place (Q150 b): with admin off on
+live hosts, `/auth/login/` keeps allauth's built-in failed-login limiter.
+
+#### Implementation
+
+- The setting is `auth.django_admin_enabled` in the boot record (`tap_auth/schemas/auth-boot-section.schema.json`,
+  a boolean), on the boot-variable ladder as the environment `TAP_BOOT_AUTH__DJANGO_ADMIN_ENABLED`
+  over the record (`req-boot-variable-resolution`). The running server reads it, so no flag is
+  accepted for it (`tap/boot_settings.py`). One reader, `tap_auth.boot.django_admin_from_section`,
+  serves both `tap/settings.py` (`TAP_DJANGO_ADMIN_ENABLED`) and `manage.py boot`.
+- A value that is not a boolean (the record) or a true or false word (the environment) leaves
+  admin off: settings logs it, and `manage.py boot` refuses it in the auth phase. It is never read
+  as on. The boot record carries the resolved value and the layer that set it.
+- Off: `tap/urls.py` mounts one unnamed pattern under `admin/` that answers 404 for every path and
+  method, before the `tap_web` catch-all, so no admin view, login form or `admin` URL namespace
+  exists and `reverse("admin:…")` raises `NoReverseMatch`. The login wall does not exempt
+  `/admin/` (`tap_auth.middleware.TapLoginRequiredMiddleware` exempts it only while admin is on),
+  so an anonymous request is sent to sign in like any other path. `/admin` stays a reserved
+  prefix either way, so no Page can take it.
+- On: today's behaviour. `admin.site.urls` at `/admin/`, exempt from the login wall because admin
+  carries its own staff login, and the tap_grid read-only admin views under it.
+- `django.contrib.admin` stays in `INSTALLED_APPS` either way. An installed app with no routes
+  serves nothing, and keeping it keeps the schema (`django_admin_log` and its migrations) and the
+  four apps' `admin.py` registrations identical on every install, so a profile can turn admin on
+  without a migration and the test database built from the models is the same either way.
+- Nothing outside the admin's own views renders a link to it: the only `reverse("admin:…")` and
+  `{% url 'admin:…' %}` sites are tap_grid's admin classes and its `templates/admin/` pages,
+  which render only inside a mounted admin.
+- Development records turn it on (`boot/core_dev.boot.json`, `boot/core_dev_agent.boot.json`).
+  Every other committed record leaves it off. The test runner states it on in
+  `tap/test_settings.py`, so the admin tests do not depend on which profile the stack running
+  pytest boots, and the off state is asserted by building the URLConf both ways.
+- Recovery is `manage.py` on the host: `createsuperuser` and `changepassword` need no URL and
+  work with admin off (`req-tap-auth-policy-6` recovery floor; the reconciliation there).
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-auth-django-admin-1 | Off When Undeclared | Implemented | With no layer setting `auth.django_admin_enabled`, the resolved value is off and its source is `default`. | Q150 a: the owner's explicit exception to Q85c |
+| req-tap-auth-django-admin-2 | Ladder And Refusal | Implemented | The environment overrides the record; a value that is not a boolean or a true or false word resolves off, is logged by settings and refused by `manage.py boot`; a `--set` flag for it is refused as server-read. The boot record carries the value and its source. | |
+| req-tap-auth-django-admin-3 | Off Means Not Mounted | Implemented | Off: every `/admin/` path, including the login form, answers 404 to a signed-in user; an anonymous request is sent to TAP's sign-in, never shown an admin login; a correct password posted to `/admin/login/` signs nobody in; `reverse("admin:index")` raises `NoReverseMatch`; TAP's own sign-in page still renders. | |
+| req-tap-auth-django-admin-4 | On Is Today | Implemented | On: `/admin/` is Django admin, an anonymous request is redirected to the admin login, and the admin URL names resolve. | |
+| req-tap-auth-django-admin-5 | Only Development Records Turn It On | Implemented | Among the committed boot records, only `dev_local` records may set it true; every other record leaves it unset or false. | |
+| req-tap-auth-django-admin-6 | Recovery By manage.py | Implemented | With admin off, `manage.py createsuperuser --noinput` creates a superuser and `manage.py changepassword` sets a password that then authenticates. | |
 
 ### Allauth URL Surface
 ----

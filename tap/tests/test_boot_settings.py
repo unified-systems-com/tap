@@ -121,6 +121,7 @@ def test_every_setting_the_server_side_readers_resolve_is_declared_as_server_rea
         (api_boot.SECTION, api_boot.KEY_ROUTES),
         *((ai_boot.SECTION, f"{ai_boot.BOUNDS_BLOCK}__{name}") for name in ai_boot.BOUND_KEYS),
         *((auth_boot.SECTION, auth_boot.agent_oauth_ladder_key(name)) for name in auth_boot.AGENT_OAUTH_KEYS),
+        (auth_boot.SECTION, auth_boot.KEY_DJANGO_ADMIN),
     ]
     for section, key in keys:
         declared = boot_settings.setting(section, key)

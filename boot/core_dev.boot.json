@@ -53,5 +53,9 @@
         "note": "The cold-boot canary's one not-configurable run configuration: the gate's collector:cycle fires the canary, which cannot run without it (req-tap-cares-runconfig-selection-2). grid_fixtures carries it from v0.4.0, its TAP 0.6.0 reset release."
       }
     ]
+  },
+  "auth": {
+    "description": "Development only: Django admin is mounted at /admin/ for the developer who stood this stack up (req-tap-auth-django-admin). It is off unless a record turns it on (owner ruling Q150, 2026-12-15); a shipped or customer record leaves it off. No login provider is declared: local password login and the dev passkey bootstrap stay as they are.",
+    "django_admin_enabled": true
   }
 }
