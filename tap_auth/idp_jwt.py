@@ -315,6 +315,9 @@ def _signing_key(issuer: IdpJwtIssuer, kid: str) -> Any | None:
             last = cached.unknown_refetch_at
             if last is not None and now - last < issuer.jwks_cache_seconds:
                 return None
+            # The attempt counts against the window whether or not the fetch succeeds (PR #1991 review,
+            # round 2): during an outage, unknown kids cost one failed fetch per window, not one each.
+            _store(issuer, _KeySet(cached.keys, cached.fetched_at, unknown_refetch_at=now))
             keys = _fetch_jwks(issuer.jwks_url)
             _store(issuer, _KeySet(keys, now, unknown_refetch_at=now))
             return keys.get(kid)

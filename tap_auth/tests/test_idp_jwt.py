@@ -446,7 +446,15 @@ def test_settings_reader_keeps_only_complete_issuers(tmp_path: Path, monkeypatch
     from tap_auth import boot
 
     incomplete = {k: v for k, v in ISSUER_ENTRY.items() if k != "audience"}
-    monkeypatch.setattr(boot, "read_auth_section", lambda _profile: _section(ISSUER_ENTRY, incomplete))
+    nested = {
+        **ISSUER_ENTRY,
+        "id": "nested",
+        "email_match": {k: v for k, v in EMAIL_MATCH.items() if k != "email_verified_claim"},
+    }
+    not_object = {**ISSUER_ENTRY, "id": "not-object", "email_match": "email"}
+    monkeypatch.setattr(
+        boot, "read_auth_section", lambda _profile: _section(ISSUER_ENTRY, incomplete, nested, not_object)
+    )
     assert boot.idp_jwt_for_settings("any") == [ISSUER_ENTRY]
 
 
@@ -655,3 +663,16 @@ def test_a_slow_jwks_for_one_issuer_never_delays_another_issuers_warm_key(
     finally:
         released.set()
         blocked.join(timeout=10)
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-6")
+def test_a_failed_unknown_kid_refetch_still_counts_against_the_window(
+    jwks: _Jwks, signing_key: Any, alice: Any
+) -> None:
+    assert _post(_token(signing_key)).status_code == 200  # warm
+    jwks.status = 500
+    assert _post(_token(signing_key, kid="k-missing")).status_code == 503
+    assert jwks.fetches == 2
+    assert _post(_token(signing_key, kid="k-other")).status_code == 401  # within the window: no fetch
+    assert jwks.fetches == 2
+    assert _post(_token(signing_key)).status_code == 200  # the warm key still serves

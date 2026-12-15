@@ -242,14 +242,20 @@ def idp_jwt_for_settings(profile_id: str) -> list[dict[str, Any]]:
     Tolerant like the other settings-time readers: an entry missing a stated field is left out here and
     logged, and ``manage.py boot`` refuses the record loudly (``check_idp_jwt``). Nothing is defaulted.
     """
-    from tap_auth.idp_jwt import ISSUER_KEYS
+    from tap_auth.idp_jwt import EMAIL_MATCH_KEYS, ISSUER_KEYS
 
     raw = read_auth_section(profile_id).get("idp_jwt")
     if not isinstance(raw, list):
         return []
     kept = []
     for entry in raw:
-        if isinstance(entry, dict) and all(key in entry for key in ISSUER_KEYS):
+        complete = isinstance(entry, dict) and all(key in entry for key in ISSUER_KEYS)
+        email_match = entry.get("email_match") if complete else None
+        # The nested email_match is checked too (PR #1991 review, round 2): an incomplete one would make
+        # tap_auth.idp_jwt.issuers() raise while classifying every Bearer header, OAuth's included.
+        if complete and email_match is not None:
+            complete = isinstance(email_match, dict) and all(key in email_match for key in EMAIL_MATCH_KEYS)
+        if complete:
             kept.append({key: entry[key] for key in ISSUER_KEYS})
         else:
             logger.warning("[7c42] an auth.idp_jwt issuer is incomplete and is not trusted; boot refuses the record")
