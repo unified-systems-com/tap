@@ -703,6 +703,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "django_admin_enabled": {
+          "description": "true: Django admin is mounted at /admin/ with its own staff login. false or omitted: it is not mounted, every /admin/ path answers 404 and no admin URL name exists (req-tap-auth-django-admin). Off when omitted by the owner's ruling (Q150, 2026-12-15), an explicit exception to declaring every choice: TAP's own user management and manage.py on the host (createsuperuser, changepassword) cover what admin did, so a live host exposes no admin login. Development records turn it on; a shipped or customer record leaves it off. Rides the boot-variable env ladder (TAP_BOOT_WEB__DJANGO_ADMIN_ENABLED).",
+          "type": "boolean"
+        },
         "landing_entity_id": {
           "description": "Entity UUID of the Page `/` redirects to — the identity. Found in the plugin's GRIFT bundle that seeds the page (the page node's entity.entity_id); stable across the bundle's re-publishes.",
           "type": "string",

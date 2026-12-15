@@ -920,7 +920,6 @@ _TAP_BOOT_PROFILE = os.environ.get("TAP_BOOT_PROFILE", "").strip()
 
 from tap_auth.boot import (  # noqa: E402
     agent_oauth_for_settings,
-    django_admin_enabled_for_settings,
     initial_admins_for_settings,
     initial_grants_for_settings,
     local_password_enabled_from_profile,
@@ -1032,12 +1031,14 @@ TAP_LOCAL_PASSWORD_ENABLED = (
 )
 
 # Django admin at /admin/ (req-tap-auth-django-admin). Off unless the boot profile's
-# auth.django_admin_enabled, or TAP_BOOT_AUTH__DJANGO_ADMIN_ENABLED, turns it on: the owner chose
+# web.django_admin_enabled, or TAP_BOOT_WEB__DJANGO_ADMIN_ENABLED, turns it on: the owner chose
 # off as the undeclared value (Q150 a, 2026-12-15), an explicit exception to Q85c. Off, tap/urls.py
 # mounts a 404 at /admin/ and the login wall does not exempt it. django.contrib.admin stays in
 # INSTALLED_APPS either way: an app with no routes serves nothing, and keeping it keeps the schema
 # (django_admin_log) and the four apps' admin.py registrations the same on every install.
 # Recovery is manage.py on the host (createsuperuser, changepassword), never this surface.
+from tap_web.boot import django_admin_enabled_for_settings  # noqa: E402
+
 TAP_DJANGO_ADMIN_ENABLED = django_admin_enabled_for_settings(_TAP_BOOT_PROFILE)
 
 # TAP as an OAuth authorization server for agents (spec-tap-auth-agent-oauth-v0;

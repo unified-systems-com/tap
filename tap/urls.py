@@ -3,7 +3,7 @@ TAP URL Configuration
 
 URL structure:
     /admin/         Django admin interface — mounted only when the boot profile turns it on
-                    (auth.django_admin_enabled; req-tap-auth-django-admin), otherwise a 404
+                    (web.django_admin_enabled; req-tap-auth-django-admin), otherwise a 404
     /api/...        Versioned API — see tap_api/urls.py
     /auth/...       Authentication (login/logout/OIDC) — see tap_auth/urls.py
     /files/...      Held-file downloads — see tap_files/urls.py
@@ -29,7 +29,7 @@ def admin_not_mounted(request: HttpRequest) -> HttpResponse:
 def admin_urlpatterns(enabled: bool) -> list[Any]:
     """The ``/admin/`` mount: Django admin when ``enabled``, otherwise one pattern that answers 404.
 
-    TAP-IMPLEMENTS: req-tap-auth-django-admin@1fef0f60999b/88148e012509 (surface) — Django admin is served only when the boot
+    TAP-IMPLEMENTS: req-tap-auth-django-admin@ae09010be19f/88148e012509 (surface) — Django admin is served only when the boot
         profile turns it on; otherwise no admin view, login form or URL name exists.
 
     The off pattern has no name, so ``reverse("admin:...")`` raises ``NoReverseMatch``, and it answers

@@ -313,75 +313,6 @@ def local_password_enabled_from_profile(profile_id: str) -> bool:
     return bool(read_auth_section(profile_id).get("local_password_enabled", True))
 
 
-# --- Django admin (req-tap-auth-django-admin) ---------------------------------------------
-#
-# Whether ``/admin/`` is mounted. Off unless a layer turns it on: the owner chose off as the
-# value when nothing declares it (Q150 a, 2026-12-15), an explicit exception to the rule that a
-# choice is declared rather than defaulted (Q85c). On the ladder as the environment
-# ``TAP_BOOT_AUTH__DJANGO_ADMIN_ENABLED`` over the record's ``auth.django_admin_enabled``.
-
-KEY_DJANGO_ADMIN: Final = "django_admin_enabled"
-
-
-@dataclass(frozen=True)
-class DjangoAdmin:
-    """Whether Django admin is mounted, the layer that decided it, and why a supplied value was refused."""
-
-    enabled: bool
-    #: ``env``, ``profile`` or ``default``.
-    source: str
-    #: Set when a layer supplied a value that is not a boolean; the admin then stays off.
-    problem: str | None = None
-
-
-def django_admin_from_section(section: dict[str, Any] | None) -> DjangoAdmin:
-    """Resolve ``auth.django_admin_enabled``: the environment over the record, off when neither sets it.
-
-    A value that is not a boolean (the record) or a true or false word (the environment) is a
-    problem, and the admin stays off: it is never read as on. Settings and the boot both call
-    this, so the served URLConf and the boot's check cannot disagree.
-    """
-    resolved = resolve_var(SECTION, KEY_DJANGO_ADMIN, profile_section=section or {}, default=False)
-    if resolved.source == "default":
-        return DjangoAdmin(False, "default")
-    value: Any = resolved.value
-    if resolved.source == "env":
-        text = str(value).strip().lower()
-        value = True if text in _TRUE_WORDS else False if text in _FALSE_WORDS else None
-    if isinstance(value, bool):
-        return DjangoAdmin(value, resolved.source)
-    layer = "the environment" if resolved.source == "env" else "the record"
-    where = f"{env_var_name(SECTION, KEY_DJANGO_ADMIN)} or the record's auth.{KEY_DJANGO_ADMIN}"
-    problem = f"{where}, set by {layer}, is not one of {', '.join((*_TRUE_WORDS, *_FALSE_WORDS))}"
-    return DjangoAdmin(False, resolved.source, problem)
-
-
-def django_admin_enabled_for_settings(profile_id: str) -> bool:
-    """``TAP_DJANGO_ADMIN_ENABLED`` for ``tap/settings.py``. Tolerant: a refused value logs and stays off."""
-    resolved = django_admin_from_section(read_auth_section(profile_id))
-    if resolved.problem:
-        logger.warning("[76e0] Django admin stays off: %s", resolved.problem)
-    return resolved.enabled
-
-
-def record_django_admin(section: dict[str, Any] | None, record_variable: Callable[[str, str, Any, str], None]) -> None:
-    """Hand the resolved Django admin setting to ``record_variable``, with the layer it came from."""
-    resolved = django_admin_from_section(section)
-    record_variable(
-        SECTION, KEY_DJANGO_ADMIN, UNUSABLE_VALUE if resolved.problem else resolved.enabled, resolved.source
-    )
-
-
-def check_django_admin(section: dict[str, Any], *, echo: Echo) -> DjangoAdmin:
-    """Refuse a Django admin setting that is not a boolean, and say whether admin is mounted."""
-    resolved = django_admin_from_section(section)
-    if resolved.problem:
-        raise AuthBootError(f"Django admin: {resolved.problem}")
-    state = "mounted at /admin/" if resolved.enabled else "not mounted"
-    echo(f"  [auth] Django admin: {state} ({resolved.source})")
-    return resolved
-
-
 def read_profile_kind(profile_id: str) -> str | None:
     """Return the profile's top-level ``profile_kind`` classification, or ``None``.
 
@@ -465,7 +396,6 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
     _validate_initial_grants(section)
     _validate_group_roles(section)
     check_agent_oauth(section, echo=echo)
-    check_django_admin(section, echo=echo)
 
     providers = section.get("providers") or []
     for raw in providers:

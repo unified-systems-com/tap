@@ -22,10 +22,10 @@ from django.test import Client
 from django.urls import NoReverseMatch, clear_url_caches, reverse
 
 from tap import boot_settings
-from tap_auth import boot as auth_boot
-from tap_auth.boot import AuthBootError, check_django_admin, django_admin_from_section
+from tap_web import boot as web_boot
+from tap_web.boot import django_admin_from_section, django_admin_problem
 
-ENV = "TAP_BOOT_AUTH__DJANGO_ADMIN_ENABLED"
+ENV = "TAP_BOOT_WEB__DJANGO_ADMIN_ENABLED"
 REPO = Path(__file__).resolve().parents[2]
 
 
@@ -113,8 +113,8 @@ def test_a_value_that_is_not_a_boolean_stays_off_and_boot_refuses_it(
     resolved = django_admin_from_section(section)
     assert resolved.enabled is False
     assert resolved.problem is not None and layer in resolved.problem and ENV in resolved.problem
-    with pytest.raises(AuthBootError, match="Django admin"):
-        check_django_admin(section, echo=lambda _line: None)
+    problem = django_admin_problem(section, echo=lambda _line: None)
+    assert problem is not None and problem.startswith("Django admin: ")
 
 
 @pytest.mark.spec("req-tap-auth-django-admin-2")
@@ -122,26 +122,23 @@ def test_settings_log_a_refused_value_and_keep_admin_off(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setenv(ENV, "maybe")
-    with caplog.at_level(logging.WARNING, logger="tap_auth.boot"):
-        assert auth_boot.django_admin_enabled_for_settings("") is False
+    with caplog.at_level(logging.WARNING, logger="tap_web.boot"):
+        assert web_boot.django_admin_enabled_for_settings("") is False
     assert "Django admin stays off" in caplog.text
 
 
 @pytest.mark.spec("req-tap-auth-django-admin-2")
 def test_the_boot_says_whether_admin_is_mounted_and_records_the_source() -> None:
     lines: list[str] = []
-    check_django_admin({"django_admin_enabled": True}, echo=lines.append)
-    check_django_admin({}, echo=lines.append)
-    assert lines == [
-        "  [auth] Django admin: mounted at /admin/ (profile)",
-        "  [auth] Django admin: not mounted (default)",
-    ]
+    assert django_admin_problem({"django_admin_enabled": True}, echo=lines.append) is None
+    assert django_admin_problem({}, echo=lines.append) is None
+    assert lines == ["Django admin: mounted at /admin/ (profile)", "Django admin: not mounted (default)"]
     recorded: list[tuple[str, str, Any, str]] = []
-    auth_boot.record_django_admin({}, lambda s, k, v, src: recorded.append((s, k, v, src)))
-    auth_boot.record_django_admin({"django_admin_enabled": True}, lambda s, k, v, src: recorded.append((s, k, v, src)))
+    web_boot.record_django_admin({}, lambda s, k, v, src: recorded.append((s, k, v, src)))
+    web_boot.record_django_admin({"django_admin_enabled": True}, lambda s, k, v, src: recorded.append((s, k, v, src)))
     assert recorded == [
-        ("auth", "django_admin_enabled", False, "default"),
-        ("auth", "django_admin_enabled", True, "profile"),
+        ("web", "django_admin_enabled", False, "default"),
+        ("web", "django_admin_enabled", True, "profile"),
     ]
 
 
@@ -149,7 +146,7 @@ def test_the_boot_says_whether_admin_is_mounted_and_records_the_source() -> None
 def test_no_flag_is_accepted_because_the_running_server_reads_it() -> None:
     for command in (boot_settings.READ_BY_BOOT, boot_settings.READ_BY_PREBOOT):
         with pytest.raises(boot_settings.BootFlagError, match=ENV):
-            boot_settings.parse_set_flags(["auth.django_admin_enabled=true"], command=command)
+            boot_settings.parse_set_flags(["web.django_admin_enabled=true"], command=command)
 
 
 # --- the routes --------------------------------------------------------------------------
@@ -211,7 +208,7 @@ def test_only_development_records_turn_admin_on() -> None:
     on = []
     for path in records:
         record = json.loads(path.read_text(encoding="utf-8"))
-        if (record.get("auth") or {}).get("django_admin_enabled") is True:
+        if (record.get("web") or {}).get("django_admin_enabled") is True:
             assert record.get("profile_kind") == "dev_local", f"{path.name} turns Django admin on and is not dev_local"
             on.append(path.name)
     assert on == ["core_dev.boot.json", "core_dev_agent.boot.json"]
@@ -220,10 +217,17 @@ def test_only_development_records_turn_admin_on() -> None:
 
 
 @pytest.mark.spec("req-tap-auth-django-admin-5")
-def test_the_development_records_are_valid_auth_sections() -> None:
+def test_the_development_records_load_and_core_dev_still_has_no_auth_section() -> None:
+    """The records pass the boot schema, and turning admin on gave core_dev no ``auth`` section.
+
+    An ``auth`` section makes the boot apply the last-admin invariant, which a boot with no users (the
+    cold-boot gate boots core_dev that way) cannot satisfy; that is why the setting lives in ``web``.
+    """
+    from tap_boot.profile import load_profile
+
     for name in ("core_dev", "core_dev_agent"):
-        record = json.loads((REPO / "boot" / f"{name}.boot.json").read_text(encoding="utf-8"))
-        auth_boot.validate_auth_section(record["auth"])
+        assert load_profile(name).web == {"django_admin_enabled": True}
+    assert "auth" not in json.loads((REPO / "boot" / "core_dev.boot.json").read_text(encoding="utf-8"))
 
 
 # --- recovery ----------------------------------------------------------------------------

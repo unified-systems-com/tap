@@ -1642,7 +1642,7 @@ echo
 info "URLs"
 info "  Direct:    http://localhost:$WEB_PORT/  <- sign in HERE (passkeys refuse other origins)"
 info "  Labeled:   http://$SESSION_NAME.tap.localhost:$WEB_PORT/  (address-bar label only)"
-info "  Admin URL: http://localhost:$WEB_PORT/admin/  (only if the boot profile sets auth.django_admin_enabled, as core_dev does)"
+info "  Admin URL: http://localhost:$WEB_PORT/admin/  (only if the boot profile sets web.django_admin_enabled, as core_dev does)"
 echo
 info "Admin credentials"
 info "  Username:  admin"
@@ -1696,7 +1696,7 @@ TAP session '$SESSION_NAME' — access info (written by spawn-session.sh, $(date
 URLs
   Direct:    http://localhost:$WEB_PORT/  <- sign in HERE (passkeys refuse other origins)
   Labeled:   http://$SESSION_NAME.tap.localhost:$WEB_PORT/  (address-bar label only)
-  Admin URL: http://localhost:$WEB_PORT/admin/  (only if the boot profile sets auth.django_admin_enabled, as core_dev does)
+  Admin URL: http://localhost:$WEB_PORT/admin/  (only if the boot profile sets web.django_admin_enabled, as core_dev does)
 
 Admin credentials
   Username:  admin

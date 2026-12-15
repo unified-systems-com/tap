@@ -8,8 +8,7 @@ to, and which flags a command accepts.
 A flag reaches only the process it is given to. So a flag is accepted only by the command that
 reads the setting, and refused everywhere else with a message that names the layer to use instead:
 
-- a setting the **running server** reads (``web``, ``ai``, ``api``, ``auth.agent_oauth``,
-  ``auth.django_admin_enabled``) takes no flag at all. A flag
+- a setting the **running server** reads (``web``, ``ai``, ``api``, ``auth.agent_oauth``) takes no flag at all. A flag
   on ``manage.py boot`` would change what the boot checks and leave every web worker reading the
   old value, which is the divergence the ladder exists to prevent (owner ruling 2026-12-13, Q88b);
 - a setting the **pre-boot stage** reads is set on ``python -m tap.preboot``;
@@ -108,6 +107,7 @@ SETTINGS: Final[tuple[BootSetting, ...]] = (
     BootSetting("web", "branding__name", READ_BY_SERVER),
     BootSetting("web", "branding__glyph_plugin", READ_BY_SERVER, record_path="web.branding.glyph.plugin"),
     BootSetting("web", "branding__glyph_path", READ_BY_SERVER, record_path="web.branding.glyph.path"),
+    BootSetting("web", "django_admin_enabled", READ_BY_SERVER, values=BOOL_WORDS),
     BootSetting("ai", "bounds__requests_per_window", READ_BY_SERVER),
     BootSetting("ai", "bounds__window_seconds", READ_BY_SERVER),
     BootSetting("ai", "bounds__concurrent_calls", READ_BY_SERVER),
@@ -117,7 +117,6 @@ SETTINGS: Final[tuple[BootSetting, ...]] = (
     BootSetting("auth", "agent_oauth__access_token_lifetime_seconds", READ_BY_SERVER),
     BootSetting("auth", "agent_oauth__refresh_token_lifetime_seconds", READ_BY_SERVER),
     BootSetting("auth", "agent_oauth__signing_key_secret", READ_BY_SERVER),
-    BootSetting("auth", "django_admin_enabled", READ_BY_SERVER, values=BOOL_WORDS),
 )
 
 _BY_KEY: Final[dict[FlagKey, BootSetting]] = {(s.section, s.key): s for s in SETTINGS}
