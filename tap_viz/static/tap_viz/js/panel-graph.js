@@ -1239,7 +1239,9 @@ function _syncFullscreenIcon(btn, isFullscreen) {
 }
 
 function _escapeHtml(str) {
+    // A text node's serialization escapes & < > only; quotes are escaped too, because the result also
+    // lands inside a double-quoted attribute (the parent label's icon src).
     var div = document.createElement("div");
     div.appendChild(document.createTextNode(str));
-    return div.innerHTML;
+    return div.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }

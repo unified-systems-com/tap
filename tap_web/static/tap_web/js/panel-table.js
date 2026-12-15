@@ -61,22 +61,26 @@
       width: 120,
       formatter: function (cell) {
         // Show only the last 8 chars of the UUID for readability.
-        var val = cell.getValue() || "";
-        return val.length > 8 ? "\u2026" + val.slice(-8) : val;
+        var val = _safeStr(cell.getValue());
+        return _escapeHtml(val.length > 8 ? "\u2026" + val.slice(-8) : val);
       },
+      // Tabulator writes a tooltip function's string with innerHTML, as it does a formatter's.
       tooltip: function (e, cell) {
-        return cell.getValue();
+        return _escapeHtml(cell.getValue());
       },
     },
     {
+      // Tabulator's own plaintext formatter, which escapes the value; named so no column renders by a silent default.
       title: "Name",
       field: "name",
       widthGrow: 2,
+      formatter: "plaintext",
     },
     {
       title: "Type",
       field: "entity_type",
       width: 120,
+      formatter: "plaintext",
     },
     {
       title: "Last Edited",
@@ -89,17 +93,19 @@
         var val = cell.getValue();
         if (!val) return "";
         if (window.TapLocalTime) return window.TapLocalTime.formatEl(val);
-        return String(val);
+        return _escapeHtml(val);
       },
     },
     {
       title: "Dimensions",
       field: "dimensions",
       widthGrow: 1,
+      // Dimension values are grid data (a collector may copy them from an outside system) and Tabulator
+      // writes a formatter's string with innerHTML; JSON.stringify leaves < > & untouched, so escape it.
       formatter: function (cell) {
         var val = cell.getValue();
         if (!val || typeof val !== "object") return "";
-        return JSON.stringify(val);
+        return _escapeHtml(JSON.stringify(val));
       },
     },
   ];
@@ -365,7 +371,7 @@
     var row = cell.getRow().getData();
     var g = b.group_by.map(function (f) { return _safeStr(_getPath(row, f)); }).join("\u0001");
     var others = (groups.get(g) || []).filter(function (e) { return e.id !== row.entity_id; }).map(function (e) { return e.sec; });
-    var minN = b.min_n || 3;
+    var minN = Number(b.min_n) || 3;
     if (others.length < minN) return { n: others.length, min_n: minN };
     var med = _median(others);
     var mad = _median(others.map(function (x) { return Math.abs(x - med); })) * 1.4826;
@@ -572,7 +578,7 @@
       var g = (params.group_by || []).map(function (f) { return _safeStr(_getPath(row, f)); }).join("\u0001");
       var series = groups.byGroup[g] || [];
       if (!series.length) return '<span style="color:rgb(var(--tap-gray-500))">–</span>';
-      var W = params.width || 120, H = params.height || 24, pad = 3;
+      var W = Number(params.width) || 120, H = Number(params.height) || 24, pad = 3;
       // Axis: the group's own first→last run (params.axis "group", default) or
       // the whole table's window (params.axis "table"). A table-wide axis is
       // comparable across rows but a burst of recent runs piles into a few
@@ -658,7 +664,7 @@
         N5: ["rgb(var(--tap-red-200))", "rgb(var(--tap-red-800))"],
       };
       var pair = colors[v];
-      if (!pair) return v;
+      if (!pair) return _escapeHtml(v);
       return '<span style="background:' + pair[0] + ';color:' + pair[1] +
         ';padding:2px 8px;border-radius:4px;font-weight:600;font-size:11px">' + v + '</span>';
     },
@@ -742,14 +748,15 @@
       // A GROUP (title + columns, no field) is Tabulator's grouped header:
       // its leaves are built the same way, one level deep (tap#356).
       if (spec.columns && !spec.field) {
-        return { title: spec.title, columns: buildCustomColumns(spec.columns) };
+        return { title: _escapeHtml(spec.title), columns: buildCustomColumns(spec.columns) };
       }
+      // A heading and its pop-over are plain text from the panel config; Tabulator writes both with innerHTML.
       var col = {
         field: spec.field,
-        title: spec.title,
+        title: _escapeHtml(spec.title),
         headerSort: spec.headerSort !== false,
       };
-      if (spec.header_tooltip) col.headerTooltip = spec.header_tooltip;
+      if (spec.header_tooltip) col.headerTooltip = _escapeHtml(spec.header_tooltip);
       // `align` places the cell and its heading together, so a value sits
       // under its title (the one-row identity table reads label-over-value).
       if (spec.align) { col.hozAlign = spec.align; col.headerHozAlign = spec.align; }
@@ -815,7 +822,8 @@
         col.sorter = function (a, b) { return _severityRank(a) - _severityRank(b); };
       }
       if (spec.tooltip === "full_value") {
-        col.tooltip = function (e, cell) { return _safeStr(cell.getValue()); };
+        // Tabulator writes the tooltip's string with innerHTML: the full value is text, escaped.
+        col.tooltip = function (e, cell) { return _escapeHtml(cell.getValue()); };
       }
       return _centred(col);
     });
@@ -829,16 +837,19 @@
       title: "From",
       field: "display.tap_viz.from_label",
       widthGrow: 2,
+      formatter: "plaintext",
     },
     {
       title: "Type",
       field: "data.edge_type",
       width: 160,
+      formatter: "plaintext",
     },
     {
       title: "To",
       field: "display.tap_viz.to_label",
       widthGrow: 2,
+      formatter: "plaintext",
     },
     {
       title: "Properties",
@@ -847,12 +858,26 @@
       formatter: function (cell) {
         var val = cell.getValue();
         if (!val || typeof val !== "object" || Object.keys(val).length === 0) return "";
-        return JSON.stringify(val);
+        return _escapeHtml(JSON.stringify(val));
       },
     },
   ];
 
   EDGE_COLUMNS.forEach(_centred);
+
+  // A group section's header: the label as a text node, then the live row count in a muted span. Built as DOM
+  // rather than a string, so nothing in the label is ever parsed as markup (Tabulator appends a node as is).
+  function _groupHeader(value, count) {
+    var header = document.createElement("span");
+    header.appendChild(document.createTextNode(_safeStr(value) + " "));
+    var tally = document.createElement("span");
+    tally.style.color = "rgb(var(--tap-gray-500))";
+    tally.style.fontWeight = "400";
+    tally.style.marginLeft = "8px";
+    tally.textContent = "(" + count + ")";
+    header.appendChild(tally);
+    return header;
+  }
 
   /**
    * Mount a single Table Panel.
@@ -966,10 +991,7 @@
         return av < bv ? -1 : av > bv ? 1 : 0;
       });
       tableOptions.groupBy = classify;
-      tableOptions.groupHeader = function (value, count) {
-        return _safeStr(value) +
-          ' <span style="color:rgb(var(--tap-gray-500));font-weight:400;margin-left:8px">(' + count + ')</span>';
-      };
+      tableOptions.groupHeader = _groupHeader;
     }
 
     // Node-mode rows navigate to the object viewer on click (req-web-stdpanel-table-row-nav).
@@ -1073,6 +1095,10 @@
   if (typeof window !== "undefined" && window.__TAP_TABLE_TEST__) {
     window.__TAP_TABLE_TEST__.buildCustomColumns = buildCustomColumns;
     window.__TAP_TABLE_TEST__.resolveFieldPaths = resolveFieldPaths;
+    window.__TAP_TABLE_TEST__.COMMON_METADATA_COLUMNS = COMMON_METADATA_COLUMNS;
+    window.__TAP_TABLE_TEST__.EDGE_COLUMNS = EDGE_COLUMNS;
+    window.__TAP_TABLE_TEST__.FORMATTERS = FORMATTERS;
+    window.__TAP_TABLE_TEST__.groupHeader = _groupHeader;
   }
 
   /**
