@@ -919,6 +919,7 @@ _TAP_BOOT_PROFILE = os.environ.get("TAP_BOOT_PROFILE", "").strip()
 
 from tap_auth.boot import (  # noqa: E402
     agent_oauth_for_settings,
+    idp_jwt_for_settings,
     initial_admins_for_settings,
     initial_grants_for_settings,
     local_password_enabled_from_profile,
@@ -1028,6 +1029,11 @@ TAP_LOCAL_PASSWORD_ENABLED = (
     if _env_local is not None
     else local_password_enabled_from_profile(_TAP_BOOT_PROFILE)
 )
+
+# Upstream identity providers whose signed JWTs a mount may accept per request as the `idp_jwt`
+# credential kind (spec-tap-auth-agent-oauth-v0, req-tap-auth-idp-jwt): first case, Teleport MCP access.
+# Empty unless the boot profile's auth.idp_jwt declares issuers; every field is stated there, none defaulted.
+TAP_IDP_JWT_ISSUERS = idp_jwt_for_settings(_TAP_BOOT_PROFILE)
 
 # TAP as an OAuth authorization server for agents (spec-tap-auth-agent-oauth-v0;
 # owner rulings 2026-12-06, Q2 and Q3a). On only when the boot profile's auth.agent_oauth

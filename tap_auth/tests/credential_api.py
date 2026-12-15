@@ -104,7 +104,26 @@ def plain_thing(request: HttpRequest) -> dict[str, Any]:
     return _who(request)
 
 
+jwt = Router()  # /api/jwtapp/: OAuth bearer and idp_jwt on the same operations, as mcp-tap's mount
+
+
+@jwt.post("/call", auth=Accepts("oauth_bearer", "idp_jwt"))
+def jwt_call(request: HttpRequest) -> dict[str, Any]:
+    credential = request.tap_credential  # type: ignore[attr-defined]  # set by CredentialMiddleware
+    return {**_who(request), "client_id": credential.client_id, "scopes": list(credential.scopes)}
+
+
+@jwt.get("/needs/{capability}", auth=Accepts("oauth_bearer", "idp_jwt"))
+def jwt_needs(request: HttpRequest, capability: str) -> dict[str, Any]:
+    from tap_auth.policy import authorize
+    from tap_grid.caller_context import require_caller_context
+
+    authorize(require_caller_context(), capability, operation="test.needs")
+    return _who(request)
+
+
 api.add_router("/agentapp/", agent)
+api.add_router("/jwtapp/", jwt)
 api.add_router("/signedapp/", signed)
 api.add_router("/plainapp/", plain)
 
