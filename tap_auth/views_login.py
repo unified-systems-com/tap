@@ -96,7 +96,7 @@ def login_options(request: HttpRequest) -> HttpResponse:
     """
     options_json, challenge_bytes = ceremony.authentication_options()
     challenge.stash(request.session, _CHALLENGE_KIND, challenge_bytes)
-    challenge.bound_anonymous_session(request)
+    challenge.bound_anonymous_session(request, _CHALLENGE_KIND)
     logger.info("[f985] passkey login options issued")
     return HttpResponse(options_json, content_type="application/json")
 

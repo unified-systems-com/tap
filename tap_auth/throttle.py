@@ -13,7 +13,9 @@ names an allauth rate-limit *action*; the action's rate is declared in ``ACCOUNT
 tool here: it locks out repeated *failed credential checks*, and an options call checks no
 credential.
 
-Routes are matched by URL name, so a route that has not landed yet (``saml_login``, while the SAML
+Routes are matched by URL name (``ResolverMatch.url_name``), never by the namespaced
+``view_name``, so a route mounted under a namespace is still throttled, and a route that has not
+landed yet (``saml_login``, while the SAML
 provider is being built, ``tap_auth/specs/spec-tap-auth-saml-v0.md``) is throttled the moment it is
 mounted under that name, with no edit here. Its sign-in start is a GET, so every action here also
 limits GET (allauth exempts GET unless told otherwise).
@@ -25,11 +27,14 @@ action as "no limit"), so the middleware refuses to start until every action it 
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import Any
 
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse
+
+logger = logging.getLogger(__name__)
 
 #: URL name -> allauth rate-limit action. Both halves of one ceremony share one action, so a
 #: client's budget counts calls to either.
@@ -70,10 +75,15 @@ class CeremonyThrottleMiddleware:
         self, request: HttpRequest, view_func: Any, view_args: Any, view_kwargs: Any
     ) -> HttpResponse | None:
         match = request.resolver_match
-        action = THROTTLED_ROUTES.get(match.view_name) if match is not None else None
+        # url_name, not view_name: a namespaced mount (`ns:saml_login`) must not slip past (fail-open).
+        route = match.url_name if match is not None else None
+        action = THROTTLED_ROUTES.get(route) if route is not None else None
         if action is None:
             return None
         from allauth.core.ratelimit import consume_or_429
 
         response: HttpResponse | None = consume_or_429(request, action=action, limit_get=True)
+        if response is not None:
+            # Route and action only: the client's address is allauth's key and is not logged here.
+            logger.warning("[c7e4] ceremony throttle refused route=%s action=%s", route, action)
         return response

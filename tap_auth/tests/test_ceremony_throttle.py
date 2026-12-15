@@ -149,3 +149,35 @@ def test_a_missing_rate_refuses_to_start(settings):
     settings.ACCOUNT_RATE_LIMITS = rates
     with pytest.raises(ImproperlyConfigured, match="tap_saml_login"):
         throttle.CeremonyThrottleMiddleware(lambda r: HttpResponse())
+
+
+@pytest.mark.spec("req-tap-auth-passkey-webauthn-17")
+def test_a_namespaced_route_is_still_throttled(settings):
+    """Matched on url_name: a `saml_login` mounted under a namespace must not pass unthrottled."""
+    _rates(settings, tap_saml_login="1/m/ip")
+    middleware = throttle.CeremonyThrottleMiddleware(_view)
+    factory = RequestFactory()
+
+    def request() -> HttpRequest:
+        req = factory.get("/auth/saml/idp/login/")
+        req.resolver_match = ResolverMatch(_view, (), {}, url_name="saml_login", namespaces=["saml"])
+        return req
+
+    match = request().resolver_match
+    assert match is not None and match.view_name == "saml:saml_login"
+    assert _process(middleware, request()) is None
+    response = _process(middleware, request())
+    assert response is not None and response.status_code == 429
+
+
+@pytest.mark.spec("req-tap-auth-passkey-webauthn-17")
+@pytest.mark.django_db
+def test_each_429_logs_one_coded_line_naming_the_route(settings, caplog):
+    _rates(settings, tap_passkey_login="1/m/ip")
+    client = Client(REMOTE_ADDR="192.0.2.9")
+    _post(client, LOGIN_OPTIONS)
+    with caplog.at_level("WARNING", logger="tap_auth.throttle"):
+        assert _post(client, LOGIN_OPTIONS).status_code == 429
+    lines = [r.getMessage() for r in caplog.records if r.name == "tap_auth.throttle"]
+    assert lines == ["[c7e4] ceremony throttle refused route=passkey_login_options action=tap_passkey_login"]
+    assert "192.0.2.9" not in lines[0]
