@@ -896,3 +896,81 @@ class TestReviewRoundFour:
         assert seen[0].history_discarded == {"size": 1}
         assert None in _history_values(state, "size")
         assert mv.applied_version(WIDGET) == 2
+
+
+# ---------------------------------------------------------------------------
+# Rule 29: the adapter writes as the migration actor, whoever (if anyone) is bound
+# ---------------------------------------------------------------------------
+
+
+class TestADerivingStepAppliesAtBoot:
+    """Boot runs ``migrate`` with no caller bound: no request, no task, no ``acting_as``.
+
+    The test harness binds a caller for every test, which hid that the adapter's batch could not
+    be opened without one (Issue# 1999 - tap): ``create_batch`` checks ``grid.write`` against the
+    ambient caller, and ``authorized()`` alone does not bind one.
+    """
+
+    @pytest.mark.spec(f"{RID}-36")
+    def test_a_deriving_step_over_existing_rows_applies_with_no_caller_bound(self, widget_v1: ProjectState) -> None:
+        from tap_auth.actors import BOOTLOADER, get_builtin_actor
+        from tap_grid.caller_context import get_caller_context, set_caller_context
+        from tap_grid.models import Batch
+
+        ids = [_row(widget_v1, "VmWidget", WIDGET, name=f"b{n}", label=f"B{n}", size=str(n)) for n in range(3)]
+        seen: list[Any] = []
+        prior = get_caller_context()
+        set_caller_context(None)  # what boot's `migrate` runs under
+        try:
+            _apply(widget_v1, _widget_operations(seen))
+            assert get_caller_context() is None  # the migration actor does not outlive the step
+        finally:
+            set_caller_context(prior)
+
+        report = seen[0]
+        assert (report.rows, report.changed, report.applied) == (3, 3, True)
+        assert mv.applied_version(WIDGET) == 2
+        batch = Batch.objects.get(entity_id=report.batch_id)
+        assert batch.actor == get_builtin_actor(BOOTLOADER)
+        for entity in Entity.objects.filter(pk__in=ids):
+            assert str(entity.last_changed_batch_id) == report.batch_id
+
+    @pytest.mark.spec(f"{RID}-36")
+    def test_the_step_writes_as_the_migration_actor_not_the_bound_caller(self, widget_v1: ProjectState) -> None:
+        """A caller bound around ``migrate`` lends the step nothing and takes nothing from it: the batch
+        is gated and recorded as the bootloader, and the caller is bound again afterwards.
+
+        The bound caller holds ``grid.read`` and not ``grid.write``: before Issue# 1999 - tap the
+        batch's check read this caller, and refused it."""
+        from django.contrib.auth import get_user_model
+        from django.contrib.auth.models import Group, Permission
+        from django.contrib.contenttypes.models import ContentType
+
+        from tap_auth import capabilities as caps
+        from tap_auth.actors import BOOTLOADER, get_builtin_actor
+        from tap_auth.models import Capability
+        from tap_grid.caller_context import get_caller_context, set_caller_context
+        from tap_grid.models import Batch
+
+        _row(widget_v1, "VmWidget", WIDGET, name="c", label="C", size="4")
+        readers = Group.objects.create(name="vm-readers")
+        readers.permissions.add(
+            Permission.objects.get(
+                content_type=ContentType.objects.get_for_model(Capability),
+                codename=caps.codename_for(caps.READ_CAPABILITY),
+            )
+        )
+        reader = get_user_model().objects.create_user(username="vm-reader")
+        reader.groups.add(readers)
+        bound = CallerContext(user=reader)
+        seen: list[Any] = []
+        prior = get_caller_context()
+        set_caller_context(bound)
+        try:
+            _apply(widget_v1, _widget_operations(seen))
+            assert get_caller_context() is bound
+        finally:
+            set_caller_context(prior)
+
+        assert Batch.objects.get(entity_id=seen[0].batch_id).actor == get_builtin_actor(BOOTLOADER)
+        assert mv.applied_version(WIDGET) == 2
