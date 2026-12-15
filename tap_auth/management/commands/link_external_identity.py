@@ -41,24 +41,31 @@ class Command(BaseCommand):
         from django.contrib.auth import get_user_model
         from django.db import transaction
 
-        from tap_auth.idp_jwt import PROVIDER_TYPE, issuers
+        from tap_auth.idp_jwt import PROVIDER_TYPE, issuers, link_provider_id
         from tap_auth.models import ExternalIdentity, ExternalIdentityStatus
 
         issuer_id: str = options["issuer"]
         subject: str = options["subject"]
         if not subject.strip() or subject != subject.strip():
             raise CommandError("--subject must be the claim value exactly, with no surrounding spaces")
-        if issuer_id not in {entry.id for entry in issuers()}:
+        issuer = next((entry for entry in issuers() if entry.id == issuer_id), None)
+        if issuer is None:
             raise CommandError(f"{issuer_id!r} is not an issuer this install's boot record declares in auth.idp_jwt")
+        # Links live under the id AND the issuer URL, so re-pointing an id at another issuer never carries
+        # the old issuer's links over (tap_auth.idp_jwt.link_provider_id).
+        provider_id = link_provider_id(issuer)
         shown = f"{issuer_id}:{_redact(subject)}"
 
         with transaction.atomic():
             link = (
                 ExternalIdentity.objects.select_for_update()
-                .filter(provider_id=issuer_id, subject=subject)
+                .filter(provider_id=provider_id, subject=subject)
                 .select_related("user")
                 .first()
             )
+            # Before any write: a row of another provider type is never this command's to change.
+            if link is not None and link.provider_type != PROVIDER_TYPE:
+                raise CommandError(f"{shown} belongs to a {link.provider_type!r} provider, not an idp_jwt issuer")
             if options["unlink"]:
                 if link is None or link.status != ExternalIdentityStatus.ACTIVE:
                     raise CommandError(f"{shown} is not linked")
@@ -70,13 +77,11 @@ class Command(BaseCommand):
             user = get_user_model().objects.filter(username=options["user"]).first()
             if user is None or not user.is_active:
                 raise CommandError(f"no active TAP user named {options['user']!r}; this command never creates one")
-            if link is not None and link.provider_type != PROVIDER_TYPE:
-                raise CommandError(f"{shown} belongs to a {link.provider_type!r} provider, not an idp_jwt issuer")
             if link is not None and link.user_id != user.pk and link.status == ExternalIdentityStatus.ACTIVE:
                 raise CommandError(f"{shown} is linked to another user; unlink it first")
             if link is None:
                 ExternalIdentity.objects.create(
-                    provider_id=issuer_id, provider_type=PROVIDER_TYPE, subject=subject, user=user
+                    provider_id=provider_id, provider_type=PROVIDER_TYPE, subject=subject, user=user
                 )
             else:
                 link.user = user

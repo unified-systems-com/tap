@@ -135,6 +135,16 @@ class IdpJwtVerdict:
     reason: str
 
 
+def link_provider_id(issuer: IdpJwtIssuer) -> str:
+    """The ``ExternalIdentity.provider_id`` this issuer's links live under: ``<id>@<12 hex of SHA-256(issuer)>``.
+
+    Bound to the issuer URL as well as the id (PR #1991 review, round 1): if a record ever points an existing
+    id at a different issuer, the old issuer's links do not carry over to the new one's subjects; they must
+    be made again. The id is at most 50 characters (the schema), so this fits the column's 64.
+    """
+    return f"{issuer.id}@{hashlib.sha256(issuer.issuer.encode()).hexdigest()[:12]}"
+
+
 def issuers() -> tuple[IdpJwtIssuer, ...]:
     """The issuers this install trusts (``settings.TAP_IDP_JWT_ISSUERS``, validated at boot); empty when none."""
     raw = getattr(settings, "TAP_IDP_JWT_ISSUERS", None) or ()
@@ -192,7 +202,9 @@ def issuer_for(authorization: str | None) -> IdpJwtIssuer | None:
         return None
     try:
         payload = _b64url_json(token.split(".")[1])
-    except ValueError, binascii.Error, UnicodeDecodeError:
+    except ValueError, binascii.Error, UnicodeDecodeError, RecursionError:
+        # RecursionError: a deeply nested payload. Not this kind's, so it goes on to oauth_bearer, which
+        # refuses it like any value it never issued; the peek itself never raises.
         return None
     if not isinstance(payload, dict):
         return None
@@ -215,8 +227,27 @@ class _KeySet:
     unknown_refetch_at: float | None = None
 
 
+# Two locks, so the network is never waited on while holding the shared one (PR #1991 review, round 1):
+# `_jwks_lock` guards only the dict, held for a lookup or a store; each issuer's own fetch lock serializes
+# that issuer's refreshes, so one issuer's slow or failing JWKS never delays another issuer's warm keys.
 _jwks_lock = threading.Lock()
 _jwks: dict[str, _KeySet] = {}
+_fetch_locks: dict[str, threading.Lock] = {}
+
+
+def _cached(issuer: IdpJwtIssuer) -> _KeySet | None:
+    with _jwks_lock:
+        return _jwks.get(link_provider_id(issuer))
+
+
+def _store(issuer: IdpJwtIssuer, key_set: _KeySet) -> None:
+    with _jwks_lock:
+        _jwks[link_provider_id(issuer)] = key_set
+
+
+def _fetch_lock(issuer: IdpJwtIssuer) -> threading.Lock:
+    with _jwks_lock:
+        return _fetch_locks.setdefault(link_provider_id(issuer), threading.Lock())
 
 
 def _fetch_jwks(url: str) -> dict[str, Any]:
@@ -266,13 +297,18 @@ def _rsa_signing_key(jwk: object) -> Any | None:
 def _signing_key(issuer: IdpJwtIssuer, kid: str) -> Any | None:
     """The key ``kid`` from ``issuer``'s JWKS, cached for ``jwks_cache_seconds``.
 
-    A ``kid`` not in a fresh set refetches the set at once, so a rotated key works on its first token, but at
-    most once per ``jwks_cache_seconds`` window (owner ruling Q167c): a stream of tokens naming keys that do
-    not exist costs one fetch per window, not one each. Serialized per process.
+    A warm hit takes only the dict lock. A miss takes the issuer's fetch lock, then looks again, because
+    another request may have refreshed the set while it waited: concurrent misses cause one fetch. A ``kid``
+    not in a fresh set refetches at once, so a rotated key works on its first token, but at most once per
+    ``jwks_cache_seconds`` window (owner ruling Q167c): tokens naming keys that do not exist cost one fetch
+    per window, not one each.
     """
-    with _jwks_lock:
+    cached = _cached(issuer)
+    if cached is not None and time.monotonic() - cached.fetched_at < issuer.jwks_cache_seconds and kid in cached.keys:
+        return cached.keys[kid]
+    with _fetch_lock(issuer):
         now = time.monotonic()
-        cached = _jwks.get(issuer.id)
+        cached = _cached(issuer)
         if cached is not None and now - cached.fetched_at < issuer.jwks_cache_seconds:
             if kid in cached.keys:
                 return cached.keys[kid]
@@ -280,16 +316,17 @@ def _signing_key(issuer: IdpJwtIssuer, kid: str) -> Any | None:
             if last is not None and now - last < issuer.jwks_cache_seconds:
                 return None
             keys = _fetch_jwks(issuer.jwks_url)
-            _jwks[issuer.id] = _KeySet(keys, now, unknown_refetch_at=now)
+            _store(issuer, _KeySet(keys, now, unknown_refetch_at=now))
             return keys.get(kid)
         keys = _fetch_jwks(issuer.jwks_url)
-        _jwks[issuer.id] = _KeySet(keys, now)
+        _store(issuer, _KeySet(keys, now))
         return keys.get(kid)
 
 
 def _reset_jwks_for_tests() -> None:
     with _jwks_lock:
         _jwks.clear()
+        _fetch_locks.clear()
 
 
 # -- verification --------------------------------------------------------------------------------------------
@@ -330,7 +367,7 @@ def verify(authorization: str | None, issuer: IdpJwtIssuer) -> IdpJwtVerdict:
         return _fail(issuer, "malformed")
     try:
         header = jwt.get_unverified_header(token)
-    except jwt.InvalidTokenError:
+    except jwt.InvalidTokenError, RecursionError:
         return _fail(issuer, "malformed")
     if header.get("alg") != ALGORITHM:
         return _fail(issuer, "bad_algorithm")
@@ -361,7 +398,7 @@ def verify(authorization: str | None, issuer: IdpJwtIssuer) -> IdpJwtVerdict:
         return _fail(issuer, "wrong_audience")
     except jwt.InvalidSignatureError:
         return _fail(issuer, "bad_signature")
-    except jwt.InvalidTokenError:
+    except jwt.InvalidTokenError, RecursionError:
         return _fail(issuer, "malformed")
     return _principal(issuer, claims)
 
@@ -379,7 +416,9 @@ def _principal(issuer: IdpJwtIssuer, claims: Mapping[str, Any]) -> IdpJwtVerdict
     if not isinstance(subject, str) or not subject:
         return _fail(issuer, "malformed")
     link = (
-        ExternalIdentity.objects.filter(provider_id=issuer.id, provider_type=PROVIDER_TYPE, subject=subject)
+        ExternalIdentity.objects.filter(
+            provider_id=link_provider_id(issuer), provider_type=PROVIDER_TYPE, subject=subject
+        )
         .select_related("user")
         .first()
     )

@@ -147,9 +147,13 @@ def alice(django_user_model: Any) -> Any:
     user = django_user_model.objects.create_user(username="alice-tap", password="x")
     user.groups.add(Group.objects.get(name="tap_agent_reader"))  # holds ai.delegate, grid.read
     ExternalIdentity.objects.create(
-        provider_id=ISSUER_ENTRY["id"], provider_type=idp_jwt.PROVIDER_TYPE, subject=SUBJECT, user=user
+        provider_id=_link_id(), provider_type=idp_jwt.PROVIDER_TYPE, subject=SUBJECT, user=user
     )
     return user
+
+
+def _link_id() -> str:
+    return idp_jwt.link_provider_id(idp_jwt.issuers()[0])
 
 
 def _claims(**overrides: Any) -> dict[str, Any]:
@@ -571,3 +575,83 @@ def test_email_match_states_every_field(email_match: dict[str, Any]) -> None:
     with pytest.raises(AuthBootError):
         validate_auth_section(_section({**ISSUER_ENTRY, "email_match": email_match}))
     validate_auth_section(_section({**ISSUER_ENTRY, "email_match": dict(EMAIL_MATCH)}))
+
+
+# --- PR #1991 review, round 1 -------------------------------------------------------------------------------
+
+
+def _nested(depth: int) -> str:
+    return base64.urlsafe_b64encode(("[" * depth + "]" * depth).encode()).rstrip(b"=").decode()
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-2")
+def test_a_payload_nested_too_deep_is_not_routed_and_never_a_500(jwks: _Jwks, caplog: Any) -> None:
+    token = f"{_b64({'alg': 'RS256', 'kid': KID})}.{_nested(200_000)}.sig"
+    assert route_credentials.header_kind(_FakeRequest(token), None) == "oauth_bearer"
+    assert _post(token).status_code == 401
+    assert _audits(caplog)[-1]["kind"] == "oauth_bearer"
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-3")
+def test_a_header_nested_too_deep_is_malformed_not_a_500(jwks: _Jwks, caplog: Any) -> None:
+    token = f"{_nested(200_000)}.{_b64(_claims())}.sig"
+    assert _post(token).status_code == 400
+    assert _audits(caplog)[-1]["reason"] == "malformed"
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-4")
+def test_links_do_not_carry_over_when_an_id_is_pointed_at_another_issuer(
+    jwks: _Jwks, alice: Any, settings: Any
+) -> None:
+    other_issuer = "https://other-idp.example.test"
+    settings.TAP_IDP_JWT_ISSUERS = [{**ISSUER_ENTRY, "issuer": other_issuer}]
+    other_key = _rsa()
+    jwks.publish(KID, other_key)
+    token = jwt.encode(_claims(iss=other_issuer), other_key, algorithm="RS256", headers={"kid": KID})
+    assert _post(token).status_code == 401  # alice's link was made under the first issuer
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-4")
+def test_unlink_never_touches_a_row_of_another_provider_type(alice: Any) -> None:
+    ExternalIdentity.objects.filter(user=alice).update(provider_type="openid_connect")
+    with pytest.raises(CommandError, match="openid_connect"):
+        call_command("link_external_identity", issuer="teleport-test", subject=SUBJECT, unlink=True)
+    assert ExternalIdentity.objects.get(user=alice).status == ExternalIdentityStatus.ACTIVE
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-6")
+def test_a_slow_jwks_for_one_issuer_never_delays_another_issuers_warm_key(
+    monkeypatch: pytest.MonkeyPatch, settings: Any
+) -> None:
+    import threading
+
+    import requests
+
+    slow_url = "https://slow.example.test/jwks"
+    key = _rsa()
+    released = threading.Event()
+    fast = _Jwks()
+    fast.publish(KID, key)
+
+    def get(url: str, **kwargs: Any) -> Any:
+        if url == slow_url:
+            released.wait(timeout=10)
+        return fast.get(url, **kwargs)
+
+    monkeypatch.setattr(requests, "get", get)
+    settings.TAP_IDP_JWT_ISSUERS = [
+        dict(ISSUER_ENTRY),
+        {**ISSUER_ENTRY, "id": "slow", "issuer": "https://slow.example.test", "jwks_url": slow_url},
+    ]
+    warm, slow = idp_jwt.issuers()
+    assert idp_jwt._signing_key(warm, KID) is not None  # warm the first issuer
+    blocked = threading.Thread(target=idp_jwt._signing_key, args=(slow, KID))
+    blocked.start()
+    try:
+        started = time.monotonic()
+        assert idp_jwt._signing_key(warm, KID) is not None
+        assert time.monotonic() - started < 1
+        assert blocked.is_alive()  # the slow issuer's fetch is still waiting
+    finally:
+        released.set()
+        blocked.join(timeout=10)

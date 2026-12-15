@@ -361,10 +361,10 @@
         ],
         "properties": {
           "id": {
-            "description": "Stable id for this issuer: the ExternalIdentity provider_id its users are linked under (manage.py link_external_identity) and the client id its calls are attributed to. Shares the namespace of auth.providers ids.",
+            "description": "Stable id for this issuer, at most 50 characters: the client id its calls are attributed to, and, with a digest of the issuer URL, the ExternalIdentity provider_id its users are linked under (manage.py link_external_identity), so pointing an id at a different issuer never carries old links over. Shares the namespace of auth.providers ids.",
             "type": "string",
             "pattern": "^[a-z][a-z0-9-]*$",
-            "maxLength": 64
+            "maxLength": 50
           },
           "description": {
             "description": "Why this install trusts this issuer, and for which front door.",
