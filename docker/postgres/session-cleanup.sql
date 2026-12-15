@@ -70,7 +70,7 @@ SELECT has_function_privilege(:'tap_role', 'cron.schedule_in_database(text, text
 SET ROLE :"tap_role";
 
 -- The schedule is in cron.timezone, which the tap-db image sets to UTC explicitly (RDS: GMT by
--- default). The time of day is PROPOSED and awaiting the maintainer's decision.
+-- default). The time of day was ruled by the maintainer on 2026-12-15 (Q151).
 --
 -- The command is exactly what Django's `clearsessions` does for the database session backend
 -- (django/contrib/sessions/backends/db.py, SessionStore.clear_expired:
@@ -85,8 +85,8 @@ SELECT cron.schedule_in_database(
 
 -- pg_cron writes one cron.job_run_details row per run and never removes them. This keeps the
 -- history (cron.log_run stays on, so a failed run is queryable) and deletes this role's rows once
--- they are older than the retention below. The retention is PROPOSED and awaiting the
--- maintainer's decision.
+-- they are older than the retention below: 7 days, pg_cron's own README recommendation, ruled by
+-- the maintainer on 2026-12-15 (Q151).
 SELECT cron.schedule_in_database(
     'tap-purge-cron-run-history',
     '47 3 * * *',

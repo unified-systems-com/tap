@@ -64,7 +64,7 @@ reachable before release.
 | req-tap-serving-server-crypto | [The Server Introduces No Crypto Provider](#the-server-introduces-no-crypto-provider) | Proposed | Standing constraint on this and any future server swap; the deciding factor against granian |
 | req-tap-serving-connection-budget | [The Connection Budget Is Derived](#the-connection-budget-is-derived) | Implemented | `max_connections` derived from worker count + queue threads + alias count; the behaviour under load is NOT OBSERVED |
 | req-tap-serving-db-shared-memory | [The Database Has Room For Shared Memory](#the-database-has-room-for-shared-memory) | Implemented | The db container's `/dev/shm` defaults to 1GB, not Docker's 64MB, with an environment override |
-| req-tap-serving-session-cleanup | [Expired Sessions Are Deleted Inside The Database](#expired-sessions-are-deleted-inside-the-database) | Proposed | pg_cron in PostgreSQL runs `clearsessions`' delete daily; one SQL setup for the tap-db container and RDS; time of day and run-history retention await the owner |
+| req-tap-serving-session-cleanup | [Expired Sessions Are Deleted Inside The Database](#expired-sessions-are-deleted-inside-the-database) | Proposed | pg_cron in PostgreSQL runs `clearsessions`' delete daily; one SQL setup for the tap-db container and RDS; time of day and the 7-day run-history retention ruled (Q151); the RDS run is not yet observed |
 | req-tap-serving-conn-max-age | [Persistent Connections Require Bounded Holders](#persistent-connections-require-bounded-holders) | Implemented | `TAP_DB_CONN_MAX_AGE`, default 0; the precondition is stated, not assumed |
 | req-tap-serving-static | [Static Assets Without Debug](#static-assets-without-debug) | Implemented | WhiteNoise over the finders in BOTH environments; nothing is collected |
 | req-tap-serving-static-plugins | [Plugin Assets Are Withdrawn From Collection](#plugin-assets-are-withdrawn-from-collection) | Retired | **Withdrawn, not resolved.** Its fork has no answer to get wrong once nothing is collected |
@@ -772,12 +772,15 @@ every run and never removes one. The two ways to stop it growing are `cron.log_r
 records nothing (a failure then appears only in the server log, and on RDS the setting is
 instance-wide), or a purge job. This requirement keeps the history, because it is the only
 queryable record that the cleanup ran or failed, and schedules `tap-purge-cron-run-history`, which
-deletes `tap_role`'s own rows older than **7 days**. Seven days is AWS's own example in its pg_cron
-documentation; it is a new retention value and is **PROPOSED, awaiting the owner's decision**.
+deletes `tap_role`'s own rows older than **7 days**. This is pg_cron's own recommendation: its
+README (citusdata/pg_cron) sets `cron.log_run` on by default, says the run records are not cleaned
+automatically, and recommends a daily pg_cron job deleting rows older than 7 days. AWS's pg_cron documentation uses the same 7 days. The owner ruled the retention on
+2026-12-15 (Q151: "a yes, b a presuming that's the best practice ... c yes").
 
 **The time of day (a decision for the owner).** Both jobs are daily, in UTC: the cleanup at
 **03:17**, the purge at **03:47**, after it. The minutes are off the hour so the jobs do not start
-with everything else scheduled on it. The times are **PROPOSED, awaiting the owner's decision**.
+with everything else scheduled on it. The owner accepted these times on 2026-12-15 (Q151, quoted
+above).
 
 **Out of scope.** TAP's scheduler (`tap_cares` schedules) does not run this, by ruling. No Django
 migration creates the extension or the jobs, because TAP's role cannot on RDS. TAP's health
@@ -792,8 +795,8 @@ surfaces do not yet read `cron.job_run_details`.
 | req-tap-serving-session-cleanup-3 | Settings Stated At initdb | Implemented | The image's `POSTGRES_INITDB_ARGS` set `shared_preload_libraries=pg_cron`, `cron.database_name=postgres`, `cron.use_background_workers=on`, `cron.timezone=UTC` and `cron.log_run=on`, each explicitly. | |
 | req-tap-serving-session-cleanup-4 | Setup Runs At First initdb | Implemented | The image installs the SQL file and an init hook in the entrypoint's init directory; the hook runs the file against `postgres` with `tap_database` and `tap_role` taken from `POSTGRES_DB` and `POSTGRES_USER`, under `ON_ERROR_STOP`. | Observed on a locally built image; CI does not build tap-db from the PR tree |
 | req-tap-serving-session-cleanup-5 | One Setup For Container And RDS | Implemented | The SQL file requires both variables, refuses to run outside the `cron.database_name` database, runs as one transaction, schedules both jobs with `cron.schedule_in_database` after `SET ROLE` to `tap_role` without pg_cron's `username` argument, and grants and revokes `schedule_in_database` only when `tap_role` did not already hold it. | The RDS run itself is `-8` |
-| req-tap-serving-session-cleanup-6 | Run History Is Purged | Proposed | A daily job deletes `tap_role`'s `cron.job_run_details` rows older than the retention. | The 7-day retention awaits the owner |
-| req-tap-serving-session-cleanup-7 | Time Of Day | Proposed | The cleanup runs daily at the time the owner chooses; the purge runs after it. | 03:17 and 03:47 UTC proposed |
+| req-tap-serving-session-cleanup-6 | Run History Is Purged | Implemented | A daily job deletes `tap_role`'s `cron.job_run_details` rows older than 7 days. | Q151, 2026-12-15; 7 days is pg_cron's README recommendation |
+| req-tap-serving-session-cleanup-7 | Time Of Day | Implemented | The cleanup runs daily at 03:17 UTC and the purge daily at 03:47 UTC, after it. | Q151, 2026-12-15 |
 | req-tap-serving-session-cleanup-8 | Works On RDS | Proposed | On an RDS for PostgreSQL instance prepared as above, the SQL file runs as the master user and both jobs appear in `cron.job` under TAP's role and run. | NOT OBSERVED: no RDS instance yet (Issue# 1516 - tap) |
 
 ### Persistent Connections Require Bounded Holders
