@@ -16,7 +16,7 @@
 --        -f session-cleanup.sql
 --
 -- Re-running it is safe: CREATE EXTENSION IF NOT EXISTS, and pg_cron replaces a job scheduled
--- again under the same name by the same role.
+-- again under the same name by the same role. A run that fails changes nothing (one transaction).
 --
 -- The jobs run AS tap_role, not as the administrator: the delete needs nothing beyond what TAP's
 -- own role already has on its own table, and pg_cron (unlike a superuser) lets an rds_superuser
@@ -43,13 +43,29 @@ SELECT current_database() = current_setting('cron.database_name') AS in_cron_dat
   DO $$BEGIN RAISE EXCEPTION 'session-cleanup.sql: connect to the database named by cron.database_name'; END$$;
 \endif
 
+-- Everything from here to COMMIT is one transaction: an error stops psql (ON_ERROR_STOP), the
+-- transaction rolls back, and no half-installed job set or temporary grant is left behind.
+BEGIN;
+
 CREATE EXTENSION IF NOT EXISTS pg_cron;
 
 -- tap_role schedules its own jobs (below) and, for the run-history purge, deletes its own rows
--- of cron.job_run_details, so it needs the schema. schedule_in_database is revoked from PUBLIC by
--- pg_cron; it is granted for the scheduling and revoked again at the end.
+-- of cron.job_run_details, so it needs the schema; this grant stays. pg_cron grants SELECT and
+-- DELETE on cron.job_run_details to PUBLIC under a row-level policy limiting each role to its own
+-- rows, so the purge needs no table grant. USAGE also lets tap_role call cron.schedule, which
+-- pg_cron leaves executable by PUBLIC, to schedule jobs as itself in this database; that is
+-- stated in req-tap-serving-session-cleanup.
 GRANT USAGE ON SCHEMA cron TO :"tap_role";
-GRANT EXECUTE ON FUNCTION cron.schedule_in_database(text, text, text, text, text, boolean) TO :"tap_role";
+
+-- schedule_in_database is revoked from PUBLIC by pg_cron. When tap_role cannot already execute it
+-- (a superuser always can), it is granted for the scheduling and revoked again before COMMIT; a
+-- privilege tap_role held before this file ran is left exactly as it was.
+SELECT has_function_privilege(:'tap_role', 'cron.schedule_in_database(text, text, text, text, text, boolean)', 'EXECUTE')
+    AS tap_role_already_schedules \gset
+\if :tap_role_already_schedules
+\else
+  GRANT EXECUTE ON FUNCTION cron.schedule_in_database(text, text, text, text, text, boolean) TO :"tap_role";
+\endif
 
 SET ROLE :"tap_role";
 
@@ -80,4 +96,9 @@ SELECT cron.schedule_in_database(
 
 RESET ROLE;
 
-REVOKE EXECUTE ON FUNCTION cron.schedule_in_database(text, text, text, text, text, boolean) FROM :"tap_role";
+\if :tap_role_already_schedules
+\else
+  REVOKE EXECUTE ON FUNCTION cron.schedule_in_database(text, text, text, text, text, boolean) FROM :"tap_role";
+\endif
+
+COMMIT;

@@ -214,3 +214,24 @@ def test_the_run_history_purge_touches_only_tap_roles_old_rows() -> None:
     assert command.startswith("DELETE FROM cron.job_run_details WHERE ")
     assert "username = current_user" in command
     assert "end_time < now() - interval '7 days'" in command
+
+
+@pytest.mark.spec("req-tap-serving-session-cleanup-5")
+def test_the_setup_is_one_transaction_that_leaves_an_existing_grant_alone() -> None:
+    sql = _sql_text()
+    begin = sql.index("\nBEGIN;\n")
+    commit = sql.index("\nCOMMIT;\n")
+    statements = (
+        "\nCREATE EXTENSION IF NOT EXISTS pg_cron;",
+        '\nGRANT USAGE ON SCHEMA cron TO :"tap_role";',
+        '\nSET ROLE :"tap_role";',
+        "\nRESET ROLE;",
+        "  REVOKE EXECUTE ON FUNCTION cron.schedule_in_database(",
+    )
+    assert all(begin < sql.index(statement) < commit for statement in statements)
+    assert sql.count("cron.schedule_in_database(\n") == 2
+    # The temporary grant and its revoke both sit inside the same "tap_role did not already hold it" branch.
+    branch = "\\if :tap_role_already_schedules\n\\else\n  "
+    assert sql.count(branch + "GRANT EXECUTE ON FUNCTION cron.schedule_in_database(") == 1
+    assert sql.count(branch + "REVOKE EXECUTE ON FUNCTION cron.schedule_in_database(") == 1
+    assert "has_function_privilege(:'tap_role', 'cron.schedule_in_database(" in sql

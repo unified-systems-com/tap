@@ -716,11 +716,18 @@ variables and no defaults: `tap_database` (TAP's database) and `tap_role` (the r
 `SET ROLE`, with `cron.schedule_in_database`. Scheduling as the owning role, not passing pg_cron's
 `username` argument, is what makes the same file work on RDS: pg_cron lets only a true superuser
 name another role, and an `rds_superuser` is not one. The jobs then hold no privilege TAP's own
-role does not already hold. `schedule_in_database` (which pg_cron revokes from `PUBLIC`) is granted
-to `tap_role` for the scheduling and revoked at the end; `USAGE` on schema `cron` stays, because
-the run-history purge below runs as `tap_role` too. Re-running the file changes nothing: the
-extension is created if missing and pg_cron replaces a job scheduled again under the same name by
-the same role.
+role does not already hold. The file runs as one transaction, so a failure leaves nothing behind.
+`schedule_in_database` (which pg_cron revokes from `PUBLIC`) is granted to `tap_role` for the
+scheduling and revoked before the commit, unless `tap_role` could already execute it, in which case
+its privileges are left as they were. Re-running the file changes nothing: the extension is created
+if missing and pg_cron replaces a job scheduled again under the same name by the same role.
+
+**What `tap_role` keeps.** `USAGE` on schema `cron` stays, because the run-history purge below runs
+as `tap_role`: pg_cron grants `SELECT` and `DELETE` on `cron.job_run_details` to `PUBLIC` behind a
+row-level policy that limits each role to its own rows. That schema access also lets `tap_role` call
+`cron.schedule`, which pg_cron leaves executable by `PUBLIC`, and so schedule jobs **as itself** in
+the `postgres` database. It gains no privilege it lacks, only the ability to run its own SQL later.
+Choosing `cron.log_run=off` (below) removes the purge job and with it any need for this grant.
 
 - **The tap-db container.** The image installs `pg_cron-18` at an exact version, and its
   `POSTGRES_INITDB_ARGS` write the pg_cron settings into `postgresql.conf` at initdb (PostgreSQL
@@ -729,8 +736,11 @@ the same role.
   `cron.database_name=postgres`, `cron.use_background_workers=on`, `cron.timezone=UTC`,
   `cron.log_run=on`. The init hook `docker/postgres/initdb/50-tap-session-cleanup.sh` runs the SQL
   file once, at first initdb, as `POSTGRES_USER` with `tap_database=$POSTGRES_DB` and
-  `tap_role=$POSTGRES_USER`. A data directory created before this image has none of it; pre-users,
-  the remedy is to recreate the volume (`scripts/dc down -v`), and no backfill is provided.
+  `tap_role=$POSTGRES_USER`. If the hook fails, the first start stops; but initdb has already
+  written the data directory, and the entrypoint runs init hooks only on an empty one, so a restart
+  on that volume starts without the jobs. The same holds for a data directory created before this
+  image. Pre-users, the remedy for both is to recreate the volume (`scripts/dc down -v`) or to run
+  the SQL file by hand; no backfill is provided.
 - **Amazon RDS for PostgreSQL.** TAP's role is not a superuser there, so this is a database setup
   step an operator performs once, not a Django migration:
   1. In the instance's custom parameter group, add `pg_cron` to `shared_preload_libraries` (and to
@@ -780,7 +790,7 @@ surfaces do not yet read `cron.job_run_details`.
 | req-tap-serving-session-cleanup-2 | Scheduler Pinned | Implemented | The tap-db image installs `pg_cron-18` with an exact `=version-rN` pin, for the same PostgreSQL major as `postgresql-18`. | Wolfi APKINDEX, 2026-12-15 |
 | req-tap-serving-session-cleanup-3 | Settings Stated At initdb | Implemented | The image's `POSTGRES_INITDB_ARGS` set `shared_preload_libraries=pg_cron`, `cron.database_name=postgres`, `cron.use_background_workers=on`, `cron.timezone=UTC` and `cron.log_run=on`, each explicitly. | |
 | req-tap-serving-session-cleanup-4 | Setup Runs At First initdb | Implemented | The image installs the SQL file and an init hook in the entrypoint's init directory; the hook runs the file against `postgres` with `tap_database` and `tap_role` taken from `POSTGRES_DB` and `POSTGRES_USER`, under `ON_ERROR_STOP`. | Observed on a locally built image; CI does not build tap-db from the PR tree |
-| req-tap-serving-session-cleanup-5 | One Setup For Container And RDS | Implemented | The SQL file requires both variables, refuses to run outside the `cron.database_name` database, schedules both jobs with `cron.schedule_in_database` after `SET ROLE` to `tap_role` without pg_cron's `username` argument, and revokes `schedule_in_database` from `tap_role` afterwards. | The RDS run itself is `-8` |
+| req-tap-serving-session-cleanup-5 | One Setup For Container And RDS | Implemented | The SQL file requires both variables, refuses to run outside the `cron.database_name` database, runs as one transaction, schedules both jobs with `cron.schedule_in_database` after `SET ROLE` to `tap_role` without pg_cron's `username` argument, and grants and revokes `schedule_in_database` only when `tap_role` did not already hold it. | The RDS run itself is `-8` |
 | req-tap-serving-session-cleanup-6 | Run History Is Purged | Proposed | A daily job deletes `tap_role`'s `cron.job_run_details` rows older than the retention. | The 7-day retention awaits the owner |
 | req-tap-serving-session-cleanup-7 | Time Of Day | Proposed | The cleanup runs daily at the time the owner chooses; the purge runs after it. | 03:17 and 03:47 UTC proposed |
 | req-tap-serving-session-cleanup-8 | Works On RDS | Proposed | On an RDS for PostgreSQL instance prepared as above, the SQL file runs as the master user and both jobs appear in `cron.job` under TAP's role and run. | NOT OBSERVED: no RDS instance yet (Issue# 1516 - tap) |

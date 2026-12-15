@@ -144,8 +144,10 @@ ENV PGDATA=/var/lib/postgresql/data
 #   cron.timezone=UTC                 schedules read in UTC (pg_cron's default is GMT).
 #   cron.log_run=on                   every run is recorded in cron.job_run_details; the setup
 #                                     schedules a purge of TAP's own rows.
-# An override of POSTGRES_INITDB_ARGS that drops the preload makes the init script's
-# CREATE EXTENSION fail, so initialisation stops instead of starting a cluster without the job.
+# An override of POSTGRES_INITDB_ARGS that drops the preload makes the init hook fail, so the FIRST
+# start stops. initdb has already written the data directory by then, and the entrypoint runs init
+# hooks only for an empty one, so a restart on the same volume starts WITHOUT the jobs: recreate
+# the volume, or run docker/postgres/session-cleanup.sql by hand (req-tap-serving-session-cleanup).
 ENV POSTGRES_INITDB_ARGS="--encoding=UTF8 --locale=C -c shared_preload_libraries=pg_cron -c cron.database_name=postgres -c cron.use_background_workers=on -c cron.timezone=UTC -c cron.log_run=on"
 # The expired-session setup (req-tap-serving-session-cleanup): one SQL file, shared with the RDS
 # procedure, and the init hook that runs it at first initdb. /var/lib/postgres/initdb/ is the
