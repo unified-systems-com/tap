@@ -6,7 +6,7 @@
     "secret_key": "environment",
     "note": "Development and CI: TAP_GRID_ID and SECRET_KEY come from the environment, and no initializer runs (tap#1731)."
   },
-  "description": "Core dev/test tier: the minimal baseline (core.boot.json) plus the three fixture plugins the core suites are built on (grid_fixtures, gryphon_playground, validation_sample), installed and nothing more. grid_fixtures is the neutral grid_fixtures__* node/edge vocabulary the CORE test suites (tap_grid, tap_web, tap_auth, tap_api, tap_cares, ...) build their fixtures from; gryphon_playground carries the Gryphon scenario corpus; validation_sample is the in-tree sample plugin the validate_plugin, seed-path and CARES sample tests target. Declaring all three means pre-boot reinstalls them on every start, so neither a volume reset nor the entrypoint's exact `uv sync` loses them (tap#1753). Same install set as core_ci, the core gate's profile, but install-only: Population seeds only the cold-boot canary's run configuration, and no fixture bundle or action configuration is seeded. Reaches out to nothing and needs no secrets. NOT for running a domain plugin's tests: each plugin's suite needs that plugin installed, via its own per-plugin profile. Named `core_dev` (not `dev_core`) so it sorts/reads right next to `core`: the base concept leads, the qualifier trails.",
+  "description": "Core dev/test tier: the minimal baseline (core.boot.json) plus the three fixture plugins the core suites are built on (grid_fixtures, gryphon_playground, validation_sample), installed and nothing more. grid_fixtures is the neutral grid_fixtures__* node/edge vocabulary the CORE test suites (tap_grid, tap_web, tap_auth, tap_api, tap_cares, ...) build their fixtures from; gryphon_playground carries the Gryphon scenario corpus; validation_sample is the in-tree sample plugin the validate_plugin, seed-path and CARES sample tests target. Declaring all three means pre-boot reinstalls them on every start, so neither a volume reset nor the entrypoint's exact `uv sync` loses them (tap#1753). Same install set as core_ci, the core gate's profile, but install-only: Population seeds only the cold-boot canary's run configuration, and no fixture bundle or action configuration is seeded. Reaches out to nothing and needs no secrets. NOT for running a domain plugin's tests: each plugin's suite needs that plugin installed, via its own per-plugin profile. Named `core_dev` (not `dev_core`) so it sorts/reads right next to `core`: the base concept leads, the qualifier trails. Development only: web.django_admin_enabled mounts Django admin at /admin/ for the developer; it is off unless a record turns it on (req-tap-auth-django-admin, owner ruling Q150), and no shipped or customer record does.",
   "install": {
     "plugins": [
       {
@@ -53,5 +53,8 @@
         "note": "The cold-boot canary's one not-configurable run configuration: the gate's collector:cycle fires the canary, which cannot run without it (req-tap-cares-runconfig-selection-2). grid_fixtures carries it from v0.4.0, its TAP 0.6.0 reset release."
       }
     ]
+  },
+  "web": {
+    "django_admin_enabled": true
   }
 }
