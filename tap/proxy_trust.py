@@ -41,9 +41,9 @@ def _forwarded_for_believed(request: HttpRequest) -> bool:
 def client_ip(request: HttpRequest) -> str:
     """The client's address, normalised; ``PermissionDenied`` when it cannot be known.
 
-    TAP-IMPLEMENTS: req-tap-serving-proxy@21598714d58f/6fe2c81a5a99 (derivation) — the one client address every
-        per-address throttle keys on: allauth through TapAccountAdapter.get_client_ip, and any
-        other limiter through this function.
+    TAP-IMPLEMENTS: req-tap-serving-proxy@21598714d58f/b43ce4bed634 (enforcement) — believes X-Forwarded-For only
+        from a peer the one trusted-proxy declaration names, at the declared count; the client
+        address every per-address throttle keys on (allauth through TapAccountAdapter.get_client_ip).
 
     From a peer that is not a declared proxy, or with a count of 0, it is ``REMOTE_ADDR`` and
     ``X-Forwarded-For`` is never read. From a declared proxy with a count of N, it is the Nth
@@ -56,11 +56,7 @@ def client_ip(request: HttpRequest) -> str:
         count = settings.TAP_TRUSTED_PROXY_COUNT
         entries = [entry.strip() for entry in request.META.get(FORWARDED_FOR_META, "").split(",")]
         if len(entries) < count or not entries[-count]:
-            logger.warning(
-                "a declared proxy sent %d X-Forwarded-For entries where TAP_TRUSTED_PROXY_COUNT is %d; refused",
-                len([e for e in entries if e]),
-                count,
-            )
+            logger.warning("a declared proxy's X-Forwarded-For has fewer entries than TAP_TRUSTED_PROXY_COUNT; refused")
             raise PermissionDenied("Unable to determine client IP address")
         candidate = entries[-count]
     else:
