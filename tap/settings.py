@@ -225,10 +225,17 @@ DEPLOY_POSTURE_ENFORCED = (not DEBUG) or _env_flag("TAP_DEPLOY_POSTURE_ENFORCED"
 # tap#503), read here and by gunicorn: TAP_SECURE_PROXY_SSL_HEADER plus TAP_TRUSTED_PROXY_IPS.
 # Django believes the header from any peer once this is set, so
 # tap.proxy_trust.UntrustedForwardedHeaderMiddleware drops it from undeclared peers first.
-from tap.serving import TrustedProxyError, trusted_proxy  # noqa: E402
+#
+# TAP_TRUSTED_PROXY_COUNT (required, no default; req-tap-serving-proxy-6) is how many proxies
+# stand in front of TAP, each adding one X-Forwarded-For entry. tap.proxy_trust.client_ip reads
+# the client address from that header only when the peer is a declared proxy, and is the one
+# client address allauth's rate limits and any other per-address throttle key on
+# (req-tap-serving-proxy-5, tap#706).
+from tap.serving import TrustedProxyError, trusted_proxy, trusted_proxy_count  # noqa: E402
 
 try:
     TAP_TRUSTED_PROXY = trusted_proxy()
+    TAP_TRUSTED_PROXY_COUNT = trusted_proxy_count(TAP_TRUSTED_PROXY)
 except TrustedProxyError as exc:
     raise ImproperlyConfigured(str(exc)) from None
 SECURE_PROXY_SSL_HEADER: tuple[str, str] | None = (
@@ -890,6 +897,12 @@ SOCIALACCOUNT_QUERY_EMAIL = True
 # grant). The account adapter disables public local self-signup.
 SOCIALACCOUNT_ADAPTER = "tap_auth.adapter.TapSocialAccountAdapter"
 ACCOUNT_ADAPTER = "tap_auth.adapter.TapAccountAdapter"
+# allauth's rate limits key on ACCOUNT_ADAPTER.get_client_ip, which TapAccountAdapter answers
+# from tap.proxy_trust.client_ip (req-tap-serving-proxy-5). allauth's own X-Forwarded-For
+# reading is held off: it believes the header from any peer, where TAP's believes it only from a
+# declared proxy. Stated rather than inherited, so the two cannot both be on.
+ALLAUTH_TRUSTED_PROXY_COUNT = 0
+ALLAUTH_TRUSTED_CLIENT_IP_HEADER = None
 
 # Human-facing user label (req-tap-auth-external-identity): allauth messages /
 # UI show email, never the generated non-display username (ext-<provider>-<hash>).

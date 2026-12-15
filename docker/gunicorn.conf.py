@@ -214,7 +214,9 @@ header_map = "drop"
 _proxy = serving.trusted_proxy()
 secure_scheme_headers = {_proxy.wire_header: _proxy.value} if _proxy else {}
 forwarded_allow_ips = ",".join(str(n) for n in _proxy.peers) if _proxy else "127.0.0.1,::1"
-#: A declared proxy is trusted for the scheme and nothing else. gunicorn's default
+#: gunicorn trusts a declared proxy for the scheme and nothing else. (Django also reads the client
+#: address from its X-Forwarded-For, under TAP_TRUSTED_PROXY_COUNT, in `tap.proxy_trust.client_ip`,
+#: req-tap-serving-proxy-5; gunicorn never rewrites REMOTE_ADDR.) gunicorn's default
 #: `SCRIPT_NAME,PATH_INFO` would let the same peers rewrite the request path; TAP is served at
 #: the root and no proxy sets a forwarded path, so the list is empty (tap#503).
 forwarder_headers = ""

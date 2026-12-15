@@ -50,6 +50,7 @@ from django.http import HttpRequest
 from django.shortcuts import render
 from django.utils import timezone
 
+from tap.proxy_trust import client_ip
 from tap_auth.errors import DomainNotAllowed
 from tap_auth.idp_grants import KEPT_DECLARED, REVOKED, drop_grant, user_grants_locked
 from tap_auth.models import ExternalIdentity, ExternalIdentityStatus, IdpGroupGrant, UserKind
@@ -581,3 +582,12 @@ class TapAccountAdapter(DefaultAccountAdapter):
 
     def is_open_for_signup(self, request: HttpRequest) -> bool:
         return False
+
+    def get_client_ip(self, request: HttpRequest) -> str:
+        """The address allauth's rate limits key on: TAP's one client address (req-tap-serving-proxy-5).
+
+        allauth's own reading believes ``X-Forwarded-For`` from any peer once a count is set; TAP's
+        believes it only from a declared proxy, and raises ``PermissionDenied`` as allauth's does
+        when no address can be known.
+        """
+        return client_ip(request)

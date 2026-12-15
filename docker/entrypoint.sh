@@ -327,6 +327,14 @@ if [ "${CODESPACES:-}" = "true" ] && [ "${TAP_CODESPACE_DERIVE:-true}" != "false
     fi
 fi
 
+# How many proxies stand in front of TAP (req-tap-serving-proxy-6, tap#706): required, no default,
+# after the Codespace derivation (which declares it). The syntax is tap.serving's
+# TRUSTED_PROXY_COUNT_PATTERN; settings import checks it again, with the proxy declaration beside it.
+if [[ ! "${TAP_TRUSTED_PROXY_COUNT:-}" =~ ^(0|[1-9][0-9]*)$ ]]; then
+    emit_abort proxy "TAP_TRUSTED_PROXY_COUNT must be the number of proxies in front of TAP that each add an X-Forwarded-For entry, 0 when none, digits with no padding (req-tap-serving-proxy-6); got '${TAP_TRUSTED_PROXY_COUNT:-}'"
+    exit 1
+fi
+
 # Resolve the boot profile ONCE. Pre-boot (which installs the plugins), the FIPS gate (which reads
 # that profile's fips_waivers) and the identity declaration below MUST agree on which profile booted;
 # resolving `unset -> core_dev` separately at each site is one edit away from gating a different
