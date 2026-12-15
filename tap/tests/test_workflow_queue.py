@@ -40,8 +40,10 @@ def _entrypoint_refuses(value: str) -> bool:
     start = next(i for i, line in enumerate(lines) if line.startswith('case "${TAP_WORKFLOW_POOL:-}" in'))
     end = next(i for i in range(start, len(lines)) if lines[i] == "esac")
     script = 'emit_abort() { :; }\n' + "\n".join(lines[start : end + 1]) + "\necho ACCEPTED\n"
+    # A static argv: bash reads the script under test from stdin, so no dynamic string reaches the command line.
     result = subprocess.run(
-        ["bash", "-c", script],
+        ["bash", "-s"],
+        input=script,
         env={"TAP_WORKFLOW_POOL": value, "PATH": "/usr/bin:/bin"},
         capture_output=True,
         text=True,
