@@ -49,12 +49,13 @@
 # linted. What checks it instead: tap/tests/test_session_cleanup.py (the scheduled delete run
 # against the test database beside Django's clear_expired, and the setup's shape), and the
 # tap-db image runs it through psql at every first initdb, where a parse error stops the start
-# (req-tap-serving-session-cleanup).
+# (req-tap-serving-session-cleanup). The engine key is `SQLint`, spelled as Codacy's tool list
+# spells it (docs.codacy.com, configuration file): a lowercase `sqlint` key was ignored.
 engines:
   bandit:
     exclude_paths:
       - "**/tests/**"
       - "**/test_*.py"
-  sqlint:
+  SQLint:
     exclude_paths:
       - "docker/postgres/session-cleanup.sql"
