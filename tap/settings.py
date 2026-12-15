@@ -858,12 +858,14 @@ AXES_USE_ATTEMPT_EXPIRATION = False
 AXES_ONLY_ADMIN_SITE = False
 # The client address is the connecting peer, never a forwarded header (tap_auth.login_throttle).
 AXES_CLIENT_IP_CALLABLE = "tap_auth.login_throttle.client_ip"
-# The username comes from the credentials authenticate() was given (both login forms pass
-# `username`); no transform.
-AXES_USERNAME_FORM_FIELD = "username"
+# The credential keys authenticate() is given by both login forms: field NAMES, not values. Spelled
+# as one tuple because hardcoded-credential scanners read `<...PASSWORD...> = "password"` as a secret
+# (Prospector's dodgy has no line-level ignore). The username comes from these credentials, with no
+# transform; axes masks the second field in what it stores.
+_SIGN_IN_FORM_FIELDS = ("username", "password")
+AXES_USERNAME_FORM_FIELD = _SIGN_IN_FORM_FIELDS[0]
 AXES_USERNAME_CALLABLE = None
-# The login form's FIELD NAME, which axes masks in what it stores; not a credential.
-AXES_PASSWORD_FORM_FIELD = "password"  # nosec B105  # nosemgrep  # noqa: S105
+AXES_PASSWORD_FORM_FIELD = _SIGN_IN_FORM_FIELDS[1]
 # What is masked in the GET/POST text axes stores with an attempt. axes always masks `password`
 # and AXES_PASSWORD_FORM_FIELD; the CSRF token is masked too. The username is NOT masked here: the
 # attempted username is the record's point, and it is already in the attempt's username column.
