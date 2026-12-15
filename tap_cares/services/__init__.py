@@ -660,6 +660,18 @@ def run_collection(
     # them (req-tap-cares-collector-run-collection-10). (req-tap-auth-actor-model;
     # the on-behalf-of delegation alternative is deferred —
     # req-tap-auth-ai-placeholder.)
+    # A workflow step starts only through its admitted call (tap_cares.workflows.admission); this refuses before any row.
+    from tap_cares.workflows.admission import require_admission
+    from tap_grid.caller_context import get_caller_context as _ambient
+
+    require_admission(
+        caller_context if caller_context is not None else _ambient(),
+        kind="collector",
+        key=collector.collector_registry,
+        parent_run_id=parent_run_id,
+        step_name=step_name,
+    )
+
     from tap_auth.actors import COLLECTOR, get_builtin_actor
     from tap_cares.run_record import select_configuration
 

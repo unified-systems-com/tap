@@ -32,6 +32,15 @@ _VERSION_ATTR = {"collector": "COLLECTOR_VERSION", "action": "ACTION_VERSION"}
 _RUN_CAPABILITY = {"collector": "cares.run_collectors", "action": "cares.run_actions"}
 
 
+def _parent_exists(parent_run_id: str) -> bool:
+    from tap_cares.models import WorkflowJob
+
+    try:
+        return WorkflowJob.all_objects.filter(entity_id=parent_run_id).exists()
+    except (ValueError, TypeError):
+        return False
+
+
 def _holds(caller_context: Any, capability: str) -> bool:
     """Whether a caller context holds the capability: the non-raising predicate, so a refusal names the check."""
     from tap_auth.policy import can
@@ -80,6 +89,9 @@ class WorkflowContext:
 
     def start_run(self, *, name: str, kind: str, key: str, configuration: Any) -> Any:  # noqa: ANN401 - the job row
         """Start one step as its own run, after the checks; returns the step's run row (not waited on: 5b-2b)."""
+        # 0. The parent is an existing workflow run row (the services check the same, and so does start_run).
+        if not _parent_exists(self.parent_run_id):
+            raise StartRefused(f"parent run {self.parent_run_id} is not an existing workflow run")
         # 1. The name: required and non-empty. No length cap (no cap without George's ok; the column is unbounded).
         if not isinstance(name, str) or not name:
             raise StartRefused("name is required, and must be a non-empty string")
@@ -108,12 +120,18 @@ class WorkflowContext:
         self._refuse_unless_authorized(kind)
         # 7. The name is unused under this parent, across the job tables that hold step rows (the uniqueness read).
         self._refuse_duplicate_name(name)
-        # 8. Start it through the existing service, with the parent link. Its own gates run there too.
+        # 8. Start it through the existing service, inside this call's admission only. The log line is written after the
+        #    service admits and returns the job (round 1): a refusal in the service logs no start.
+        from tap_cares.workflows.admission import Admission, admitted
+
+        admission = Admission(parent_run_id=self.parent_run_id, step_name=name, kind=kind, key=key)
+        with admitted(admission):
+            job = self._start(kind=kind, key=key, target=target, name=name, configuration=configuration)
         logger.info(
-            "[7a31] workflow step started: parent=%s step=%s kind=%s key=%s",
-            self.parent_run_id, name, kind, key,
+            "[7a31] workflow step started: parent=%s step=%s kind=%s key=%s run=%s",
+            self.parent_run_id, name, kind, key, getattr(job, "entity_id", ""),
         )
-        return self._start(kind=kind, key=key, target=target, name=name, configuration=configuration)
+        return job
 
     def _refuse_unless_authorized(self, kind: str) -> None:
         """Q69a: the workflow's actor and the requester both hold the run capability for the kind, or it is refused."""

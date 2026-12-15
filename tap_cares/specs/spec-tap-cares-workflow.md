@@ -35,7 +35,7 @@ Version 1 is lean by design. The aim is a workflow that works end to end. Anythi
 | req-tap-cares-workflow-view | [Shipped View](#shipped-view) | Proposed | An optional run layout a workflow may ship; administrivia uses it when present |
 | req-tap-cares-workflow-admin-list | [Administrivia Workflow List](#administrivia-workflow-list) | Proposed | The CARES page lists each workflow with its version and latest run |
 | req-tap-cares-workflow-generic-viewer | [Generic Workflow Viewer](#generic-workflow-viewer) | Proposed | A workflow with no shipped layout gets a generic profile page built from its declaration and runs |
-| req-tap-cares-workflow-node | [Workflow Node And Reach Edge](#workflow-node-and-reach-edge) | Proposed | A registered workflow has a `Workflow` node, reconciled at boot, with `HAS_WORKFLOW_JOB` written at start |
+| req-tap-cares-workflow-node | [Workflow Node And Reach Edge](#workflow-node-and-reach-edge) | Proposed | A registered workflow has a `Workflow` node, reconciled at boot (its `HAS_WORKFLOW_JOB` edge is deferred, node-2) |
 | req-tap-cares-workflow-reach-edge | [Workflow Node And Reach Edge](#workflow-node-and-reach-edge) | Proposed | A `REACHES` edge from the workflow node to each registered manifest target, reconciled from `MANIFEST` |
 
 ## A Separate Kind
@@ -77,7 +77,7 @@ Status: `Proposed`
 
 The manifest is a declared set of entries. Each entry names a step's target by three things: its `kind`, its `key`, and a required version range `(min, max)`, both integers and both inclusive, checked against the target's own declared version constant. Example:
 
-    {("collector", "vendor_x", (1, 3)), ("action", "reconcile", (2, 2))}
+    {("collector", "validation_sample:vendor_x", (1, 3)), ("action", "validation_sample:reconcile", (2, 2))}
 
 Version constants by kind, as they stand today:
 
@@ -105,7 +105,7 @@ The workflow's context offers one call:
     step = ctx.start_run(
         name="fetch_vendor",           # required; unique within this parent run
         kind="collector",              # collector | emitter | action | workflow
-        key="vendor_x",                # must be in the manifest
+        key="validation_sample:vendor_x",   # the full registry key; must be in the manifest
         configuration=cfg_id,          # named explicitly; never inherited
     )
 
@@ -173,7 +173,7 @@ The start call (PR 5b-2) is the first code that creates a `WorkflowJob`. In the 
 3. model links (already recorded by PR 5a and PR 5b-1);
 4. the target lists in `tap_cares/apps.py`.
 
-It also writes `HAS_WORKFLOW_JOB` (`req-tap-cares-workflow-node-2`) and removes the wiring allowance in `tap_cares/tests/test_workflow_job_inert.py`. Source: tap#1936 item 2.
+It does not write `HAS_WORKFLOW_JOB`: that edge is deferred with `req-tap-cares-workflow-node-2` (Q127). It removes the wiring allowance in `tap_cares/tests/test_workflow_job_inert.py` only when the first creator lands. Source: tap#1936 item 2.
 
 ## Run Capability Checked
 
@@ -216,7 +216,7 @@ The CARES page gains a Workflows section: a simple list, one row per registered 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-workflow-admin-list-1 | One Row Per Workflow | Proposed | The Workflows section has one row per registered workflow, and shows its name, key, `WORKFLOW_VERSION` and manifest size. | Declared from `workflow_registry`. |
-| req-tap-cares-workflow-admin-list-2 | Latest Run Shown | Proposed | Each row shows the latest run's status and start time, from its `WorkflowJob`, or "never run" when there is none. | Reads the workflow node (`req-tap-cares-workflow-node`) and its `HAS_WORKFLOW_JOB` edges. |
+| req-tap-cares-workflow-admin-list-2 | Latest Run Shown | Deferred with node-2 | Each row shows the latest run's status and start time, from its `WorkflowJob`, or "never run" when there is none. | Reads the workflow node (`req-tap-cares-workflow-node`) and its `HAS_WORKFLOW_JOB` edges. |
 | req-tap-cares-workflow-admin-list-3 | Links To The Viewer | Proposed | Each row links to its generic viewer page (`req-tap-cares-workflow-generic-viewer`), or to its shipped layout when one exists (`req-tap-cares-workflow-view`). | |
 | req-tap-cares-workflow-admin-list-4 | Empty State | Proposed | With no workflow registered, the section says so in words and shows no table. | |
 
@@ -273,12 +273,14 @@ RID: `req-tap-cares-workflow-node`
 
 Status: `Proposed`
 
+**Deferred with `req-tap-cares-workflow-node-2`, and only that edge.** The node (node-1) and the `REACHES` edges (reach-edge-1 and -2) are not deferred by Q127: they follow the start call, because the start does not need them. The viewer's latest-run items and admin-list-2 wait for node-2.
+
 A registered workflow has an on-grid `Workflow` node, mirroring the `Action` node: its NATURAL_KEY is the workflow registry key, and it is reconciled from `workflow_registry` at boot, as `reconcile_action_nodes` does for actions. Its fields are `name`, `workflow_registry`, `workflow_version`, `deadline_seconds`, and `secret_kinds`. Each workflow run is linked to its node by `HAS_WORKFLOW_JOB`, which is written at start (the start call, PR 5b-2), so "latest run of this workflow" is an edge query. Ruled by George as Q116 a.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-workflow-node-1 | Node Per Registered Workflow | Proposed | Boot reconciles one `Workflow` node per registered workflow, keyed by the registry key. | Mirrors `req-tap-cares-action-node`. |
-| req-tap-cares-workflow-node-2 | Run Linked At Start | Proposed | Starting a run writes a `HAS_WORKFLOW_JOB` edge from the workflow node to the run's `WorkflowJob`. | Deferred from the start call (Future note below). |
+| req-tap-cares-workflow-node-2 | Run Linked At Start | Deferred | Starting a run writes a `HAS_WORKFLOW_JOB` edge from the workflow node to the run's `WorkflowJob`. | Deferred out of the start call (Q127, 2026-12-14; see the Future note). Not built in 5b-2a. |
 
 Future (George, Q127, 2026-12-14): the `HAS_WORKFLOW_JOB` edge is deferred out of the start call. The 0.8 MVP needs a workflow to run, not a node to show it, and the node and edge follow once a run exists. Until then a run has no edge to its workflow node, and the viewer and the admin list wait for it.
 
@@ -299,8 +301,8 @@ These were open in the draft and are now ruled by George (Q68, Q69, 2026-12-12) 
 
 - **Q68d (step failure): ruled ii, refined by option a.** No per-call policy parameter. The start call returns the step's final status. The workflow's own handling lives in the `on_step_failure` method on the class, which is required (Declared Choices). Alternative (i), a declared per-call policy (`fail_parent`, `continue`, `cancel_parent`), is kept in Future if real workflows need one.
 - **Q69a (requester check): ruled yes.** Whoever starts a workflow must also hold the run capability of each step kind it starts.
-- **Q69b (worker queue): ruled yes, with the number open.** Workflow runs use a separate queue, so a waiting parent never holds a collector thread. **Decision point:** the worker pool size for that queue is George's to set. It is an explicit, required deployment setting with no default (Q85c), and this spec picks no number.
-  - **Q128a (2026-12-14, George, 4):** the pool size is 4, a required boot setting with no code default, kept out of `QUEUE_THREADS`, and set to 4 in every shipped profile and the docs. It supersedes the starting value 2 of Q81.
+- **Q69b (worker queue): ruled yes, with the number open.** Workflow runs use a separate queue, so a waiting parent never holds a collector thread. The pool is 4 (Q128a, below): an explicit, required boot setting with no default (Q85c).
+  - **Q128a (2026-12-14, George, 4):** the pool size is 4, a required boot setting with no code default, kept out of `QUEUE_THREADS`, and set to 4 in every shipped profile and the docs. This lands with PR 5d; until then no shipped profile carries the setting. It supersedes the starting value 2 of Q81.
 - **Q69c (live view): ruled status only for v1.** The view shows status, timing and errors from the run rows. The progress read source is in Future.
 - **Q70 (`on_step_failure`): ruled, required.** Every workflow declares its own `on_step_failure` method. There is no inherited default, and a workflow without one is refused at registration.
 - **Q71 (reach version): ruled yes.** Each manifest entry carries a required `(min, max)` version range, checked against the target's declared version constant at self-test and at start. A mismatch refuses, naming both versions. No default range (Q85c).

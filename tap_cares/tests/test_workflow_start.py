@@ -7,8 +7,8 @@ start are covered by the success test at the end, through the existing collector
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
 from types import SimpleNamespace
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -24,6 +24,12 @@ def _configuration_id() -> str:
     return str(row.entity_id)
 
 pytestmark = pytest.mark.spec("req-tap-cares-workflow-start")
+
+
+@pytest.fixture(autouse=True)
+def _parent_is_a_workflow_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The unit refusals run without a database; the parent check is stubbed true and tested for real in TestParent."""
+    monkeypatch.setattr("tap_cares.workflows.context._parent_exists", lambda parent_run_id: True)
 
 CFG = "cfg-1"
 
@@ -197,11 +203,10 @@ class TestSuccessPath:
     def test_a_step_starts_with_its_parent_link_and_logs_the_start(self, caplog):
         import logging
 
+        from tap_cares.collectors import CollectorBase
         from tap_cares.models import CollectionJob
         from tap_cares.registry import collector_registry, reconcile_collector_nodes, register_collector
-        from tap_cares.services import run_collection
         from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
-        from tap_cares.collectors import CollectorBase
 
         class Fetch(NotConfigurable, CollectorBase):
             COLLECTOR_VERSION = 2
@@ -213,7 +218,7 @@ class TestSuccessPath:
         register_collector(key="fetch", cls=Fetch, scope=scope, name="Fetch", description="workflow step fixture")
         reconcile_collector_nodes()
         seed_test_configurations()
-        parent = "11111111-1111-7111-8111-111111111111"
+        parent = _workflow_job_parent()
         ctx = WorkflowContext(
             workflow_cls=_workflow([("collector", "fixture_plugin:fetch", (1, 5))]),
             parent_run_id=parent,
@@ -228,3 +233,117 @@ class TestSuccessPath:
         assert any("[7a31]" in r.getMessage() and "step=fetch_vendor" in r.getMessage() for r in caplog.records)
         assert CollectionJob.all_objects.filter(parent_run_id=parent, step_name="fetch_vendor").count() == 1
         assert collector_registry  # the registry the step was resolved through
+
+
+class TestParent:
+    def test_a_parent_that_is_not_a_workflow_job_is_refused_before_any_row(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("tap_cares.workflows.context._parent_exists", lambda parent_run_id: False)
+        with pytest.raises(StartRefused, match="not an existing workflow run"):
+            _ctx().start_run(name="fetch", kind="collector", key="fixture_plugin:fetch", configuration=CFG)
+
+
+def _workflow_job_parent() -> str:
+    """A real WorkflowJob row to be the parent of a step (the 5b-2b runner writes these; tests write one here)."""
+    from tap_grid.services import _create_node_internal
+
+    result = _create_node_internal(
+        "workflow_job",
+        {"status": "running", "workflow_version": 1, "plugin_slug": "fixture_plugin"},
+    )
+    assert result.success, result.errors
+    return str(result.entity_id)
+
+
+def _fetch_collector() -> Any:
+    from tap_cares.collectors import CollectorBase
+    from tap_cares.models import Collector
+    from tap_cares.registry import collector_registry, reconcile_collector_nodes, register_collector
+    from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
+
+    class Fetch(NotConfigurable, CollectorBase):
+        COLLECTOR_VERSION = 2
+
+        def run(self, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+
+    if collector_registry.get_optional("fetch", scope="fixture_plugin") is None:
+        register_collector(key="fetch", cls=Fetch, scope="fixture_plugin", name="Fetch", description="fixture")
+    reconcile_collector_nodes()
+    seed_test_configurations()
+    return Collector.objects.get(collector_registry="fixture_plugin:fetch")
+
+
+@pytest.mark.django_db(transaction=True)
+class TestServiceGate:
+    """Round 1: a direct service call that the start call did not admit writes no row (tap#1958)."""
+
+    def test_a_direct_collector_call_as_the_workflow_actor_is_refused(self) -> None:
+        from tap_auth.actors import WORKFLOW, get_builtin_actor
+        from tap_cares.models import CollectionJob
+        from tap_cares.services import run_collection
+        from tap_cares.workflows.admission import NotAdmitted
+        from tap_grid.caller_context import CallerContext
+
+        collector = _fetch_collector()
+        before = CollectionJob.all_objects.count()
+        with pytest.raises(NotAdmitted, match="only through WorkflowContext.start_run"):
+            run_collection(collector, run_configuration=_configuration_id(), caller_context=CallerContext(user=get_builtin_actor(WORKFLOW)))
+        assert CollectionJob.all_objects.count() == before
+
+    def test_a_direct_collector_call_with_a_parent_link_is_refused(self) -> None:
+        from tap_cares.models import CollectionJob
+        from tap_cares.services import run_collection
+        from tap_cares.workflows.admission import NotAdmitted
+
+        collector = _fetch_collector()
+        parent = _workflow_job_parent()
+        before = CollectionJob.all_objects.count()
+        with pytest.raises(NotAdmitted, match="only through WorkflowContext.start_run"):
+            run_collection(
+                collector,
+                run_configuration=_configuration_id(),
+                caller_context=_run_as_admin_context(),
+                parent_run_id=parent,
+                step_name="fetch_vendor",
+            )
+        assert CollectionJob.all_objects.count() == before
+
+    def test_a_direct_action_call_with_a_parent_link_is_refused(self, actions: Any) -> None:
+        from tap_cares.models import Action, ActionJob
+        from tap_cares.registry import reconcile_action_nodes
+        from tap_cares.services.action import run_action
+        from tap_cares.tests.fakes import ACTION_SCOPE
+        from tap_cares.workflows.admission import NotAdmitted
+
+        reconcile_action_nodes()
+        action = Action.objects.get(action_registry=f"{ACTION_SCOPE}:fixed")
+        parent = _workflow_job_parent()
+        before = ActionJob.all_objects.count()
+        with pytest.raises(NotAdmitted):
+            run_action(
+                action,
+                run_configuration=None,
+                caller_context=_run_as_admin_context(),
+                parent_run_id=parent,
+                step_name="reconcile",
+            )
+        assert ActionJob.all_objects.count() == before
+
+    def test_an_admission_for_another_step_does_not_admit_this_one(self) -> None:
+        from tap_cares.models import CollectionJob
+        from tap_cares.services import run_collection
+        from tap_cares.workflows.admission import Admission, NotAdmitted, admitted
+
+        collector = _fetch_collector()
+        parent = _workflow_job_parent()
+        before = CollectionJob.all_objects.count()
+        other = Admission(parent_run_id=parent, step_name="other", kind="collector", key="fixture_plugin:fetch")
+        with admitted(other), pytest.raises(NotAdmitted, match="does not match"):
+            run_collection(
+                collector,
+                run_configuration=_configuration_id(),
+                caller_context=_run_as_admin_context(),
+                parent_run_id=parent,
+                step_name="fetch_vendor",
+            )
+        assert CollectionJob.all_objects.count() == before
