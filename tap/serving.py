@@ -729,7 +729,7 @@ class TrustedProxy:
 def trusted_proxy() -> TrustedProxy | None:
     """The trusted-proxy declaration, or None when no proxy is trusted.
 
-    TAP-IMPLEMENTS: req-tap-serving-proxy@13a87f554374/1537c59213ca (derivation) — the one place the trusted proxy is
+    TAP-IMPLEMENTS: req-tap-serving-proxy@21598714d58f/1537c59213ca (derivation) — the one place the trusted proxy is
         decided; gunicorn's `secure_scheme_headers`/`forwarded_allow_ips` and Django's
         `SECURE_PROXY_SSL_HEADER` plus its peer check all read this.
 
@@ -771,3 +771,41 @@ def trusted_proxy() -> TrustedProxy | None:
             raise TrustedProxyError(f"{TRUSTED_PROXY_IPS_ENV}: {part!r} trusts every address; name the proxy")
         peers.append(network)
     return TrustedProxy(header=header, value=value, peers=tuple(peers))
+
+
+# ---------------------------------------------------------------------------
+# The trusted proxy's hop count: how many proxies stand between the client and TAP (tap#706).
+# ---------------------------------------------------------------------------
+
+#: How many proxies, counted from TAP outwards, each add one `X-Forwarded-For` entry. Required,
+#: with no default: a deployment states it (0 when nothing stands in front of the artifact).
+TRUSTED_PROXY_COUNT_ENV = "TAP_TRUSTED_PROXY_COUNT"
+#: The one syntax the count accepts, here and in `docker/entrypoint.sh` alike: strict digits, no
+#: sign, padding or leading zero.
+TRUSTED_PROXY_COUNT_PATTERN = r"0|[1-9][0-9]*"
+
+
+def trusted_proxy_count(proxy: TrustedProxy | None, raw: str | None = None) -> int:
+    """The declared number of proxies in front of TAP (req-tap-serving-proxy-6).
+
+    `raw` is the value to read; by default it is the environment's. Missing, malformed, or above 0
+    with no trusted proxy declared, it raises: a count says whose `X-Forwarded-For` entries to read,
+    so without `TAP_TRUSTED_PROXY_IPS` there is no peer it could be read from.
+    """
+    value = os.environ.get(TRUSTED_PROXY_COUNT_ENV, "") if raw is None else raw
+    if not value:
+        raise TrustedProxyError(
+            f"{TRUSTED_PROXY_COUNT_ENV} is required and has no default: the number of proxies in front of "
+            "TAP that each add an X-Forwarded-For entry (0 when none)"
+        )
+    if re.fullmatch(TRUSTED_PROXY_COUNT_PATTERN, value) is None:
+        raise TrustedProxyError(
+            f"{TRUSTED_PROXY_COUNT_ENV} must be digits with no sign, padding or leading zero; got {value!r}"
+        )
+    count = int(value)
+    if count and proxy is None:
+        raise TrustedProxyError(
+            f"{TRUSTED_PROXY_COUNT_ENV} is {count} but no proxy is declared: set {TRUSTED_PROXY_HEADER_ENV} and "
+            f"{TRUSTED_PROXY_IPS_ENV} for the proxy whose X-Forwarded-For TAP reads, or declare 0"
+        )
+    return count

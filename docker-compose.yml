@@ -404,6 +404,12 @@ services:
       # lies to every caller that asks.
       TAP_SECURE_PROXY_SSL_HEADER: "${TAP_SECURE_PROXY_SSL_HEADER:-}"
       TAP_TRUSTED_PROXY_IPS: "${TAP_TRUSTED_PROXY_IPS:-}"
+      # How many proxies stand in front of TAP, each adding one X-Forwarded-For entry
+      # (req-tap-serving-proxy-5/-6, tap#706). Required, no code default: a deployment without
+      # it does not start. 0 here: nothing stands in front of this stack, so the client address
+      # is the connecting peer. A Codespace declares its own (scripts/codespace-env); a
+      # deployment behind a proxy declares its count beside TAP_TRUSTED_PROXY_IPS.
+      TAP_TRUSTED_PROXY_COUNT: "0"
       # Who fires stage 3 of the queue start (req-tap-aws-runtime-8): development stacks fire it
       # in the entrypoint; the single box's compose declares `host`.
       TAP_QUEUE_STAGE3_TRIGGER: entrypoint

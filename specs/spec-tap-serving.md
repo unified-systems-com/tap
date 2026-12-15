@@ -404,9 +404,10 @@ tap#517.
 
 #### Future
 
-- Front-proxy posture (TLS termination, `SECURE_PROXY_SSL_HEADER`, real client IP) is deliberately
-  out of scope until there is a deployment with a proxy in front of it. Named here so its absence is
-  a decision rather than an oversight.
+- Front-proxy posture (TLS termination, `SECURE_PROXY_SSL_HEADER`, real client IP) was out of
+  scope here until a deployment had a proxy in front of it. It now lives in
+  [`req-tap-serving-proxy`](#deployment-behind-a-proxy): the scheme in `-1`, the client address in
+  `-5` and `-6`.
 - Graceful-restart semantics and their interaction with the steady_queue supervisor's shutdown path
   (see tap#229, which reports the entrypoint's `EXIT` trap cannot fire) belong to a later pass.
 
@@ -1407,6 +1408,36 @@ A "production-grade serving" epic whose done-test is *a fresh install serves cor
 satisfied while the gate that checks deployment posture cannot pass and the health probe fails on a
 correct deployment. Those two are part of this boundary, not adjacent to it.
 
+**The client address (tap#706).** Behind a proxy, `REMOTE_ADDR` is the proxy's address, so every
+per-address limit keys on one address shared by every client: allauth's `login: 30/m/ip` becomes one
+bucket for the whole instance, a denial of service on sign-in and no limit per attacker. Until this
+change the rule was the narrow one `-1` set for the scheme: a declared proxy is believed for the
+scheme and nothing else, and the client address is the connecting peer. That rule is widened, once,
+for the client address:
+
+- `tap.proxy_trust.client_ip` is the one place the client address is decided. From a peer that is
+  not a declared proxy (`TAP_TRUSTED_PROXY_IPS`), it is `REMOTE_ADDR` and `X-Forwarded-For` is not
+  read. From a declared proxy, it is the `X-Forwarded-For` entry `TAP_TRUSTED_PROXY_COUNT` places from
+  the right: each counted proxy appends one entry, so that one is the address the outermost counted
+  proxy saw. A declared proxy whose header is shorter than the count, or whose entry is not an
+  address, is refused (403), not keyed on the proxy.
+- `TAP_TRUSTED_PROXY_COUNT` is a deployment fact with no code default (`req-tap-serving-fail-closed`'s
+  rule): the entrypoint refuses a start without it, and settings refuse a malformed one or a count
+  above 0 with no proxy declared. Every compose file that runs the tap image declares it; the
+  development stack and the Codespace declare 0.
+- allauth reads it through `TapAccountAdapter.get_client_ip`, the hook its rate limiter
+  (`allauth/core/internal/ratelimit.py`, `get_ip`) and its user-session records call. allauth's own
+  `ALLAUTH_TRUSTED_PROXY_COUNT` stays 0, stated in settings: it would believe the header from any
+  peer. Any other per-address limiter calls the same function; django-axes takes it as
+  `AXES_CLIENT_IP_CALLABLE`.
+- The first-in-chain middleware drops `X-Forwarded-For` from every request `client_ip` would not
+  read it on, so no library downstream reads a client-supplied one.
+
+The single box (`spec-tap-deploy-aws.md`) has one proxy TAP sees: `tap-nginx`, which resolves the
+ALB's `X-Forwarded-For` itself (`real_ip_header`, `set_real_ip_from` the ALB subnets) and replaces the
+header with one entry, `$remote_addr`. Its count is therefore 1, with `TAP_TRUSTED_PROXY_IPS` naming
+`tap-nginx`'s address.
+
 #### Status Details
 
 Proposed, and deliberately not blocking the earlier requirements: the server swap and connection
@@ -1421,6 +1452,8 @@ budget are independently valuable and land first. This is what turns "runs under
 | req-tap-serving-proxy-2 | Secure Cookies Under TLS | Proposed | Session and CSRF cookies are marked secure in a TLS deployment. | |
 | req-tap-serving-proxy-3 | Posture Gate Passable | Proposed | The deploy security-posture gate is reachable and passes on a correctly-configured deployment. | Closes tap#272 |
 | req-tap-serving-proxy-4 | Health Probe Correct Behind A Hostname | Proposed | The health probe reports healthy on a correctly-configured deployment reached by its deployment hostname. | Closes tap#277 |
+| req-tap-serving-proxy-5 | Client Address From The Counted Proxy | Implemented | The client address is `REMOTE_ADDR` unless the peer is a declared proxy and `TAP_TRUSTED_PROXY_COUNT` is above 0; then it is the `X-Forwarded-For` entry that many places from the right. A forged `X-Forwarded-For` from an undeclared peer changes nothing and is dropped before any view; a declared proxy's header shorter than the count, or an entry that is not an address, is refused. allauth's rate limits key on this address through the account adapter. | tap#706. Widens `-1`'s "the scheme and nothing else" for the client address only; forwarded host stays untrusted. |
+| req-tap-serving-proxy-6 | Proxy Count Is Declared | Implemented | `TAP_TRUSTED_PROXY_COUNT` has no default: a start without it, a value that is not plain digits, or a count above 0 with no trusted proxy declared refuses, naming the setting. Every compose file that runs the tap image declares it. | `req-tap-serving-fail-closed`'s rule; the box's count is 1 (`tap-nginx`) |
 
 ### Durability Tuning Is Confined To Disposable Databases
 ----
