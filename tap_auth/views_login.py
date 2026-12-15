@@ -88,9 +88,15 @@ def _canonical_login_url(request: HttpRequest) -> str | None:
 
 @require_POST
 def login_options(request: HttpRequest) -> HttpResponse:
-    """Return usernameless (discoverable) authentication options + stash the challenge."""
+    """Return usernameless (discoverable) authentication options + stash the challenge.
+
+    An anonymous session that holds only the challenge expires with it
+    (req-tap-auth-passkey-webauthn-16); the login that follows restores the normal length
+    (``tap_auth.signals.restore_session_length_on_login``).
+    """
     options_json, challenge_bytes = ceremony.authentication_options()
     challenge.stash(request.session, _CHALLENGE_KIND, challenge_bytes)
+    challenge.bound_anonymous_session(request)
     logger.info("[f985] passkey login options issued")
     return HttpResponse(options_json, content_type="application/json")
 
