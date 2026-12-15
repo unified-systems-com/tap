@@ -84,7 +84,13 @@ LABEL org.opencontainers.image.base.name="${WOLFI_BASE%%@*}" \
 # postgresql-18 + client (pg_isready/psql for the healthcheck + pg_dump), the oci-entrypoint
 # (canonical docker-library entrypoint), gosu (privilege drop root→postgres, as the official
 # image), openssl-4.0 (fipsinstall + debugging), bash (the entrypoint is bash), tzdata (zoneinfo,
-# which Wolfi's minimal base omits).
+# which Wolfi's minimal base omits), pg_cron-18 (the in-database scheduler that deletes expired
+# Django sessions daily, req-tap-serving-session-cleanup).
+#
+# pg_cron-18 is 1.6.8-r2, read from the Wolfi APKINDEX (x86_64), 2026-12-15. Its only runtime
+# dependencies are libc and libpq.so.5, which libpq-18 above provides, so it adds no crypto
+# provider of its own. No advisory names pg_cron in Wolfi's security database, OSV or NVD on that
+# date.
 #
 # One OpenSSL line, `openssl-4.0`, named explicitly with libpq's crypto users (krb5-libs for
 # GSSAPI, libldap-2.7 for LDAP) so none resolves to a build on the other line; the bare `openssl`
@@ -100,6 +106,7 @@ RUN for i in 1 2 3; do \
     libpq-18=18.7-r3 \
     krb5-libs=1.22.3-r0 \
     libldap-2.7=2.7.2-r2 \
+    pg_cron-18=1.6.8-r2 \
     gosu \
     openssl-4.0=4.0.4-r4 \
     openssl-4.0-libcrypto=4.0.4-r4 \
@@ -123,7 +130,29 @@ ENV PGDATA=/var/lib/postgresql/data
 # (matches the outgoing cluster) WITH C collation (matches musl's actual sort). Overridable at
 # deploy time. (The spike proved the C sort but never stored UTF-8 into a varchar, so it missed
 # the encoding default — see §5.4.)
-ENV POSTGRES_INITDB_ARGS="--encoding=UTF8 --locale=C"
+#
+# The `-c` settings are written into postgresql.conf by initdb (PostgreSQL 16+), so they hold for
+# the entrypoint's temporary init server AND every later start, whatever `command:` a compose file
+# passes (docker-compose.ci.yml replaces the whole command). Each one is stated, not left to
+# pg_cron's default (req-tap-serving-session-cleanup):
+#   shared_preload_libraries=pg_cron  pg_cron runs only as a preloaded library.
+#   cron.database_name=postgres       pg_cron's own tables live in `postgres`, apart from TAP's
+#                                     database, as on RDS; jobs reach TAP's database through
+#                                     cron.schedule_in_database.
+#   cron.use_background_workers=on    jobs run in background workers, as RDS does (fixed there),
+#                                     so no job opens a password-authenticated connection.
+#   cron.timezone=UTC                 schedules read in UTC (pg_cron's default is GMT).
+#   cron.log_run=on                   every run is recorded in cron.job_run_details; the setup
+#                                     schedules a purge of TAP's own rows.
+# An override of POSTGRES_INITDB_ARGS that drops the preload makes the init script's
+# CREATE EXTENSION fail, so initialisation stops instead of starting a cluster without the job.
+ENV POSTGRES_INITDB_ARGS="--encoding=UTF8 --locale=C -c shared_preload_libraries=pg_cron -c cron.database_name=postgres -c cron.use_background_workers=on -c cron.timezone=UTC -c cron.log_run=on"
+# The expired-session setup (req-tap-serving-session-cleanup): one SQL file, shared with the RDS
+# procedure, and the init hook that runs it at first initdb. /var/lib/postgres/initdb/ is the
+# init directory of Wolfi's oci-entrypoint (its /docker-entrypoint-initdb.d). The hook is
+# installed 0644 so the entrypoint sources it (and its docker_process_sql is in scope).
+COPY --chmod=0644 docker/postgres/session-cleanup.sql /opt/tap/postgres/session-cleanup.sql
+COPY --chmod=0644 docker/postgres/initdb/50-tap-session-cleanup.sh /var/lib/postgres/initdb/50-tap-session-cleanup.sh
 # 0755, not 1777 (SonarCloud docker:S2612). Stated precisely, because the finding is real
 # about the INSTRUCTION and not about the running container: the upstream
 # docker-entrypoint.sh does `chmod 03775 /var/run/postgresql` on every start, so this line
