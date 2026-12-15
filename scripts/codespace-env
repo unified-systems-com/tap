@@ -571,6 +571,10 @@ TAP_SECURE_PROXY_SSL_HEADER=HTTP_X_FORWARDED_PROTO,https
 # Inside a Codespace the only thing that reaches the container is the port forwarder, arriving
 # from the Docker network, so the private ranges keep exactly the trust the header alone had.
 TAP_TRUSTED_PROXY_IPS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1,::1
+# No X-Forwarded-For entry is read from the forwarder (req-tap-serving-proxy-5/-6): what it sends
+# in that header has not been observed, and a count it does not meet would refuse every sign-in.
+# A Codespace serves the one user who opened it, so keying throttles on the forwarder costs nothing.
+TAP_TRUSTED_PROXY_COUNT=0
 
 # This instance's public identity, used to derive provider callback URLs.
 TAP_BASE_URL=${forwarded_origin}

@@ -64,6 +64,7 @@ reachable before release.
 | req-tap-serving-server-crypto | [The Server Introduces No Crypto Provider](#the-server-introduces-no-crypto-provider) | Proposed | Standing constraint on this and any future server swap; the deciding factor against granian |
 | req-tap-serving-connection-budget | [The Connection Budget Is Derived](#the-connection-budget-is-derived) | Implemented | `max_connections` derived from worker count + queue threads + alias count; the behaviour under load is NOT OBSERVED |
 | req-tap-serving-db-shared-memory | [The Database Has Room For Shared Memory](#the-database-has-room-for-shared-memory) | Implemented | The db container's `/dev/shm` defaults to 1GB, not Docker's 64MB, with an environment override |
+| req-tap-serving-session-cleanup | [Expired Sessions Are Deleted Inside The Database](#expired-sessions-are-deleted-inside-the-database) | Proposed | pg_cron in PostgreSQL runs `clearsessions`' delete daily; one SQL setup for the tap-db container and RDS; time of day and run-history retention await the owner |
 | req-tap-serving-conn-max-age | [Persistent Connections Require Bounded Holders](#persistent-connections-require-bounded-holders) | Implemented | `TAP_DB_CONN_MAX_AGE`, default 0; the precondition is stated, not assumed |
 | req-tap-serving-static | [Static Assets Without Debug](#static-assets-without-debug) | Implemented | WhiteNoise over the finders in BOTH environments; nothing is collected |
 | req-tap-serving-static-plugins | [Plugin Assets Are Withdrawn From Collection](#plugin-assets-are-withdrawn-from-collection) | Retired | **Withdrawn, not resolved.** Its fork has no answer to get wrong once nothing is collected |
@@ -404,9 +405,10 @@ tap#517.
 
 #### Future
 
-- Front-proxy posture (TLS termination, `SECURE_PROXY_SSL_HEADER`, real client IP) is deliberately
-  out of scope until there is a deployment with a proxy in front of it. Named here so its absence is
-  a decision rather than an oversight.
+- Front-proxy posture (TLS termination, `SECURE_PROXY_SSL_HEADER`, real client IP) was out of
+  scope here until a deployment had a proxy in front of it. It now lives in
+  [`req-tap-serving-proxy`](#deployment-behind-a-proxy): the scheme in `-1`, the client address in
+  `-5` and `-6`.
 - Graceful-restart semantics and their interaction with the steady_queue supervisor's shutdown path
   (see tap#229, which reports the entrypoint's `EXIT` trap cannot fire) belong to a later pass.
 
@@ -687,6 +689,112 @@ none sets a smaller one.
 | --- | --- | :---: | --- | --- |
 | req-tap-serving-db-shared-memory-1 | One Gigabyte By Default | Implemented | The base compose file's `db` service declares `shm_size: "${TAP_DB_SHM_SIZE:-1g}"`: 1GB when the variable is unset, the variable's value when it is set. | |
 | req-tap-serving-db-shared-memory-2 | No Overlay Shrinks It | Implemented | No compose overlay sets `shm_size` on `db`, so every stack built from these files gets the base default or the operator's override. | |
+
+### Expired Sessions Are Deleted Inside The Database
+----
+RID: `req-tap-serving-session-cleanup`
+
+Status: `Proposed`
+
+TAP keeps sessions in the database (`SESSION_ENGINE = "django.contrib.sessions.backends.db"`,
+`tap/settings.py`), and Django never deletes an expired row by itself: that is the `clearsessions`
+management command's job, and nothing ran it. So `django_session` grew by one row per session for
+the life of an installation. The owner approved a daily cleanup (Q140b) and ruled where it runs:
+inside PostgreSQL with pg_cron, not on TAP's own scheduler (Q143: "go for pg_cron"), and it must
+also work on Amazon RDS.
+
+**What runs.** One statement, once a day, in TAP's database:
+`DELETE FROM django_session WHERE expire_date < now()`. That is what `clearsessions` does for the
+database backend. Django 6.1's `SessionStore.clear_expired`
+(`django/contrib/sessions/backends/db.py`) is `filter(expire_date__lt=timezone.now()).delete()`,
+and with `USE_TZ = True` the column is a `timestamptz` compared with the current instant. A row
+whose `expire_date` equals the moment of the run is kept by both.
+
+**One setup, two places.** The setup is one psql file, `docker/postgres/session-cleanup.sql`, run
+as a database administrator connected to the database named by `cron.database_name`, with two
+variables and no defaults: `tap_database` (TAP's database) and `tap_role` (the role that owns
+`django_session`). It creates the extension, then schedules the jobs **as `tap_role`** after
+`SET ROLE`, with `cron.schedule_in_database`. Scheduling as the owning role, not passing pg_cron's
+`username` argument, is what makes the same file work on RDS: pg_cron lets only a true superuser
+name another role, and an `rds_superuser` is not one. The jobs then hold no privilege TAP's own
+role does not already hold. The file runs as one transaction, so a failure leaves nothing behind.
+`schedule_in_database` (which pg_cron revokes from `PUBLIC`) is granted to `tap_role` for the
+scheduling and revoked before the commit, unless `tap_role` could already execute it, in which case
+its privileges are left as they were. Re-running the file changes nothing: the extension is created
+if missing and pg_cron replaces a job scheduled again under the same name by the same role.
+
+**What `tap_role` keeps.** `USAGE` on schema `cron` stays, because the run-history purge below runs
+as `tap_role`: pg_cron grants `SELECT` and `DELETE` on `cron.job_run_details` to `PUBLIC` behind a
+row-level policy that limits each role to its own rows. That schema access also lets `tap_role` call
+`cron.schedule`, which pg_cron leaves executable by `PUBLIC`, and so schedule jobs **as itself** in
+the `postgres` database. It gains no privilege it lacks, only the ability to run its own SQL later.
+Choosing `cron.log_run=off` (below) removes the purge job and with it any need for this grant.
+
+- **The tap-db container.** The image installs `pg_cron-18` at an exact version, and its
+  `POSTGRES_INITDB_ARGS` write the pg_cron settings into `postgresql.conf` at initdb (PostgreSQL
+  16+ `initdb -c`), so they hold whatever `command:` a compose file passes, including the CI overlay
+  that replaces it. Each setting is stated rather than inherited: `shared_preload_libraries=pg_cron`,
+  `cron.database_name=postgres`, `cron.use_background_workers=on`, `cron.timezone=UTC`,
+  `cron.log_run=on`. The init hook `docker/postgres/initdb/50-tap-session-cleanup.sh` runs the SQL
+  file once, at first initdb, as `POSTGRES_USER` with `tap_database=$POSTGRES_DB` and
+  `tap_role=$POSTGRES_USER`. If the hook fails, the first start stops; but initdb has already
+  written the data directory, and the entrypoint runs init hooks only on an empty one, so a restart
+  on that volume starts without the jobs. The same holds for a data directory created before this
+  image. Pre-users, the remedy for both is to recreate the volume (`scripts/dc down -v`) or to run
+  the SQL file by hand; no backfill is provided.
+- **Amazon RDS for PostgreSQL.** TAP's role is not a superuser there, so this is a database setup
+  step an operator performs once, not a Django migration:
+  1. In the instance's custom parameter group, add `pg_cron` to `shared_preload_libraries` (and to
+     `rds.allowed_extensions` if that list is in use); leave `cron.database_name` at `postgres`;
+     confirm `cron.log_run` is on and `cron.timezone` is `GMT` (pg_cron's default, the same clock as
+     UTC). Reboot the instance.
+  2. Connected to `postgres` as the master (`rds_superuser`) user, if that user is not already a
+     member of TAP's role: `GRANT <tap_role> TO <master user>;` (it needs `SET ROLE`).
+  3. `psql -v ON_ERROR_STOP=1 -d postgres -v tap_database=<db> -v tap_role=<tap_role> -f
+     docker/postgres/session-cleanup.sql`.
+  4. Check: `SELECT jobname, schedule, database, username, active FROM cron.job;` lists
+     `tap-clear-expired-sessions` in TAP's database and `tap-purge-cron-run-history` in `postgres`,
+     both under `tap_role`.
+
+**Why `cron.database_name=postgres`.** pg_cron keeps its tables (`cron.job`, `cron.job_run_details`)
+in one database. RDS keeps them in `postgres`, and so does the container, so one setup and one
+check fit both. It also keeps the `cron` schema out of TAP's database, where the test databases,
+the schema-parity check and TAP's own role would otherwise see it.
+
+**Why background workers.** With `cron.use_background_workers=on` a job runs in a server background
+worker instead of opening a client connection to `localhost`, so it needs no password and no
+`pg_hba.conf` entry. RDS runs pg_cron this way and does not let it be changed. A background worker
+comes from `max_worker_processes` (PostgreSQL's default, 8, which this image does not change), so a
+run that finds none free fails and is retried the next day; the delete is idempotent.
+
+**The run history (a decision for the owner).** pg_cron writes a row to `cron.job_run_details` for
+every run and never removes one. The two ways to stop it growing are `cron.log_run=off`, which
+records nothing (a failure then appears only in the server log, and on RDS the setting is
+instance-wide), or a purge job. This requirement keeps the history, because it is the only
+queryable record that the cleanup ran or failed, and schedules `tap-purge-cron-run-history`, which
+deletes `tap_role`'s own rows older than **7 days**. Seven days is AWS's own example in its pg_cron
+documentation; it is a new retention value and is **PROPOSED, awaiting the owner's decision**.
+
+**The time of day (a decision for the owner).** Both jobs are daily, in UTC: the cleanup at
+**03:17**, the purge at **03:47**, after it. The minutes are off the hour so the jobs do not start
+with everything else scheduled on it. The times are **PROPOSED, awaiting the owner's decision**.
+
+**Out of scope.** TAP's scheduler (`tap_cares` schedules) does not run this, by ruling. No Django
+migration creates the extension or the jobs, because TAP's role cannot on RDS. TAP's health
+surfaces do not yet read `cron.job_run_details`.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-serving-session-cleanup-1 | Same Rows As clearsessions | Implemented | The scheduled command, run against TAP's database, deletes every `django_session` row whose `expire_date` is before the current time and no other row: the same set Django's database `SessionStore.clear_expired` deletes. Unexpired rows remain. | The test runs the command text taken from the SQL file |
+| req-tap-serving-session-cleanup-2 | Scheduler Pinned | Implemented | The tap-db image installs `pg_cron-18` with an exact `=version-rN` pin, for the same PostgreSQL major as `postgresql-18`. | Wolfi APKINDEX, 2026-12-15 |
+| req-tap-serving-session-cleanup-3 | Settings Stated At initdb | Implemented | The image's `POSTGRES_INITDB_ARGS` set `shared_preload_libraries=pg_cron`, `cron.database_name=postgres`, `cron.use_background_workers=on`, `cron.timezone=UTC` and `cron.log_run=on`, each explicitly. | |
+| req-tap-serving-session-cleanup-4 | Setup Runs At First initdb | Implemented | The image installs the SQL file and an init hook in the entrypoint's init directory; the hook runs the file against `postgres` with `tap_database` and `tap_role` taken from `POSTGRES_DB` and `POSTGRES_USER`, under `ON_ERROR_STOP`. | Observed on a locally built image; CI does not build tap-db from the PR tree |
+| req-tap-serving-session-cleanup-5 | One Setup For Container And RDS | Implemented | The SQL file requires both variables, refuses to run outside the `cron.database_name` database, runs as one transaction, schedules both jobs with `cron.schedule_in_database` after `SET ROLE` to `tap_role` without pg_cron's `username` argument, and grants and revokes `schedule_in_database` only when `tap_role` did not already hold it. | The RDS run itself is `-8` |
+| req-tap-serving-session-cleanup-6 | Run History Is Purged | Proposed | A daily job deletes `tap_role`'s `cron.job_run_details` rows older than the retention. | The 7-day retention awaits the owner |
+| req-tap-serving-session-cleanup-7 | Time Of Day | Proposed | The cleanup runs daily at the time the owner chooses; the purge runs after it. | 03:17 and 03:47 UTC proposed |
+| req-tap-serving-session-cleanup-8 | Works On RDS | Proposed | On an RDS for PostgreSQL instance prepared as above, the SQL file runs as the master user and both jobs appear in `cron.job` under TAP's role and run. | NOT OBSERVED: no RDS instance yet (Issue# 1516 - tap) |
 
 ### Persistent Connections Require Bounded Holders
 ----
@@ -1392,9 +1500,10 @@ RID: `req-tap-serving-proxy`
 Status: `Proposed`
 
 A deployment reached over TLS terminates it in front of the artifact, and the artifact is configured
-to trust that terminator and no one else: forwarded-protocol and forwarded-host headers honoured only
-from the expected proxy, secure-cookie and HSTS settings on, and the deploy checks that verify all of
-it actually passing.
+to trust that terminator and no one else: the forwarded-protocol header (`-1`) and the forwarded
+client address (`-5`) honoured only from the expected proxy, the forwarded-host header honoured from
+no one (`USE_X_FORWARDED_HOST` stays off; the proxy sends TAP's public host as `Host`), secure-cookie
+and HSTS settings on, and the deploy checks that verify all of it actually passing.
 
 This was initially scoped out of this spec on the grounds that no deployment has a proxy yet. That
 was wrong in a specific and checkable way: two existing issues are already about this boundary and
@@ -1406,6 +1515,43 @@ both block any credible production claim.
 A "production-grade serving" epic whose done-test is *a fresh install serves correctly* cannot be
 satisfied while the gate that checks deployment posture cannot pass and the health probe fails on a
 correct deployment. Those two are part of this boundary, not adjacent to it.
+
+**The client address (tap#706).** Behind a proxy, `REMOTE_ADDR` is the proxy's address, so every
+per-address limit keys on one address shared by every client: allauth's `login: 30/m/ip` becomes one
+bucket for the whole instance, a denial of service on sign-in and no limit per attacker. Until this
+change the rule was the narrow one `-1` set for the scheme: a declared proxy is believed for the
+scheme and nothing else, and the client address is the connecting peer. That rule is widened, once,
+for the client address:
+
+- `tap.proxy_trust.client_ip` is the one place the client address is decided. From a peer that is
+  not a declared proxy (`TAP_TRUSTED_PROXY_IPS`), it is `REMOTE_ADDR` and `X-Forwarded-For` is not
+  read. From a declared proxy, it is the `X-Forwarded-For` entry `TAP_TRUSTED_PROXY_COUNT` places from
+  the right: each counted proxy appends one entry, so that one is the address the outermost counted
+  proxy saw. A declared proxy whose header is shorter than the count, or whose entry is not an
+  address, is refused (403), not keyed on the proxy.
+- `TAP_TRUSTED_PROXY_COUNT` is a deployment fact with no code default (`req-tap-serving-fail-closed`'s
+  rule): the entrypoint refuses a start without it, and settings refuse a malformed one or a count
+  above 0 with no proxy declared. `docker-compose.yml` reads it with `${TAP_TRUSTED_PROXY_COUNT:?}`,
+  so it can be overridden and is never defaulted, and every way a stack gets its environment
+  declares it: `.env`, spawn's `.env.local`, the CI overlay and the Codespace each declare 0.
+- `X-Forwarded-For` is the client address, so it can never be the scheme header:
+  `TAP_SECURE_PROXY_SSL_HEADER=HTTP_X_FORWARDED_FOR,...` refuses to start.
+- allauth reads it through `TapAccountAdapter.get_client_ip`, the hook its rate limiter
+  (`allauth/core/internal/ratelimit.py`, `get_ip`) and its user-session records call. allauth's own
+  `ALLAUTH_TRUSTED_PROXY_COUNT` stays 0, stated in settings: it would believe the header from any
+  peer. Any other per-address limiter calls the same function; django-axes takes it as
+  `AXES_CLIENT_IP_CALLABLE`.
+- The first-in-chain middleware drops `X-Forwarded-For` from every request `client_ip` would not
+  read it on, and on a request it would read it on cuts it to its rightmost
+  `TAP_TRUSTED_PROXY_COUNT` entries, the ones the counted proxies appended. No library downstream
+  reads an entry the client supplied: a reader that takes the leftmost entry gets the address
+  `client_ip` chose. (Readers in the tree today: allauth's own, held off above; django-ninja's
+  throttle `get_ident`, which TAP does not use; gunicorn, which never reads it for the peer.)
+
+The single box (`spec-tap-deploy-aws.md`) has one proxy TAP sees: `tap-nginx`, which resolves the
+ALB's `X-Forwarded-For` itself (`real_ip_header`, `set_real_ip_from` the ALB subnets) and replaces the
+header with one entry, `$remote_addr`. Its count is therefore 1, with `TAP_TRUSTED_PROXY_IPS` naming
+`tap-nginx`'s address.
 
 #### Status Details
 
@@ -1421,6 +1567,8 @@ budget are independently valuable and land first. This is what turns "runs under
 | req-tap-serving-proxy-2 | Secure Cookies Under TLS | Proposed | Session and CSRF cookies are marked secure in a TLS deployment. | |
 | req-tap-serving-proxy-3 | Posture Gate Passable | Proposed | The deploy security-posture gate is reachable and passes on a correctly-configured deployment. | Closes tap#272 |
 | req-tap-serving-proxy-4 | Health Probe Correct Behind A Hostname | Proposed | The health probe reports healthy on a correctly-configured deployment reached by its deployment hostname. | Closes tap#277 |
+| req-tap-serving-proxy-5 | Client Address From The Counted Proxy | Implemented | The client address is `REMOTE_ADDR` unless the peer is a declared proxy and `TAP_TRUSTED_PROXY_COUNT` is above 0; then it is the `X-Forwarded-For` entry that many places from the right. A forged `X-Forwarded-For` from an undeclared peer changes nothing and is dropped before any view; from a declared proxy the header is cut to the entries the counted proxies appended before any view; a declared proxy's header shorter than the count, or an entry that is not an address, is refused. allauth's rate limits key on this address through the account adapter. | tap#706. Widens `-1`'s "the scheme and nothing else" for the client address only; forwarded host stays untrusted. |
+| req-tap-serving-proxy-6 | Proxy Count Is Declared | Implemented | `TAP_TRUSTED_PROXY_COUNT` has no default: a start without it, a value that is not plain digits, or a count above 0 with no trusted proxy declared refuses, naming the setting; so does naming `HTTP_X_FORWARDED_FOR` as the scheme header. Compose reads it as required and overridable, and every way a stack gets its environment declares it. | `req-tap-serving-fail-closed`'s rule; the box's count is 1 (`tap-nginx`) |
 
 ### Durability Tuning Is Confined To Disposable Databases
 ----

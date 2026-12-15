@@ -82,7 +82,7 @@ def test_steady_queue_is_configured_from_the_same_constants_the_budget_reads() -
     settings would have let them disagree silently, which is how capacity looks configured
     right up to the moment it is not."""
     configured = {worker.queues[0]: worker.threads for worker in settings.STEADY_QUEUE.workers}
-    assert configured == serving.QUEUE_THREADS
+    assert configured == serving.queue_threads(serving.workflow_pool())
     assert len(settings.STEADY_QUEUE.dispatchers) == serving.QUEUE_DISPATCHERS
 
 

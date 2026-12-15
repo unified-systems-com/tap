@@ -75,7 +75,7 @@ services:
     command:
       - "postgres"
       - "-c"
-      - "max_connections=162"
+      - "max_connections=182"
       - "-c"
       - "max_locks_per_transaction=512"
       - "-c"
@@ -404,9 +404,20 @@ services:
       # lies to every caller that asks.
       TAP_SECURE_PROXY_SSL_HEADER: "${TAP_SECURE_PROXY_SSL_HEADER:-}"
       TAP_TRUSTED_PROXY_IPS: "${TAP_TRUSTED_PROXY_IPS:-}"
+      # How many proxies stand in front of TAP, each adding one X-Forwarded-For entry
+      # (req-tap-serving-proxy-5/-6, tap#706). Required, no default anywhere: compose refuses
+      # to render without it, and the entrypoint and settings refuse it missing or malformed.
+      # Every way a stack gets its environment declares it: `.env` (0, the development
+      # stack), spawn's `.env.local` (0), the CI overlay (0), scripts/codespace-env (0). A
+      # stack behind a proxy sets its count in `.env.local`, beside TAP_TRUSTED_PROXY_IPS.
+      TAP_TRUSTED_PROXY_COUNT: "${TAP_TRUSTED_PROXY_COUNT:?TAP_TRUSTED_PROXY_COUNT unset — the number of proxies in front of TAP, 0 when none; .env declares it}"
       # Who fires stage 3 of the queue start (req-tap-aws-runtime-8): development stacks fire it
       # in the entrypoint; the single box's compose declares `host`.
       TAP_QUEUE_STAGE3_TRIGGER: entrypoint
+
+      # The workflow queue's pool size (Q128a, George 2026-12-14): required, no code default, 4 here. A
+      # deployment without it does not start (tap/serving.py workflow_pool).
+      TAP_WORKFLOW_POOL: "4"
 
       # The account that owns this instance, as JSON — {"login": ..., "user_id": ...} —
       # for a provider declaring `owner_only` (req-tap-auth-github-oauth). DERIVED by the

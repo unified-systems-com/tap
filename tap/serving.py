@@ -497,6 +497,47 @@ CONTAINER_STOP_GRACE_SECONDS = 30
 #: setting; the dependency therefore runs the other way.)
 QUEUE_THREADS: dict[str, int] = {"preflight": 1, "scheduler": 1, "default": 3}
 
+#: The workflow queue (req-tap-cares-workflow-queue-1, Q128a). Its pool size is NOT in QUEUE_THREADS: it is a required boot
+#: setting with no code default, read from TAP_WORKFLOW_POOL by `workflow_pool()`, and set to 4 in every shipped
+#: deployment (docker-compose.yml, and any record that carries the queue setting; George Q128a, 2026-12-14).
+WORKFLOW_QUEUE = "workflow"
+WORKFLOW_POOL_ENV = "TAP_WORKFLOW_POOL"
+
+
+#: The one syntax the pool accepts, in Python and in the entrypoint alike: strict digits, no sign, no padding,
+#: no leading zero, at least 1. " 4 " and "00" are refused in both places.
+WORKFLOW_POOL_PATTERN = r"[1-9][0-9]*"
+
+
+def workflow_pool(raw: str | None = None) -> int:
+    """The workflow queue's pool size: required, strict digits with no padding, at least 1, no default (Q128a, Q85c).
+
+    `raw` is the value to read; by default it is the environment's. A missing or malformed value raises, so a
+    deployment that does not declare the pool does not start, rather than running with a guessed size.
+    """
+    import os
+    import re
+
+    value = os.environ.get(WORKFLOW_POOL_ENV, "") if raw is None else raw
+    if not value:
+        raise ValueError(f"{WORKFLOW_POOL_ENV} is required (the workflow queue's pool size, Q128a) and has no default")
+    if re.fullmatch(WORKFLOW_POOL_PATTERN, value) is None:
+        raise ValueError(
+            f"{WORKFLOW_POOL_ENV} must be digits with no sign, padding or leading zero, at least 1; got {value!r}"
+        )
+    return int(value)
+
+
+def queue_processes(pool: int) -> int:
+    """The processes of the queue model at this pool: the supervisors, plus one per worker config (every queue)."""
+    return QUEUE_SUPERVISORS + len(queue_threads(pool))
+
+
+def queue_threads(pool: int) -> dict[str, int]:
+    """Every queue a worker serves: the thread table, plus the workflow queue at its declared pool."""
+    return {**QUEUE_THREADS, WORKFLOW_QUEUE: pool}
+
+
 #: The queue collector `self_test_only` runs go to (req-tap-aws-runtime-8). Its worker is the
 #: only one running in stage 2, so a self-test can complete while no real job can run.
 PREFLIGHT_QUEUE = "preflight"
@@ -540,7 +581,9 @@ QUEUE_DISPATCHERS = 1
 #: UI: the heartbeat could not write, the worker went stale, and the job it had claimed sat
 #: RUNNING for 19 hours.
 QUEUE_SUPERVISORS = 2  # stage 2's preflight supervisor and stage 3's full one
-QUEUE_PROCESSES = QUEUE_SUPERVISORS + len(QUEUE_THREADS)
+# The process count of the queue model is `queue_processes(pool)` below: one per worker config, the workflow queue's
+# included. It is not a constant, because the workflow queue's pool is declared at boot (Q128a).
+
 
 #: A rolling restart runs old and new workers at once, so peak demand is briefly twice the
 #: steady state. The budget is sized for the peak; a ceiling that only covers steady state
@@ -614,7 +657,8 @@ def connection_budget(
     to observe and is NOT observed by anything that calls this function.
     """
     running_workers = worker_count() if web_workers is None else web_workers
-    holders = running_workers + QUEUE_PROCESSES + QUEUE_DISPATCHERS + sum(QUEUE_THREADS.values())
+    threads = queue_threads(workflow_pool())
+    holders = running_workers + queue_processes(workflow_pool()) + QUEUE_DISPATCHERS + sum(threads.values())
     alias_count = len(ALL_ALIASES) if aliases is None else aliases
     serving_demand = holders * alias_count * RESTART_OVERLAP_FACTOR
     test_demand = test_lane_workers * (alias_count + TEST_LANE_MAINTENANCE_CONNECTIONS_PER_WORKER)
@@ -695,6 +739,9 @@ TRUSTED_PROXY_IPS_ENV = "TAP_TRUSTED_PROXY_IPS"
 #: A request header in Django's META form. Anything else (`REMOTE_ADDR`, `wsgi.url_scheme`)
 #: would let the middleware drop non-header request data, or name a header no proxy sends.
 _META_HEADER = re.compile(r"\AHTTP_[A-Z0-9_]+\Z")
+#: `X-Forwarded-For` in Django's META form: the client address (req-tap-serving-proxy-5), so it can
+#: never be the scheme header, which the middleware keeps while it rewrites or drops this one.
+FORWARDED_FOR_META_HEADER = "HTTP_X_FORWARDED_FOR"
 
 
 class TrustedProxyError(ValueError):
@@ -729,7 +776,7 @@ class TrustedProxy:
 def trusted_proxy() -> TrustedProxy | None:
     """The trusted-proxy declaration, or None when no proxy is trusted.
 
-    TAP-IMPLEMENTS: req-tap-serving-proxy@13a87f554374/1537c59213ca (derivation) — the one place the trusted proxy is
+    TAP-IMPLEMENTS: req-tap-serving-proxy@fbc7d555460a/26e55bb8b687 (derivation) — the one place the trusted proxy is
         decided; gunicorn's `secure_scheme_headers`/`forwarded_allow_ips` and Django's
         `SECURE_PROXY_SSL_HEADER` plus its peer check all read this.
 
@@ -749,6 +796,11 @@ def trusted_proxy() -> TrustedProxy | None:
         raise TrustedProxyError(
             f"{TRUSTED_PROXY_HEADER_ENV}: {header!r} is not a request header in Django's META form "
             "(HTTP_ followed by upper-case letters, digits and underscores, e.g. HTTP_X_FORWARDED_PROTO)"
+        )
+    if header == FORWARDED_FOR_META_HEADER:
+        raise TrustedProxyError(
+            f"{TRUSTED_PROXY_HEADER_ENV}: {header} carries the client address, not the scheme "
+            "(req-tap-serving-proxy-5); name the proxy's scheme header, e.g. HTTP_X_FORWARDED_PROTO"
         )
     if not header or not value:
         raise TrustedProxyError(
@@ -771,3 +823,41 @@ def trusted_proxy() -> TrustedProxy | None:
             raise TrustedProxyError(f"{TRUSTED_PROXY_IPS_ENV}: {part!r} trusts every address; name the proxy")
         peers.append(network)
     return TrustedProxy(header=header, value=value, peers=tuple(peers))
+
+
+# ---------------------------------------------------------------------------
+# The trusted proxy's hop count: how many proxies stand between the client and TAP (tap#706).
+# ---------------------------------------------------------------------------
+
+#: How many proxies, counted from TAP outwards, each add one `X-Forwarded-For` entry. Required,
+#: with no default: a deployment states it (0 when nothing stands in front of the artifact).
+TRUSTED_PROXY_COUNT_ENV = "TAP_TRUSTED_PROXY_COUNT"
+#: The one syntax the count accepts, here and in `docker/entrypoint.sh` alike: strict digits, no
+#: sign, padding or leading zero.
+TRUSTED_PROXY_COUNT_PATTERN = r"0|[1-9][0-9]*"
+
+
+def trusted_proxy_count(proxy: TrustedProxy | None, raw: str | None = None) -> int:
+    """The declared number of proxies in front of TAP (req-tap-serving-proxy-6).
+
+    `raw` is the value to read; by default it is the environment's. Missing, malformed, or above 0
+    with no trusted proxy declared, it raises: a count says whose `X-Forwarded-For` entries to read,
+    so without `TAP_TRUSTED_PROXY_IPS` there is no peer it could be read from.
+    """
+    value = os.environ.get(TRUSTED_PROXY_COUNT_ENV, "") if raw is None else raw
+    if not value:
+        raise TrustedProxyError(
+            f"{TRUSTED_PROXY_COUNT_ENV} is required and has no default: the number of proxies in front of "
+            "TAP that each add an X-Forwarded-For entry (0 when none)"
+        )
+    if re.fullmatch(TRUSTED_PROXY_COUNT_PATTERN, value) is None:
+        raise TrustedProxyError(
+            f"{TRUSTED_PROXY_COUNT_ENV} must be digits with no sign, padding or leading zero; got {value!r}"
+        )
+    count = int(value)
+    if count and proxy is None:
+        raise TrustedProxyError(
+            f"{TRUSTED_PROXY_COUNT_ENV} is {count} but no proxy is declared: set {TRUSTED_PROXY_HEADER_ENV} and "
+            f"{TRUSTED_PROXY_IPS_ENV} for the proxy whose X-Forwarded-For TAP reads, or declare 0"
+        )
+    return count

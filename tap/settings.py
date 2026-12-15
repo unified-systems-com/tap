@@ -225,10 +225,17 @@ DEPLOY_POSTURE_ENFORCED = (not DEBUG) or _env_flag("TAP_DEPLOY_POSTURE_ENFORCED"
 # tap#503), read here and by gunicorn: TAP_SECURE_PROXY_SSL_HEADER plus TAP_TRUSTED_PROXY_IPS.
 # Django believes the header from any peer once this is set, so
 # tap.proxy_trust.UntrustedForwardedHeaderMiddleware drops it from undeclared peers first.
-from tap.serving import TrustedProxyError, trusted_proxy  # noqa: E402
+#
+# TAP_TRUSTED_PROXY_COUNT (required, no default; req-tap-serving-proxy-6) is how many proxies
+# stand in front of TAP, each adding one X-Forwarded-For entry. tap.proxy_trust.client_ip reads
+# the client address from that header only when the peer is a declared proxy, and is the one
+# client address allauth's rate limits and any other per-address throttle key on
+# (req-tap-serving-proxy-5, tap#706).
+from tap.serving import TrustedProxyError, trusted_proxy, trusted_proxy_count  # noqa: E402
 
 try:
     TAP_TRUSTED_PROXY = trusted_proxy()
+    TAP_TRUSTED_PROXY_COUNT = trusted_proxy_count(TAP_TRUSTED_PROXY)
 except TrustedProxyError as exc:
     raise ImproperlyConfigured(str(exc)) from None
 SECURE_PROXY_SSL_HEADER: tuple[str, str] | None = (
@@ -893,6 +900,12 @@ SOCIALACCOUNT_QUERY_EMAIL = True
 # grant). The account adapter disables public local self-signup.
 SOCIALACCOUNT_ADAPTER = "tap_auth.adapter.TapSocialAccountAdapter"
 ACCOUNT_ADAPTER = "tap_auth.adapter.TapAccountAdapter"
+# allauth's rate limits key on ACCOUNT_ADAPTER.get_client_ip, which TapAccountAdapter answers
+# from tap.proxy_trust.client_ip (req-tap-serving-proxy-5). allauth's own X-Forwarded-For
+# reading is held off: it believes the header from any peer, where TAP's believes it only from a
+# declared proxy. Stated rather than inherited, so the two cannot both be on.
+ALLAUTH_TRUSTED_PROXY_COUNT = 0
+ALLAUTH_TRUSTED_CLIENT_IP_HEADER = None
 
 # Human-facing user label (req-tap-auth-external-identity): allauth messages /
 # UI show email, never the generated non-display username (ext-<provider>-<hash>).
@@ -1176,7 +1189,7 @@ TASKS = {
     "default": {
         "BACKEND": "steady_queue.backend.SteadyQueueBackend",
         # Every queue a worker serves, from the one queue table (tap.serving.QUEUE_THREADS).
-        "QUEUES": list(serving.QUEUE_THREADS),
+        "QUEUES": list(serving.queue_threads(serving.workflow_pool())),
         "OPTIONS": {},
     },
 }
@@ -1215,9 +1228,13 @@ if _queue_supervisor not in ("", serving.QUEUE_SUPERVISOR_PREFLIGHT, serving.QUE
         f"{serving.QUEUE_SUPERVISOR_ENV} must be '{serving.QUEUE_SUPERVISOR_PREFLIGHT}' or "
         f"'{serving.QUEUE_SUPERVISOR_FULL}'; got {_queue_supervisor!r}"
     )
+# The workflow queue's pool (Q128a): required, read here so a deployment without it does not start. The full
+# supervisor serves it; the preflight supervisor does not.
+_workflow_pool = serving.workflow_pool()
+_all_queue_threads = serving.queue_threads(_workflow_pool)
 _queue_workers = {
     queue: threads
-    for queue, threads in serving.QUEUE_THREADS.items()
+    for queue, threads in _all_queue_threads.items()
     if _queue_supervisor == ""
     or (_queue_supervisor == serving.QUEUE_SUPERVISOR_PREFLIGHT) == (queue == serving.PREFLIGHT_QUEUE)
 }
