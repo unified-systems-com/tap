@@ -45,7 +45,7 @@ for avoiding silent drops, join drift, unsupported-shape approximation, and orac
 | req-grid-gryphon-minmax | [MIN and MAX Aggregates](#min-and-max-aggregates) | Implemented | `MIN(field)` / `MAX(field)` in `RETURN` over a typed scalar field path, grouped implicitly like `COUNT`; the first numeric aggregate, motivated by a "first seen" column; `SUM`, `AVG`, `COUNT(*)` and `COUNT(DISTINCT)` stay rejected |
 | req-grid-gryphon-nodeonly-agg | [Aggregates Over A Node-Only Scan](#aggregates-over-a-node-only-scan) | Implemented | `COUNT`, `MIN` and `MAX` over a labelled node-only `MATCH (a:T)`, with or without a group key; the same rules as the traversal path |
 | req-grid-gryphon-compat | [Backward Compatibility](#backward-compatibility) | Implemented | Existing queries parse, execute, and return identical results |
-| req-grid-gryphon-paging | [Cursor Paging And Bounded Execution](#cursor-paging-and-bounded-execution) | Proposed | A query's result is paged inside the executor by a cursor over one total order, so a page pays for the page, not for the whole result. Spec-only; not built (tap#1455). |
+| req-grid-gryphon-paging | [Cursor Paging And Bounded Execution](#cursor-paging-and-bounded-execution) | Proposed | Phase 1 pages the row projection only (`RETURN` of field paths, the `rows` and `columns` envelope), by a cursor over one total order, with the page cut inside the executor's SQL. Graph envelopes and aggregate rows are Future and refused `result_not_pageable`. Spec-only; not built (tap#1455). |
 
 ---
 
@@ -695,11 +695,7 @@ Every query that parses and executes before this extension lands continues to pa
 | req-grid-gryphon-compat-1 | Single-Hop Parity | Implemented | Single-hop queries produce identical `nodes` and `edges` collections before and after the extension. | |
 | req-grid-gryphon-compat-2 | Existing Test Suite Passes | Implemented | The pre-extension gryphon test suite passes unchanged. | |
 | req-grid-gryphon-compat-3 | Envelope Additive | Implemented | New `rows` field is additive; existing envelope keys retain their shape and semantics. | |
-| req-grid-gryphon-compat-4 | Error Codes Stable | Implemented | Structured error codes for existing rejection cases are unchanged. | Error message *strings* may be updated |
-
----
-
-### Cursor Paging And Bounded Execution
+| req-grid-gryphon-compat-4 | Error Codes Stable | Imple### Cursor Paging And Bounded Execution
 ----
 RID: `req-grid-gryphon-paging`
 
@@ -707,58 +703,71 @@ Status: `Proposed`
 
 **Problem.** `execute_search` (`tap_grid/search.py`, around lines 113-129) runs the whole Gryphon query, materialises the envelope, and only then slices it for `limit` / `offset`. A page of 100 rows pays for the full result. The `tap_ai` query tool pages the same way, cutting pages from the already-built result (`tap_ai/tools/paging.py`, Q22a), so every call still runs the query whole. Tracked by tap#1455.
 
-**Goal.** A query's result is paged by a cursor over a single, total, deterministic order. The page is cut inside the executor, so the work done and the rows materialised scale with the page, not with the result. A result that cannot be paged is refused with a named remedy, never silently truncated (Q21, "paginate, don't refuse", and the standing "never silently truncate" rule). No number in this requirement is chosen here: every bound is measured (ACID -11) and needs George's OK (standing rule).
+**Goal.** A query's result is paged by a cursor over a single, total, deterministic order, and the page is cut inside the executor, so the work scales with the page. A result that cannot be paged is refused with a named remedy, never silently truncated (Q21, "paginate, don't refuse"). No number here is chosen: every bound is measured (ACID -11) and needs George's OK (standing rule).
 
-#### What a page is, per result shape
+**Phase 1 is rows-first (George, Q162).** "The columnar response format" is read here as the row projection: a `RETURN` of field paths returns `rows` with `columns` naming them (`tap_ai/tools/envelope.py` defines the `nodes`, `edges`, `rows`, `columns` envelope; the row projection is built by `materialize_rows` in `tap_grid/gryphon/executor.py`). Phase 1 pages that and nothing else.
 
-- **Graph envelope (`MATCH (n)`, edge patterns, multi-hop, `NOT EXISTS`, `OPTIONAL MATCH` with whole variables).** A page is a contiguous slice of the **node** sequence ordered by `entity_id`. The edges returned with a page are the matched edges whose two endpoints both lie in that page (the existing endpoint rule). An edge whose endpoint lies on a later page is returned with that later page, never half-returned. Open decision A (below) asks whether edges are paged by their own order instead.
-- **Row projection (`RETURN` of field paths).** A page is a contiguous slice of the row sequence in the query's total order (ACID -2).
-- **Aggregate (`COUNT`, `MIN`, `MAX`, with implicit grouping).** A page is a contiguous slice of the groups, in the total order of their group key columns, each group's aggregate computed exactly (no partial group ever returned). A `RETURN` of only aggregates is one row and is never paged.
-- **Union of several `MATCH` clauses, and every shape `req-grid-gryphon-order-by-envelope` already refuses.** Not paged. Refused with the existing remedy (ACID -10).
+#### What phase 1 pages, and what it refuses
+
+- **Row projection (`RETURN` of field paths, one or more `AS` aliases).** Phase 1. A page is a contiguous slice of the row sequence in the query's total order (ACID -2).
+- **Graph envelope (`RETURN` omitted, or bare variables; `MATCH (n)`, edges, multi-hop, `NOT EXISTS`, `OPTIONAL MATCH` with whole variables).** Future. Refused `result_not_pageable` when the caller asks for a page. Its paging rule (a node slice, with edges whose endpoints both lie on the page) is not specified here.
+- **Aggregate rows (`COUNT`, `MIN`, `MAX` with implicit grouping).** Future. They share the `rows` envelope but group a complete result, so a page of groups needs an exact group rule. Refused `result_not_pageable`.
+- **A union of several `MATCH` clauses, and every shape `req-grid-gryphon-order-by-envelope` refuses.** Not paged. Refused `result_not_pageable`, with the existing remedy.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grid-gryphon-paging-1 | Page Is A Contiguous Slice Of One Total Order | Proposed | Every result shape above has exactly one total order, and a page is a contiguous slice of it. A page continues from the last key of the previous page. | Keyset continuation: the anchor is the sort key of the last item, not an offset. See Open decision B. |
-| req-grid-gryphon-paging-2 | Deterministic Order, Tie-Broken | Proposed | A query with `ORDER BY` is ordered by that clause with a unique tiebreaker (`entity_id`, or the group key columns for an aggregate), so ties never reorder between pages (GRY-ARCH-9). A query with no `ORDER BY` gets the canonical order: rows by their canonical encoding, nodes and edges by `entity_id`, as `tap_ai/tools/paging.py` already defines. | Same canonical order as today's tool, moved into the executor. |
-| req-grid-gryphon-paging-3 | Bounds Apply Inside The Executor | Proposed | The page size is applied in the SQL that the executor emits (`LIMIT` plus a keyset predicate on the order key). The executor never materialises more than the page plus one look-ahead item used to decide whether a next cursor exists. Nothing is built and then sliced. | Measured in -11. The `search.py` post-slice is removed by the build, not kept as a fallback. |
-| req-grid-gryphon-paging-4 | Cursor Is Opaque, Signed And Binds Query And Inputs Only | Proposed | A cursor is an opaque token, signed with `django.core.signing` under the instance `SECRET_KEY` and a salt of its own. It binds: the query text (digest), the resolved inputs (digest), the order key of its last item, and the page-format version. It does NOT bind the caller: authorisation is rechecked on every page (ACID -8), and a cursor grants nothing. A cursor from a different query or different inputs is refused `cursor_invalid`. | Open decision C (binding the caller). |
-| req-grid-gryphon-paging-5 | Consistency Under Writes Is Keyset Best-Effort And Stated | Proposed | Continuation is keyset on the total order, not a snapshot. A row that exists throughout a paging run appears exactly once across its pages; a row inserted before the anchor is not shown; a row deleted or retired before its page is not shown. A page never repeats a row and never silently skips a row that existed throughout. The guarantee is stated in the help and in the tool description. | Open decision D (snapshot alternative). Replaces the digest-of-whole-result check in `tap_ai` (which needs the whole result). |
-| req-grid-gryphon-paging-6 | Stale Only When The Anchor Itself Moved | Proposed | `cursor_stale` is raised only when the cursor's anchor row no longer exists AND cannot be located by its order key (so the key itself is undefined). A deleted anchor does not raise it: the keyset resumes at the next key. | Refusing on every change would be the whole-result digest again. |
-| req-grid-gryphon-paging-7 | A Page Holds At Least One Item And Respects A Byte Budget | Proposed | A page is cut to the server-chosen page size and a byte budget for its encoded output. A single item larger than the budget is returned as a page of its own, if it is under the backstop (ACID -6). | Page size and budget are measured (-11), not chosen here. |
-| req-grid-gryphon-paging-8 | Authorisation And Read Scope Are Rechecked On Every Page | Proposed | Each page call is authorised as its caller and runs under the read scope (`req-grid-traversal-exec-read-scope`). A caller who has lost access between pages gets a refusal for that page, not the old rows. | The cursor does not carry authority (-4). |
+| req-grid-gryphon-paging-1 | Page Is A Contiguous Slice Of One Total Order | Proposed | A row projection has one total order, and a page is a contiguous slice of it. A page continues from the sort key of its last row, not from an offset. | Keyset continuation (open decision B). |
+| req-grid-gryphon-paging-2 | Deterministic Order, Tie-Broken | Proposed | A row projection with `ORDER BY` is ordered by that clause with a unique tiebreaker, so ties never reorder between pages (GRY-ARCH-9). A row projection with no `ORDER BY` gets the canonical row order (by the canonical encoding of the row, as `tap_ai/tools/paging.py` defines it), so a paged query without an order still pages without gaps or repeats. | Same canonical order as today's tool, moved into the executor. |
+| req-grid-gryphon-paging-3 | Bounds Apply Inside The Executor | Proposed | The page size is applied in the SQL the executor emits (`LIMIT` plus a keyset predicate on the order key). The executor never materialises more than the page plus one look-ahead row, used to decide whether a next cursor exists. | Measured in -11. The `search.py` post-slice is removed by the build, not kept as a fallback. |
+| req-grid-gryphon-paging-4 | Cursor Is Opaque, Signed And Binds Query And Inputs Only | Proposed | A cursor is an opaque token, signed with `django.core.signing` under the instance `SECRET_KEY` and a salt of its own. It binds: the query text (digest), the resolved inputs (digest), the order key of its last row, and the page-format version. It does NOT bind the caller (open decision C). Authorisation is rechecked on every page (-8). A cursor from another query or other inputs is refused `cursor_invalid`. | |
+| req-grid-gryphon-paging-5 | Consistency Under Writes Is Keyset Best-Effort And Stated | Proposed | Continuation is keyset on the total order, not a snapshot. A row that exists throughout a paging run appears exactly once across its pages. A row inserted before the anchor is not shown; a row deleted or retired before its page is not shown. A page never repeats a row and never silently skips a row that existed throughout. The guarantee is stated in the help and the tool description. | Open decision D. This replaces the whole-result digest check in `tap_ai`, which needs the whole result. |
+| req-grid-gryphon-paging-6 | Stale Only When The Anchor's Key Is Undefined | Proposed | `cursor_stale` is raised only when the cursor's anchor cannot be located by its order key at all. A deleted anchor does not raise it: the keyset resumes at the next key. | Refusing on every change would be the whole-result digest again. |
+| req-grid-gryphon-paging-7 | A Page Holds At Least One Row And Respects A Byte Budget | Proposed | A page is cut to a server-chosen row count and a byte budget for its encoded output. A single row larger than the budget is returned as a page of its own, if it is under the backstop (open decision H). | The count and budget are measured (-11), not chosen here. |
+| req-grid-gryphon-paging-8 | Authorisation And Read Scope Are Rechecked On Every Page | Proposed | Each page call is authorised as its caller and runs under the read scope (`req-grid-traversal-exec-read-scope`). A caller who has lost access between pages is refused for that page, not given the old rows. | The cursor carries no authority (-4). |
 | req-grid-gryphon-paging-9 | Cursor Integrity And Key Rotation | Proposed | A cursor whose signature does not verify, or that was signed under a retired key, is refused `cursor_invalid`. Rotating `SECRET_KEY` invalidates outstanding cursors; the caller starts again without one. | Expiry is open decision E. |
-| req-grid-gryphon-paging-10 | Refusals Name A Remedy | Proposed | Every paging refusal names its remedy: `cursor_invalid` (start again without a cursor), `cursor_stale` (-6, start again), `result_not_pageable` (a union of several MATCH clauses, or a shape `req-grid-gryphon-order-by-envelope` refuses; run one query per clause or narrow the match), `page_item_too_large` (an item over the backstop; project fewer fields). Each refusal is listed in the help with a trigger that the help test executes. | The help and the refusal text must agree (req-tap-ai-dialect). |
-| req-grid-gryphon-paging-11 | Every Number Is Measured Before It Is Set | Proposed | No page size, byte budget, backstop or look-ahead is fixed by this requirement. Before the build sets one, a measurement plan runs on a fixture and on a representative large grid: time and rows materialised for a page of 100 against the whole-result path, at result sizes 10^3 to 10^6, plus the encoded size per item. The chosen values, the measurements and George's OK are recorded in the build PR. | Standing rule: no limit without measurement and George's OK. |
+| req-grid-gryphon-paging-10 | Refusals Name A Remedy | Proposed | Every paging refusal names its remedy: `cursor_invalid` (start again without a cursor); `cursor_stale` (-6, start again); `result_not_pageable` (a graph envelope, an aggregate, or a union; for rows, `RETURN` field paths with aliases, and for graph or aggregate results, the interim in decision I); `page_item_too_large` (a row over the backstop; project fewer fields). Each refusal is listed in the help with a trigger the help test executes. | The help and the refusal text must agree (req-tap-ai-dialect). |
+| req-grid-gryphon-paging-11 | Every Number Is Measured Before It Is Set | Proposed | No row count, byte budget, backstop or look-ahead is fixed here. Before the build sets one, a measurement plan runs on a fixture and on a representative large grid: time and rows materialised for a page of 100 against the whole-result path, at result sizes 10^3 to 10^6, plus encoded size per row. Chosen values, measurements and George's OK are recorded in the build PR. | Standing rule: no limit without measurement and George's OK. |
 
-#### Consumers
+#### Consumers (checked against main)
 
-- **The standard table panel.** Keeps its page parameters (tap#1987). The panel sends the page size; the server returns `next` as an opaque cursor.
-- **`tap_api` `/api/v2` list routes.** Return the same `pageInfo` and `next` shape; the `tap_api` route is the only place a page is decoded.
-- **`tap_ai` `grid.query` and `grid.search.run`.** Keep their cursor contract (`next_cursor`, `cursor_stale`). When the executor pages, the tool's Q22a "cut from the built result" is superseded: the tool passes its page size into the executor and no longer cuts. The `cursor_stale` meaning narrows to -6.
+- **Standard table panel (`tap_web/panels/search_rows.py`).** Rows-only already. It refuses a nodes-only result with a remedy ("RETURN aliases, for example COUNT(x) AS n"). Phase 1 gives it what it needs; no graph paging is required.
+- **`/api/v2` list routes.** No such route on main: `tap_api` has no `v2` route and no Gryphon or Search call (per-app versioning lives in `tap_api/specs/spec-tap-api-v0.md`). Nothing needs paging now. A list route, if it is built on rows, uses phase 1 unchanged.
+- **`tap_ai` `grid.query` and `grid.search.run` (`tap_ai/tools/paging.py`, `grid.py`).** The one consumer that needs graph-envelope paging now. Its callers pass graph queries (`RETURN` omitted), and a refused page would break them. Decision I covers the interim.
 
 #### Patterns surveyed (Q147a)
 
-- **Postgres keyset pagination** (row-value comparison on the order key plus a unique tiebreaker, `ORDER BY ... LIMIT`). **Ours matches**: this is the mechanism in -1 to -3. Offset paging is rejected for the reason below.
-- **openCypher / Neo4j `SKIP` / `LIMIT`.** Offset paging: a page costs time proportional to the skip, and a write between pages shifts every later page, so rows repeat or vanish. **Ours differs**: we do not offer `SKIP` in the grammar (`Ledger C` lists it as not built), and paging is keyset. A `LIMIT` clause (a cap on the query) keeps its current meaning.
-- **GraphQL / Relay connections** (opaque cursor, `edges` / `nodes`, `pageInfo` with `hasNextPage` and an end cursor). **Ours matches** the opaque cursor and the `pageInfo` shape, and adds a signed binding (-4) that the Relay convention leaves to the server.
+- **Postgres keyset pagination** (row-value comparison on the order key plus a unique tiebreaker, `ORDER BY ... LIMIT`). **Ours matches** for rows (-1 to -3).
+- **openCypher / Neo4j `SKIP` / `LIMIT`.** Offset paging: cost grows with the skip, and a write between pages shifts later pages, so rows repeat or vanish. **Ours differs**: no `SKIP` in the grammar (`Ledger C`), keyset paging only. A `LIMIT` clause keeps its meaning as a cap on the query.
+- **GraphQL / Relay connections** (opaque cursor, `edges` / `nodes`, `pageInfo`). **Ours matches** the opaque cursor and `pageInfo` shape, and adds a signed binding (-4) that the convention leaves to the server.
 
 #### Open decisions (for George; each with a recommendation)
 
-- **A. Edges page with nodes, or by their own order?** Recommendation: edges page with their endpoints, as now (ACID set above), because a graph page must be a connected, self-describing piece of the grid. Alternative: a separate edge page. Costs a second cursor.
-- **B. Keyset or snapshot continuation?** Recommendation: keyset with the stated guarantee (-5). A snapshot would need the whole result held server-side between calls, which is the cost this requirement removes. Alternative: a server-held snapshot with an expiry.
-- **C. Does the cursor bind the caller?** Recommendation: no (-4), because authorisation is rechecked per page and a cursor should not carry authority. Alternative: bind the caller, which refuses a cursor passed between callers at the cost of refusing legitimate hand-offs.
-- **D. Keyset (-5) or stronger guarantee for writes?** Recommendation: keyset, stated, as in B. The stronger guarantee is B's snapshot alternative.
-- **E. Cursor expiry.** Recommendation: none in this release, since -9 invalidates on key rotation. A time limit is a number and needs measurement and George's OK (-11).
-- **F. Does the `tap_ai` tool keep its own cut after the executor pages?** Recommendation: no. The tool passes its page size down and stops cutting (see Consumers), so there is one paging path.
-- **G. Grammar or API surface?** Recommendation: API parameters (`cursor`, page size) and a `pageInfo` result, not a grammar clause. A `SKIP` clause is not added (Ledger C).
-- **H. Backstop for one oversized item.** Recommendation: a refusal (`page_item_too_large`) above the backstop, never a truncation. The backstop value is measured (-11) and needs George's OK.
+- **A. Edges page with nodes, or by their own order?** Moot in phase 1: graph envelopes are Future. Kept for the Future phase.
+- **B. Keyset or snapshot continuation?** Applies to rows. Recommendation: keyset with the stated guarantee (-5). A snapshot would hold the whole result server-side between calls, the cost this requirement removes.
+- **C. Does the cursor bind the caller?** Applies to rows. Recommendation: no (-4). Authorisation is rechecked per page, and a cursor should not carry authority.
+- **D. Keyset (-5) or a stronger write guarantee?** Applies to rows. Recommendation: keyset, stated. The stronger guarantee is B's snapshot alternative.
+- **E. Cursor expiry.** Recommendation: none in this release; -9 invalidates on key rotation. A time limit is a number and needs measurement and George's OK (-11).
+- **F. Does the `tap_ai` tool keep its own cut once the executor pages rows?** Recommendation: for rows, no; it passes its page size down. For graph and aggregate results, see I.
+- **G. Grammar or API surface?** Recommendation: API parameters (`cursor`, page size) and a `pageInfo` result, not a grammar clause. No `SKIP` (`Ledger C`).
+- **H. Backstop for one oversized row.** Recommendation: refuse (`page_item_too_large`) above the backstop, never truncate. The value is measured (-11) and needs George's OK.
+- **I. Interim for `tap_ai` graph and aggregate results (new).** Phase 1 refuses graph and aggregate paging, which would break `grid.query` callers who pass graph queries. Recommendation: keep the current built-result cut for those two shapes, labelled in the tool description as "runs whole, pages a built result", until the Future phase. Alternative: refuse them with `result_not_pageable` and a remedy to project fields, which breaks callers now.
+
+#### Cost of rows-first (for George's question)
+
+- **Easier:** one order (the row sequence), a keyset over a tuple, no endpoint pairing, no complete-group rule, and one executor path to build and measure.
+- **Costs:** graph-shaped queries stay unpaged (the `tap_ai` interim, decision I) until the Future phase, and aggregate tiles on large groupings stay whole. Both are stated in the refusal remedies, not hidden.
 
 #### Future
 
-- Backward paging (`last` / `before`). Forward paging only in this requirement.
-- A server-held snapshot, if open decision B is ruled that way.
+- Graph-envelope paging: a node slice with edges whose endpoints both lie on the page (decision A's rule, once Future).
+- Aggregate-group paging: each group exact, in the group-key order.
+- Backward paging (`last` / `before`). Forward only in this requirement.
+- A server-held snapshot, if decision B is ruled that way.
+
+
+ay.
 - Streaming a whole result (not a page) to a consumer that needs all of it. Out of scope; it would need its own bound.
 
 
