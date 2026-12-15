@@ -263,3 +263,70 @@ test("entityType escapes the published name, and an empty value is a dash or the
     assert.match(et("", {types}), /–/);
     assert.equal(render({field: "t", title: "T", formatter: "entityType", empty_text: "none"}, null), "none");
 });
+
+// Every string the table hands Tabulator is written with innerHTML: a formatter's return, a tooltip
+// function's return, a column title and a heading pop-over. A cell value is data, never markup, so each one
+// is escaped (spec-web-panels-standard-table, Column Configuration: "Every formatter escapes what it renders").
+const HOSTILE = "<img src=x onerror=window.__xss_marker=1>";
+const isInert = (out) => typeof out !== "string" || !/<img src=x/i.test(out);
+const hostileValues = [HOSTILE, {k: HOSTILE}, {[HOSTILE]: "v"}, [HOSTILE], [{name: HOSTILE, id: HOSTILE}]];
+const hostileRow = {
+    entity_id: HOSTILE, name: HOSTILE, entity_type: HOSTILE, updated_at: HOSTILE,
+    dimensions: {"dataclass.customer": HOSTILE}, data: {conclusion: HOSTILE, properties: {k: HOSTILE}},
+};
+const hostileCell = (value) => ({
+    getValue: () => value,
+    getRow: () => ({getData: () => hostileRow}),
+    getTable: () => ({getData: () => [hostileRow]}),
+});
+
+test("the default node columns escape a hostile dimension, id and timestamp", () => {
+    // The icon column builds an <img> element and sets its src as a property (no markup), and needs a DOM.
+    for (const col of seam.COMMON_METADATA_COLUMNS.filter((c) => c.field !== "display.tap_viz.icon_url")) {
+        for (const v of hostileValues) {
+            if (col.formatter) assert.ok(isInert(col.formatter(hostileCell(v), {}, () => {})), `${col.title} formatter ${JSON.stringify(v)}`);
+            if (col.tooltip) assert.ok(isInert(col.tooltip({}, hostileCell(v))), `${col.title} tooltip`);
+        }
+    }
+});
+
+test("the Dimensions cell shows the same text for a benign map, and a hostile value only as text", () => {
+    const dims = seam.COMMON_METADATA_COLUMNS.find((c) => c.title === "Dimensions");
+    assert.equal(dims.formatter(cellOf({env: "prod"})), "{&quot;env&quot;:&quot;prod&quot;}");
+    assert.equal(
+        dims.formatter(cellOf({tag: HOSTILE})),
+        "{&quot;tag&quot;:&quot;&lt;img src=x onerror=window.__xss_marker=1&gt;&quot;}",
+    );
+    assert.equal(dims.formatter(cellOf(null)), "");
+});
+
+test("the default edge columns escape hostile properties", () => {
+    for (const col of seam.EDGE_COLUMNS) {
+        if (!col.formatter) continue;
+        for (const v of hostileValues) assert.ok(isInert(col.formatter(hostileCell(v), {}, () => {})), `${col.title} ${JSON.stringify(v)}`);
+    }
+});
+
+test("every named formatter escapes a hostile value, with and without params", () => {
+    const names = Object.keys(seam.FORMATTERS);
+    assert.ok(names.includes("painBadge") && names.includes("json"), "the sweep reaches every formatter");
+    for (const name of names) {
+        for (const params of [{}, {href_template: "/x/{name}", href_field: "name", label_field: "name", show_text: true}]) {
+            for (const v of hostileValues) {
+                const out = seam.FORMATTERS[name](hostileCell(v), params, () => {});
+                assert.ok(isInert(out), `${name} ${JSON.stringify(params)} ${JSON.stringify(v)}: ${out}`);
+            }
+        }
+    }
+});
+
+test("a full_value tooltip, a column title and a heading pop-over are escaped text", () => {
+    const [col] = buildCustomColumns([{field: "name", title: HOSTILE, header_tooltip: HOSTILE, tooltip: "full_value"}]);
+    assert.ok(isInert(col.tooltip({}, hostileCell(HOSTILE))));
+    assert.equal(col.tooltip({}, hostileCell("a & b")), "a &amp; b");
+    assert.ok(isInert(col.title));
+    assert.ok(isInert(col.headerTooltip));
+    assert.equal(buildCustomColumns([{field: "f", title: "Plain title"}])[0].title, "Plain title");
+    const [group] = buildCustomColumns([{title: HOSTILE, columns: [{field: "a", title: "A"}]}]);
+    assert.ok(isInert(group.title));
+});
