@@ -146,3 +146,10 @@ IDP_OIDC_DCR_ENABLED = False
 IDP_OIDC_CIMD_ENABLED = False
 IDP_OIDC_INTROSPECTION_ENABLED = False
 TAP_AGENT_OAUTH = {}
+
+# Django admin (req-tap-auth-django-admin) is ON for the test runner, stated here rather than read
+# from whichever boot profile the stack running pytest happens to boot: the tap_grid admin views and
+# the login-wall tests reverse and request admin URLs, and their outcome must not depend on that
+# profile. The shipped default is OFF; tap_auth/tests/test_django_admin.py builds the URLConf both
+# ways and asserts each.
+TAP_DJANGO_ADMIN_ENABLED = True

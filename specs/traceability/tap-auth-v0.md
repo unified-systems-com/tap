@@ -4,7 +4,7 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 6 |
+| mapped | 7 |
 | unbuilt | 11 |
 | unaccounted | 7 |
 | 0-ACID (payable) | 0 |
@@ -14,6 +14,7 @@
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
 | `req-tap-auth-allauth-surface` | Implemented | Tested | — | `req-tap-auth-allauth-surface-1`, `req-tap-auth-allauth-surface-2`, `req-tap-auth-allauth-surface-3`, `req-tap-auth-allauth-surface-4`, `req-tap-auth-allauth-surface-5`, `req-tap-auth-allauth-surface-6` |
+| `req-tap-auth-django-admin` | Implemented | Verified | `admin_urlpatterns` | `req-tap-auth-django-admin-1`, `req-tap-auth-django-admin-2`, `req-tap-auth-django-admin-3`, `req-tap-auth-django-admin-4`, `req-tap-auth-django-admin-5`, `req-tap-auth-django-admin-6` |
 | `req-tap-auth-github-device-flow` | Proposed | Tested | — | `req-tap-auth-github-device-flow-1`, `req-tap-auth-github-device-flow-2`, `req-tap-auth-github-device-flow-3`, `req-tap-auth-github-device-flow-4` |
 | `req-tap-auth-github-oauth` | Implemented | Tested | — | `req-tap-auth-github-oauth-1`, `req-tap-auth-github-oauth-2`, `req-tap-auth-github-oauth-3`, `req-tap-auth-github-oauth-4`, `req-tap-auth-github-oauth-5`, `req-tap-auth-github-oauth-6`, `req-tap-auth-github-oauth-7`, `req-tap-auth-github-oauth-8`, `req-tap-auth-github-oauth-9` |
 | `req-tap-auth-google-oidc` | Implemented | Verified | `OpenIdConnectProvider` | `req-tap-auth-google-oidc-10`, `req-tap-auth-google-oidc-11`, `req-tap-auth-google-oidc-12`, `req-tap-auth-google-oidc-13` |
