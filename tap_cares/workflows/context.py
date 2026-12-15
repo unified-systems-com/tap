@@ -28,6 +28,16 @@ STEP_KINDS_5B2A = ("collector", "action")
 #: The authored version constant each kind's class declares (the range of a manifest entry is checked against it).
 _VERSION_ATTR = {"collector": "COLLECTOR_VERSION", "action": "ACTION_VERSION"}
 
+#: The run capability a step of each kind needs (Q69a: the workflow's actor and the requester must both hold it).
+_RUN_CAPABILITY = {"collector": "cares.run_collectors", "action": "cares.run_actions"}
+
+
+def _holds(caller_context: Any, capability: str) -> bool:
+    """Whether a caller context holds the capability: the non-raising predicate, so a refusal names the check."""
+    from tap_auth.policy import can
+
+    return bool(can(caller_context, capability))
+
 
 class StartRefused(ImproperlyConfigured):
     """A start the checks refuse. Raised before any row is created, naming the check that failed."""
@@ -94,14 +104,28 @@ class WorkflowContext:
             raise StartRefused(
                 f"{kind} {key!r} declares version {version}, outside the manifest range {low}..{high}"
             )
-        # 6. The name is unused under this parent, across the job tables that hold step rows (the uniqueness read).
+        # 6. Authority (Q69a): the workflow's own actor, and the requester, must both hold the kind's run capability.
+        self._refuse_unless_authorized(kind)
+        # 7. The name is unused under this parent, across the job tables that hold step rows (the uniqueness read).
         self._refuse_duplicate_name(name)
-        # 7. Start it through the existing service, with the parent link. Its own gates run there (-authority).
+        # 8. Start it through the existing service, with the parent link. Its own gates run there too.
         logger.info(
             "[7a31] workflow step started: parent=%s step=%s kind=%s key=%s",
             self.parent_run_id, name, kind, key,
         )
         return self._start(kind=kind, key=key, target=target, name=name, configuration=configuration)
+
+    def _refuse_unless_authorized(self, kind: str) -> None:
+        """Q69a: the workflow's actor and the requester both hold the run capability for the kind, or it is refused."""
+        from tap_auth.actors import WORKFLOW, get_builtin_actor
+        from tap_grid.caller_context import CallerContext
+
+        capability = _RUN_CAPABILITY[kind]
+        workflow_actor = get_builtin_actor(WORKFLOW)
+        if not _holds(CallerContext(user=workflow_actor), capability):
+            raise StartRefused(f"the workflow's actor does not hold {capability}, so no {kind} step starts")
+        if self.caller_context is None or not _holds(self.caller_context, capability):
+            raise StartRefused(f"the requester does not hold {capability}, so no {kind} step starts")
 
     def _refuse_duplicate_name(self, name: str) -> None:
         from tap_cares.models import ActionJob, CollectionJob

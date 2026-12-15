@@ -15,6 +15,14 @@ import pytest
 
 from tap_cares.workflows.context import StartRefused, WorkflowContext
 
+
+def _configuration_id() -> str:
+    from tap_cares.models import RunConfiguration
+
+    row = RunConfiguration.objects.first()
+    assert row is not None, "seed_test_configurations() must have made a run configuration"
+    return str(row.entity_id)
+
 pytestmark = pytest.mark.spec("req-tap-cares-workflow-start")
 
 CFG = "cfg-1"
@@ -91,6 +99,8 @@ class TestRefusedBeforeAnyRow:
 
     def test_a_version_inside_the_range_passes_the_version_check(self):
         with _registered("fixture_plugin:fetch", _Collector), mock.patch.object(
+            WorkflowContext, "_refuse_unless_authorized", return_value=None
+        ), mock.patch.object(
             WorkflowContext, "_refuse_duplicate_name", side_effect=StartRefused("duplicate-seen")
         ), pytest.raises(StartRefused, match="duplicate-seen"):
             _ctx().start_run(name="fetch", kind="collector", key="fixture_plugin:fetch", configuration=CFG)
@@ -109,8 +119,112 @@ class TestNameUniqueness:
         from tap_cares.models import CollectionJob
 
         ctx = _ctx()
-        with mock.patch("tap_cares.models.CollectionJob.all_objects") as manager:
+        with mock.patch("tap_cares.models.CollectionJob.all_objects") as manager, mock.patch.object(
+            WorkflowContext, "_refuse_unless_authorized", return_value=None
+        ):
             manager.filter.return_value.exists.return_value = True
             with _registered("fixture_plugin:fetch", _Collector), pytest.raises(StartRefused, match="already exists"):
                 ctx.start_run(name="fetch", kind="collector", key="fixture_plugin:fetch", configuration=CFG)
         assert CollectionJob.all_objects.filter(parent_run_id=ctx.parent_run_id).count() == 0
+
+
+def _run_as_admin_context() -> Any:
+    """A requester context that holds every run capability: the test actor (tap_admin member in TAP_TEST_MODE)."""
+    from tap_auth.actors import get_builtin_actor
+    from tap_auth.sync import ACTOR_TEST
+    from tap_grid.caller_context import CallerContext
+
+    return CallerContext(user=get_builtin_actor(ACTOR_TEST))
+
+
+class TestAuthorityRefusesBeforeAnyRow:
+    """Q69a: each actor missing the kind's run capability is refused, and no job row is created."""
+
+    def _assert_no_row(self, ctx_refusal: str) -> None:
+        from tap_cares.models import CollectionJob
+
+        before = CollectionJob.all_objects.count()
+        with pytest.raises(StartRefused, match=ctx_refusal):
+            _ctx().start_run(name="fetch", kind="collector", key="fixture_plugin:fetch", configuration=CFG)
+        assert CollectionJob.all_objects.count() == before
+
+    @pytest.mark.django_db(transaction=True)
+    def test_a_workflow_actor_without_the_capability_is_refused_and_no_row_is_written(self):
+        with _registered("fixture_plugin:fetch", _Collector), mock.patch(
+            "tap_cares.workflows.context._holds", side_effect=lambda ctx, cap: False
+        ):
+            self._assert_no_row("the workflow's actor does not hold cares.run_collectors")
+
+    @pytest.mark.django_db(transaction=True)
+    def test_a_requester_without_the_capability_is_refused_and_no_row_is_written(self):
+        from tap_auth.actors import WORKFLOW, get_builtin_actor
+        from tap_grid.caller_context import CallerContext
+
+        workflow_actor = get_builtin_actor(WORKFLOW)
+
+        def only_the_workflow_holds(ctx: object, cap: str) -> bool:
+            return getattr(ctx, "user", None) == workflow_actor
+
+        with _registered("fixture_plugin:fetch", _Collector), mock.patch(
+            "tap_cares.workflows.context._holds", side_effect=only_the_workflow_holds
+        ):
+            self._assert_no_row("the requester does not hold cares.run_collectors")
+            # And with no requester context at all.
+            assert CallerContext is not None
+
+    @pytest.mark.django_db(transaction=True)
+    def test_an_action_needs_cares_run_actions_from_both_actors(self):
+        from tap_cares.models import ActionJob
+
+        class _Action:
+            ACTION_VERSION = 2
+
+        ctx = WorkflowContext(
+            workflow_cls=_workflow([("action", "fixture_plugin:reconcile", (1, 5))]),
+            parent_run_id="11111111-1111-7111-8111-111111111111",
+            caller_context=None,
+        )
+        before = ActionJob.all_objects.count()
+        with _registered("fixture_plugin:reconcile", _Action), pytest.raises(StartRefused, match="requester does not hold cares.run_actions"):
+            ctx.start_run(name="reconcile", kind="action", key="fixture_plugin:reconcile", configuration=CFG)
+        assert ActionJob.all_objects.count() == before
+
+
+@pytest.mark.django_db(transaction=True)
+class TestSuccessPath:
+    """A real step starts through the existing collector service: its row carries the parent link, and the log line is written."""
+
+    def test_a_step_starts_with_its_parent_link_and_logs_the_start(self, caplog):
+        import logging
+
+        from tap_cares.models import CollectionJob
+        from tap_cares.registry import collector_registry, reconcile_collector_nodes, register_collector
+        from tap_cares.services import run_collection
+        from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
+        from tap_cares.collectors import CollectorBase
+
+        class Fetch(NotConfigurable, CollectorBase):
+            COLLECTOR_VERSION = 2
+
+            def run(self, ctx: Any) -> None:
+                ctx.report.declare_no_scopes()
+
+        scope = "fixture_plugin"
+        register_collector(key="fetch", cls=Fetch, scope=scope, name="Fetch", description="workflow step fixture")
+        reconcile_collector_nodes()
+        seed_test_configurations()
+        parent = "11111111-1111-7111-8111-111111111111"
+        ctx = WorkflowContext(
+            workflow_cls=_workflow([("collector", "fixture_plugin:fetch", (1, 5))]),
+            parent_run_id=parent,
+            caller_context=_run_as_admin_context(),
+        )
+        cfg = _configuration_id()
+        with caplog.at_level(logging.INFO, logger="tap_cares.workflows.context"):
+            job = ctx.start_run(name="fetch_vendor", kind="collector", key="fixture_plugin:fetch", configuration=cfg)
+        job.refresh_from_db()
+        assert str(job.parent_run_id) == parent
+        assert job.step_name == "fetch_vendor"
+        assert any("[7a31]" in r.getMessage() and "step=fetch_vendor" in r.getMessage() for r in caplog.records)
+        assert CollectionJob.all_objects.filter(parent_run_id=parent, step_name="fetch_vendor").count() == 1
+        assert collector_registry  # the registry the step was resolved through

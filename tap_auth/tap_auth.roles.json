@@ -126,10 +126,12 @@
       ]
     },
     "tap_cares.workflow": {
-      "description": "The shared bundle for ALL workflow runs in 5a: the run's own bookkeeping (WorkflowJob) and the grid reads that bookkeeping needs. It holds no run capability in 5a: a workflow cannot start a collector, emitter, action or workflow run until PR 5b adds those, with the requester check as the real limit (Q69a). No import, delete, file or reconcile capability. Program-only.",
+      "description": "The shared bundle for ALL workflow runs: the run's own bookkeeping (WorkflowJob) and the grid reads that bookkeeping needs, plus the two run capabilities the start call starts (cares.run_collectors and cares.run_actions). A step is started only when the manifest names it AND both the workflow's actor and the requester hold the kind's run capability (Q69a). It holds no emitter run capability yet, and no import, delete, file or reconcile capability. Program-only.",
       "capabilities": [
         "grid.read",
-        "grid.write"
+        "grid.write",
+        "cares.run_collectors",
+        "cares.run_actions"
       ],
       "assignable_to": [
         "program"

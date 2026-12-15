@@ -113,6 +113,10 @@ The workflow's context offers one call:
 
 `configuration` is required, and the step never inherits the parent's. The call waits: the parent does not continue until the step has closed, then returns the step's final status. The call does not handle a non-complete step. The workflow's handling lives in `on_step_failure` on the class (Declared Choices), which core calls for that step. There is no per-call policy parameter (Q68d, ruled ii, refined by option a). The call runs the same checks as a scheduled run of that step (configuration live and of the right kind, envelope resolves), then creates the step row with its parent link and runs it.
 
+**Manifest keys are full registry keys (`scope:key`).** A manifest key, and the `key` a start names, is the registry key of the target, `scope:key` (for example `validation_sample:fetch`). A bare key is refused at registration and at the start, so a workflow reaches only what its manifest names. *This is atc2's concurrence, not a George ruling, recorded here as a choice for George to see at approval:* it is explicit, and it fits Q85c (no guessing).
+
+**Authority at the start (Q69a).** Before any row is written, the start checks that the workflow's own actor (`tap_cares.workflow`) and the requester each hold the run capability for the step's kind: `cares.run_collectors` for a collector, `cares.run_actions` for an action. The emitter and the nested workflow capabilities are added with their slices. A failed check refuses, names the actor that lacks the capability, and creates no row.
+
 Version 1 has no parallel steps. A workflow that wants two steps at once starts them one after another, with a known cost, recorded in Known Gaps.
 
 ## Nested Waits
