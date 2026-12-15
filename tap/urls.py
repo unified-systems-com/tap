@@ -18,18 +18,29 @@ from django.contrib import admin
 from django.contrib.staticfiles.storage import staticfiles_storage
 from django.http import Http404, HttpRequest, HttpResponse
 from django.urls import include, path, re_path
+from django.views.decorators.http import require_http_methods
 from django.views.generic.base import RedirectView
 
+#: Every method HTTP defines (RFC 9110 section 9, plus PATCH, RFC 5789). The off view answers 404 to each,
+#: so an off admin looks the same whatever the method: no 405 tells a caller a route is there.
+ADMIN_OFF_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"]
 
+
+@require_http_methods(ADMIN_OFF_METHODS)
 def admin_not_mounted(request: HttpRequest) -> HttpResponse:
-    """Every ``/admin/`` path while Django admin is off: 404, the same as a route that was never there."""
+    """Every ``/admin/`` path while Django admin is off: 404, the same as a route that was never there.
+
+    The method list is explicit and names every method HTTP defines, so each answers 404 rather than
+    405. A request the middleware refuses first is refused as on any other TAP path: an anonymous
+    caller is sent to sign in, and an unsafe method without a CSRF token gets the CSRF 403.
+    """
     raise Http404("Not found.")
 
 
 def admin_urlpatterns(enabled: bool) -> list[Any]:
     """The ``/admin/`` mount: Django admin when ``enabled``, otherwise one pattern that answers 404.
 
-    TAP-IMPLEMENTS: req-tap-auth-django-admin@ae09010be19f/88148e012509 (surface) — Django admin is served only when the boot
+    TAP-IMPLEMENTS: req-tap-auth-django-admin@3369b95a4ec0/88148e012509 (surface) — Django admin is served only when the boot
         profile turns it on; otherwise no admin view, login form or URL name exists.
 
     The off pattern has no name, so ``reverse("admin:...")`` raises ``NoReverseMatch``, and it answers

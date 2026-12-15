@@ -166,6 +166,33 @@ def test_off_every_admin_path_is_a_404_for_a_signed_in_user() -> None:
 @pytest.mark.django_db
 @pytest.mark.spec("req-tap-auth-django-admin-3")
 @pytest.mark.usefixtures("admin_off")
+def test_off_a_post_to_admin_is_a_404_and_so_is_every_other_method() -> None:
+    from tap.urls import ADMIN_OFF_METHODS
+
+    client = _localhost()
+    client.force_login(get_user_model().objects.create_superuser(username="root-probe", password="x" * 20))
+    assert client.post("/admin/").status_code == 404
+    for method in ADMIN_OFF_METHODS:
+        response = client.generic(method, "/admin/")
+        assert response.status_code == 404, (method, response.status_code)
+        assert "Allow" not in response, method
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-auth-django-admin-3")
+@pytest.mark.usefixtures("admin_off")
+def test_off_a_post_without_a_csrf_token_is_refused_as_on_any_other_path() -> None:
+    """The CSRF middleware runs before any view, so a token-less POST gets its 403 here as it does on
+    ``/auth/logout/``: the same answer, so it tells a caller nothing about ``/admin/``."""
+    client = Client(enforce_csrf_checks=True, SERVER_NAME="localhost")
+    client.force_login(get_user_model().objects.create_superuser(username="root-probe", password="x" * 20))
+    assert client.post("/admin/").status_code == 403
+    assert client.post(reverse("account_logout")).status_code == 403
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-auth-django-admin-3")
+@pytest.mark.usefixtures("admin_off")
 def test_off_an_anonymous_caller_is_sent_to_taps_sign_in_and_a_password_signs_nobody_in() -> None:
     get_user_model().objects.create_superuser(username="root-probe", password="x" * 20)
     client = _localhost()

@@ -988,10 +988,11 @@ live hosts, `/auth/login/` keeps allauth's built-in failed-login limiter.
   admin off: settings logs it, and `manage.py boot` refuses it before the auth phase. It is never
   read as on. The boot record carries the resolved value and the layer that set it.
 - Off: `tap/urls.py` mounts one unnamed pattern under `admin/` that answers 404 for every path and
-  method, before the `tap_web` catch-all, so no admin view, login form or `admin` URL namespace
+  for every method HTTP defines (its method list is explicit and names them all, so none gets a
+  405), before the `tap_web` catch-all, so no admin view, login form or `admin` URL namespace
   exists and `reverse("admin:…")` raises `NoReverseMatch`. The login wall does not exempt
   `/admin/` (`tap_auth.middleware.TapLoginRequiredMiddleware` exempts it only while admin is on),
-  so an anonymous request is sent to sign in like any other path. `/admin` stays a reserved
+  so an anonymous request is sent to sign in like any other path, and an unsafe request without a CSRF token gets the CSRF middleware's 403 as it would on any other TAP path. `/admin` stays a reserved
   prefix either way, so no Page can take it.
 - On: today's behaviour. `admin.site.urls` at `/admin/`, exempt from the login wall because admin
   carries its own staff login, and the tap_grid read-only admin views under it.
