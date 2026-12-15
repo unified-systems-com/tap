@@ -7,7 +7,10 @@ endpoints are throttled" clause).
 
 The limiter is allauth's, not a TAP one: ``allauth.core.ratelimit.consume_or_429`` keeps its
 counters in Django's default cache (the ``DatabaseCache``, so they survive a web-container swap and
-need no Redis), keys a per-``ip`` rate on ``get_client_ip``, and answers 429. Each throttled route
+need no Redis), keys a per-``ip`` rate on the account adapter's ``get_client_ip``, and answers 429.
+``TapAccountAdapter.get_client_ip`` answers with ``tap.proxy_trust.client_ip``, TAP's one client
+address, so behind the declared proxy each client is counted by its own address
+(``webauthn-19``, ``req-tap-serving-proxy-5``). Each throttled route
 names an allauth rate-limit *action*; the action's rate is declared in ``ACCOUNT_RATE_LIMITS`` in
 ``tap/settings.py`` beside the source it came from. django-axes was considered and is the wrong
 tool here: it locks out repeated *failed credential checks*, and an options call checks no

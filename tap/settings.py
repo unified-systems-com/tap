@@ -1058,7 +1058,9 @@ ACCOUNT_EMAIL_VERIFICATION = "none"
 # -----------------------------------------------------------------------------
 # tap_auth.throttle.CeremonyThrottleMiddleware answers 429 to one client (allauth's per-`ip` key)
 # that calls a ceremony route more often than these rates, using allauth's limiter (state in the
-# DatabaseCache below). Format is allauth's: "<count>/<period>/<key>". Each is stated here, never
+# DatabaseCache below). The `ip` is TAP's one client address, tap.proxy_trust.client_ip, which
+# allauth reads through TapAccountAdapter.get_client_ip, so clients behind the declared proxy are
+# counted apart (req-tap-auth-passkey-webauthn-19, req-tap-serving-proxy-5; Q144b). Format is allauth's: "<count>/<period>/<key>". Each is stated here, never
 # left to a library default (Q85c); the middleware refuses to start if one is missing.
 #
 # Sources. No published guidance gives a per-client REQUEST rate for these endpoints: NIST SP
@@ -1066,7 +1068,7 @@ ACCOUNT_EMAIL_VERIFICATION = "none"
 # 100), and the OWASP Authentication and Passkey Security cheat sheets say to rate-limit without
 # giving a number. So each rate is the one django-allauth ships for the matching ceremony of its
 # own (docs.allauth.org, account/rate_limits.html; the 65.23.1 defaults), which keeps TAP's own
-# sign-in doors at the rate its password door already runs at. Numbers pending George's approval.
+# sign-in doors at the rate its password door already runs at. Approved by the owner (Q144a).
 #
 # Passkey sign-in: options + verify share it, so 30 calls are 15 sign-ins a minute per client.
 # allauth "login" default, 30/m/ip.
