@@ -719,6 +719,13 @@ echo "==> Persistent DB connections: TAP_DB_CONN_MAX_AGE=${TAP_DB_CONN_MAX_AGE} 
 #   host        the single box: the host runs `manage.py queue_stage fire` after its health
 #               gate passes, then polls `manage.py queue_stage confirm`.
 STAGE3_FLAG="/run/tap-queue/stage3"
+# The workflow queue's pool size is required (Q128a): a whole number of at least 1, no default.
+case "${TAP_WORKFLOW_POOL:-}" in
+    ''|0*|*[!0-9]*)
+        emit_abort queue "TAP_WORKFLOW_POOL must be a whole number of at least 1 (the workflow queue's pool, Q128a); got '${TAP_WORKFLOW_POOL:-}'"
+        exit 1
+        ;;
+esac
 case "${TAP_QUEUE_STAGE3_TRIGGER:-}" in
     entrypoint|host) ;;
     *)

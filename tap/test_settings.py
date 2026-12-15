@@ -103,7 +103,7 @@ TASKS = {
         "BACKEND": "django.tasks.backends.immediate.ImmediateBackend",
         # The same queue table production serves (tap.serving.QUEUE_THREADS), so a task routed
         # to the preflight queue is valid here too.
-        "QUEUES": list(serving.QUEUE_THREADS),
+        "QUEUES": list(serving.queue_threads(serving.workflow_pool())),
     },
 }
 

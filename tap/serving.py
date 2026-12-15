@@ -497,6 +497,47 @@ CONTAINER_STOP_GRACE_SECONDS = 30
 #: setting; the dependency therefore runs the other way.)
 QUEUE_THREADS: dict[str, int] = {"preflight": 1, "scheduler": 1, "default": 3}
 
+#: The workflow queue (req-tap-cares-workflow-queue-1, Q128a). Its pool size is NOT in QUEUE_THREADS: it is a required boot
+#: setting with no code default, read from TAP_WORKFLOW_POOL by `workflow_pool()`, and set to 4 in every shipped
+#: deployment (docker-compose.yml, and any record that carries the queue setting; George Q128a, 2026-12-14).
+WORKFLOW_QUEUE = "workflow"
+WORKFLOW_POOL_ENV = "TAP_WORKFLOW_POOL"
+
+
+#: The one syntax the pool accepts, in Python and in the entrypoint alike: strict digits, no sign, no padding,
+#: no leading zero, at least 1. " 4 " and "00" are refused in both places.
+WORKFLOW_POOL_PATTERN = r"[1-9][0-9]*"
+
+
+def workflow_pool(raw: str | None = None) -> int:
+    """The workflow queue's pool size: required, strict digits with no padding, at least 1, no default (Q128a, Q85c).
+
+    `raw` is the value to read; by default it is the environment's. A missing or malformed value raises, so a
+    deployment that does not declare the pool does not start, rather than running with a guessed size.
+    """
+    import os
+    import re
+
+    value = os.environ.get(WORKFLOW_POOL_ENV, "") if raw is None else raw
+    if not value:
+        raise ValueError(f"{WORKFLOW_POOL_ENV} is required (the workflow queue's pool size, Q128a) and has no default")
+    if re.fullmatch(WORKFLOW_POOL_PATTERN, value) is None:
+        raise ValueError(
+            f"{WORKFLOW_POOL_ENV} must be digits with no sign, padding or leading zero, at least 1; got {value!r}"
+        )
+    return int(value)
+
+
+def queue_processes(pool: int) -> int:
+    """The processes of the queue model at this pool: the supervisors, plus one per worker config (every queue)."""
+    return QUEUE_SUPERVISORS + len(queue_threads(pool))
+
+
+def queue_threads(pool: int) -> dict[str, int]:
+    """Every queue a worker serves: the thread table, plus the workflow queue at its declared pool."""
+    return {**QUEUE_THREADS, WORKFLOW_QUEUE: pool}
+
+
 #: The queue collector `self_test_only` runs go to (req-tap-aws-runtime-8). Its worker is the
 #: only one running in stage 2, so a self-test can complete while no real job can run.
 PREFLIGHT_QUEUE = "preflight"
@@ -540,7 +581,9 @@ QUEUE_DISPATCHERS = 1
 #: UI: the heartbeat could not write, the worker went stale, and the job it had claimed sat
 #: RUNNING for 19 hours.
 QUEUE_SUPERVISORS = 2  # stage 2's preflight supervisor and stage 3's full one
-QUEUE_PROCESSES = QUEUE_SUPERVISORS + len(QUEUE_THREADS)
+# The process count of the queue model is `queue_processes(pool)` below: one per worker config, the workflow queue's
+# included. It is not a constant, because the workflow queue's pool is declared at boot (Q128a).
+
 
 #: A rolling restart runs old and new workers at once, so peak demand is briefly twice the
 #: steady state. The budget is sized for the peak; a ceiling that only covers steady state
@@ -614,7 +657,8 @@ def connection_budget(
     to observe and is NOT observed by anything that calls this function.
     """
     running_workers = worker_count() if web_workers is None else web_workers
-    holders = running_workers + QUEUE_PROCESSES + QUEUE_DISPATCHERS + sum(QUEUE_THREADS.values())
+    threads = queue_threads(workflow_pool())
+    holders = running_workers + queue_processes(workflow_pool()) + QUEUE_DISPATCHERS + sum(threads.values())
     alias_count = len(ALL_ALIASES) if aliases is None else aliases
     serving_demand = holders * alias_count * RESTART_OVERLAP_FACTOR
     test_demand = test_lane_workers * (alias_count + TEST_LANE_MAINTENANCE_CONNECTIONS_PER_WORKER)
