@@ -179,10 +179,48 @@ scripts/dc exec -T db sh -c 'psql -U "$POSTGRES_USER" -d postgres -tAc "SHOW max
 [spec-tap-cares-workflow.md](../tap_cares/specs/spec-tap-cares-workflow.md);
 `req-tap-serving-connection-budget` in [spec-tap-serving.md](../specs/spec-tap-serving.md)).
 
+### 4. Django admin is off unless the boot profile turns it on
+
+**What to do.** If you use Django admin at `/admin/`, add `web.django_admin_enabled: true` to your
+boot record:
+
+```json
+"web": {
+  "django_admin_enabled": true
+}
+```
+
+The environment can set it over the record: `TAP_BOOT_WEB__DJANGO_ADMIN_ENABLED=true`. The committed
+development records `boot/core_dev.boot.json` and `boot/core_dev_agent.boot.json` already turn it on,
+so stacks booted from them need no action. A local copy of an older record (for example a gitignored
+`boot/*__dev.boot.json`) does not have it. No other committed record turns it on, and a shipped or
+customer record should leave it off. If you do not use `/admin/`, do nothing.
+
+**Why.** TAP has its own user management, and an operator has `manage.py` on the host, so the admin
+login was a second password login surface (George, Q150). Undeclared now means off. With it off,
+every `/admin/` path, the admin login included, answers 404 to a signed-in user, and an anonymous
+visitor is sent to TAP's sign-in instead. A value that is not a boolean (in the record) or a true or
+false word (in the environment) leaves admin off. Settings logs it and `manage.py boot` refuses it.
+Recovering an account does not depend on admin. Use `manage.py` in the web container:
+
+```bash
+scripts/dc exec web uv run --no-sync python manage.py createsuperuser
+scripts/dc exec web uv run --no-sync python manage.py changepassword <username>
+```
+
+**How to check.** The boot record shows the resolved `web.django_admin_enabled` and the layer that
+set it. From outside, signed in (send your session cookie):
+`curl -s -o /dev/null -w '%{http_code}' <host>/admin/` gives `404` when admin is off. Signed out, the
+same request is a `302` either way, so look at where it goes instead:
+`curl -s -o /dev/null -w '%{redirect_url}' <host>/admin/` points to TAP's sign-in when admin is off,
+and to `/admin/login/` when it is on.
+
+**Introduced by** [tap#1988](https://github.com/unified-systems-com/tap/pull/1988)
+(`req-tap-auth-django-admin` in
+[spec-tap-auth-v0.md](../tap_auth/specs/spec-tap-auth-v0.md)).
+
 ### Pending
 
-These open pull requests will each add an entry here when they merge:
+This open pull request will add an entry here when it merges:
 
-- [tap#1988](https://github.com/unified-systems-com/tap/pull/1988): Django admin becomes a
-  boot-profile setting, off unless a profile turns it on.
 - [tap#1991](https://github.com/unified-systems-com/tap/pull/1991): the `idp_jwt` credential kind.
