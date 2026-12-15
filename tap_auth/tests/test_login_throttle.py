@@ -8,6 +8,7 @@ owner changes the proposed numbers (req-tap-auth-login-throttle-8).
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 from typing import Any
@@ -322,6 +323,36 @@ def test_case_variants_of_one_username_share_one_count(admin_user: Any) -> None:
     assert set(AccessAttempt.objects.values_list("username", flat=True)) == {USERNAME}
     for spelling in variants:
         assert _admin_post(_client(), spelling, RIGHT_ENTRY).status_code == 429
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-auth-login-throttle-2")
+@pytest.mark.parametrize("post", [_admin_post, _allauth_post], ids=["admin", "allauth"])
+def test_username_that_lengthens_when_lowered_is_counted(post: Callable[[Client, str, str], Any]) -> None:
+    """150 x "İ" passes both forms' 150-character limit but lower-cases to 300 code points, wider
+    than the attempt's username column (255). It is counted under a digest key, never cut to fit:
+    a cut would merge it with every other long username sharing its first 255 characters."""
+    wide = "İ" * 150
+    lowered = wide.lower()
+    assert len(wide) == 150 and len(lowered) == 300
+    width = AccessAttempt._meta.get_field("username").max_length
+    assert width is not None and len(lowered) > width
+
+    client = _client()
+    statuses = _fail_to_limit(client, post, wide)
+    assert statuses[:-1] == [200] * (settings.AXES_FAILURE_LIMIT - 1)  # no 500: each failure is answered
+    assert statuses[-1] == 429  # and counted to the lockout
+
+    key = "sha256:" + hashlib.sha256(lowered.encode("utf-8")).hexdigest()
+    attempt = AccessAttempt.objects.get(ip_address=ADDRESS)
+    assert attempt.username == key
+    assert attempt.failures_since_start == settings.AXES_FAILURE_LIMIT
+    assert post(client, wide.upper(), WRONG_ENTRY).status_code == 429  # every casing, one count
+
+    # Another long username with the same first 255 lowered characters keeps its own count.
+    neighbour = "İ" * 149 + "a"
+    assert neighbour.lower()[:width] == lowered[:width]
+    assert post(_client(), neighbour, WRONG_ENTRY).status_code == 200
 
 
 @pytest.mark.django_db

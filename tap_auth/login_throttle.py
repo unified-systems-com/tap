@@ -10,7 +10,7 @@ choose the policy are in ``tap/settings.py``, each one declared, none left to ax
 This module holds only what TAP has to decide for itself:
 
 * **Which spelling of a username is one account.** ``username_key`` lower-cases the submitted
-  username. A sign-in resolves a username case-insensitively: ``TapAllauthBackend`` (second in
+  username (and, when that no longer fits the attempt's username column, keys on its sha256). A sign-in resolves a username case-insensitively: ``TapAllauthBackend`` (second in
   ``AUTHENTICATION_BACKENDS``, reached on both login forms) looks it up with allauth's
   ``get_user_by_username`` (``username__iexact``, then a ``.lower()`` comparison, because TAP
   leaves ``ACCOUNT_PRESERVE_USERNAME_CASING`` at allauth's True), so ``Admin`` and ``ADMIN`` sign in
@@ -34,6 +34,7 @@ This module holds only what TAP has to decide for itself:
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 from django.conf import settings
@@ -77,7 +78,21 @@ def username_key(request: HttpRequest, credentials: dict[str, Any] | None) -> st
         submitted = credentials.get(settings.AXES_USERNAME_FORM_FIELD)
     else:
         submitted = request.POST.get(settings.AXES_USERNAME_FORM_FIELD)
-    return submitted.lower() if isinstance(submitted, str) else None
+    if not isinstance(submitted, str):
+        return None
+    lowered = submitted.lower()
+    # Lower-casing can LENGTHEN a string ("İ", U+0130, becomes two code points), so a username the
+    # forms accept (at most 150 characters: the user model's field, which both login forms take
+    # their limit from) can come out wider than the attempt's username column. axes would cut it to
+    # fit (axes.helpers.get_client_username), and two long usernames sharing a prefix would then
+    # share one count. A key that does not fit is replaced by a fixed-width digest of the whole
+    # lowered value instead: distinct, stable, and the same for every casing of one username.
+    from axes.models import AccessAttempt
+
+    width = AccessAttempt._meta.get_field("username").max_length
+    if width is not None and len(lowered) > width:
+        return "sha256:" + hashlib.sha256(lowered.encode("utf-8")).hexdigest()
+    return lowered
 
 
 def drop_request_text(sender: type, instance: Any, **kwargs: Any) -> None:
