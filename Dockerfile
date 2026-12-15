@@ -137,6 +137,17 @@ WORKDIR /app
 #   - postgresql-18-dev also provides pg_config + libpq headers so psycopg's `[c]` extra builds
 #     against the SYSTEM libpq (linking the system OpenSSL / FIPS provider) rather than the
 #     `[binary]` wheel's private bundled libpq+OpenSSL, which fails SCRAM under FIPS (pyproject.toml).
+#   SAML signature checking (tap_auth/specs/spec-tap-auth-saml-v0.md, req-tap-auth-saml-dependency):
+#   `xmlsec` and `lxml` build --no-binary like `cryptography`, so their wheels' bundled OpenSSL
+#   and libxml2 never load. In every image (owner ruling S1); imported only where a record names a
+#   `saml` provider.
+#   - xmlsec, xmlsec-openssl: libxmlsec1 and its OpenSSL crypto backend. Both link
+#     `so:libcrypto.so.4` (APKINDEX, 1.3.13-r1), the one OpenSSL line below; python-xmlsec links
+#     the openssl backend directly, so no crypto library is loaded by name at run time.
+#   - libxml2-16, libxslt: the ONE libxml2 lxml and xmlsec both link (python-xmlsec refuses a
+#     mismatch at import). `libxml2-16` replaces the `libxml2` package an earlier dependency pulled
+#     in; it is named so the soname package cannot drift apart from libxml2-dev.
+#   - libxml2-dev, libxslt-dev, xmlsec-dev: the headers both sdists compile against.
 #
 # ONE OpenSSL line in the process: Wolfi's `openssl-4.0` (tap#1390, decision D21). Every package
 # that loads libcrypto in a TAP process links `libcrypto.so.4`/`libssl.so.4`: CPython's
@@ -186,6 +197,13 @@ RUN for i in 1 2 3; do \
     pkgconf \
     python-3.14-dev=3.14.11_git20261209-r0 \
     postgresql-18-dev=18.7-r3 \
+    xmlsec=1.3.13-r1 \
+    xmlsec-openssl=1.3.13-r1 \
+    xmlsec-dev=1.3.13-r1 \
+    libxml2-16=2.15.4-r6 \
+    libxml2-dev=2.15.4-r6 \
+    libxslt=1.1.45-r8 \
+    libxslt-dev=1.1.45-r8 \
       ; then break; fi; \
       echo "apk add failed (attempt $i/3)" >&2; \
       if [ "$i" -eq 3 ]; then exit 1; fi; \
