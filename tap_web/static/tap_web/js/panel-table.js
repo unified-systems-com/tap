@@ -70,14 +70,17 @@
       },
     },
     {
+      // Tabulator's own plaintext formatter, which escapes the value; named so no column renders by a silent default.
       title: "Name",
       field: "name",
       widthGrow: 2,
+      formatter: "plaintext",
     },
     {
       title: "Type",
       field: "entity_type",
       width: 120,
+      formatter: "plaintext",
     },
     {
       title: "Last Edited",
@@ -834,16 +837,19 @@
       title: "From",
       field: "display.tap_viz.from_label",
       widthGrow: 2,
+      formatter: "plaintext",
     },
     {
       title: "Type",
       field: "data.edge_type",
       width: 160,
+      formatter: "plaintext",
     },
     {
       title: "To",
       field: "display.tap_viz.to_label",
       widthGrow: 2,
+      formatter: "plaintext",
     },
     {
       title: "Properties",
@@ -858,6 +864,20 @@
   ];
 
   EDGE_COLUMNS.forEach(_centred);
+
+  // A group section's header: the label as a text node, then the live row count in a muted span. Built as DOM
+  // rather than a string, so nothing in the label is ever parsed as markup (Tabulator appends a node as is).
+  function _groupHeader(value, count) {
+    var header = document.createElement("span");
+    header.appendChild(document.createTextNode(_safeStr(value) + " "));
+    var tally = document.createElement("span");
+    tally.style.color = "rgb(var(--tap-gray-500))";
+    tally.style.fontWeight = "400";
+    tally.style.marginLeft = "8px";
+    tally.textContent = "(" + count + ")";
+    header.appendChild(tally);
+    return header;
+  }
 
   /**
    * Mount a single Table Panel.
@@ -971,10 +991,7 @@
         return av < bv ? -1 : av > bv ? 1 : 0;
       });
       tableOptions.groupBy = classify;
-      tableOptions.groupHeader = function (value, count) {
-        return _escapeHtml(value) +
-          ' <span style="color:rgb(var(--tap-gray-500));font-weight:400;margin-left:8px">(' + count + ')</span>';
-      };
+      tableOptions.groupHeader = _groupHeader;
     }
 
     // Node-mode rows navigate to the object viewer on click (req-web-stdpanel-table-row-nav).
@@ -1081,6 +1098,7 @@
     window.__TAP_TABLE_TEST__.COMMON_METADATA_COLUMNS = COMMON_METADATA_COLUMNS;
     window.__TAP_TABLE_TEST__.EDGE_COLUMNS = EDGE_COLUMNS;
     window.__TAP_TABLE_TEST__.FORMATTERS = FORMATTERS;
+    window.__TAP_TABLE_TEST__.groupHeader = _groupHeader;
   }
 
   /**
