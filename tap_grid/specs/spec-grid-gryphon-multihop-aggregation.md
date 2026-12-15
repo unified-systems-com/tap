@@ -745,9 +745,9 @@ Status: `Proposed`
 
 #### Decisions (ruled by George; the criteria stay Proposed until built)
 
-Ruling source: atc2 relayed George's words on 2026-12-15, verbatim: "Q163 e yes, f yes, g yes, h yes" and "Q168: a yes, b yes, c yes, d yes, e yes". The letters map to this list by count: Q163 covers E to H, and Q168 covers A to D and I, in that order. The mapping is atc2's and is recorded as such.
+Ruling source: atc2 relayed George's words on 2026-12-15, verbatim: "Q163 e yes, f yes, g yes, h yes" and "Q168: a yes, b yes, c yes, d yes, e yes". Mapping (atc2's, as corrected): Q168 a confirms the row-projection reading in the scope section above. Q168 b maps to B, c to C, d to D, e to I. Q163 e to h map to E to H. The mapping is atc2's and is recorded as such.
 
-- **A. Edges page with nodes, or by their own order?** Ruled: "Q168 a yes". Phase 1 has no graph paging, so edge paging is outside phase 1 and is Future.
+- **A. Edges page with nodes, or by their own order?** NOT RULED. Moot for phase 1, because graph envelopes are Future and phase 1 pages rows only. Kept for the Future phase. Q168 a was George's question whether columnar means the row projection, and it is recorded in the scope section, not here.
 - **B. Keyset or snapshot continuation?** Ruled: "Q168 b yes". Keyset. Criteria -1 and -5 are decided in part.
 - **C. Does the cursor bind the caller?** Ruled: "Q168 c yes". The cursor does not bind the caller. Criterion -4 is decided in part.
 - **D. Write guarantee.** Ruled: "Q168 d yes". The keyset guarantee is stated in the help and the tool description. Criterion -5 is decided.
@@ -758,6 +758,18 @@ Ruling source: atc2 relayed George's words on 2026-12-15, verbatim: "Q163 e yes,
 - **I. `tap_ai` interim for graph and aggregate results.** Ruled: "Q168 e yes". Keep the built-result cut, labelled "runs whole, pages a built result", until the Future phase.
 
 Every criterion above stays `Proposed` until it is built. A ruling settles a decision, not the build.
+
+#### Build sequence (proposed; nothing is built until George rules on it)
+
+Each step is its own PR through `build-gryphon-capability`, with its gates (the independent review, George's sign-off before code) and the Gridkin scenarios authored in the plugin repo.
+
+1. **Measurement plan first (-11).** On a fixture and a representative large grid, time and rows materialised for a page of 100 against the whole-result path, at result sizes 10^3 to 10^6, plus encoded size per row. No page count, budget or backstop is set before this is run and George has OK'd the values (H).
+2. **Rows-only executor paging.** The keyset predicate and `LIMIT` for a row projection, emitted by the executor, with the canonical order when there is no `ORDER BY`, and the signed opaque cursor that binds the query and inputs but not the caller (-1 to -4). The `search.py` post-slice is removed for rows. Tests: hand-authored Gridkin scenarios, `test_gryphon.py` cases for refusals and the cursor, and a no-`WHERE` case for the total order.
+3. **Continuation guarantees and refusals.** The keyset write guarantee (-5), the stale rule (-6), per-page authorisation and read scope (-8), key rotation (-9), and the `result_not_pageable` and `page_item_too_large` remedies (-10), each listed in the help with a trigger the help test executes.
+4. **`tap_ai` rows pass-through and the labelled interim (F, I).** The tool passes its page size down for rows. Graph and aggregate results keep the built-result cut, labelled "runs whole, pages a built result".
+5. **Consumers.** The table panel reads `pageInfo` and keeps its page parameters (tap#1987). `/api/v2` is not touched, since it has no Gryphon consumer on main.
+
+Future, not in this sequence: graph-envelope paging, aggregate-group paging, and backward paging.
 
 #### Cost of rows-first (for George's question)
 
