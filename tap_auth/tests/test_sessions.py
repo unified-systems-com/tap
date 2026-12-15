@@ -9,7 +9,8 @@ from django.contrib.auth.models import Group
 from django.contrib.sessions.models import Session
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import Client
+from django.http import HttpRequest
+from django.test import Client, RequestFactory
 
 from tap_auth.errors import AuthzError
 from tap_auth.sessions import (
@@ -137,22 +138,28 @@ class TestAuthSessionsCommand:
             call_command("auth_sessions", "--as-user", "ghost", "--all")
 
 
+def _sign_in_request() -> HttpRequest:
+    """A request, as every real sign-in has: the throttle backend first in AUTHENTICATION_BACKENDS
+    refuses a request-less authenticate() (req-tap-auth-login-throttle)."""
+    return RequestFactory().post("/admin/login/")
+
+
 @pytest.mark.django_db
 class TestLocalAuthToggle:
     def test_password_refused_when_disabled(self, settings):
         settings.TAP_LOCAL_PASSWORD_ENABLED = False
         User.objects.create_user(username="dave", password="secret123")
         # blocked everywhere (this is the same path Django admin login uses)
-        assert authenticate(username="dave", password="secret123") is None
+        assert authenticate(_sign_in_request(), username="dave", password="secret123") is None
 
     def test_password_allowed_when_enabled(self, settings):
         settings.TAP_LOCAL_PASSWORD_ENABLED = True
         User.objects.create_user(username="erin", password="secret123")
-        assert authenticate(username="erin", password="secret123") is not None
+        assert authenticate(_sign_in_request(), username="erin", password="secret123") is not None
 
     def test_disable_does_not_deactivate_user(self, settings):
         settings.TAP_LOCAL_PASSWORD_ENABLED = False
         user = User.objects.create_user(username="frank", password="secret123")
-        assert authenticate(username="frank", password="secret123") is None
+        assert authenticate(_sign_in_request(), username="frank", password="secret123") is None
         user.refresh_from_db()
         assert user.is_active is True  # disabling login is NOT deactivation

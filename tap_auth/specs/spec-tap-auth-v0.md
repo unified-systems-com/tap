@@ -79,6 +79,7 @@ This spec supersedes the user/auth architecture previously parked under `tap_gri
 | req-tap-auth-github-device-flow | [GitHub Device Flow](#github-device-flow) | Proposed | Secretless sign-in for a deployment whose hostname is generated per instance: no callback, no wildcard, no client_secret — a public client_id only. Token acquisition only; identity and policy stay on the existing github_oauth chokepoint |
 | req-tap-auth-github-oauth | [GitHub OAuth Provider](#github-oauth-provider) | Implemented | Second provider type; plain OAuth 2.0 (GitHub is not an OIDC IdP for user login); identity AND policy keyed on the numeric user id; allowed_user_ids/owner_only policy; live credential-adjudication self-test |
 | req-tap-auth-local | [Local Password Auth](#local-password-auth) | Implemented | Dev/default recovery path; disable (both backends) separate from user deactivation |
+| req-tap-auth-login-throttle | [Password Sign-In Throttling](#password-sign-in-throttling) | Implemented | django-axes, database handler: consecutive failed password sign-ins lock out one username+client-address pair for a cool-off; every password path, generic 429, no password recorded; failure limit and cool-off proposed, awaiting owner approval (`-8`) |
 | req-tap-auth-allauth-surface | [Allauth URL Surface](#allauth-url-surface) | Implemented | The allauth routes TAP mounts are enumerated with a per-route disposition, not inherited wholesale; the local-password-mint routes are closed unconditionally; a route-inventory test pins the exact set |
 | req-tap-auth-external-identity | [External Identity Linkage](#external-identity-linkage) | Implemented | Provider ID + subject; no v1 account linking; TAP social adapter enforces |
 | req-tap-auth-sessions | [Session Invalidation](#session-invalidation) | Implemented | Global/per-user/per-session; capability-gated + audited; separate from disabling login |
@@ -942,6 +943,51 @@ Local Django password auth remains available for dev and recovery, but customer 
 | req-tap-auth-local-3 | Admin Covered | Implemented | Disabling local login applies to Django admin too. | |
 | req-tap-auth-local-4 | No Deactivation | Implemented | Disabling local login does not deactivate local users. | |
 | req-tap-auth-local-5 | Spawn Bridge | Implemented | Spawn-created `admin` joins `tap_admin`. | |
+
+---
+
+### Password Sign-In Throttling
+----
+RID: `req-tap-auth-login-throttle`  
+
+Status: `Implemented`
+
+Local password sign-in ([Local Password Auth](#local-password-auth)) is an online-guessing target the moment it is reachable. Before this requirement only allauth's `/auth/login/` was rate limited (allauth's built-in `login_failed` limit, `tap_auth/tests/test_password_fallback.py`); the Django admin form at `/admin/login/`, which checks passwords through the same `TapModelBackend`, had no limit at all. This requirement throttles **every password sign-in**, whichever form carries it, with the standard Django library for the job rather than a TAP-written throttle. Passkey, OIDC and SAML sign-ins carry no password to guess and are out of scope.
+
+It is the password-login part of `spec-tap-auth-passkey-v0.md` `req-tap-auth-passkey-webauthn-13` ("ceremony/redeem/admin-login endpoints are throttled"). That ACID stays Proposed: the passkey ceremony and invitation-redeem throttles are not built here.
+
+#### Prior art and sources
+
+- **django-axes** (Django Commons, formerly Jazzband), read at 9.1.0 from the wheel whose sha256 `uv.lock` records: an `AxesStandaloneBackend` first in `AUTHENTICATION_BACKENDS` refuses a locked-out attempt before any password backend runs, and a `user_login_failed` handler records each failure. It is what Django projects use for this; Django itself ships no throttle.
+- **NIST SP 800-63B (rev 3) §5.2.2**, *Rate Limiting (Throttling)*: limit consecutive failed attempts on one account to no more than 100; prefer techniques that avoid locking the legitimate user out (delays, address-aware limits); disregard earlier failures after a successful sign-in from the same address.
+- **OWASP Authentication Cheat Sheet**, *Account Lockout*: a lockout is a threshold, an observation window and a duration; it can be turned into a denial of service against real users; the response must be generic whether the user id or password was wrong, the account does not exist, or it is locked. **OWASP Credential Stuffing Prevention Cheat Sheet**: per-address limits are circumvented by proxy networks and are not a sole defence.
+
+#### Implementation
+
+- **The library.** `django-axes==9.1.0` (exact pin, `pyproject.toml`), installed app `axes`, `axes.backends.AxesStandaloneBackend` first in `AUTHENTICATION_BACKENDS`, `axes.middleware.AxesMiddleware` last in `MIDDLEWARE`. Handler: `axes.handlers.database.AxesDatabaseHandler`, because Postgres is the store TAP has and no cache tier is relied on.
+- **Every setting declared.** The `AXES_*` block in `tap/settings.py` states every axes setting this configuration reads, including those equal to axes's default, so an axes release that changes a default changes nothing here (explicit over silent defaults).
+- **Keying.** `AXES_LOCKOUT_PARAMETERS = [["username", "ip_address"]]`: failures count against the username and the client address together, so failures from one address do not lock the same username out from another, and a guesser cannot lock a real admin out from elsewhere.
+- **The client address** is `REMOTE_ADDR` (`tap_auth.login_throttle.client_ip`, named by `AXES_CLIENT_IP_CALLABLE`). TAP believes a declared proxy for the request scheme and nothing else (`req-tap-serving-proxy`, tap#503: gunicorn's `forwarder_headers` is empty and nothing reads `X-Forwarded-For`), and the throttle follows that rule; a throttle that read a forwarded header would let the client choose the address its failures count against. **Consequence, stated:** behind a proxy (the AWS box's nginx) every client arrives from the proxy's address, so the key is in effect the username alone there. That holds the NIST per-account ceiling for consecutive failures, and it lets anyone who knows a username lock it out for one cool-off at a time. Trusting the proxy's client-address header is a widening of proxy trust and its own decision.
+- **Temporary, not permanent.** After `AXES_FAILURE_LIMIT` consecutive failures the pair is refused, the correct password included, until `AXES_COOLOFF_TIME` has passed since the last counted failure; then the count clears and sign-in works. A refused attempt during the lockout does not restart the cool-off (`AXES_RESET_COOL_OFF_ON_FAILURE_DURING_LOCKOUT = False`). A successful sign-in clears that pair's failures (`AXES_RESET_ON_SUCCESS = True`), so the count is of consecutive failures.
+- **The numbers** are each one named setting with its source in a comment: `AXES_FAILURE_LIMIT = 5`, `AXES_COOLOFF_TIME = 15 minutes`. They are proposed, not approved (`-8`).
+- **The answer to a locked-out client** is one fixed 429 with a fixed sentence (`tap_auth.login_throttle.lockout_response`, `AXES_LOCKOUT_CALLABLE`): no username, no count, no time left, no CORS header, and the same whether or not the username exists. An ordinary failed sign-in keeps each form's own generic error.
+- **What is recorded.** One `axes.AccessAttempt` row per username + address + user agent, holding the attempted username, the address, the path, the failure count and the request's GET/POST text with `password` and the CSRF token masked. Never the password. axes's success log and its per-user failure history are off (`AXES_DISABLE_ACCESS_LOG = True`, `AXES_ENABLE_ACCESS_FAILURE_LOG = False`).
+- **Unlocking.** An operator clears a lockout out of band with axes's commands: `manage.py axes_reset_ip_username <ip> <username>` (one pair), `manage.py axes_reset_username <username>`, `manage.py axes_reset_ip <ip>`, or `manage.py axes_reset` (all); `manage.py axes_list_attempts` lists what is held. In Django admin a superuser can delete the attempt under *Axes › Access attempts*. Waiting out the cool-off also works.
+- **A sign-in has a request.** axes's backend refuses an `authenticate()` called without a request (`AxesBackendRequestParameterRequired`), so no password check can skip the throttle by omitting it; tests that called `authenticate()` bare now pass a `RequestFactory` request.
+- **Migrations.** axes brings its own (`axes.0001_initial` … `0010_accessattemptexpiration`); a third-party app keeps its own migration names and is not rebased onto `0001_baseline` (`req-boot-schema-floor-3`). They carry no `RunSQL` and one `RunPython` (`0007`, de-duplicating existing rows, a no-op on an empty table), so the from-models build takes them (`req-boot-schema-from-models-3`).
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-auth-login-throttle-1 | Every Password Path | Implemented | Repeated wrong passwords lock out sign-in both at the Django admin form (`/admin/login/`) and at allauth's `/auth/login/`; the throttle is reached through `authenticate()`, not per view. | `tap_auth/tests/test_login_throttle.py` |
+| req-tap-auth-login-throttle-2 | Username And Address Together | Implemented | `AXES_FAILURE_LIMIT` consecutive failures lock out that username from that address; the same username from another address still signs in, and another username from the same address is not locked. | |
+| req-tap-auth-login-throttle-3 | Locked Means Refused, Then Cools Off | Implemented | During a lockout the correct password is refused; after `AXES_COOLOFF_TIME` the correct password signs in; a refused attempt during the lockout does not extend it; a successful sign-in clears the pair's failures. | |
+| req-tap-auth-login-throttle-4 | Client Address Is The Peer | Implemented | The address a failure is counted against is `REMOTE_ADDR`; an `X-Forwarded-For` header sent by the client changes nothing. | |
+| req-tap-auth-login-throttle-5 | Generic Lockout Answer | Implemented | A locked-out attempt is answered 429 with one fixed body that does not contain the username, and the answer is byte-identical for an existing and a non-existent username. | |
+| req-tap-auth-login-throttle-6 | No Password Recorded | Implemented | A failed attempt is recorded with the attempted username and never the submitted password, in any stored field. | |
+| req-tap-auth-login-throttle-7 | Operator Unlock | Implemented | `manage.py axes_reset_ip_username <ip> <username>` clears that pair's lockout and the correct password then signs in. | |
+| req-tap-auth-login-throttle-8 | Numbers Approved | Proposed | The owner approves `AXES_FAILURE_LIMIT` and `AXES_COOLOFF_TIME`, each kept in one named setting whose comment cites its source and what fails if it is wrong. | Proposed values 5 and 15 minutes; not final until approved. |
 
 ---
 

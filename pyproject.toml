@@ -114,6 +114,14 @@ dependencies = [
     # TLS or network code, so it adds nothing to the cryptographic boundary. Bounded below its next 0.x line because a
     # sanitizer's behaviour IS its security: a new line arrives as its own deliberate Renovate PR. Approved by George, 2026-11-06.
     "nh3>=0.3.7,<0.4",
+    # Password sign-in throttling (tap_auth/specs/spec-tap-auth-v0.md, req-tap-auth-login-throttle): the
+    # standard Django library for it (Django Commons, formerly Jazzband) rather than a hand-written throttle.
+    # PURE PYTHON, no native extension; its only digest is hashlib sha256 (cache keys and a session hash),
+    # so it adds no crypto provider. Pinned EXACTLY: the throttle is a security control, and its defaults,
+    # lockout semantics and migrations move between releases, so every bump is a reviewed PR that
+    # re-reads the AXES_* block in tap/settings.py. 9.1.0 (2026-11-22) declares Django 6.1, which uv.lock
+    # resolves. New dependency requested by George 2026-12-14; approval of the dependency is his at merge.
+    "django-axes==9.1.0",
 ]
 
 # -----------------------------------------------------------------------------

@@ -21,6 +21,7 @@ import json
 import os
 import re
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import dj_database_url
@@ -500,6 +501,10 @@ INSTALLED_APPS = [
     # AUTH_USER_MODEL dep sequences tap_auth.User before allauth's user FKs), and
     # no tap app imports allauth at AppConfig-load time.
     *ALLAUTH_APPS,
+    # django-axes — password sign-in throttling (req-tap-auth-login-throttle). Its policy is the
+    # AXES_* block beside AUTHENTICATION_BACKENDS; its tables are its own migrations (a third-party
+    # app keeps its own migration names, req-boot-schema-floor-3).
+    "axes",
     # History tracking (django-simple-history)
     "simple_history",
     # Steady Queue — production-equivalent task backend for django.tasks
@@ -571,6 +576,9 @@ MIDDLEWARE = [
     "tap_auth.middleware.TapLoginRequiredMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    # Last, per django-axes: turns a sign-in the throttle refused into its lockout answer
+    # (tap_auth.login_throttle.lockout_response; req-tap-auth-login-throttle-5).
+    "axes.middleware.AxesMiddleware",
 ]
 
 # The bound on what a view reads through request.body and non-file form data (req-tap-api-body-bound):
@@ -788,6 +796,9 @@ AUTH_PASSWORD_VALIDATORS = [
 # login path (unaffected by the toggle). Order: local first so it resolves
 # without consulting allauth.
 AUTHENTICATION_BACKENDS = [
+    # FIRST: django-axes refuses a sign-in from a locked-out username+address before any password
+    # backend sees it (req-tap-auth-login-throttle). It authenticates nobody and grants nothing.
+    "axes.backends.AxesStandaloneBackend",
     "tap_auth.auth_backends.TapModelBackend",
     "tap_auth.auth_backends.TapAllauthBackend",
     # Passkey (WebAuthn) sessions. Does not participate in password authenticate();
@@ -795,6 +806,96 @@ AUTHENTICATION_BACKENDS = [
     # the user reloads on later requests (req-tap-auth-passkey-webauthn-11).
     "tap_auth.auth_backends.PasskeyBackend",
 ]
+
+# -----------------------------------------------------------------------------
+# Password sign-in throttling — django-axes (req-tap-auth-login-throttle)
+# -----------------------------------------------------------------------------
+# Every password sign-in (the Django admin form and allauth's /auth/login/) ends in
+# django.contrib.auth.authenticate(), so the backend above and axes's user_login_failed handler
+# see all of them. Passkey, OIDC and SAML sign-ins carry no password and never reach it.
+#
+# EVERY axes setting TAP depends on is declared here, including those whose value equals axes's
+# own default (explicit over silent defaults, Q85c): an axes release that changes a default
+# changes nothing here. Settings TAP does not use (the cache handler's AXES_CACHE, the
+# django-ipware AXES_IPWARE_* family, which AXES_CLIENT_IP_CALLABLE replaces) are left out because
+# nothing reads them with this configuration.
+#
+# THE NUMBERS ARE PROPOSED, NOT APPROVED. AXES_FAILURE_LIMIT and AXES_COOLOFF_TIME wait on the
+# owner's approval (no limit without asking); the PR that added them states each one's source and
+# what breaks if it is wrong in either direction.
+AXES_ENABLED = True
+# Database handler: Postgres is the store TAP already has (no cache tier is relied on), and the
+# attempts survive a web-container restart.
+AXES_HANDLER = "axes.handlers.database.AxesDatabaseHandler"
+# Keyed on the username AND the client address together, so failures from one address cannot lock
+# the same username out at another (req-tap-auth-login-throttle-2). Behind a proxy every client
+# has the proxy's address (see AXES_CLIENT_IP_CALLABLE), and this keys on the username alone.
+AXES_LOCKOUT_PARAMETERS = [["username", "ip_address"]]
+# PROPOSED NUMBER — 5 consecutive failures per username+address. Sources: NIST SP 800-63B (rev 3)
+# §5.2.2 sets the ceiling, "no more than 100" consecutive failed attempts on one account; OWASP's
+# Authentication Cheat Sheet ("Account Lockout") names the threshold as a choice and gives no
+# value; 5 matches django-allauth's own login_failed default already in force on /auth/login/.
+# Too low: an admin mistyping locks themself out for the cool-off. Too high: more guesses per
+# cool-off.
+AXES_FAILURE_LIMIT = 5
+AXES_LOCK_OUT_AT_FAILURE = True
+# PROPOSED NUMBER — 15 minutes, then the count clears and sign-in works again (a temporary lockout,
+# never a permanent one: OWASP's cheat sheet warns lockout can be turned into a denial of service,
+# and NIST 800-63B §5.2.2 offers delays rather than disabling the account). OWASP's own example
+# duration is ten minutes. Too short: more guesses per hour. Too long: a locked-out admin waits,
+# or an operator clears it (`manage.py axes_reset_ip_username <ip> <username>`).
+AXES_COOLOFF_TIME = timedelta(minutes=15)
+AXES_LOCKOUT_TIERS = None
+# A refused attempt during a lockout does NOT restart the cool-off: an attacker hammering a
+# username behind a shared proxy address cannot hold the real user out indefinitely.
+AXES_RESET_COOL_OFF_ON_FAILURE_DURING_LOCKOUT = False
+# A successful sign-in clears that username+address's failures — the count is of CONSECUTIVE
+# failures (NIST 800-63B §5.2.2).
+AXES_RESET_ON_SUCCESS = True
+# Attempts expire by the cool-off window above; the separate expiry table is not used.
+AXES_USE_ATTEMPT_EXPIRATION = False
+# Every password path, not only the admin site.
+AXES_ONLY_ADMIN_SITE = False
+# The client address is the connecting peer, never a forwarded header (tap_auth.login_throttle).
+AXES_CLIENT_IP_CALLABLE = "tap_auth.login_throttle.client_ip"
+# The username comes from the credentials authenticate() was given (both login forms pass
+# `username`); no transform.
+AXES_USERNAME_FORM_FIELD = "username"
+AXES_USERNAME_CALLABLE = None
+AXES_PASSWORD_FORM_FIELD = "password"
+# What is masked in the GET/POST text axes stores with an attempt. axes always masks `password`
+# and AXES_PASSWORD_FORM_FIELD; the CSRF token is masked too. The username is NOT masked here: the
+# attempted username is the record's point, and it is already in the attempt's username column.
+AXES_SENSITIVE_PARAMETERS = ["csrfmiddlewaretoken"]
+# The lockout answer: one fixed 429 (tap_auth.login_throttle.lockout_response). With a callable set
+# axes renders no template, redirects nowhere and sends no CORS header, so those settings are
+# declared empty.
+AXES_LOCKOUT_CALLABLE = "tap_auth.login_throttle.lockout_response"
+AXES_HTTP_RESPONSE_CODE = 429
+AXES_COOLOFF_MESSAGE = "Too many failed sign-in attempts. Try again later."
+AXES_PERMALOCK_MESSAGE = "Too many failed sign-in attempts. Try again later."
+AXES_LOCKOUT_TEMPLATE = None
+AXES_LOCKOUT_URL = None
+AXES_ENABLE_RETRY_AFTER_HEADER = False
+AXES_ALLOWED_CORS_ORIGINS = ""
+# No address or username is exempt from the throttle, and none is refused outright.
+AXES_NEVER_LOCKOUT_WHITELIST = False
+AXES_NEVER_LOCKOUT_GET = False
+AXES_ONLY_WHITELIST = False
+AXES_IP_WHITELIST = None
+AXES_IP_BLACKLIST = None
+AXES_WHITELIST_CALLABLE = None
+AXES_CLIENT_STR_CALLABLE = None
+# Recorded: the failed attempts themselves (AccessAttempt, cleared by the cool-off). Not recorded:
+# axes's success log and its per-user failure history, which would be a second, unbounded login
+# audit trail beside TAP's own (and the failure history carries its own retention count).
+AXES_DISABLE_ACCESS_LOG = True
+AXES_ENABLE_ACCESS_FAILURE_LOG = False
+# AXES_ACCESS_FAILURE_LOG_PER_USER_LIMIT is not declared: only the failure log above reads it, and it
+# is off. Turning that log on needs a retention count, which needs the owner's approval first.
+# The attempts list in Django admin, where an operator can also delete an attempt to unlock.
+AXES_ENABLE_ADMIN = True
+AXES_VERBOSE = True
 
 # Single Site row per install (django.contrib.sites). allauth binds provider
 # apps + derives callback URLs against it.
@@ -1162,8 +1263,6 @@ TASKS = {
 # isolation between the two queues. See
 # tap_cares/specs/spec-tap-cares-task-backend.md for details, including the
 # heuristic for when to revisit threads=3.
-from datetime import timedelta  # noqa: E402
-
 from steady_queue.configuration import Configuration  # noqa: E402
 
 # The queue/thread shape is AUTHORED IN `tap/serving.py` (QUEUE_THREADS, QUEUE_DISPATCHERS)

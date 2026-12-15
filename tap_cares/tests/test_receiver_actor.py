@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from django.contrib.auth import authenticate, get_user_model
 from django.contrib.auth.models import Group, Permission
+from django.test import RequestFactory
 
 from tap_auth import roles, sync
 from tap_auth.actors import RECEIVER, acting_as, get_builtin_actor
@@ -98,7 +99,10 @@ class TestProgramOnly:
         sync.sync_builtin_actors()
 
         assert not _receiver_actor().has_usable_password()
-        assert authenticate(username="tap_cares.receiver", password="receiver-fixture-pass") is None
+        # A request, as every real sign-in has: the throttle backend first in AUTHENTICATION_BACKENDS
+        # refuses a request-less authenticate() (req-tap-auth-login-throttle).
+        request = RequestFactory().post("/admin/login/")
+        assert authenticate(request, username="tap_cares.receiver", password="receiver-fixture-pass") is None
 
     def test_role_is_not_login_grantable(self):
         assert not roles.is_login_grantable("tap_cares.receiver")
