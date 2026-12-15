@@ -676,3 +676,30 @@ def test_a_failed_unknown_kid_refetch_still_counts_against_the_window(
     assert _post(_token(signing_key, kid="k-other")).status_code == 401  # within the window: no fetch
     assert jwks.fetches == 2
     assert _post(_token(signing_key)).status_code == 200  # the warm key still serves
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-4")
+def test_links_do_not_carry_over_when_the_user_claim_changes(
+    jwks: _Jwks, signing_key: Any, alice: Any, settings: Any
+) -> None:
+    settings.TAP_IDP_JWT_ISSUERS = [{**ISSUER_ENTRY, "user_claim": "preferred_username"}]
+    assert _post(_token(signing_key, preferred_username=SUBJECT)).status_code == 401
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-6")
+@pytest.mark.parametrize(
+    ("key_ops", "usable"),
+    [
+        (None, True),
+        (["verify"], True),
+        (["sign", "verify"], True),
+        (["encrypt"], False),
+        ([], False),
+        ("verify", False),
+    ],
+)
+def test_published_key_ops_restrict_the_key(key_ops: Any, usable: bool) -> None:
+    jwk = {**json.loads(RSAAlgorithm.to_jwk(_rsa().public_key())), "kid": KID}
+    if key_ops is not None:
+        jwk["key_ops"] = key_ops
+    assert (idp_jwt._rsa_signing_key(jwk) is not None) is usable

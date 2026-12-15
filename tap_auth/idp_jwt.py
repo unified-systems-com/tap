@@ -136,13 +136,16 @@ class IdpJwtVerdict:
 
 
 def link_provider_id(issuer: IdpJwtIssuer) -> str:
-    """The ``ExternalIdentity.provider_id`` this issuer's links live under: ``<id>@<12 hex of SHA-256(issuer)>``.
+    """The ``ExternalIdentity.provider_id`` this issuer's links live under:
+    ``<id>@<12 hex of SHA-256(issuer URL, newline, user claim name)>``.
 
-    Bound to the issuer URL as well as the id (PR #1991 review, round 1): if a record ever points an existing
-    id at a different issuer, the old issuer's links do not carry over to the new one's subjects; they must
-    be made again. The id is at most 50 characters (the schema), so this fits the column's 64.
+    Bound to the issuer URL (PR #1991 review, round 1) and to the claim the subject is read from (round 3)
+    as well as the id: if a record points an existing id at a different issuer, or reads the subject from a
+    different claim, links made under the old meaning do not carry over; they must be made again. The id is
+    at most 50 characters (the schema), so this fits the column's 64.
     """
-    return f"{issuer.id}@{hashlib.sha256(issuer.issuer.encode()).hexdigest()[:12]}"
+    namespace = f"{issuer.issuer}\n{issuer.user_claim}".encode()
+    return f"{issuer.id}@{hashlib.sha256(namespace).hexdigest()[:12]}"
 
 
 def issuers() -> tuple[IdpJwtIssuer, ...]:
@@ -287,6 +290,11 @@ def _rsa_signing_key(jwk: object) -> Any | None:
     if not isinstance(jwk, dict) or jwk.get("kty") != "RSA" or not isinstance(jwk.get("kid"), str):
         return None
     if jwk.get("use", "sig") != "sig" or jwk.get("alg", ALGORITHM) != ALGORITHM:
+        return None
+    # RFC 7517 §4.3: when the issuer publishes key_ops, it is a restriction; a key not listed for "verify"
+    # never verifies a token here (PR #1991 review, round 3). Absent key_ops leaves the key usable.
+    key_ops = jwk.get("key_ops")
+    if key_ops is not None and (not isinstance(key_ops, list) or "verify" not in key_ops):
         return None
     try:
         return RSAAlgorithm.from_jwk(jwk)
