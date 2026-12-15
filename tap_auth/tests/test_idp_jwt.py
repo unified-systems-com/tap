@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import secrets
 import time
 from collections.abc import Iterator
 from datetime import timedelta
@@ -53,6 +54,14 @@ ISSUER_ENTRY: dict[str, Any] = {
     "scopes": SCOPES,
     "leeway_seconds": 0,
     "jwks_cache_seconds": 300,
+    "email_match": None,
+}
+
+EMAIL_MATCH: dict[str, Any] = {
+    "email_claim": "email",
+    "email_verified_claim": "email_verified",
+    "allowed_domains": ["example.test"],
+    "allowed_emails": [],
 }
 
 
@@ -263,7 +272,7 @@ def _refusal_cases() -> list[Any]:
         pytest.param(lambda k: _token(k, aud=None), 400, "malformed", id="no-aud"),
         pytest.param(lambda k: _token(k, sub=None), 400, "malformed", id="no-user-claim"),
         pytest.param(
-            lambda k: jwt.encode(_claims(), "x" * 32, algorithm="HS256", headers={"kid": KID}),
+            lambda k: jwt.encode(_claims(), secrets.token_bytes(32), algorithm="HS256", headers={"kid": KID}),
             401,
             "bad_algorithm",
             id="hs256",
@@ -350,6 +359,10 @@ def test_jwks_is_cached_refetched_on_an_unknown_kid_and_after_its_lifetime(
     rotated = _rsa()
     jwks.publish("k2", rotated)
     assert _post(_token(rotated, kid="k2")).status_code == 200  # unknown kid: refetched at once
+    assert jwks.fetches == 2
+    # A second unknown kid in the same window is refused without a fetch (Q167c), even once published.
+    jwks.publish("k3", rotated)
+    assert _post(_token(rotated, kid="k3")).status_code == 401
     assert jwks.fetches == 2
     later = time.monotonic() + ISSUER_ENTRY["jwks_cache_seconds"] + 1
     monkeypatch.setattr(time, "monotonic", lambda: later)
@@ -453,3 +466,108 @@ def test_link_command_links_refuses_and_unlinks(django_user_model: Any, jwks: _J
     assert _post(_token(signing_key, sub="bob-sub")).status_code == 401
     call_command("link_external_identity", issuer="teleport-test", subject="bob-sub", user="carol")
     assert ExternalIdentity.objects.get(subject="bob-sub").user.username == "carol"
+
+
+# --- matching by a verified email (owner ruling Q166b) ------------------------------------------------------
+
+
+@pytest.fixture
+def email_issuer(settings: Any) -> None:
+    settings.TAP_IDP_JWT_ISSUERS = [{**ISSUER_ENTRY, "email_match": dict(EMAIL_MATCH)}]
+
+
+@pytest.fixture
+def dana(django_user_model: Any) -> Any:
+    user = django_user_model.objects.create_user(username="dana-tap", email="Dana@Example.test", password="x")
+    user.groups.add(Group.objects.get(name="tap_agent_reader"))
+    return user
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-9")
+def test_a_verified_email_matches_an_existing_user(
+    jwks: _Jwks, signing_key: Any, email_issuer: None, dana: Any, caplog: Any
+) -> None:
+    response = _post(_token(signing_key, sub="dana-sub", email="dana@example.test", email_verified=True))
+    assert response.status_code == 200, response.content
+    assert response.json()["user"] == "dana-tap"
+    assert not ExternalIdentity.objects.filter(subject="dana-sub").exists()  # nothing created
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-9")
+@pytest.mark.parametrize(
+    "claims",
+    [
+        pytest.param({"email": "dana@example.test"}, id="no-verified-flag"),
+        pytest.param({"email": "dana@example.test", "email_verified": False}, id="verified-false"),
+        pytest.param({"email": "dana@example.test", "email_verified": "yes"}, id="verified-not-true"),
+        pytest.param({"email_verified": True}, id="no-email"),
+        pytest.param({"email": "dana@elsewhere.test", "email_verified": True}, id="domain-not-allowed"),
+        pytest.param({"mail": "dana@example.test", "verified": True}, id="other-claim-names-not-guessed"),
+    ],
+)
+def test_an_email_that_is_not_verified_or_not_allowed_is_refused(
+    jwks: _Jwks, signing_key: Any, email_issuer: None, dana: Any, caplog: Any, claims: dict[str, Any]
+) -> None:
+    assert _post(_token(signing_key, sub="dana-sub", **claims)).status_code == 401
+    audit = _audits(caplog)[-1]
+    assert audit["reason"] == "unknown_principal"
+    assert audit["credential_handle"].startswith("teleport-test:none:")
+    assert "dana@" not in caplog.text.lower()
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-9")
+def test_allowed_emails_narrows_within_the_domain(jwks: _Jwks, signing_key: Any, settings: Any, dana: Any) -> None:
+    settings.TAP_IDP_JWT_ISSUERS = [
+        {**ISSUER_ENTRY, "email_match": {**EMAIL_MATCH, "allowed_emails": ["someone-else@example.test"]}}
+    ]
+    assert _post(_token(signing_key, sub="d", email="dana@example.test", email_verified=True)).status_code == 401
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-9")
+def test_email_match_off_means_links_only(jwks: _Jwks, signing_key: Any, dana: Any) -> None:
+    assert _post(_token(signing_key, sub="d", email="dana@example.test", email_verified=True)).status_code == 401
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-9")
+def test_an_email_shared_by_two_active_users_matches_neither(
+    jwks: _Jwks, signing_key: Any, email_issuer: None, dana: Any, django_user_model: Any
+) -> None:
+    django_user_model.objects.create_user(username="dana-two", email="dana@example.test", password="x")
+    assert _post(_token(signing_key, sub="d", email="dana@example.test", email_verified=True)).status_code == 401
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-9")
+def test_a_link_wins_over_an_email_match_and_is_recorded(
+    jwks: _Jwks, signing_key: Any, email_issuer: None, alice: Any, dana: Any, caplog: Any
+) -> None:
+    """alice is linked to SUBJECT; the token also carries dana's verified email. The link decides."""
+    token = _token(signing_key, email="dana@example.test", email_verified=True)
+    assert _post(token).json()["user"] == "alice-tap"
+    alice.groups.clear()  # refused after matching, so the audit shows which path matched
+    assert _post(token).status_code == 401
+    assert _audits(caplog)[-1]["credential_handle"].startswith("teleport-test:link:")
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-9")
+def test_a_deactivated_link_is_not_bypassed_by_the_email(
+    jwks: _Jwks, signing_key: Any, email_issuer: None, alice: Any, dana: Any, caplog: Any
+) -> None:
+    ExternalIdentity.objects.filter(user=alice).update(status=ExternalIdentityStatus.DEACTIVATED)
+    assert _post(_token(signing_key, email="dana@example.test", email_verified=True)).status_code == 401
+    assert _audits(caplog)[-1]["credential_handle"].startswith("teleport-test:link:")
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-8")
+@pytest.mark.parametrize(
+    "email_match",
+    [
+        pytest.param({k: v for k, v in EMAIL_MATCH.items() if k != "email_verified_claim"}, id="no-verified-claim"),
+        pytest.param({k: v for k, v in EMAIL_MATCH.items() if k != "email_claim"}, id="no-email-claim"),
+        pytest.param({**EMAIL_MATCH, "allowed_domains": []}, id="empty-domains"),
+        pytest.param({k: v for k, v in EMAIL_MATCH.items() if k != "allowed_emails"}, id="no-allowed-emails"),
+    ],
+)
+def test_email_match_states_every_field(email_match: dict[str, Any]) -> None:
+    with pytest.raises(AuthBootError):
+        validate_auth_section(_section({**ISSUER_ENTRY, "email_match": email_match}))
+    validate_auth_section(_section({**ISSUER_ENTRY, "email_match": dict(EMAIL_MATCH)}))

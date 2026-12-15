@@ -1,8 +1,9 @@
 """`manage.py link_external_identity` — link an upstream identity to a TAP user, or remove the link.
 
-The only way an ``idp_jwt`` caller becomes a TAP user (spec-tap-auth-agent-oauth-v0, req-tap-auth-idp-jwt-4;
-Q165): an operator states which upstream subject is which TAP user. Nothing is created automatically and
-nothing is matched by email, which is a profile field and never identity (req-tap-auth-external-identity).
+How an operator states which upstream subject is which TAP user (spec-tap-auth-agent-oauth-v0,
+req-tap-auth-idp-jwt-4; owner ruling Q166b). A link always wins over the issuer's optional verified-email
+match (req-tap-auth-idp-jwt-9), and unlinking a subject stops it even when its token carries a matching
+email. Nothing is created automatically.
 
     manage.py link_external_identity --issuer <auth.idp_jwt id> --subject <user claim value> --user <username>
     manage.py link_external_identity --issuer <id> --subject <value> --unlink

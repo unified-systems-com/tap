@@ -13,8 +13,10 @@ Routing: a Bearer value shaped like a JWT whose UNVERIFIED ``iss`` exactly equal
 kind's; anything else stays ``oauth_bearer``. The peek only chooses the resolver. A token routed here is then
 verified in full or refused as ``idp_jwt``; it is never retried as another kind.
 
-The user is the TAP user an ``ExternalIdentity`` row links to ``(issuer id, user claim value)``. Rows are made
-by ``manage.py link_external_identity``; there is no automatic creation and no match by email (Q165).
+The user is the TAP user an ``ExternalIdentity`` row links to ``(issuer id, user claim value)``, made by
+``manage.py link_external_identity``; failing a link, and only where the issuer states ``email_match``, the one
+existing active user whose email the token asserts and marks verified, inside the stated allow-lists (owner
+ruling Q166b). A link wins; nothing is ever created.
 
 Like ``tap_auth.agent_tokens`` it never raises for anything a request can send and logs neither the header nor
 the token. A JWKS that cannot be fetched is a refusal (``jwks_unavailable``), not a fault.
@@ -80,7 +82,27 @@ ISSUER_KEYS: Final[tuple[str, ...]] = (
     "scopes",
     "leeway_seconds",
     "jwks_cache_seconds",
+    "email_match",
 )
+
+#: The fields an issuer's ``email_match`` states when it is not ``null`` (the boot schema requires them all).
+EMAIL_MATCH_KEYS: Final[tuple[str, ...]] = ("email_claim", "email_verified_claim", "allowed_domains", "allowed_emails")
+
+
+@dataclass(frozen=True)
+class EmailMatch:
+    """How an issuer's token may name an existing TAP user by email (owner ruling Q166b).
+
+    The claim names are stated, never guessed. A token whose verified-flag claim is absent or not true gets no
+    email match. The email's domain must be in ``allowed_domains`` and, when ``allowed_emails`` is non-empty,
+    the email must be on it: the social adapter's own gate (``openid_connect.evaluate_access``).
+    """
+
+    email_claim: str
+    email_verified_claim: str
+    allowed_domains: frozenset[str]
+    allowed_emails: frozenset[str]
+
 
 _BEARER = re.compile(r"^[Bb][Ee][Aa][Rr][Ee][Rr] +([A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]*)$")
 
@@ -97,6 +119,7 @@ class IdpJwtIssuer:
     scopes: tuple[str, ...]
     leeway_seconds: int
     jwks_cache_seconds: int
+    email_match: EmailMatch | None
 
 
 @dataclass(frozen=True)
@@ -125,8 +148,20 @@ def issuers() -> tuple[IdpJwtIssuer, ...]:
             scopes=tuple(entry["scopes"]),
             leeway_seconds=entry["leeway_seconds"],
             jwks_cache_seconds=entry["jwks_cache_seconds"],
+            email_match=_email_match(entry["email_match"]),
         )
         for entry in raw
+    )
+
+
+def _email_match(raw: Mapping[str, Any] | None) -> EmailMatch | None:
+    if raw is None:
+        return None
+    return EmailMatch(
+        email_claim=raw["email_claim"],
+        email_verified_claim=raw["email_verified_claim"],
+        allowed_domains=frozenset(str(d).strip().lower() for d in raw["allowed_domains"]),
+        allowed_emails=frozenset(str(e).strip().lower() for e in raw["allowed_emails"]),
     )
 
 
@@ -176,6 +211,8 @@ class JwksUnavailable(Exception):
 class _KeySet:
     keys: dict[str, Any]
     fetched_at: float
+    # When an unknown kid last forced a refetch inside a fresh window; at most one per window (Q167c).
+    unknown_refetch_at: float | None = None
 
 
 _jwks_lock = threading.Lock()
@@ -185,7 +222,6 @@ _jwks: dict[str, _KeySet] = {}
 def _fetch_jwks(url: str) -> dict[str, Any]:
     """Fetch and parse ``url``: RSA signing keys by ``kid``. Only that URL: a redirect is refused, not followed."""
     import requests
-    from jwt.algorithms import RSAAlgorithm
 
     try:
         response = requests.get(url, timeout=JWKS_FETCH_TIMEOUT_SECONDS, allow_redirects=False)
@@ -202,29 +238,52 @@ def _fetch_jwks(url: str) -> dict[str, Any]:
         raise JwksUnavailable("no keys array")
     keys: dict[str, Any] = {}
     for jwk in entries:
-        if not isinstance(jwk, dict) or jwk.get("kty") != "RSA" or not isinstance(jwk.get("kid"), str):
-            continue
-        if jwk.get("use", "sig") != "sig" or jwk.get("alg", ALGORITHM) != ALGORITHM:
-            continue
-        try:
-            keys[jwk["kid"]] = RSAAlgorithm.from_jwk(jwk)
-        except Exception:  # noqa: BLE001 - one unusable key is skipped, not fatal to the set.
-            continue
+        key = _rsa_signing_key(jwk)
+        if key is not None:
+            keys[jwk["kid"]] = key
     return keys
 
 
-def _signing_key(issuer: IdpJwtIssuer, kid: str) -> Any | None:
-    """The key ``kid`` from ``issuer``'s JWKS: cached for ``jwks_cache_seconds``, refetched once on an unknown kid.
+def _rsa_signing_key(jwk: object) -> Any | None:
+    """The public key of one JWKS entry if it is an RSA signing key with a ``kid`` for RS256, else ``None``.
 
-    Serialized per process, so concurrent requests with an unknown kid cause one fetch, not one each.
+    An entry that is not one, or that does not parse as a key, is left out of the set rather than failing it:
+    an issuer may publish keys of other kinds beside its signing key.
+    """
+    from jwt.algorithms import RSAAlgorithm
+    from jwt.exceptions import InvalidKeyError
+
+    if not isinstance(jwk, dict) or jwk.get("kty") != "RSA" or not isinstance(jwk.get("kid"), str):
+        return None
+    if jwk.get("use", "sig") != "sig" or jwk.get("alg", ALGORITHM) != ALGORITHM:
+        return None
+    try:
+        return RSAAlgorithm.from_jwk(jwk)
+    except InvalidKeyError, ValueError, TypeError, KeyError:
+        return None
+
+
+def _signing_key(issuer: IdpJwtIssuer, kid: str) -> Any | None:
+    """The key ``kid`` from ``issuer``'s JWKS, cached for ``jwks_cache_seconds``.
+
+    A ``kid`` not in a fresh set refetches the set at once, so a rotated key works on its first token, but at
+    most once per ``jwks_cache_seconds`` window (owner ruling Q167c): a stream of tokens naming keys that do
+    not exist costs one fetch per window, not one each. Serialized per process.
     """
     with _jwks_lock:
+        now = time.monotonic()
         cached = _jwks.get(issuer.id)
-        fresh = cached is not None and time.monotonic() - cached.fetched_at < issuer.jwks_cache_seconds
-        if fresh and cached is not None and kid in cached.keys:
-            return cached.keys[kid]
+        if cached is not None and now - cached.fetched_at < issuer.jwks_cache_seconds:
+            if kid in cached.keys:
+                return cached.keys[kid]
+            last = cached.unknown_refetch_at
+            if last is not None and now - last < issuer.jwks_cache_seconds:
+                return None
+            keys = _fetch_jwks(issuer.jwks_url)
+            _jwks[issuer.id] = _KeySet(keys, now, unknown_refetch_at=now)
+            return keys.get(kid)
         keys = _fetch_jwks(issuer.jwks_url)
-        _jwks[issuer.id] = _KeySet(keys, time.monotonic())
+        _jwks[issuer.id] = _KeySet(keys, now)
         return keys.get(kid)
 
 
@@ -236,17 +295,29 @@ def _reset_jwks_for_tests() -> None:
 # -- verification --------------------------------------------------------------------------------------------
 
 
-def _handle(issuer: IdpJwtIssuer, subject: str = "") -> str:
+#: How the user was found, recorded in the credential handle (and so in the audit and the batch provenance):
+#: ``link`` (an ExternalIdentity row), ``email`` (a verified email on an existing user), or ``none``.
+MATCH_PATHS: Final[tuple[str, ...]] = ("link", "email", "none")
+
+
+def _handle(issuer: IdpJwtIssuer, subject: str = "", path: str = "") -> str:
+    """``<issuer id>[:<path>]:<16 hex of SHA-256(subject)>``: never the token, the subject or the email."""
     if not subject:
         return issuer.id
-    return f"{issuer.id}:{hashlib.sha256(subject.encode()).hexdigest()[:16]}"
+    digest = hashlib.sha256(subject.encode()).hexdigest()[:16]
+    return f"{issuer.id}:{path}:{digest}" if path else f"{issuer.id}:{digest}"
 
 
-def _fail(issuer: IdpJwtIssuer, reason: str, subject: str = "") -> IdpJwtVerdict:
+def _fail(issuer: IdpJwtIssuer, reason: str, subject: str = "", path: str = "") -> IdpJwtVerdict:
     if reason not in IDP_JWT_REASONS:  # a programming error, not a request outcome
         raise ValueError(f"unknown idp_jwt reason {reason!r}")
     return IdpJwtVerdict(
-        ok=False, user=None, client_id=issuer.id, scopes=(), credential_handle=_handle(issuer, subject), reason=reason
+        ok=False,
+        user=None,
+        client_id=issuer.id,
+        scopes=(),
+        credential_handle=_handle(issuer, subject, path),
+        reason=reason,
     )
 
 
@@ -296,6 +367,11 @@ def verify(authorization: str | None, issuer: IdpJwtIssuer) -> IdpJwtVerdict:
 
 
 def _principal(issuer: IdpJwtIssuer, claims: Mapping[str, Any]) -> IdpJwtVerdict:
+    """Find the TAP user: an explicit link first, then (if the issuer states one) a verified email match.
+
+    A link wins over an email match. A subject whose link was deactivated is refused outright and never falls
+    through to the email match: unlinking someone must stop them, whatever their token says.
+    """
     from tap_auth.agent_tokens import holds_delegation
     from tap_auth.models import ExternalIdentity, ExternalIdentityStatus
 
@@ -303,27 +379,61 @@ def _principal(issuer: IdpJwtIssuer, claims: Mapping[str, Any]) -> IdpJwtVerdict
     if not isinstance(subject, str) or not subject:
         return _fail(issuer, "malformed")
     link = (
-        ExternalIdentity.objects.filter(
-            provider_id=issuer.id,
-            provider_type=PROVIDER_TYPE,
-            subject=subject,
-            status=ExternalIdentityStatus.ACTIVE,
-        )
+        ExternalIdentity.objects.filter(provider_id=issuer.id, provider_type=PROVIDER_TYPE, subject=subject)
         .select_related("user")
         .first()
     )
-    user = link.user if link is not None else None
-    if user is None or not user.is_active:
-        return _fail(issuer, "unknown_principal", subject)
+    user: Any
+    if link is not None:
+        if link.status != ExternalIdentityStatus.ACTIVE or not link.user.is_active:
+            return _fail(issuer, "unknown_principal", subject, "link")
+        user, path = link.user, "link"
+    else:
+        user = _user_by_verified_email(issuer.email_match, claims)
+        if user is None:
+            return _fail(issuer, "unknown_principal", subject, "none")
+        path = "email"
     if not holds_delegation(user):
         # The same gate an OAuth token meets: a call made for a human by an agent needs ai.delegate
         # (req-tap-auth-oauth-delegated-actor-3). The policy also enforces it on every check (the ceiling).
-        return _fail(issuer, "not_delegated", subject)
+        return _fail(issuer, "not_delegated", subject, path)
     return IdpJwtVerdict(
         ok=True,
         user=user,
         client_id=issuer.id,
         scopes=issuer.scopes,
-        credential_handle=_handle(issuer, subject),
+        credential_handle=_handle(issuer, subject, path),
         reason="",
     )
+
+
+def _verified(value: Any) -> bool:
+    """A JSON ``true``, or the string ``"true"`` some issuers send, as ``openid_connect`` reads it. An absent
+    flag, or anything else, is not verified."""
+    if isinstance(value, bool):
+        return value
+    return isinstance(value, str) and value.strip().lower() == "true"
+
+
+def _user_by_verified_email(match: EmailMatch | None, claims: Mapping[str, Any]) -> Any | None:
+    """The one existing active user whose email the token asserts AND marks verified, inside the allow-lists.
+
+    ``None`` when the issuer states no email match, the claim is absent, the verified flag is absent or not
+    true, the domain or address is outside the allow-lists, or not exactly one active user has the email
+    (email is not unique in TAP, so two matches are refused rather than one picked). Nothing is created.
+    """
+    from django.contrib.auth import get_user_model
+
+    if match is None or not _verified(claims.get(match.email_verified_claim)):
+        return None
+    raw = claims.get(match.email_claim)
+    if not isinstance(raw, str):
+        return None
+    email = raw.strip().lower()
+    local, sep, domain = email.rpartition("@")
+    if not sep or not local or domain not in match.allowed_domains:
+        return None
+    if match.allowed_emails and email not in match.allowed_emails:
+        return None
+    users = list(get_user_model().objects.filter(email__iexact=email, is_active=True)[:2])
+    return users[0] if len(users) == 1 else None

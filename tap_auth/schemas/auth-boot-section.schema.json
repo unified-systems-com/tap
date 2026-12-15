@@ -356,7 +356,8 @@
           "user_claim",
           "scopes",
           "leeway_seconds",
-          "jwks_cache_seconds"
+          "jwks_cache_seconds",
+          "email_match"
         ],
         "properties": {
           "id": {
@@ -401,14 +402,63 @@
             "uniqueItems": true
           },
           "leeway_seconds": {
-            "description": "Clock leeway allowed on exp and nbf, in seconds. Stated per install; TAP's convention is 0, the leeway allauth applies to the ID tokens TAP already verifies (owner approval pending).",
+            "description": "Clock leeway allowed on exp and nbf, in seconds. Stated per install; TAP's convention is 0, the leeway allauth applies to the ID tokens TAP already verifies (owner ruling Q167a, 2026-12-15).",
             "type": "integer",
             "minimum": 0
           },
           "jwks_cache_seconds": {
-            "description": "How long a fetched key set is reused before it is fetched again, in seconds; a token naming a key not in the set refetches at once. TAP's convention is 300, PyJWT's PyJWKClient default (owner approval pending).",
+            "description": "How long a fetched key set is reused before it is fetched again, in seconds. A token naming a key not in a fresh set refetches at once, at most once per this window (Q167c). TAP's convention is 300, PyJWT's PyJWKClient default (owner ruling Q167b, 2026-12-15).",
             "type": "integer",
             "minimum": 1
+          },
+          "email_match": {
+            "description": "Whether, besides an explicit ExternalIdentity link, a token may name an existing active TAP user by an email it marks verified (owner ruling Q166b, 2026-12-15). Stated either way: null declares it off; an object turns it on. A link always wins over an email match, a deactivated link is never bypassed by one, and no user is ever created.",
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "email_claim",
+                  "email_verified_claim",
+                  "allowed_domains",
+                  "allowed_emails"
+                ],
+                "properties": {
+                  "email_claim": {
+                    "description": "The claim holding the email, named exactly; never guessed.",
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "email_verified_claim": {
+                    "description": "The claim the issuer sets true when it has verified that email, named exactly. A token without it, or with it not true, gets no email match.",
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "allowed_domains": {
+                    "description": "Email domains an email match may come from, as the social adapter's allowed_domains. Required and non-empty: there is no any-domain match.",
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  },
+                  "allowed_emails": {
+                    "description": "Individual emails an email match is narrowed to, within allowed_domains, as the social adapter's allowed_emails. Empty: domain-only.",
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 3
+                    },
+                    "uniqueItems": true
+                  }
+                }
+              }
+            ]
           }
         }
       }
