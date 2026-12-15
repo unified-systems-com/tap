@@ -266,7 +266,7 @@ test("entityType escapes the published name, and an empty value is a dash or the
 
 // Every string the table hands Tabulator is written with innerHTML: a formatter's return, a tooltip
 // function's return, a column title and a heading pop-over. A cell value is data, never markup, so each one
-// is escaped (spec-web-panels-standard-table, Column Configuration: "Every formatter escapes what it renders").
+// is escaped (req-web-stdpanel-table-config-33 for row data, req-web-stdpanel-table-config-34 for config text).
 const HOSTILE = "<img src=x onerror=window.__xss_marker=1>";
 const isInert = (out) => typeof out !== "string" || !/<img src=x/i.test(out);
 const hostileValues = [HOSTILE, {k: HOSTILE}, {[HOSTILE]: "v"}, [HOSTILE], [{name: HOSTILE, id: HOSTILE}]];

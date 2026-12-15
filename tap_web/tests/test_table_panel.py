@@ -1256,8 +1256,28 @@ class TestProjectionRows:
         ):
             assert needle in script, needle
 
+    @pytest.mark.spec("req-web-stdpanel-table-config-33")
+    @pytest.mark.spec("req-web-stdpanel-table-config-34")
+    def test_the_shipped_script_escapes_every_string_it_hands_tabulator(self):
+        """Where Node is absent the behaviour test below skips, so the escaping is pinned in the source."""
+        import re
+        from pathlib import Path
+
+        script = (Path(__file__).resolve().parents[1] / "static/tap_web/js/panel-table.js").read_text()
+        assert "return JSON.stringify(val);" not in script, "an object cell is escaped JSON text"
+        assert script.count("return _escapeHtml(JSON.stringify(val));") == 2, "Dimensions and edge Properties"
+        assert "if (!pair) return v;" not in script, "painBadge's unmapped value"
+        assert "col.tooltip = function (e, cell) { return _escapeHtml(cell.getValue()); };" in script
+        assert "title: _escapeHtml(spec.title)" in script
+        assert "col.headerTooltip = _escapeHtml(spec.header_tooltip);" in script
+        assert "return _escapeHtml(value) +" in script, "the group header label"
+        # A title or tooltip assigned straight from the spec would be markup again.
+        assert not re.search(r"title: spec\.title|headerTooltip = spec\.header_tooltip", script)
+
     @pytest.mark.spec("req-web-stdpanel-table-config-22")
     @pytest.mark.spec("req-web-stdpanel-table-config-23")
+    @pytest.mark.spec("req-web-stdpanel-table-config-33")
+    @pytest.mark.spec("req-web-stdpanel-table-config-34")
     def test_js_columns(self):
         """Run the node test of the column builders when node exists (the browser logic itself)."""
         import shutil
