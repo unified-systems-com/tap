@@ -41,6 +41,16 @@ class TapAuthConfig(AppConfig):
         # view. See tap_auth/health.py and spec-tap-cares-secrets.md
         # (Conditional Validation Lives In Health Probes).
         import tap_auth.signals  # noqa: F401  (registers the IdpGroupGrant provenance handlers)
+        # Password sign-in throttling stores no request text with a failed attempt
+        # (req-tap-auth-login-throttle-6; tap_auth.login_throttle.drop_request_text).
+        from axes.models import AccessAttempt
+        from django.db.models.signals import pre_save
+
+        from tap_auth.login_throttle import drop_request_text
+
+        pre_save.connect(
+            drop_request_text, sender=AccessAttempt, dispatch_uid="tap_auth.login_throttle.drop_request_text"
+        )
         from tap_grid.caller_context import reserve_batch_metadata_keys
 
         # Credential provenance on every batch a credentialed request creates (owner ruling Q13a).

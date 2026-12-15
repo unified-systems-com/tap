@@ -829,7 +829,9 @@ AXES_ENABLED = True
 AXES_HANDLER = "axes.handlers.database.AxesDatabaseHandler"
 # Keyed on the username AND the client address together, so failures from one address cannot lock
 # the same username out at another (req-tap-auth-login-throttle-2). Behind a proxy every client
-# has the proxy's address (see AXES_CLIENT_IP_CALLABLE), and this keys on the username alone.
+# has the proxy's address (see AXES_CLIENT_IP_CALLABLE), and this keys on the username alone: anyone
+# who knows a username can lock it out there, again after every cool-off, until the client address
+# behind the proxy is known (tap#706). This is a temporary rate limit, not a per-account ceiling.
 AXES_LOCKOUT_PARAMETERS = [["username", "ip_address"]]
 # PROPOSED NUMBER — 5 consecutive failures per username+address. Sources: NIST SP 800-63B (rev 3)
 # §5.2.2 sets the ceiling, "no more than 100" consecutive failed attempts on one account; OWASP's
@@ -843,11 +845,14 @@ AXES_LOCK_OUT_AT_FAILURE = True
 # never a permanent one: OWASP's cheat sheet warns lockout can be turned into a denial of service,
 # and NIST 800-63B §5.2.2 offers delays rather than disabling the account). OWASP's own example
 # duration is ten minutes. Too short: more guesses per hour. Too long: a locked-out admin waits,
-# or an operator clears it (`manage.py axes_reset_ip_username <ip> <username>`).
+# or an operator clears it (`manage.py axes_reset_ip_username <ip> <lower-cased username>`).
 AXES_COOLOFF_TIME = timedelta(minutes=15)
 AXES_LOCKOUT_TIERS = None
-# A refused attempt during a lockout does NOT restart the cool-off: an attacker hammering a
-# username behind a shared proxy address cannot hold the real user out indefinitely.
+# A refused attempt during a lockout does NOT restart the cool-off, so one lockout ends
+# AXES_COOLOFF_TIME after the failure that set it, however many attempts follow. It does NOT stop a
+# fresh series of failures after the cool-off from locking the pair again: nothing caps how many
+# lockouts a pair (behind a shared proxy, a username) can be put through. Lockout tiers or a cap are
+# numbers for the owner, not set here.
 AXES_RESET_COOL_OFF_ON_FAILURE_DURING_LOCKOUT = False
 # A successful sign-in clears that username+address's failures — the count is of CONSECUTIVE
 # failures (NIST 800-63B §5.2.2).
@@ -861,15 +866,18 @@ AXES_CLIENT_IP_CALLABLE = "tap_auth.login_throttle.client_ip"
 # The credential keys authenticate() is given by both login forms: field NAMES, not values. Spelled
 # as one tuple because hardcoded-credential scanners mistake a field-name literal assigned to a
 # setting with that word in its name for a secret (Prospector's dodgy has no line-level ignore). The
-# username comes from these credentials, with no transform; axes masks the second field in what it
-# stores.
+# username comes from these credentials; axes masks the second field in what it would log.
 _SIGN_IN_FORM_FIELDS = ("username", "password")
 AXES_USERNAME_FORM_FIELD = _SIGN_IN_FORM_FIELDS[0]
-AXES_USERNAME_CALLABLE = None
+# Lower-cased, because a sign-in resolves usernames case-insensitively (TapAllauthBackend, through
+# allauth's get_user_by_username): every spelling of one account shares one count
+# (tap_auth.login_throttle.username_key; req-tap-auth-login-throttle-2).
+AXES_USERNAME_CALLABLE = "tap_auth.login_throttle.username_key"
 AXES_PASSWORD_FORM_FIELD = _SIGN_IN_FORM_FIELDS[1]
-# What is masked in the GET/POST text axes stores with an attempt. axes always masks `password`
-# and AXES_PASSWORD_FORM_FIELD; the CSRF token is masked too. The username is NOT masked here: the
-# attempted username is the record's point, and it is already in the attempt's username column.
+# What axes masks in request text. TAP stores none of that text at all: tap_auth's ready() connects
+# tap_auth.login_throttle.drop_request_text, which empties AccessAttempt.get_data and post_data
+# before every save (axes has no setting for that). This list still masks the CSRF token wherever
+# axes formats request text; axes always masks `password` and AXES_PASSWORD_FORM_FIELD.
 AXES_SENSITIVE_PARAMETERS = ["csrfmiddlewaretoken"]
 # The lockout answer: one fixed 429 (tap_auth.login_throttle.lockout_response). With a callable set
 # axes renders no template, redirects nowhere and sends no CORS header, so those settings are
@@ -890,7 +898,10 @@ AXES_IP_WHITELIST = None
 AXES_IP_BLACKLIST = None
 AXES_WHITELIST_CALLABLE = None
 AXES_CLIENT_STR_CALLABLE = None
-# Recorded: the failed attempts themselves (AccessAttempt, cleared by the cool-off). Not recorded:
+# Recorded: the failed attempts themselves (AccessAttempt: username, address, user agent, path, time,
+# count). axes DELETES every row older than the cool-off, for every user, each time it handles a
+# sign-in failure, success or logout; with no sign-in activity the rows stay until the next one. A
+# periodic cleanup is a separate decision (owner Q143), not built here. Not recorded:
 # axes's success log and its per-user failure history, which would be a second, unbounded login
 # audit trail beside TAP's own (and the failure history carries its own retention count).
 AXES_DISABLE_ACCESS_LOG = True

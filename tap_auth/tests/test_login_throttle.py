@@ -257,3 +257,55 @@ def test_operator_unlock_command(admin_user: Any) -> None:
     response = _admin_post(client, USERNAME, RIGHT_ENTRY)
     assert response.status_code == 302
     assert _signed_in(client)
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-auth-login-throttle-6")
+def test_no_request_text_is_stored(admin_user: Any) -> None:
+    """An extra field's value never reaches the attempt row; axes alone would store the whole form body."""
+    canary = "login-throttle-canary-7f3a"
+    client = _client()
+    client.post(
+        ADMIN_LOGIN + f"?extra_query={canary}",
+        {"username": USERNAME, "password": WRONG_ENTRY, "next": "/admin/", "extra_field": canary},
+    )
+    client.post(ALLAUTH_LOGIN, {"login": USERNAME, "password": WRONG_ENTRY, "extra_field": canary})
+
+    attempts = list(AccessAttempt.objects.filter(username=USERNAME))
+    assert len(attempts) == 1 and attempts[0].failures_since_start == 2  # both paths, create then update
+    stored = " ".join(str(getattr(attempts[0], field.attname)) for field in AccessAttempt._meta.concrete_fields)
+    assert canary not in stored
+    assert attempts[0].get_data == attempts[0].post_data == ""
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-auth-login-throttle-2")
+def test_case_variants_of_one_username_share_one_count(admin_user: Any) -> None:
+    variants = [USERNAME.upper(), USERNAME.title(), USERNAME]
+    # Precondition: every spelling signs in as the same account, which is why they must share a count.
+    for spelling in variants:
+        probe = _client(OTHER_ADDRESS)
+        assert _admin_post(probe, spelling, RIGHT_ENTRY).status_code == 302
+        assert probe.session[SESSION_KEY] == str(admin_user.pk)
+
+    client = _client()
+    for n in range(settings.AXES_FAILURE_LIMIT):
+        _admin_post(client, variants[n % len(variants)], WRONG_ENTRY)
+
+    assert set(AccessAttempt.objects.values_list("username", flat=True)) == {USERNAME}
+    for spelling in variants:
+        assert _admin_post(_client(), spelling, RIGHT_ENTRY).status_code == 429
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-auth-login-throttle-9")
+def test_expired_attempts_are_deleted_at_the_next_sign_in_event(admin_user: Any, clock: _Clock) -> None:
+    _admin_post(_client(), USERNAME, WRONG_ENTRY)
+    assert AccessAttempt.objects.filter(username=USERNAME).exists()
+
+    clock.advance(settings.AXES_COOLOFF_TIME + timedelta(seconds=1))
+    # Any user's sign-in event, from any address, runs the sweep.
+    _admin_post(_client(OTHER_ADDRESS), "someone-else", WRONG_ENTRY)
+
+    assert not AccessAttempt.objects.filter(username=USERNAME).exists()
+    assert AccessAttempt.objects.filter(username="someone-else").exists()
