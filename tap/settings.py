@@ -859,9 +859,10 @@ AXES_ONLY_ADMIN_SITE = False
 # The client address is the connecting peer, never a forwarded header (tap_auth.login_throttle).
 AXES_CLIENT_IP_CALLABLE = "tap_auth.login_throttle.client_ip"
 # The credential keys authenticate() is given by both login forms: field NAMES, not values. Spelled
-# as one tuple because hardcoded-credential scanners read `<...PASSWORD...> = "password"` as a secret
-# (Prospector's dodgy has no line-level ignore). The username comes from these credentials, with no
-# transform; axes masks the second field in what it stores.
+# as one tuple because hardcoded-credential scanners mistake a field-name literal assigned to a
+# setting with that word in its name for a secret (Prospector's dodgy has no line-level ignore). The
+# username comes from these credentials, with no transform; axes masks the second field in what it
+# stores.
 _SIGN_IN_FORM_FIELDS = ("username", "password")
 AXES_USERNAME_FORM_FIELD = _SIGN_IN_FORM_FIELDS[0]
 AXES_USERNAME_CALLABLE = None
