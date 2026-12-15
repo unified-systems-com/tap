@@ -91,7 +91,8 @@ def username_key(request: HttpRequest, credentials: dict[str, Any] | None) -> st
 
     width = AccessAttempt._meta.get_field("username").max_length
     if width is not None and len(lowered) > width:
-        return "sha256:" + hashlib.sha256(lowered.encode("utf-8")).hexdigest()
+        digest_key = "sha256:" + hashlib.sha256(lowered.encode("utf-8")).hexdigest()
+        return digest_key
     return lowered
 
 
