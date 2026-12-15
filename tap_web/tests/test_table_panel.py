@@ -1256,8 +1256,47 @@ class TestProjectionRows:
         ):
             assert needle in script, needle
 
+    @pytest.mark.spec("req-web-stdpanel-table-config-33")
+    @pytest.mark.spec("req-web-stdpanel-table-config-34")
+    def test_the_shipped_script_escapes_every_string_it_hands_tabulator(self):
+        """Where Node is absent the behaviour test below skips, so the escaping is pinned in the source."""
+        import re
+        from pathlib import Path
+
+        web = Path(__file__).resolve().parents[1]
+        script = (web / "static/tap_web/js/panel-table.js").read_text()
+        assert "return JSON.stringify(val);" not in script, "an object cell is escaped JSON text"
+        assert script.count("return _escapeHtml(JSON.stringify(val));") == 2, "Dimensions and edge Properties"
+        assert "if (!pair) return v;" not in script, "painBadge's unmapped value"
+        assert "col.tooltip = function (e, cell) { return _escapeHtml(cell.getValue()); };" in script
+        assert "title: _escapeHtml(spec.title)" in script
+        assert "col.headerTooltip = _escapeHtml(spec.header_tooltip);" in script
+        # A title or tooltip assigned straight from the spec would be markup again.
+        assert not re.search(r"title: spec\.title|headerTooltip = spec\.header_tooltip", script)
+        # The ID cell and its tooltip, and the Last Edited fallback without the local-time helper.
+        assert 'return _escapeHtml(val.length > 8 ? "\\u2026" + val.slice(-8) : val);' in script
+        assert "      tooltip: function (e, cell) {\n        return _escapeHtml(cell.getValue());\n      }," in script
+        assert "if (window.TapLocalTime) return window.TapLocalTime.formatEl(val);\n        return _escapeHtml(val);" in script
+        # Numbers from the config that reach markup are read as numbers.
+        assert "var W = Number(params.width) || 120, H = Number(params.height) || 24, pad = 3;" in script
+        assert "var minN = Number(b.min_n) || 3;" in script
+        # The group header is DOM: the label a text node, the count set as textContent; no markup string.
+        assert "tableOptions.groupHeader = _groupHeader;" in script
+        header = script[script.index("function _groupHeader(value, count) {") :]
+        header = header[: header.index("\n  }\n")]
+        assert "header.appendChild(document.createTextNode(_safeStr(value) + \" \"));" in header
+        assert 'tally.textContent = "(" + count + ")";' in header
+        assert "<span" not in header and "innerHTML" not in header
+        # Every default column names its formatter: the five text columns name Tabulator's escaping plaintext.
+        assert script.count('formatter: "plaintext",') == 5
+        # tap_viz's graph-panel escaper also escapes quotes, since its result lands in an attribute.
+        graph = (web.parent / "tap_viz/static/tap_viz/js/panel-graph.js").read_text()
+        assert """return div.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");""" in graph
+
     @pytest.mark.spec("req-web-stdpanel-table-config-22")
     @pytest.mark.spec("req-web-stdpanel-table-config-23")
+    @pytest.mark.spec("req-web-stdpanel-table-config-33")
+    @pytest.mark.spec("req-web-stdpanel-table-config-34")
     def test_js_columns(self):
         """Run the node test of the column builders when node exists (the browser logic itself)."""
         import shutil

@@ -10,7 +10,18 @@ import vm from "node:vm";
 const src = readFileSync(new URL("../../static/tap_web/js/panel-table.js", import.meta.url), "utf8");
 const seam = {};
 const window = {__TAP_TABLE_TEST__: seam, location: {href: "http://x/", origin: "http://x", pathname: "/"}};
-const document = {readyState: "complete", addEventListener() {}, querySelectorAll: () => [], documentElement: {}};
+// The smallest DOM the builders touch: elements with children, a style bag and textContent, and text nodes.
+const makeNode = (nodeType, tagName, text) => ({
+    nodeType, tagName, childNodes: [], style: {}, _text: text,
+    appendChild(child) { this.childNodes.push(child); return child; },
+    set textContent(value) { this.childNodes = [makeNode(3, undefined, String(value))]; },
+    get textContent() { return this.nodeType === 3 ? this._text : this.childNodes.map((c) => c.textContent).join(""); },
+});
+const document = {
+    readyState: "complete", addEventListener() {}, querySelectorAll: () => [], documentElement: {},
+    createElement: (tag) => makeNode(1, tag.toUpperCase()),
+    createTextNode: (text) => makeNode(3, undefined, String(text)),
+};
 vm.runInNewContext(src, {window, document, history: {}, sessionStorage: {}, console, URL});
 const {buildCustomColumns, resolveFieldPaths} = seam;
 
@@ -262,4 +273,163 @@ test("entityType escapes the published name, and an empty value is a dash or the
     assert.match(et("t__x", {types: {t__x: {name: "<b>&", icon: ""}}}), /&lt;b&gt;&amp;/);
     assert.match(et("", {types}), /–/);
     assert.equal(render({field: "t", title: "T", formatter: "entityType", empty_text: "none"}, null), "none");
+});
+
+// Every string the table hands Tabulator is written with innerHTML: a formatter's return, a tooltip
+// function's return, a column title and a heading pop-over. Text and attribute values that come from a row or
+// the panel config are escaped for where they land; only the renderer's own markup (spans, anchors, SVG) is
+// markup (req-web-stdpanel-table-config-33 for row data, req-web-stdpanel-table-config-34 for config text).
+const HOSTILE = "<img src=x onerror=window.__xss_marker=1>";
+const HOSTILE_ATTR = '"><img src=x onerror=window.__xss_marker=1>';
+// The renderer builds DOM only from these elements; an element of any other kind came from input.
+const RENDERER_ELEMENTS = new Set(["SPAN", "TIME"]);
+const nodeIsInert = (node) => {
+    if (node.nodeType === 3) return true;
+    if (node.nodeType !== 1 || !RENDERER_ELEMENTS.has(node.tagName)) return false;
+    return node.childNodes.every(nodeIsInert);
+};
+// A string result is inert when no input markup survives in it; anything else only when it is a DOM node
+// holding the renderer's own elements and text.
+const isInert = (out) => {
+    if (typeof out === "string") return !/<img/i.test(out);
+    return out !== null && typeof out === "object" && typeof out.nodeType === "number" && nodeIsInert(out);
+};
+const hostileValues = [HOSTILE, HOSTILE_ATTR, {k: HOSTILE}, {[HOSTILE]: "v"}, [HOSTILE], [{name: HOSTILE, id: HOSTILE}]];
+const hostileRow = {
+    entity_id: HOSTILE, name: HOSTILE, entity_type: HOSTILE, updated_at: HOSTILE,
+    dimensions: {"dataclass.customer": HOSTILE}, data: {conclusion: HOSTILE, properties: {k: HOSTILE}},
+};
+const hostileCell = (value, row = hostileRow, rows = [row]) => {
+    const table = {getData: () => rows};
+    return {getValue: () => value, getRow: () => ({getData: () => row, getTable: () => table}), getTable: () => table};
+};
+const defaultColumn = (columns, title) => columns.find((c) => c.title === title);
+
+test("every default node and edge column names its formatter: no column renders by a silent default", () => {
+    for (const col of [...seam.COMMON_METADATA_COLUMNS, ...seam.EDGE_COLUMNS]) {
+        assert.ok(typeof col.formatter === "function" || col.formatter === "plaintext", `${col.title || col.field}`);
+    }
+});
+
+test("the default node columns escape a hostile dimension, id and timestamp", () => {
+    // The icon column builds an <img> element and sets its src as a property (no markup); its address is the
+    // server's catalog, never a row value.
+    for (const col of seam.COMMON_METADATA_COLUMNS.filter((c) => c.field !== "display.tap_viz.icon_url")) {
+        for (const v of hostileValues) {
+            // "plaintext" is Tabulator's own formatter, which escapes the value.
+            if (typeof col.formatter === "function") assert.ok(isInert(col.formatter(hostileCell(v), {}, () => {})), `${col.title} formatter ${JSON.stringify(v)}`);
+            if (col.tooltip) assert.ok(isInert(col.tooltip({}, hostileCell(v))), `${col.title} tooltip`);
+        }
+    }
+});
+
+test("the ID cell escapes markup in the last eight characters, and its tooltip escapes the whole value", () => {
+    const id = defaultColumn(seam.COMMON_METADATA_COLUMNS, "ID");
+    assert.equal(id.formatter(cellOf("0123456789<img/>")), "…89&lt;img/&gt;");
+    assert.equal(id.formatter(cellOf("<b>")), "&lt;b&gt;");
+    assert.equal(id.formatter(cellOf("11111111-2222-3333-4444-555555555555")), "…55555555");
+    assert.equal(id.tooltip({}, cellOf(HOSTILE)), "&lt;img src=x onerror=window.__xss_marker=1&gt;");
+    assert.equal(id.tooltip({}, cellOf("abc")), "abc");
+});
+
+test("Last Edited without the local-time helper shows the raw value as escaped text", () => {
+    assert.equal(window.TapLocalTime, undefined, "the helper is absent in this harness");
+    const edited = defaultColumn(seam.COMMON_METADATA_COLUMNS, "Last Edited");
+    assert.equal(edited.formatter(cellOf(HOSTILE)), "&lt;img src=x onerror=window.__xss_marker=1&gt;");
+    assert.equal(edited.formatter(cellOf("2026-12-14T10:00:00Z")), "2026-12-14T10:00:00Z");
+    assert.equal(edited.formatter(cellOf("")), "");
+});
+
+test("the Dimensions cell shows the same text for a benign map, and a hostile value only as text", () => {
+    const dims = defaultColumn(seam.COMMON_METADATA_COLUMNS, "Dimensions");
+    assert.equal(dims.formatter(cellOf({env: "prod"})), "{&quot;env&quot;:&quot;prod&quot;}");
+    assert.equal(
+        dims.formatter(cellOf({tag: HOSTILE})),
+        "{&quot;tag&quot;:&quot;&lt;img src=x onerror=window.__xss_marker=1&gt;&quot;}",
+    );
+    assert.equal(dims.formatter(cellOf(null)), "");
+});
+
+test("the default edge columns escape hostile properties", () => {
+    for (const col of seam.EDGE_COLUMNS) {
+        if (typeof col.formatter !== "function") continue;
+        for (const v of hostileValues) assert.ok(isInert(col.formatter(hostileCell(v), {}, () => {})), `${col.title} ${JSON.stringify(v)}`);
+    }
+});
+
+test("every named formatter escapes a hostile value, with and without params", () => {
+    const names = Object.keys(seam.FORMATTERS);
+    assert.ok(names.includes("painBadge") && names.includes("json"), "the sweep reaches every formatter");
+    for (const name of names) {
+        for (const params of [{}, {href_template: "/x/{name}", href_field: "name", label_field: "name", show_text: true}]) {
+            for (const v of hostileValues) {
+                const out = seam.FORMATTERS[name](hostileCell(v), params, () => {});
+                assert.ok(isInert(out), `${name} ${JSON.stringify(params)} ${JSON.stringify(v)}: ${out}`);
+            }
+        }
+    }
+});
+
+// Runs with a start, an end and a group, so the sparkline draws its SVG and the baseline reaches its branches.
+const runRow = (id, startMin, endMin) => ({
+    entity_id: id, g: "grp", data: {conclusion: "success"},
+    s: new Date(Date.UTC(2026, 0, 1, 0, startMin)).toISOString(), e: new Date(Date.UTC(2026, 0, 1, 0, endMin)).toISOString(),
+});
+
+test("a sparkline's size from the config is read as a number, never written into the SVG as text", () => {
+    const rows = [runRow("a", 0, 2), runRow("b", 10, 13), runRow("c", 20, 21)];
+    const params = {start: "s", end: "e", group_by: ["g"], width: HOSTILE_ATTR, height: HOSTILE_ATTR};
+    const out = seam.FORMATTERS.sparkline(hostileCell(null, rows[0], rows), params, () => {});
+    assert.match(out, /^<svg width="120" height="24" viewBox="0 0 120 24"/, "a non-number falls back to the default size");
+    assert.ok(isInert(out), out);
+    const sized = seam.FORMATTERS.sparkline(hostileCell(null, rows[0], rows), {...params, width: 200, height: "30"}, () => {});
+    assert.match(sized, /^<svg width="200" height="30"/, "a number, or a numeric string, is the size");
+});
+
+test("a baseline's min_n from the config is read as a number in the thin-history and ratio branches", () => {
+    const params = {start: "s", end: "e", baseline: {group_by: ["g"], min_n: HOSTILE_ATTR}};
+    const thin = [runRow("a", 0, 2), runRow("b", 10, 13)];
+    for (const name of ["baselineRatio", "baselineN"]) {
+        const out = seam.FORMATTERS[name](hostileCell(null, thin[0], thin), params, () => {});
+        assert.ok(isInert(out), `${name}: ${out}`);
+        assert.match(out, /3 needed/, `${name}: a non-number min_n falls back to 3`);
+    }
+    const enough = [runRow("a", 0, 2), runRow("b", 10, 12), runRow("c", 20, 22), runRow("d", 30, 32)];
+    const ratio = seam.FORMATTERS.baselineRatio(hostileCell(null, enough[0], enough), params, () => {});
+    assert.match(ratio, /median 2m 00s over 3 comparable run\(s\)/, "the ratio branch is reached");
+    assert.ok(isInert(ratio), ratio);
+});
+
+test("a group section's header is DOM: the label is a text node and the count a muted span", () => {
+    const header = seam.groupHeader(HOSTILE, 4);
+    assert.ok(isInert(header));
+    assert.equal(header.tagName, "SPAN");
+    const [label, tally] = header.childNodes;
+    assert.equal(label.nodeType, 3);
+    assert.equal(label.textContent, `${HOSTILE} `);
+    assert.equal(tally.tagName, "SPAN");
+    assert.equal(tally.textContent, "(4)");
+    assert.deepEqual({...tally.style}, {color: "rgb(var(--tap-gray-500))", fontWeight: "400", marginLeft: "8px"});
+    assert.equal(seam.groupHeader(null, 0).textContent, " (0)");
+});
+
+test("a full_value tooltip, a column title and a heading pop-over are escaped text", () => {
+    const [col] = buildCustomColumns([{field: "name", title: HOSTILE, header_tooltip: HOSTILE_ATTR, tooltip: "full_value"}]);
+    assert.ok(isInert(col.tooltip({}, hostileCell(HOSTILE))));
+    assert.equal(col.tooltip({}, hostileCell("a & b")), "a &amp; b");
+    assert.ok(isInert(col.title));
+    assert.ok(isInert(col.headerTooltip));
+    assert.equal(buildCustomColumns([{field: "f", title: "Plain title"}])[0].title, "Plain title");
+    const [group] = buildCustomColumns([{title: HOSTILE, columns: [{field: "a", title: "A"}]}]);
+    assert.ok(isInert(group.title));
+});
+
+test("the inertness check itself refuses input markup, as a string or as an element", () => {
+    assert.equal(isInert(HOSTILE), false);
+    assert.equal(isInert(document.createElement("img")), false);
+    assert.equal(isInert(undefined), false);
+    assert.equal(isInert({}), false);
+    const span = document.createElement("span");
+    span.appendChild(document.createTextNode(HOSTILE));
+    assert.equal(isInert(span), true);
 });
