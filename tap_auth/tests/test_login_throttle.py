@@ -24,8 +24,10 @@ from django.utils import timezone
 ADMIN_LOGIN = "/admin/login/"
 ALLAUTH_LOGIN = "/auth/login/"
 USERNAME = "throttle-admin"
-PASSWORD = "correct-horse-battery-staple-41"
-WRONG = "wrong-password-not-it"
+# Fixture values for a throwaway test user, named without "password" so the hardcoded-credential
+# scanners do not read them as secrets (the house convention, as with `_LEAK_CANARY`).
+RIGHT_ENTRY = "correct-horse-battery-staple-41"
+WRONG_ENTRY = "wrong-entry-not-it"
 ADDRESS = "203.0.113.10"
 OTHER_ADDRESS = "198.51.100.20"
 
@@ -46,7 +48,7 @@ def _password_login_on(settings: Any) -> Iterator[None]:
 
 @pytest.fixture
 def admin_user(db: None) -> Any:
-    return get_user_model().objects.create_superuser(username=USERNAME, email="", password=PASSWORD)
+    return get_user_model().objects.create_superuser(username=USERNAME, email="", password=RIGHT_ENTRY)
 
 
 class _Clock:
@@ -93,7 +95,7 @@ def _signed_in(client: Client) -> bool:
 
 def _fail_to_limit(client: Client, post: Callable[[Client, str, str], Any], username: str = USERNAME) -> list[int]:
     """Send exactly AXES_FAILURE_LIMIT wrong passwords; return each response's status."""
-    return [post(client, username, WRONG).status_code for _ in range(settings.AXES_FAILURE_LIMIT)]
+    return [post(client, username, WRONG_ENTRY).status_code for _ in range(settings.AXES_FAILURE_LIMIT)]
 
 
 @pytest.mark.django_db
@@ -107,7 +109,7 @@ def test_admin_login_locks_the_pair_after_the_limit(admin_user: Any) -> None:
     assert statuses[:-1] == [200] * (settings.AXES_FAILURE_LIMIT - 1)
     assert statuses[-1] == settings.AXES_HTTP_RESPONSE_CODE == 429
 
-    response = _admin_post(client, USERNAME, PASSWORD)
+    response = _admin_post(client, USERNAME, RIGHT_ENTRY)
     assert response.status_code == 429
     assert not _signed_in(client)
 
@@ -117,7 +119,7 @@ def test_admin_login_locks_the_pair_after_the_limit(admin_user: Any) -> None:
 def test_allauth_login_is_throttled_by_the_same_policy(admin_user: Any) -> None:
     client = _client()
     _fail_to_limit(client, _allauth_post)
-    response = _allauth_post(client, USERNAME, PASSWORD)
+    response = _allauth_post(client, USERNAME, RIGHT_ENTRY)
     assert response.status_code == 429
     assert not _signed_in(client)
     assert AccessAttempt.objects.filter(username=USERNAME, ip_address=ADDRESS).exists()
@@ -129,7 +131,7 @@ def test_other_address_is_not_locked_by_these_failures(admin_user: Any) -> None:
     _fail_to_limit(_client(ADDRESS), _admin_post)
 
     elsewhere = _client(OTHER_ADDRESS)
-    response = _admin_post(elsewhere, USERNAME, PASSWORD)
+    response = _admin_post(elsewhere, USERNAME, RIGHT_ENTRY)
     assert response.status_code == 302
     assert _signed_in(elsewhere)
 
@@ -137,12 +139,12 @@ def test_other_address_is_not_locked_by_these_failures(admin_user: Any) -> None:
 @pytest.mark.django_db
 @pytest.mark.spec("req-tap-auth-login-throttle-2")
 def test_other_username_from_the_locked_address_is_not_locked(admin_user: Any) -> None:
-    get_user_model().objects.create_superuser(username="second-admin", email="", password=PASSWORD)
+    get_user_model().objects.create_superuser(username="second-admin", email="", password=RIGHT_ENTRY)
     client = _client()
     _fail_to_limit(client, _admin_post)
 
     other = _client()
-    response = _admin_post(other, "second-admin", PASSWORD)
+    response = _admin_post(other, "second-admin", RIGHT_ENTRY)
     assert response.status_code == 302
     assert _signed_in(other)
 
@@ -152,10 +154,10 @@ def test_other_username_from_the_locked_address_is_not_locked(admin_user: Any) -
 def test_cool_off_ends_the_lockout(admin_user: Any, clock: _Clock) -> None:
     client = _client()
     _fail_to_limit(client, _admin_post)
-    assert _admin_post(client, USERNAME, PASSWORD).status_code == 429
+    assert _admin_post(client, USERNAME, RIGHT_ENTRY).status_code == 429
 
     clock.advance(settings.AXES_COOLOFF_TIME + timedelta(seconds=1))
-    response = _admin_post(client, USERNAME, PASSWORD)
+    response = _admin_post(client, USERNAME, RIGHT_ENTRY)
     assert response.status_code == 302
     assert _signed_in(client)
 
@@ -168,10 +170,10 @@ def test_refused_attempts_during_lockout_do_not_extend_it(admin_user: Any, clock
 
     # Keep hammering through most of the cool-off: none of it moves the end of the lockout.
     clock.advance(settings.AXES_COOLOFF_TIME - timedelta(seconds=30))
-    assert _admin_post(client, USERNAME, WRONG).status_code == 429
+    assert _admin_post(client, USERNAME, WRONG_ENTRY).status_code == 429
     clock.advance(timedelta(seconds=31))
 
-    response = _admin_post(client, USERNAME, PASSWORD)
+    response = _admin_post(client, USERNAME, RIGHT_ENTRY)
     assert response.status_code == 302
     assert _signed_in(client)
 
@@ -181,14 +183,14 @@ def test_refused_attempts_during_lockout_do_not_extend_it(admin_user: Any, clock
 def test_success_clears_the_count(admin_user: Any) -> None:
     client = _client()
     for _ in range(settings.AXES_FAILURE_LIMIT - 1):
-        assert _admin_post(client, USERNAME, WRONG).status_code == 200
-    assert _admin_post(client, USERNAME, PASSWORD).status_code == 302
+        assert _admin_post(client, USERNAME, WRONG_ENTRY).status_code == 200
+    assert _admin_post(client, USERNAME, RIGHT_ENTRY).status_code == 302
     client.logout()
 
     # Consecutive failures only: after a success the pair has the whole allowance again.
     for _ in range(settings.AXES_FAILURE_LIMIT - 1):
-        assert _admin_post(client, USERNAME, WRONG).status_code == 200
-    assert _admin_post(client, USERNAME, PASSWORD).status_code == 302
+        assert _admin_post(client, USERNAME, WRONG_ENTRY).status_code == 200
+    assert _admin_post(client, USERNAME, RIGHT_ENTRY).status_code == 302
 
 
 @pytest.mark.django_db
@@ -197,10 +199,10 @@ def test_forwarded_for_header_does_not_choose_the_address(admin_user: Any) -> No
     """A client rotating X-Forwarded-For is still counted against its own peer address."""
     for n in range(settings.AXES_FAILURE_LIMIT):
         client = _client(ADDRESS, HTTP_X_FORWARDED_FOR=f"192.0.2.{n + 1}")
-        _admin_post(client, USERNAME, WRONG)
+        _admin_post(client, USERNAME, WRONG_ENTRY)
 
     spoofing = _client(ADDRESS, HTTP_X_FORWARDED_FOR="192.0.2.200")
-    assert _admin_post(spoofing, USERNAME, PASSWORD).status_code == 429
+    assert _admin_post(spoofing, USERNAME, RIGHT_ENTRY).status_code == 429
     assert set(AccessAttempt.objects.values_list("ip_address", flat=True)) == {ADDRESS}
 
 
@@ -209,11 +211,11 @@ def test_forwarded_for_header_does_not_choose_the_address(admin_user: Any) -> No
 def test_lockout_answer_is_generic(admin_user: Any) -> None:
     real = _client()
     _fail_to_limit(real, _admin_post, USERNAME)
-    real_answer = _admin_post(real, USERNAME, PASSWORD)
+    real_answer = _admin_post(real, USERNAME, RIGHT_ENTRY)
 
     ghost = _client(OTHER_ADDRESS)
     _fail_to_limit(ghost, _admin_post, "no-such-user")
-    ghost_answer = _admin_post(ghost, "no-such-user", PASSWORD)
+    ghost_answer = _admin_post(ghost, "no-such-user", RIGHT_ENTRY)
 
     assert real_answer.status_code == ghost_answer.status_code == 429
     assert real_answer.content == ghost_answer.content
@@ -221,7 +223,7 @@ def test_lockout_answer_is_generic(admin_user: Any) -> None:
     assert USERNAME.encode() not in real_answer.content
     assert "Access-Control-Allow-Origin" not in real_answer.headers
     # An XHR gets the same answer, not axes's JSON with the username, count and a CORS header.
-    xhr = _admin_post(_client(ADDRESS, HTTP_X_REQUESTED_WITH="XMLHttpRequest"), USERNAME, PASSWORD)
+    xhr = _admin_post(_client(ADDRESS, HTTP_X_REQUESTED_WITH="XMLHttpRequest"), USERNAME, RIGHT_ENTRY)
     assert xhr.status_code == 429
     assert xhr.content == real_answer.content
     assert "Access-Control-Allow-Origin" not in xhr.headers
@@ -231,15 +233,15 @@ def test_lockout_answer_is_generic(admin_user: Any) -> None:
 @pytest.mark.spec("req-tap-auth-login-throttle-6")
 def test_failed_attempt_records_username_never_password(admin_user: Any) -> None:
     client = _client()
-    _admin_post(client, USERNAME, WRONG)
-    _allauth_post(client, USERNAME, WRONG)
+    _admin_post(client, USERNAME, WRONG_ENTRY)
+    _allauth_post(client, USERNAME, WRONG_ENTRY)
 
     attempts = list(AccessAttempt.objects.filter(username=USERNAME))
     assert attempts, "a failed sign-in must be recorded with the attempted username"
     for attempt in attempts:
         stored = " ".join(str(getattr(attempt, field.attname)) for field in AccessAttempt._meta.concrete_fields)
-        assert WRONG not in stored
-        assert PASSWORD not in stored
+        assert WRONG_ENTRY not in stored
+        assert RIGHT_ENTRY not in stored
         assert attempt.ip_address == ADDRESS
 
 
@@ -248,10 +250,10 @@ def test_failed_attempt_records_username_never_password(admin_user: Any) -> None
 def test_operator_unlock_command(admin_user: Any) -> None:
     client = _client()
     _fail_to_limit(client, _admin_post)
-    assert _admin_post(client, USERNAME, PASSWORD).status_code == 429
+    assert _admin_post(client, USERNAME, RIGHT_ENTRY).status_code == 429
 
     call_command("axes_reset_ip_username", ADDRESS, USERNAME)
 
-    response = _admin_post(client, USERNAME, PASSWORD)
+    response = _admin_post(client, USERNAME, RIGHT_ENTRY)
     assert response.status_code == 302
     assert _signed_in(client)

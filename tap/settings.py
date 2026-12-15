@@ -862,7 +862,8 @@ AXES_CLIENT_IP_CALLABLE = "tap_auth.login_throttle.client_ip"
 # `username`); no transform.
 AXES_USERNAME_FORM_FIELD = "username"
 AXES_USERNAME_CALLABLE = None
-AXES_PASSWORD_FORM_FIELD = "password"
+# The login form's FIELD NAME, which axes masks in what it stores; not a credential.
+AXES_PASSWORD_FORM_FIELD = "password"  # nosec B105  # nosemgrep  # noqa: S105
 # What is masked in the GET/POST text axes stores with an attempt. axes always masks `password`
 # and AXES_PASSWORD_FORM_FIELD; the CSRF token is masked too. The username is NOT masked here: the
 # attempted username is the record's point, and it is already in the attempt's username column.
