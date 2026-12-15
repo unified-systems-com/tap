@@ -695,7 +695,11 @@ Every query that parses and executes before this extension lands continues to pa
 | req-grid-gryphon-compat-1 | Single-Hop Parity | Implemented | Single-hop queries produce identical `nodes` and `edges` collections before and after the extension. | |
 | req-grid-gryphon-compat-2 | Existing Test Suite Passes | Implemented | The pre-extension gryphon test suite passes unchanged. | |
 | req-grid-gryphon-compat-3 | Envelope Additive | Implemented | New `rows` field is additive; existing envelope keys retain their shape and semantics. | |
-| req-grid-gryphon-compat-4 | Error Codes Stable | Imple### Cursor Paging And Bounded Execution
+| req-grid-gryphon-compat-4 | Error Codes Stable | Implemented | Structured error codes for existing rejection cases are unchanged. | Error message *strings* may be updated |
+
+---
+
+### Cursor Paging And Bounded Execution
 ----
 RID: `req-grid-gryphon-paging`
 
@@ -786,7 +790,6 @@ Future, not in this sequence: graph-envelope paging, aggregate-group paging, and
 
 ay.
 - Streaming a whole result (not a page) to a consumer that needs all of it. Out of scope; it would need its own bound.
-
 
 ## Future Work
 
