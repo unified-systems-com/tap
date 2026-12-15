@@ -58,7 +58,8 @@ def test_an_unknown_supervisor_is_refused() -> None:
 
 
 def test_the_connection_budget_counts_both_supervisors_and_the_preflight_worker() -> None:
-    assert serving.QUEUE_PROCESSES == serving.QUEUE_SUPERVISORS + len(serving.QUEUE_THREADS) == 5
+    # One formula, at the declared pool: the supervisors plus one process per worker config, the workflow queue included.
+    assert serving.queue_processes(4) == serving.QUEUE_SUPERVISORS + len(serving.queue_threads(4)) == 6
     assert serving.QUEUE_THREADS[serving.PREFLIGHT_QUEUE] == 1
 
 

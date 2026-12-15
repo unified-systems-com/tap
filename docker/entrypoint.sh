@@ -721,7 +721,7 @@ echo "==> Persistent DB connections: TAP_DB_CONN_MAX_AGE=${TAP_DB_CONN_MAX_AGE} 
 STAGE3_FLAG="/run/tap-queue/stage3"
 # The workflow queue's pool size is required (Q128a): a whole number of at least 1, no default.
 case "${TAP_WORKFLOW_POOL:-}" in
-    ''|*[!0-9]*|0)
+    ''|0*|*[!0-9]*)
         emit_abort queue "TAP_WORKFLOW_POOL must be a whole number of at least 1 (the workflow queue's pool, Q128a); got '${TAP_WORKFLOW_POOL:-}'"
         exit 1
         ;;

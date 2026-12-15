@@ -12,4 +12,4 @@
 
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
-| `req-tap-cares-workflow-queue` | Proposed | Tested | — | `req-tap-cares-workflow-queue-1` |
+| `req-tap-cares-workflow-queue` | Proposed | Tested | — | `req-tap-cares-workflow-queue-1`, `req-tap-cares-workflow-queue-2` |

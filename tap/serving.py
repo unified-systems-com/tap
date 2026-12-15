@@ -504,20 +504,33 @@ WORKFLOW_QUEUE = "workflow"
 WORKFLOW_POOL_ENV = "TAP_WORKFLOW_POOL"
 
 
+#: The one syntax the pool accepts, in Python and in the entrypoint alike: strict digits, no sign, no padding,
+#: no leading zero, at least 1. " 4 " and "00" are refused in both places.
+WORKFLOW_POOL_PATTERN = r"[1-9][0-9]*"
+
+
 def workflow_pool(raw: str | None = None) -> int:
-    """The workflow queue's pool size: required, a whole number of at least 1, with no default (Q128a, Q85c).
+    """The workflow queue's pool size: required, strict digits with no padding, at least 1, no default (Q128a, Q85c).
 
     `raw` is the value to read; by default it is the environment's. A missing or malformed value raises, so a
     deployment that does not declare the pool does not start, rather than running with a guessed size.
     """
     import os
+    import re
 
-    value = (os.environ.get(WORKFLOW_POOL_ENV, "") if raw is None else raw).strip()
+    value = os.environ.get(WORKFLOW_POOL_ENV, "") if raw is None else raw
     if not value:
         raise ValueError(f"{WORKFLOW_POOL_ENV} is required (the workflow queue's pool size, Q128a) and has no default")
-    if not value.isdigit() or int(value) < 1:
-        raise ValueError(f"{WORKFLOW_POOL_ENV} must be a whole number of at least 1; got {value!r}")
+    if re.fullmatch(WORKFLOW_POOL_PATTERN, value) is None:
+        raise ValueError(
+            f"{WORKFLOW_POOL_ENV} must be digits with no sign, padding or leading zero, at least 1; got {value!r}"
+        )
     return int(value)
+
+
+def queue_processes(pool: int) -> int:
+    """The processes of the queue model at this pool: the supervisors, plus one per worker config (every queue)."""
+    return QUEUE_SUPERVISORS + len(queue_threads(pool))
 
 
 def queue_threads(pool: int) -> dict[str, int]:
@@ -568,7 +581,9 @@ QUEUE_DISPATCHERS = 1
 #: UI: the heartbeat could not write, the worker went stale, and the job it had claimed sat
 #: RUNNING for 19 hours.
 QUEUE_SUPERVISORS = 2  # stage 2's preflight supervisor and stage 3's full one
-QUEUE_PROCESSES = QUEUE_SUPERVISORS + len(QUEUE_THREADS)
+# The process count of the queue model is `queue_processes(pool)` below: one per worker config, the workflow queue's
+# included. It is not a constant, because the workflow queue's pool is declared at boot (Q128a).
+
 
 #: A rolling restart runs old and new workers at once, so peak demand is briefly twice the
 #: steady state. The budget is sized for the peak; a ceiling that only covers steady state
@@ -643,8 +658,7 @@ def connection_budget(
     """
     running_workers = worker_count() if web_workers is None else web_workers
     threads = queue_threads(workflow_pool())
-    queue_processes = QUEUE_SUPERVISORS + len(threads)
-    holders = running_workers + queue_processes + QUEUE_DISPATCHERS + sum(threads.values())
+    holders = running_workers + queue_processes(workflow_pool()) + QUEUE_DISPATCHERS + sum(threads.values())
     alias_count = len(ALL_ALIASES) if aliases is None else aliases
     serving_demand = holders * alias_count * RESTART_OVERLAP_FACTOR
     test_demand = test_lane_workers * (alias_count + TEST_LANE_MAINTENANCE_CONNECTIONS_PER_WORKER)
