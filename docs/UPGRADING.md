@@ -15,8 +15,8 @@ by pulling the new images and restarting is not an upgrade step and is not liste
 **Where entries come from.** Every pull request that introduces such a step adds its entry to the
 `Unreleased` section in the same pull request (the PR template carries the checkbox). When a release
 is cut, `Unreleased` is renamed to that release and a new empty `Unreleased` section opens above it.
-The release notes are the release's `CHANGELOG.md` section, so the release PR adds a line there
-linking to this file's section for that release.
+The release notes are the release's `CHANGELOG.md` section, so when a release has entries here, the
+release PR adds a line there linking to this file's section for that release.
 Each entry says what to do, why, how to check it, and which pull request introduced it.
 
 Commands below use `scripts/dc`, the repository's Compose wrapper. A deployment that renders its own
@@ -62,20 +62,51 @@ container with a `TAP-ABORT: proxy:` line naming `TAP_TRUSTED_PROXY_COUNT` in `s
 ### 2. tap-db runs pg_cron: an existing data volume needs its settings and jobs
 
 **What to do.** The pg_cron settings and the two scheduled jobs are written only when the database
-is first created (initdb), so an existing data volume has neither. Pick one:
+is first created (initdb), so an existing data volume has neither. Both roads below need a tap-db
+image that includes [tap#1984](https://github.com/unified-systems-com/tap/pull/1984): the image
+published from tap#1975 alone cannot read the setup file, so its first initdb fails. On a
+repository stack the image comes from `TAP_VERSION` in `.env` (or `TAP_DB_IMAGE` in `.env.local`), so
+move that to the release first. Pick one:
 
 - **Recreate the volume.** Fine for a deployment with no users to keep, such as a staging box; this
   is what the AWS box does (George, Q151 c). Locally: `scripts/dc down -v`, then `scripts/dc up -d`.
   Everything in the database is lost, so re-run the boot afterwards.
-- **Apply the settings and the setup by hand**, keeping the data. The settings must be in place and
-  PostgreSQL restarted before the setup file runs, because the file reads `cron.database_name`, which
-  exists only once pg_cron is preloaded. The order:
+- **Apply the settings and the setup by hand**, keeping the data. Two things must hold before any
+  setting changes: the db container runs the **new** tap-db image (an older image has no pg_cron, so
+  preloading it there stops the database from starting), and PostgreSQL is accepting connections.
+  The settings must then be in place, with PostgreSQL restarted, before the setup file runs, because
+  the file reads `cron.database_name`, which exists only once pg_cron is preloaded. Wait for
+  readiness after every restart. The order:
 
   ```bash
-  # 1. Preload pg_cron (check first that shared_preload_libraries is empty; if it is not, keep its entries).
-  scripts/dc exec -T db sh -c 'psql -U "$POSTGRES_USER" -d postgres -c "SHOW shared_preload_libraries"'
+  # A helper used below: wait until PostgreSQL in the db container accepts connections.
+  wait_db() { until scripts/dc exec -T db sh -c 'pg_isready -q -U "$POSTGRES_USER" -d postgres'; do sleep 2; done; }
+
+  # 0. Move the db container to the new image, KEEPING the data volume (never `down -v` on this path).
+  #    `up -d` recreates the container on the newly pulled image and reattaches the same volume.
+  scripts/dc pull db
+  scripts/dc up -d db
+  wait_db
+  # Confirm the running image has pg_cron: this must return one row. No row means the old image is
+  # still running; stop here and fix the image before going on.
+  scripts/dc exec -T db sh -c 'psql -U "$POSTGRES_USER" -d postgres -c "SELECT name, default_version FROM pg_available_extensions WHERE name = '\''pg_cron'\''"'
+
+  # 1. See what is preloaded now.
+  scripts/dc exec -T db sh -c 'psql -U "$POSTGRES_USER" -d postgres -tAc "SHOW shared_preload_libraries"'
+  ```
+
+  If that prints nothing, preload pg_cron alone:
+
+  ```bash
   scripts/dc exec -T db sh -c 'psql -U "$POSTGRES_USER" -d postgres -c "ALTER SYSTEM SET shared_preload_libraries = '\''pg_cron'\''"'
+  ```
+
+  If it prints libraries, keep them and add pg_cron: for `pg_stat_statements`, set
+  `'pg_stat_statements,pg_cron'` in the same command. Then:
+
+  ```bash
   scripts/dc restart db
+  wait_db
 
   # 2. The four pg_cron settings the image states at initdb, then restart again (two take effect only at start).
   scripts/dc exec -T db sh -c 'psql -U "$POSTGRES_USER" -d postgres \
@@ -84,6 +115,7 @@ is first created (initdb), so an existing data volume has neither. Pick one:
     -c "ALTER SYSTEM SET cron.timezone = '\''UTC'\''" \
     -c "ALTER SYSTEM SET cron.log_run = on"'
   scripts/dc restart db
+  wait_db
 
   # 3. The setup file, as the image's init hook runs it.
   scripts/dc exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres \
@@ -96,10 +128,6 @@ is first created (initdb), so an existing data volume has neither. Pick one:
   order is stated in `req-tap-serving-session-cleanup` and is being reworded there
   ([tap#1976](https://github.com/unified-systems-com/tap/issues/1976), item 1); it has not been run
   on a volume created before this release. Amazon RDS has its own procedure in that requirement.
-
-Use a tap-db image that includes
-[tap#1984](https://github.com/unified-systems-com/tap/pull/1984): the image published from tap#1975
-alone cannot read the setup file, so its first initdb fails.
 
 **Why.** TAP keeps sessions in the database and nothing deleted expired ones, so `django_session`
 grew for the life of an installation. tap-db now includes pg_cron, which deletes expired sessions
