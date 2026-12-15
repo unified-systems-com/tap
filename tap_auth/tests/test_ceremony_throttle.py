@@ -57,6 +57,24 @@ def test_the_shipped_rates_are_the_approved_ones():
 
 
 @pytest.mark.spec("req-tap-auth-passkey-webauthn-17")
+def test_allauths_own_limits_survive_ours():
+    """allauth merges ACCOUNT_RATE_LIMITS over its defaults; adding TAP's actions must not drop the
+    password door's limits (signup, login, login_failed, reset_password, ...)."""
+    from allauth.account import app_settings
+
+    resolved = app_settings.RATE_LIMITS
+    for action in ("login", "login_failed", "signup", "reset_password", "reset_password_from_key"):
+        assert resolved.get(action), action
+    for action in set(throttle.THROTTLED_ROUTES.values()):
+        assert resolved.get(action), action
+
+
+@pytest.mark.spec("req-tap-auth-passkey-webauthn-17")
+def test_every_throttled_route_names_its_counted_methods():
+    assert set(throttle.COUNTED_METHODS) == set(throttle.THROTTLED_ROUTES)
+
+
+@pytest.mark.spec("req-tap-auth-passkey-webauthn-17")
 def test_the_passkey_routes_named_in_the_table_exist():
     for name in ("passkey_login_options", "passkey_login_verify"):
         assert name in throttle.THROTTLED_ROUTES
@@ -106,6 +124,19 @@ def test_clients_are_counted_apart(settings):
     assert _post(Client(REMOTE_ADDR="192.0.2.1"), LOGIN_OPTIONS).status_code == 200
     assert _post(Client(REMOTE_ADDR="192.0.2.2"), LOGIN_OPTIONS).status_code == 200
     assert _post(Client(REMOTE_ADDR="192.0.2.1"), LOGIN_OPTIONS).status_code == 429
+
+
+@pytest.mark.spec("req-tap-auth-passkey-webauthn-17")
+@pytest.mark.django_db
+@pytest.mark.parametrize("method", ["get", "head", "options"])
+def test_a_safe_method_on_a_post_only_route_spends_no_budget(settings, method):
+    """Any page can make a browser send a GET or HEAD; on the POST-only passkey routes it must not
+    drain the visitor's budget. The view answers 405 and the next POST still goes through."""
+    _rates(settings, tap_passkey_login="1/m/ip")
+    client = Client()
+    for _ in range(3):
+        assert getattr(client, method)(LOGIN_OPTIONS).status_code == 405
+    assert _post(client, LOGIN_OPTIONS).status_code == 200
 
 
 @pytest.mark.spec("req-tap-auth-passkey-webauthn-17")

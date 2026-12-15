@@ -20,8 +20,14 @@ Routes are matched by URL name (``ResolverMatch.url_name``), never by the namesp
 ``view_name``, so a route mounted under a namespace is still throttled, and a route that has not
 landed yet (``saml_login``, while the SAML
 provider is being built, ``tap_auth/specs/spec-tap-auth-saml-v0.md``) is throttled the moment it is
-mounted under that name, with no edit here. Its sign-in start is a GET, so every action here also
-limits GET (allauth exempts GET unless told otherwise).
+mounted under that name, with no edit here.
+
+Only the methods that start or finish a ceremony spend budget (``COUNTED_METHODS``). The passkey
+routes are POST-only views, so only a POST is counted there. A GET, HEAD or OPTIONS request gets
+405 from the view and spends nothing, because any page could make a visitor's browser send one and
+drain that address's budget (CSRF refuses a cross-site POST before this middleware runs). The SAML
+sign-in start is a GET, so ``saml_login`` counts GET and POST (allauth exempts GET unless told
+otherwise).
 
 A throttled action with no declared rate would be silently unlimited (allauth treats a missing
 action as "no limit"), so the middleware refuses to start until every action it uses has one
@@ -48,6 +54,18 @@ THROTTLED_ROUTES: dict[str, str] = {
     "passkey_enroll_verify": "tap_passkey_enroll",
     # The SAML provider's sign-in start (allauth's `saml_login`), once it is mounted.
     "saml_login": "tap_saml_login",
+}
+
+#: The request methods that spend budget on each throttled route. A method not listed passes through
+#: uncounted: a safe method can be sent cross-site, so counting one on a POST-only route would let
+#: any page drain a visitor's budget.
+COUNTED_METHODS: dict[str, frozenset[str]] = {
+    "passkey_login_options": frozenset({"POST"}),
+    "passkey_login_verify": frozenset({"POST"}),
+    "passkey_enroll_options": frozenset({"POST"}),
+    "passkey_enroll_verify": frozenset({"POST"}),
+    # allauth's SAML sign-in start is a GET.
+    "saml_login": frozenset({"GET", "POST"}),
 }
 
 
@@ -81,11 +99,11 @@ class CeremonyThrottleMiddleware:
         # url_name, not view_name: a namespaced mount (`ns:saml_login`) must not slip past (fail-open).
         route = match.url_name if match is not None else None
         action = THROTTLED_ROUTES.get(route) if route is not None else None
-        if action is None:
+        if route is None or action is None or request.method not in COUNTED_METHODS[route]:
             return None
         from allauth.core.ratelimit import consume_or_429
 
-        response: HttpResponse | None = consume_or_429(request, action=action, limit_get=True)
+        response: HttpResponse | None = consume_or_429(request, action=action, limit_get=request.method == "GET")
         if response is not None:
             # Route and action only: the client's address is allauth's key and is not logged here.
             logger.warning("[c7e4] ceremony throttle refused route=%s action=%s", route, action)
