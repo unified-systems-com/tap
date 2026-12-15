@@ -153,6 +153,16 @@ ENV POSTGRES_INITDB_ARGS="--encoding=UTF8 --locale=C -c shared_preload_libraries
 # procedure, and the init hook that runs it at first initdb. /var/lib/postgres/initdb/ is the
 # init directory of Wolfi's oci-entrypoint (its /docker-entrypoint-initdb.d). The hook is
 # installed 0644 so the entrypoint sources it (and its docker_process_sql is in scope).
+#
+# The SQL file's directories are created 0755 BEFORE the COPY, explicitly. A `COPY --chmod`
+# whose destination directories do not exist creates them itself, and on the BuildKit that
+# publish-images runs it gave them the file's mode, 0644, with no execute bit: the published
+# tap-db (sha256:799c7665...) had `drw-r--r-- /opt/tap` and `/opt/tap/postgres`, the postgres
+# user could not reach the file, psql failed with "Permission denied", and initialisation
+# failed in every lane. A local build on another BuildKit made them 0755, so the fault never
+# showed there. /var/lib/postgres/initdb/ is not created here: postgresql-18-oci-entrypoint
+# ships it, 0755 (checked on the published image).
+RUN install -d -m 0755 /opt/tap /opt/tap/postgres
 COPY --chmod=0644 docker/postgres/session-cleanup.sql /opt/tap/postgres/session-cleanup.sql
 COPY --chmod=0644 docker/postgres/initdb/50-tap-session-cleanup.sh /var/lib/postgres/initdb/50-tap-session-cleanup.sh
 # 0755, not 1777 (SonarCloud docker:S2612). Stated precisely, because the finding is real
