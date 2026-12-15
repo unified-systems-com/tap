@@ -230,6 +230,33 @@ def test_lockout_answer_is_generic(admin_user: Any) -> None:
 
 
 @pytest.mark.django_db
+@pytest.mark.spec("req-tap-auth-login-throttle-5")
+def test_allauth_login_under_production_rate_limits(admin_user: Any, settings: Any) -> None:
+    """With allauth's own limiter as production has it, a locked /auth/login/ request still gets in nowhere.
+
+    TAP sets no ACCOUNT_RATE_LIMITS, so allauth's default `login_failed` limit (5 per 300 s per login)
+    is live there. allauth spends it in `pre_authenticate`, before `authenticate()`; once it is spent
+    allauth refuses inside the form and axes never sees the request. So on this path the fixed 429
+    answers the failure that sets the lockout, and allauth's form error answers what follows.
+    """
+    del settings.ACCOUNT_RATE_LIMITS  # back to production: unset, allauth's defaults
+    cache.clear()
+    client = _client()
+
+    statuses = _fail_to_limit(client, _allauth_post)
+    assert statuses[:-1] == [200] * (settings.AXES_FAILURE_LIMIT - 1)
+    assert statuses[-1] == 429  # axes's fixed answer to the failure that sets the lockout
+
+    response = _allauth_post(client, USERNAME, RIGHT_ENTRY)
+    assert not _signed_in(client)
+    assert response.status_code == 200  # allauth's limiter answers first, in the form
+    assert "Too many failed login attempts" in response.content.decode()
+    assert response.content.decode() != settings.AXES_COOLOFF_MESSAGE
+    # And axes still holds the lockout behind it.
+    assert AccessAttempt.objects.get(username=USERNAME).failures_since_start == settings.AXES_FAILURE_LIMIT
+
+
+@pytest.mark.django_db
 @pytest.mark.spec("req-tap-auth-login-throttle-6")
 def test_failed_attempt_records_username_never_password(admin_user: Any) -> None:
     client = _client()
