@@ -347,3 +347,56 @@ class TestServiceGate:
                 step_name="fetch_vendor",
             )
         assert CollectionJob.all_objects.count() == before
+
+
+@pytest.mark.django_db(transaction=True)
+class TestRound2Gates:
+    """Round 2 (tap#1958): every site the workflow actor can reach is gated; admissions are single-use; the log is for opened runs."""
+
+    def test_an_admission_accepted_once_is_spent(self) -> None:
+        from tap_cares.workflows.admission import Admission, NotAdmitted, admitted, require_admission
+
+        parent = _workflow_job_parent()
+        ctx = _run_as_admin_context()
+        adm = Admission(parent_run_id=parent, step_name="fetch_vendor", kind="collector", key="fixture_plugin:fetch")
+        with admitted(adm):
+            require_admission(ctx, kind="collector", key="fixture_plugin:fetch", parent_run_id=parent, step_name="fetch_vendor")
+            with pytest.raises(NotAdmitted, match="single-use"):
+                require_admission(ctx, kind="collector", key="fixture_plugin:fetch", parent_run_id=parent, step_name="fetch_vendor")
+
+    def test_the_fire_path_refuses_the_workflow_actor_with_no_row(self) -> None:
+        from tap_auth.actors import WORKFLOW, get_builtin_actor
+        from tap_cares.models import CollectionJob
+        from tap_cares.services import fire_collector_and_await
+        from tap_cares.workflows.admission import NotAdmitted
+        from tap_grid.caller_context import CallerContext
+
+        collector = _fetch_collector()
+        before = CollectionJob.all_objects.count()
+        with pytest.raises(NotAdmitted):
+            fire_collector_and_await(
+                collector,
+                run_configuration=_configuration_id(),
+                caller_context=CallerContext(user=get_builtin_actor(WORKFLOW)),
+                timeout_seconds=1.0,
+            )
+        assert CollectionJob.all_objects.count() == before
+
+    def test_a_recorded_refusal_returns_its_row_and_logs_no_start(self, caplog: pytest.LogCaptureFixture) -> None:
+        import logging
+        from types import SimpleNamespace
+
+        _fetch_collector()  # registers the collector and seeds its configuration
+        parent = _workflow_job_parent()
+        refused_row = SimpleNamespace(entity_id="22222222-2222-7222-8222-222222222222", refusal_reason="overlap_refused")
+        ctx = WorkflowContext(
+            workflow_cls=_workflow([("collector", "fixture_plugin:fetch", (1, 5))]),
+            parent_run_id=parent,
+            caller_context=_run_as_admin_context(),
+        )
+        with caplog.at_level(logging.INFO, logger="tap_cares.workflows.context"), mock.patch(
+            "tap_cares.workflows.context.WorkflowContext._start", return_value=refused_row
+        ), mock.patch.object(WorkflowContext, "_refuse_unless_authorized", return_value=None):
+            job = ctx.start_run(name="fetch_vendor", kind="collector", key="fixture_plugin:fetch", configuration=_configuration_id())
+        assert job is refused_row, "the refusal row is returned, as the service recorded it"
+        assert not any("[7a31]" in r.getMessage() for r in caplog.records), "a recorded refusal logs no start line"

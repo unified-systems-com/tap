@@ -40,13 +40,21 @@ class Admission:
     key: str
 
 
-_ADMITTED: ContextVar[Admission | None] = ContextVar("tap_cares_workflow_admission", default=None)
+@dataclass
+class _Slot:
+    """One admission and whether a service has accepted it yet. Accepted once, then spent."""
+
+    admission: Admission
+    spent: bool = False
+
+
+_ADMITTED: ContextVar[_Slot | None] = ContextVar("tap_cares_workflow_admission", default=None)
 
 
 @contextmanager
 def admitted(admission: Admission) -> Iterator[None]:
     """Open exactly one admission for the enclosed call. Only `start_run` calls this."""
-    token = _ADMITTED.set(admission)
+    token = _ADMITTED.set(_Slot(admission))
     try:
         yield
     finally:
@@ -71,16 +79,19 @@ def require_admission(
     """Refuse a step run that is not the admitted call of `start_run`. Called by the services before any row is opened."""
     if not (_is_workflow_actor(caller_context) or parent_run_id or step_name):
         return  # an ordinary top-level run: the gate it already has is all it needs
-    admission = _ADMITTED.get()
+    slot = _ADMITTED.get()
     wanted = Admission(parent_run_id=parent_run_id, step_name=step_name, kind=kind, key=key)
-    if admission is None:
+    if slot is None:
         raise NotAdmitted(
             "a workflow step starts only through WorkflowContext.start_run; a direct call "
             "as the workflow actor, or with a parent link, is refused"
         )
-    if admission != wanted:
+    if slot.spent:
+        raise NotAdmitted("this admission was already accepted once; an admission is single-use")
+    if slot.admission != wanted:
         raise NotAdmitted("the admission does not match this step (parent, name, kind or key)")
     from tap_cares.models import WorkflowJob
 
     if not WorkflowJob.all_objects.filter(entity_id=parent_run_id).exists():
         raise NotAdmitted(f"parent run {parent_run_id} is not an existing workflow run")
+    slot.spent = True  # consumed by this acceptance: a second acceptance of the same admission is refused

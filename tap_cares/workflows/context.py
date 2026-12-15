@@ -127,10 +127,13 @@ class WorkflowContext:
         admission = Admission(parent_run_id=self.parent_run_id, step_name=name, kind=kind, key=key)
         with admitted(admission):
             job = self._start(kind=kind, key=key, target=target, name=name, configuration=configuration)
-        logger.info(
-            "[7a31] workflow step started: parent=%s step=%s kind=%s key=%s run=%s",
-            self.parent_run_id, name, kind, key, getattr(job, "entity_id", ""),
-        )
+        # Round 2: log only a run the service opened. A recorded refusal (overlap, or import workers) is a row with
+        # refusal_reason set and no run behind it; it gets no start line.
+        if not getattr(job, "refusal_reason", ""):
+            logger.info(
+                "[7a31] workflow step started: parent=%s step=%s kind=%s key=%s run=%s",
+                self.parent_run_id, name, kind, key, getattr(job, "entity_id", ""),
+            )
         return job
 
     def _refuse_unless_authorized(self, kind: str) -> None:

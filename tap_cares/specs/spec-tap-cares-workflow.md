@@ -27,7 +27,7 @@ Version 1 is lean by design. The aim is a workflow that works end to end. Anythi
 | req-tap-cares-workflow-kind | [A Separate Kind](#a-separate-kind) | Proposed | Workflow is its own kind with its own copy of the action checks; actions are untouched |
 | req-tap-cares-workflow-declaration | [Declared Choices](#declared-choices) | Proposed | `WORKFLOW_VERSION`, deadline, configuration, secrets, self-test, overlap, manifest and `on_step_failure` declared in the class body |
 | req-tap-cares-workflow-manifest | [Manifest Of Reach](#manifest-of-reach) | Proposed | Entries name kind, key and a required version range; checked at self-test and start; collector entries use `COLLECTOR_VERSION`, built with workflows (Q71, Q72a) |
-| req-tap-cares-workflow-start | [Starting A Step Run](#starting-a-step-run) | Proposed | `ctx.start_run` starts one step with a name and an explicit configuration and waits for it |
+| req-tap-cares-workflow-start | [Starting A Step Run](#starting-a-step-run) | Proposed | `ctx.start_run` starts one step with a name and an explicit configuration; PR 5b-2a returns its job row, and the wait for it lands in PR 5b-2b |
 | req-tap-cares-workflow-parent | [Parent Link](#parent-link) | Proposed | Each step run records its parent and its step name |
 | req-tap-cares-workflow-authority | [Run Capability Checked](#run-capability-checked) | Proposed | The start checks the workflow actor and the requester each hold the step kind's run capability |
 | req-tap-cares-workflow-status | [Parent Ending](#parent-ending) | Proposed | A parent never closes `complete` over a step that did not complete |
@@ -111,7 +111,7 @@ The workflow's context offers one call:
 
 `name` is required. It identifies the step while it runs: the step's run record stores it beside the parent link, so a live view can say which step is running, not only that one is. A name is unique within its parent: a start whose name is already used under the same parent is refused before a row is created. There is no default name.
 
-`configuration` is required, and the step never inherits the parent's. The call waits: the parent does not continue until the step has closed, then returns the step's final status. The call does not handle a non-complete step. The workflow's handling lives in `on_step_failure` on the class (Declared Choices), which core calls for that step. There is no per-call policy parameter (Q68d, ruled ii, refined by option a). The call runs the same checks as a scheduled run of that step (configuration live and of the right kind, envelope resolves), then creates the step row with its parent link and runs it.
+`configuration` is required, and the step never inherits the parent's. In PR 5b-2a this call returns the step's job row once the service has admitted it. The wait, and returning the step's final status, land in PR 5b-2b, with the runner: the parent does not continue until the step has closed. The call does not handle a non-complete step. The workflow's handling lives in `on_step_failure` on the class (Declared Choices), which core calls for that step. There is no per-call policy parameter (Q68d, ruled ii, refined by option a). The call runs the same checks as a scheduled run of that step (configuration live and of the right kind, envelope resolves), then creates the step row with its parent link and runs it.
 
 **Manifest keys are full registry keys (`scope:key`).** A manifest key, and the `key` a start names, is the registry key of the target, `scope:key` (for example `validation_sample:fetch`). A bare key is refused at registration and at the start, so a workflow reaches only what its manifest names. *This is atc2's concurrence, not a George ruling, recorded here as a choice for George to see at approval:* it is explicit, and it fits Q85c (no guessing).
 
@@ -135,7 +135,7 @@ A workflow may start a workflow. Where the child runs is part of this requiremen
 
 **Costs, stated so George approves them with the design.**
 
-1. *Throughput is bounded by the pool.* Workflow concurrency is the workflow queue's thread count. George ruled its value 4 (Q128a, 2026-12-14, superseding the starting value 2 of Q81): a required boot setting with no code default, kept out of the `QUEUE_THREADS` code table, set to 4 in every shipped profile and the docs, and adjusted from measurement. Nesting does not add threads, so a deep chain holds one thread, and a wide set of parents waits for threads.
+1. *Throughput is bounded by the pool.* Workflow concurrency is the workflow queue's thread count. George ruled its value 4 (Q128a, 2026-12-14, superseding the starting value 2 of Q81): a required boot setting with no code default, kept out of the `QUEUE_THREADS` code table, set to 4 in every shipped profile and the docs when PR 5d lands (until then no shipped profile carries it), and adjusted from measurement. Nesting does not add threads, so a deep chain holds one thread, and a wide set of parents waits for threads.
 2. *Terminating a parent ends its inline children.* An inline child runs in its parent's process, so `terminate` of the parent ends it too. The run-cancel spec's one-run-per-process rule is amended to match (see `req-tap-cares-cancel-terminate` in `spec-tap-cares-run-cancel.md`). A cooperative cancel still reaches an inline child at its own checkpoints.
 3. *A child keeps its own run record.* The inline child has its own run row, its own deadline, and its own sealed report, linked by `parent_run_id`. Only where it runs changes.
 
@@ -154,7 +154,7 @@ PR 4 merged the `WorkflowJob` model and its migration as a plain `BaseModel`, an
 
 ## PR 5a: The Run Type And Its Actor
 
-`WorkflowJob` carries `RunMixin` from PR 5a, so the mop-up sweep enrols it, and `run_lifecycle._as_owner` binds it to the workflow program actor `tap_cares.workflow` (group `tap_cares.workflow`, bundle `grid.read` and `grid.write`, seeded at boot). The model is at version 2 (migration 0026 for the fields, 0027 for the version step). PR 5a is inert: no code path creates a `WorkflowJob`. Its wiring allowance in the inert guard covers the owner branch, the model-link record and the actor description, and PR 5b, the first creator, removes that allowance with the start call. The start capabilities (`cares.run_collectors`, `cares.run_emitters`, `cares.run_actions`, the workflow run capability) join the role in PR 5b, with the requester check (Q69a) as the real limit.
+`WorkflowJob` carries `RunMixin` from PR 5a, so the mop-up sweep enrols it, and `run_lifecycle._as_owner` binds it to the workflow program actor `tap_cares.workflow` (group `tap_cares.workflow`, bundle `grid.read` and `grid.write`, seeded at boot). The model is at version 2 (migration 0026 for the fields, 0027 for the version step). PR 5a is inert: no code path creates a `WorkflowJob`. Its wiring allowance in the inert guard covers the owner branch, the model-link record and the actor description, and PR 5b, the first creator, removes that allowance with the start call. The role's start capabilities are staged (Q113b, George "yes"): PR 5b-2a seeds `cares.run_collectors` and `cares.run_actions`, the two kinds it starts. `cares.run_emitters` and the workflow run capability join the role in the slice that first starts an emitter or nested workflow step (tracked in tap#1959). The requester check (Q69a) is the real limit at every start. The inert-guard allowance grows by two exact read lines in the new workflow modules (the parent-row read, PR 5b-2a); the runner (5b-2b) is the first creator, and the creation allowance is removed there.
 
 ## Parent Link
 
@@ -216,7 +216,7 @@ The CARES page gains a Workflows section: a simple list, one row per registered 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-workflow-admin-list-1 | One Row Per Workflow | Proposed | The Workflows section has one row per registered workflow, and shows its name, key, `WORKFLOW_VERSION` and manifest size. | Declared from `workflow_registry`. |
-| req-tap-cares-workflow-admin-list-2 | Latest Run Shown | Deferred with node-2 | Each row shows the latest run's status and start time, from its `WorkflowJob`, or "never run" when there is none. | Reads the workflow node (`req-tap-cares-workflow-node`) and its `HAS_WORKFLOW_JOB` edges. |
+| req-tap-cares-workflow-admin-list-2 | Latest Run Shown | Deferred | Each row shows the latest run's status and start time, from its `WorkflowJob`, or "never run" when there is none. | Reads the workflow node (`req-tap-cares-workflow-node`) and its `HAS_WORKFLOW_JOB` edges. |
 | req-tap-cares-workflow-admin-list-3 | Links To The Viewer | Proposed | Each row links to its generic viewer page (`req-tap-cares-workflow-generic-viewer`), or to its shipped layout when one exists (`req-tap-cares-workflow-view`). | |
 | req-tap-cares-workflow-admin-list-4 | Empty State | Proposed | With no workflow registered, the section says so in words and shows no table. | |
 
@@ -255,7 +255,7 @@ A workflow with no shipped layout gets a generic viewer page, generated from its
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-workflow-generic-viewer-1 | Declaration Header | Proposed | The page header shows the workflow's name, `WORKFLOW_VERSION`, and its latest run's status badge. | |
+| req-tap-cares-workflow-generic-viewer-1 | Declaration Header | Proposed | The page header shows the workflow's name and `WORKFLOW_VERSION`. The latest-run status badge is deferred with node-2 (Q127): it cannot be read until `HAS_WORKFLOW_JOB` exists. | Latest-run badge deferred with node-2. |
 | req-tap-cares-workflow-generic-viewer-2 | Manifest Table | Proposed | The manifest table shows each entry's kind, key, required range, the target's actual version, and whether the target is registered. | |
 | req-tap-cares-workflow-generic-viewer-3 | Declared Reach Graph | Proposed | The graph draws the workflow node and one `REACHES` edge per registered target, dashed until a run reaches the target and solid after, with a legend naming both states. | Through the search binding above. Before PR 5b-2 every edge is dashed. |
 | req-tap-cares-workflow-generic-viewer-9 | Not Observable In The Table | Proposed | A manifest entry whose target is not registered is listed in the manifest table as not observable, and is not drawn. | Table only. |
@@ -275,7 +275,7 @@ Status: `Proposed`
 
 **Deferred with `req-tap-cares-workflow-node-2`, and only that edge.** The node (node-1) and the `REACHES` edges (reach-edge-1 and -2) are not deferred by Q127: they follow the start call, because the start does not need them. The viewer's latest-run items and admin-list-2 wait for node-2.
 
-A registered workflow has an on-grid `Workflow` node, mirroring the `Action` node: its NATURAL_KEY is the workflow registry key, and it is reconciled from `workflow_registry` at boot, as `reconcile_action_nodes` does for actions. Its fields are `name`, `workflow_registry`, `workflow_version`, `deadline_seconds`, and `secret_kinds`. Each workflow run is linked to its node by `HAS_WORKFLOW_JOB`, which is written at start (the start call, PR 5b-2), so "latest run of this workflow" is an edge query. Ruled by George as Q116 a.
+A registered workflow has an on-grid `Workflow` node, mirroring the `Action` node: its NATURAL_KEY is the workflow registry key, and it is reconciled from `workflow_registry` at boot, as `reconcile_action_nodes` does for actions. Its fields are `name`, `workflow_registry`, `workflow_version`, `deadline_seconds`, and `secret_kinds`. Each workflow run is linked to its node by `HAS_WORKFLOW_JOB`, which would be written at start, so "latest run of this workflow" is an edge query. That edge is deferred out of the start call (Q127, 2026-12-14; see node-2 and its Future note), so until it lands the latest-run items wait for it. Ruled by George as Q116 a.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
@@ -301,7 +301,7 @@ These were open in the draft and are now ruled by George (Q68, Q69, 2026-12-12) 
 
 - **Q68d (step failure): ruled ii, refined by option a.** No per-call policy parameter. The start call returns the step's final status. The workflow's own handling lives in the `on_step_failure` method on the class, which is required (Declared Choices). Alternative (i), a declared per-call policy (`fail_parent`, `continue`, `cancel_parent`), is kept in Future if real workflows need one.
 - **Q69a (requester check): ruled yes.** Whoever starts a workflow must also hold the run capability of each step kind it starts.
-- **Q69b (worker queue): ruled yes, with the number open.** Workflow runs use a separate queue, so a waiting parent never holds a collector thread. The pool is 4 (Q128a, below): an explicit, required boot setting with no default (Q85c).
+- **Q69b (worker queue): ruled yes.** Workflow runs use a separate queue, so a waiting parent never holds a collector thread. The pool is 4 (Q128a, below): an explicit, required boot setting with no default (Q85c).
   - **Q128a (2026-12-14, George, 4):** the pool size is 4, a required boot setting with no code default, kept out of `QUEUE_THREADS`, and set to 4 in every shipped profile and the docs. This lands with PR 5d; until then no shipped profile carries the setting. It supersedes the starting value 2 of Q81.
 - **Q69c (live view): ruled status only for v1.** The view shows status, timing and errors from the run rows. The progress read source is in Future.
 - **Q70 (`on_step_failure`): ruled, required.** Every workflow declares its own `on_step_failure` method. There is no inherited default, and a workflow without one is refused at registration.

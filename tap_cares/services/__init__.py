@@ -881,6 +881,18 @@ def fire_collector_and_await(
     a run that finished its code but concluded `partial` or `failed` is not a good run
     (req-tap-cares-run-conclusion).
     """
+    # Round 2 (tap#1958): a workflow actor may not start a collector through this path without the admission that
+    # only start_run gives. It opens no parent link, so the gate refuses the workflow actor here, before run_collection.
+    from tap_cares.workflows.admission import require_admission
+    from tap_grid.caller_context import get_caller_context as _ambient
+
+    require_admission(
+        caller_context if caller_context is not None else _ambient(),
+        kind="collector",
+        key=collector.collector_registry,
+        parent_run_id="",
+        step_name="",
+    )
     job = run_collection(
         collector,
         run_configuration=run_configuration,
