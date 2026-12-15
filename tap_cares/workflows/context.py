@@ -33,11 +33,14 @@ _RUN_CAPABILITY = {"collector": "cares.run_collectors", "action": "cares.run_act
 
 
 def _parent_exists(parent_run_id: str) -> bool:
+    from django.core.exceptions import ValidationError
+
     from tap_cares.models import WorkflowJob
 
     try:
         return WorkflowJob.all_objects.filter(entity_id=parent_run_id).exists()
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, ValidationError):
+        # A malformed id (not a UUID) is not a parent: refused as StartRefused, not raised out of the start.
         return False
 
 
@@ -122,10 +125,10 @@ class WorkflowContext:
         self._refuse_duplicate_name(name)
         # 8. Start it through the existing service, inside this call's admission only. The log line is written after the
         #    service admits and returns the job (round 1): a refusal in the service logs no start.
-        from tap_cares.workflows.admission import Admission, admitted
+        from tap_cares.workflows.admission import Admission, _admitted
 
         admission = Admission(parent_run_id=self.parent_run_id, step_name=name, kind=kind, key=key)
-        with admitted(admission):
+        with _admitted(admission):
             job = self._start(kind=kind, key=key, target=target, name=name, configuration=configuration)
         # Round 2: log only a run the service opened. A recorded refusal (overlap, or import workers) is a row with
         # refusal_reason set and no run behind it; it gets no start line.

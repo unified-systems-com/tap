@@ -26,6 +26,11 @@ def _configuration_id() -> str:
 pytestmark = pytest.mark.spec("req-tap-cares-workflow-start")
 
 
+from tap_cares.workflows import context as _context_module  # noqa: E402
+
+_REAL_PARENT_EXISTS = _context_module._parent_exists
+
+
 @pytest.fixture(autouse=True)
 def _parent_is_a_workflow_job(monkeypatch: pytest.MonkeyPatch) -> None:
     """The unit refusals run without a database; the parent check is stubbed true and tested for real in TestParent."""
@@ -332,13 +337,13 @@ class TestServiceGate:
     def test_an_admission_for_another_step_does_not_admit_this_one(self) -> None:
         from tap_cares.models import CollectionJob
         from tap_cares.services import run_collection
-        from tap_cares.workflows.admission import Admission, NotAdmitted, admitted
+        from tap_cares.workflows.admission import Admission, NotAdmitted, _admitted
 
         collector = _fetch_collector()
         parent = _workflow_job_parent()
         before = CollectionJob.all_objects.count()
         other = Admission(parent_run_id=parent, step_name="other", kind="collector", key="fixture_plugin:fetch")
-        with admitted(other), pytest.raises(NotAdmitted, match="does not match"):
+        with _admitted(other), pytest.raises(NotAdmitted, match="does not match"):
             run_collection(
                 collector,
                 run_configuration=_configuration_id(),
@@ -354,12 +359,12 @@ class TestRound2Gates:
     """Round 2 (tap#1958): every site the workflow actor can reach is gated; admissions are single-use; the log is for opened runs."""
 
     def test_an_admission_accepted_once_is_spent(self) -> None:
-        from tap_cares.workflows.admission import Admission, NotAdmitted, admitted, require_admission
+        from tap_cares.workflows.admission import Admission, NotAdmitted, _admitted, require_admission
 
         parent = _workflow_job_parent()
         ctx = _run_as_admin_context()
         adm = Admission(parent_run_id=parent, step_name="fetch_vendor", kind="collector", key="fixture_plugin:fetch")
-        with admitted(adm):
+        with _admitted(adm):
             require_admission(ctx, kind="collector", key="fixture_plugin:fetch", parent_run_id=parent, step_name="fetch_vendor")
             with pytest.raises(NotAdmitted, match="single-use"):
                 require_admission(ctx, kind="collector", key="fixture_plugin:fetch", parent_run_id=parent, step_name="fetch_vendor")
@@ -400,3 +405,20 @@ class TestRound2Gates:
             job = ctx.start_run(name="fetch_vendor", kind="collector", key="fixture_plugin:fetch", configuration=_configuration_id())
         assert job is refused_row, "the refusal row is returned, as the service recorded it"
         assert not any("[7a31]" in r.getMessage() for r in caplog.records), "a recorded refusal logs no start line"
+
+
+@pytest.mark.django_db(transaction=True)
+class TestMalformedParentWithTheRealLookup:
+    """Round 3: a malformed parent id is refused as StartRefused, not raised out of the start. The real lookup, not the stub."""
+
+    def test_a_malformed_parent_id_is_refused_with_the_real_lookup(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from tap_cares.workflows import context as ctx_module
+
+        monkeypatch.setattr(ctx_module, "_parent_exists", _REAL_PARENT_EXISTS)
+        ctx = WorkflowContext(
+            workflow_cls=_workflow([("collector", "fixture_plugin:fetch", (1, 5))]),
+            parent_run_id="not-a-uuid",
+            caller_context=_run_as_admin_context(),
+        )
+        with pytest.raises(StartRefused, match="not an existing workflow run"):
+            ctx.start_run(name="fetch", kind="collector", key="fixture_plugin:fetch", configuration=CFG)

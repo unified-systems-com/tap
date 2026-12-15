@@ -33,7 +33,7 @@ Version 1 is lean by design. The aim is a workflow that works end to end. Anythi
 | req-tap-cares-workflow-status | [Parent Ending](#parent-ending) | Proposed | A parent never closes `complete` over a step that did not complete |
 | req-tap-cares-workflow-nested-wait | [Nested Waits](#nested-waits) | Proposed | A workflow step runs inline on its parent's thread; collector, emitter and action steps run on the default queue |
 | req-tap-cares-workflow-view | [Shipped View](#shipped-view) | Proposed | An optional run layout a workflow may ship; administrivia uses it when present |
-| req-tap-cares-workflow-admin-list | [Administrivia Workflow List](#administrivia-workflow-list) | Proposed | The CARES page lists each workflow with its version and latest run |
+| req-tap-cares-workflow-admin-list | [Administrivia Workflow List](#administrivia-workflow-list) | Proposed | The CARES page lists each workflow with its version; its latest-run column is Deferred with node-2 (Q127) |
 | req-tap-cares-workflow-generic-viewer | [Generic Workflow Viewer](#generic-workflow-viewer) | Proposed | A workflow with no shipped layout gets a generic profile page built from its declaration and runs |
 | req-tap-cares-workflow-node | [Workflow Node And Reach Edge](#workflow-node-and-reach-edge) | Proposed | A registered workflow has a `Workflow` node, reconciled at boot (its `HAS_WORKFLOW_JOB` edge is deferred, node-2) |
 | req-tap-cares-workflow-reach-edge | [Workflow Node And Reach Edge](#workflow-node-and-reach-edge) | Proposed | A `REACHES` edge from the workflow node to each registered manifest target, reconciled from `MANIFEST` |
@@ -211,7 +211,7 @@ RID: `req-tap-cares-workflow-admin-list`
 
 Status: `Proposed`
 
-The CARES page gains a Workflows section: a simple list, one row per registered workflow, showing its name, its `WORKFLOW_VERSION`, its latest run's status and time, and a link to its viewer. It sits in the Future Subsystems area of the CARES homepage (`spec-tap-cares-administrivia.md`), beside receivers, emitters and actions. A more elegant listing is a later change.
+The CARES page gains a Workflows section: a simple list, one row per registered workflow, showing its name, its `WORKFLOW_VERSION`, its latest run's status and time (the latest-run column is Deferred with node-2, Q127, so until then it shows name, key, version and manifest size), and a link to its viewer. It sits in the Future Subsystems area of the CARES homepage (`spec-tap-cares-administrivia.md`), beside receivers, emitters and actions. A more elegant listing is a later change.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
@@ -240,11 +240,11 @@ A workflow with no shipped layout gets a generic viewer page, generated from its
 
 **Contents (starting list, beside the graph):**
 
-- **Header:** the workflow's name, its `WORKFLOW_VERSION`, and its latest run's status as a badge. A failed latest run is the one loud element on the page.
-- **Summary tiles:** latest status, step count, steps that did not complete, and manifest entries.
+- **Header:** the workflow's name and its `WORKFLOW_VERSION`. The latest run's status badge is Deferred with node-2 (Q127); once node-2 lands, a failed latest run becomes the one loud element on the page.
+- **Summary tiles:** latest status (Deferred with node-2), step count, steps that did not complete, and manifest entries.
 - **Steps:** each step's name, kind, key, the manifest entry it came from, and the entry's version range against the target's actual version.
-- **Latest run, per step:** status, start and finish times (viewer-local), `closed_by`, `failure_kind`, and the errors in the sealed report.
-- **Recent runs:** the 25 most recent runs of this workflow per page, newest first, with status, timing and an error summary. The page pages through older runs rather than refusing them (`paginate, don't refuse`). The page size is 25 (Q72d, ruled).
+- **Latest run, per step (Deferred with node-2):** status, start and finish times (viewer-local), `closed_by`, `failure_kind`, and the errors in the sealed report.
+- **Recent runs (Deferred with node-2):** the 25 most recent runs of this workflow per page, newest first, with status, timing and an error summary. The page pages through older runs rather than refusing them (`paginate, don't refuse`). The page size is 25 (Q72d, ruled).
 - **Provenance, collapsed:** the manifest source, the run sources, and the time basis.
 
 **Reuse.** The viewer is the standard graph panel (`tap_viz/panels/graph_panel`) with the viewer panel (`tap_web/panels/viewer_panel.html`) for the tables, on a synthetic page served the way `object_view` serves its pages. It does not roll its own graph. The panel's dot background is a panel option (`req-viz-panel-background`), not a viewer-local style (Q72b, ruled: the standard graph panel, with an option to draw dots). The graph's placement is data: the workflow node is stage 0, its registered `REACHES` targets are stage 1, and `_order` is the manifest's declaration order. The viewer's layout module stamps them (`data._stage`, `data._order`), and the ranked layout of `spec-viz-nested-projection.md` places by them. A Search cannot stamp them, so the stamping belongs to the layout module, not the search. If a stamped stage cannot be placed without new JavaScript, the gap is a tap_viz capability, asked for as a follow-on.
@@ -259,13 +259,13 @@ A workflow with no shipped layout gets a generic viewer page, generated from its
 | req-tap-cares-workflow-generic-viewer-2 | Manifest Table | Proposed | The manifest table shows each entry's kind, key, required range, the target's actual version, and whether the target is registered. | |
 | req-tap-cares-workflow-generic-viewer-3 | Declared Reach Graph | Proposed | The graph draws the workflow node and one `REACHES` edge per registered target, dashed until a run reaches the target and solid after, with a legend naming both states. | Through the search binding above. Before PR 5b-2 every edge is dashed. |
 | req-tap-cares-workflow-generic-viewer-9 | Not Observable In The Table | Proposed | A manifest entry whose target is not registered is listed in the manifest table as not observable, and is not drawn. | Table only. |
-| req-tap-cares-workflow-generic-viewer-4 | Recent Runs Paged | Proposed | Recent runs show 25 per page, newest first, with pagination to older runs. | Q72d. |
-| req-tap-cares-workflow-generic-viewer-5 | Failure From The Sealed Report | Proposed | The latest run's errors come from its sealed report, `failure` and `failure_kind`. | |
-| req-tap-cares-workflow-generic-viewer-6 | In-Progress Shown By Status | Proposed | A running or queued run shows its status, and no per-step progress beyond status. | Q69c: status only for v1. |
+| req-tap-cares-workflow-generic-viewer-4 | Recent Runs Paged | Deferred | Recent runs show 25 per page, newest first, with pagination to older runs. | Q72d. |
+| req-tap-cares-workflow-generic-viewer-5 | Failure From The Sealed Report | Deferred | The latest run's errors come from its sealed report, `failure` and `failure_kind`. | |
+| req-tap-cares-workflow-generic-viewer-6 | In-Progress Shown By Status | Deferred | A running or queued run shows its status, and no per-step progress beyond status. | Q69c: status only for v1. |
 | req-tap-cares-workflow-generic-viewer-7 | Steps Table After 5b | Proposed | After PR 5b-2, each step's job row appears in the steps table with its name, kind, key and the range against the target's version. | Table only. The graph draws no steps in this version; a parent-to-step edge is Future (grid hotlinks). |
 | req-tap-cares-workflow-generic-viewer-8 | Provenance Collapsed | Proposed | Provenance (manifest source, run sources, time basis) is collapsed at the foot of the page. | |
 
-**Design (design-page).** A profile. The header answers "what is this and should I worry" in two seconds. The subject block holds the facts a reader would otherwise scroll for: name, version, latest status, and the latest run's start and finish. The graph and its legend come next, then the steps table, then the recent-runs table, which is what a return visit scrolls to. Every section opens with a meaning line. Three states stay distinct: a declared edge never reached (dashed), an edge reached by a run (solid), and a manifest target not observable (listed in the table, never drawn). Times are viewer-local. The workflow's own `ENTITY_ICON` sits beside the title (`tap_grid/specs/spec-grid-icon.md`).
+**Design (design-page).** A profile. The header answers "what is this and should I worry" in two seconds. The subject block holds the facts a reader would otherwise scroll for: name, version, latest status and the latest run's start and finish (both Deferred with node-2). The graph and its legend come next, then the steps table, then the recent-runs table, which is what a return visit scrolls to. Every section opens with a meaning line. Three states stay distinct: a declared edge never reached (dashed), an edge reached by a run (solid), and a manifest target not observable (listed in the table, never drawn). Times are viewer-local. The workflow's own `ENTITY_ICON` sits beside the title (`tap_grid/specs/spec-grid-icon.md`).
 
 ## Workflow Node And Reach Edge
 
@@ -273,7 +273,7 @@ RID: `req-tap-cares-workflow-node`
 
 Status: `Proposed`
 
-**Deferred with `req-tap-cares-workflow-node-2`, and only that edge.** The node (node-1) and the `REACHES` edges (reach-edge-1 and -2) are not deferred by Q127: they follow the start call, because the start does not need them. The viewer's latest-run items and admin-list-2 wait for node-2.
+**The one rule (Q127, 2026-12-14).** Q127 deferred one edge: `HAS_WORKFLOW_JOB`, which is `req-tap-cares-workflow-node-2`. It did not defer the node (node-1) or the `REACHES` edges (reach-edge-1 and -2): those are not part of the 0.8 MVP, but Q127 does not defer them, and they follow in their own PR. Every item that reads a workflow's runs *by the workflow* needs node-2, because a `WorkflowJob` carries no workflow key, and is Deferred with it: the admin list's latest run (admin-list-2), the viewer's latest-run badge (generic-viewer-1), the latest run's sealed-report errors (generic-viewer-5), recent runs (generic-viewer-4), and in-progress by status (generic-viewer-6).
 
 A registered workflow has an on-grid `Workflow` node, mirroring the `Action` node: its NATURAL_KEY is the workflow registry key, and it is reconciled from `workflow_registry` at boot, as `reconcile_action_nodes` does for actions. Its fields are `name`, `workflow_registry`, `workflow_version`, `deadline_seconds`, and `secret_kinds`. Each workflow run is linked to its node by `HAS_WORKFLOW_JOB`, which would be written at start, so "latest run of this workflow" is an edge query. That edge is deferred out of the start call (Q127, 2026-12-14; see node-2 and its Future note), so until it lands the latest-run items wait for it. Ruled by George as Q116 a.
 
@@ -282,7 +282,7 @@ A registered workflow has an on-grid `Workflow` node, mirroring the `Action` nod
 | req-tap-cares-workflow-node-1 | Node Per Registered Workflow | Proposed | Boot reconciles one `Workflow` node per registered workflow, keyed by the registry key. | Mirrors `req-tap-cares-action-node`. |
 | req-tap-cares-workflow-node-2 | Run Linked At Start | Deferred | Starting a run writes a `HAS_WORKFLOW_JOB` edge from the workflow node to the run's `WorkflowJob`. | Deferred out of the start call (Q127, 2026-12-14; see the Future note). Not built in 5b-2a. |
 
-Future (George, Q127, 2026-12-14): the `HAS_WORKFLOW_JOB` edge is deferred out of the start call. The 0.8 MVP needs a workflow to run, not a node to show it, and the node and edge follow once a run exists. Until then a run has no edge to its workflow node, and the viewer and the admin list wait for it.
+Future (George, Q127, 2026-12-14): the `HAS_WORKFLOW_JOB` edge is deferred out of the start call. Only the edge: the 0.8 MVP needs a workflow to run, not a node to show it. The node (node-1) and the `REACHES` edges are not deferred by Q127. Until node-2 lands, a run has no edge to its workflow, and the items listed in the one rule above wait for it.
 
 RID: `req-tap-cares-workflow-reach-edge`
 
