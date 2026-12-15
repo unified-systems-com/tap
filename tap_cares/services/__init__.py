@@ -585,8 +585,13 @@ def run_collection(
     manual_run_source: str = "",
     run_mode: str = CollectionJobRunMode.FULL,
     idempotency_key: str = "",
+    parent_run_id: str = "",
+    step_name: str = "",
 ) -> CollectionJob:
     """Start a collection run for the given Collector.
+
+    `parent_run_id` and `step_name` are the parent link of a step a workflow started (spec-tap-cares-workflow,
+    "Parent Link"). Both are empty for a top-level run, which is every run except a workflow step's.
 
     Two authorization decisions, never collapsed (req-tap-auth-actor-model):
 
@@ -655,6 +660,18 @@ def run_collection(
     # them (req-tap-cares-collector-run-collection-10). (req-tap-auth-actor-model;
     # the on-behalf-of delegation alternative is deferred —
     # req-tap-auth-ai-placeholder.)
+    # A workflow step starts only through its admitted call (tap_cares.workflows.admission); this refuses before any row.
+    from tap_cares.workflows.admission import require_admission
+    from tap_grid.caller_context import get_caller_context as _ambient
+
+    require_admission(
+        caller_context if caller_context is not None else _ambient(),
+        kind="collector",
+        key=collector.collector_registry,
+        parent_run_id=parent_run_id,
+        step_name=step_name,
+    )
+
     from tap_auth.actors import COLLECTOR, get_builtin_actor
     from tap_cares.run_record import select_configuration
 
@@ -727,6 +744,8 @@ def run_collection(
                 "name": f"{collector_label} {now.isoformat()}",
                 "description": description,
                 "run_mode": run_mode,
+                "parent_run_id": parent_run_id or None,
+                "step_name": step_name,
                 # The opened run and a refused one both record it (Q13c).
                 "request_provenance": current_request_provenance(),
                 "enqueued_at": now.isoformat(),
@@ -862,6 +881,18 @@ def fire_collector_and_await(
     a run that finished its code but concluded `partial` or `failed` is not a good run
     (req-tap-cares-run-conclusion).
     """
+    # Round 2 (tap#1958): a workflow actor may not start a collector through this path without the admission that
+    # only start_run gives. It opens no parent link, so the gate refuses the workflow actor here, before run_collection.
+    from tap_cares.workflows.admission import require_admission
+    from tap_grid.caller_context import get_caller_context as _ambient
+
+    require_admission(
+        caller_context if caller_context is not None else _ambient(),
+        kind="collector",
+        key=collector.collector_registry,
+        parent_run_id="",
+        step_name="",
+    )
     job = run_collection(
         collector,
         run_configuration=run_configuration,

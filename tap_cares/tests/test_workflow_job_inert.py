@@ -44,6 +44,16 @@ WIRING_ALLOWED: dict[str, tuple[re.Pattern[str], ...]] = {
         re.compile(r"elif model is WorkflowJob:"),
     ),
     "tap_cares/model_links.py": (re.compile(r'"workflow_job": TypeLinks\(\{2: Step\(_unchanged\), 3: Step\(_unchanged\)\}, oldest=1\),'),),
+    # PR 5b-2a reads the parent row (the start call's parent check); it creates nothing. The runner (5b-2b) is the first
+    # creator, and the wiring allowance for it is removed there, with the first-creator checklist.
+    "tap_cares/workflows/context.py": (
+        re.compile(r"from tap_cares\.models import WorkflowJob"),
+        re.compile(r"return WorkflowJob\.all_objects\.filter\(entity_id=parent_run_id\)\.exists\(\)"),
+    ),
+    "tap_cares/workflows/admission.py": (
+        re.compile(r"from tap_cares\.models import WorkflowJob"),
+        re.compile(r"if not WorkflowJob\.all_objects\.filter\(entity_id=parent_run_id\)\.exists\(\):"),
+    ),
     "tap_auth/sync.py": (
         re.compile(
             r"\"The shared workflow execution actor: a workflow run's own bookkeeping \(its WorkflowJob\) is written as \""
