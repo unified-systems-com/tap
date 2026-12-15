@@ -585,8 +585,13 @@ def run_collection(
     manual_run_source: str = "",
     run_mode: str = CollectionJobRunMode.FULL,
     idempotency_key: str = "",
+    parent_run_id: str = "",
+    step_name: str = "",
 ) -> CollectionJob:
     """Start a collection run for the given Collector.
+
+    `parent_run_id` and `step_name` are the parent link of a step a workflow started (spec-tap-cares-workflow,
+    "Parent Link"). Both are empty for a top-level run, which is every run except a workflow step's.
 
     Two authorization decisions, never collapsed (req-tap-auth-actor-model):
 
@@ -727,6 +732,8 @@ def run_collection(
                 "name": f"{collector_label} {now.isoformat()}",
                 "description": description,
                 "run_mode": run_mode,
+                "parent_run_id": parent_run_id or None,
+                "step_name": step_name,
                 # The opened run and a refused one both record it (Q13c).
                 "request_provenance": current_request_provenance(),
                 "enqueued_at": now.isoformat(),

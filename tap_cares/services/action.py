@@ -86,8 +86,13 @@ def run_action(
     manual_run_source: str = "",
     idempotency_key: str = "",
     self_test_only: bool = False,
+    parent_run_id: str = "",
+    step_name: str = "",
 ) -> ActionJob:
     """Start one action run and return its `ActionJob`.
+
+    `parent_run_id` and `step_name` are the parent link of a workflow step (spec-tap-cares-workflow, "Parent Link").
+    Both are empty for a top-level run.
 
     The configuration is chosen per req-tap-cares-runconfig-selection: the action's only one, or
     the one named. `run_action` takes no settings: a run's settings are those of its configuration's
@@ -99,7 +104,7 @@ def run_action(
     `self_test_only=True` runs only the action's self-test: it takes no slot, and it is refused for
     an action that declares `SELF_TEST = NO_SELF_TEST`, which has nothing to run.
 
-    TAP-IMPLEMENTS: req-tap-cares-action-entry@90c504e4ad09/68205987a6ac (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-action-entry@90c504e4ad09/14c0d218063e (derivation) —
         the one start of every action run: the capability gate, the requester, the configuration,
         admission, and the job, its edge and its task written in one transaction.
     """
@@ -156,6 +161,8 @@ def run_action(
             # A self-test takes no slot and is never refused (req-tap-cares-runconfig-concurrency-13).
             refusal = None if self_test_only else check_admission(action, configuration)
             payload: dict[str, Any] = {
+                "parent_run_id": parent_run_id or None,
+                "step_name": step_name,
                 "name": f"{label} {now.isoformat()}",
                 "description": description,
                 "enqueued_at": now.isoformat(),
