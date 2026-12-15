@@ -1014,6 +1014,8 @@ TAP_SESSION_LABEL=$SESSION_NAME
 TAP_BOOT_PROFILE=${BOOT_PROFILE:-core_dev}
 TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE=false
 TAP_BOOT_INSTALL__SCHEMA_FROM_MODELS=true
+# No proxy stands in front of a session stack (req-tap-serving-proxy-6): stated, not inherited.
+TAP_TRUSTED_PROXY_COUNT=0
 # Dev sessions track main's tip; a plain (non-session) docker compose up gets the
 # release pinned in .env. Both refs are written in full BECAUSE overriding TAP_VERSION
 # here would silently do nothing — .env interpolates its image refs before this file

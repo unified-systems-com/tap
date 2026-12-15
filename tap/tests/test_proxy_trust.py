@@ -194,6 +194,75 @@ def test_the_middleware_drops_forwarded_for_wherever_it_is_not_believed(settings
 
 
 @pytest.mark.spec("req-tap-serving-proxy-5")
+@pytest.mark.parametrize(
+    "xff,count,kept",
+    [
+        (f"6.6.6.6, {CLIENT}", 1, CLIENT),  # a client-prepended entry is cut
+        (f"6.6.6.6,7.7.7.7 , {CLIENT}, 10.0.1.9", 2, f"{CLIENT}, 10.0.1.9"),
+        (CLIENT, 2, CLIENT),  # shorter than the count: nothing the client added, still refused below
+    ],
+)
+def test_on_the_trusted_path_the_middleware_keeps_only_the_counted_entries(
+    settings: Any, xff: str, count: int, kept: str
+) -> None:
+    """A downstream reader that takes the leftmost entry gets the address client_ip chose."""
+    settings.TAP_TRUSTED_PROXY = _declared(HEADER, PROXY)
+    settings.TAP_TRUSTED_PROXY_COUNT = count
+    seen: dict[str, Any] = {}
+
+    def view(req: Any) -> HttpResponse:
+        seen["xff"] = req.META.get("HTTP_X_FORWARDED_FOR")
+        try:
+            seen["client"] = client_ip(req)
+        except PermissionDenied:
+            seen["client"] = None
+        return HttpResponse()
+
+    request = RequestFactory().get("/", REMOTE_ADDR=NGINX)
+    request.META["HTTP_X_FORWARDED_FOR"] = xff
+    UntrustedForwardedHeaderMiddleware(view)(request)
+    assert seen["xff"] == kept
+    if len(kept.split(",")) == count:
+        assert seen["client"] == kept.split(",")[0].strip() == CLIENT
+    else:
+        assert seen["client"] is None
+
+
+@pytest.mark.spec("req-tap-serving-proxy-6")
+@pytest.mark.parametrize("header", ["HTTP_X_FORWARDED_FOR,https", "HTTP_X_FORWARDED_FOR,198.51.100.23"])
+def test_forwarded_for_cannot_be_declared_the_scheme_header(header: str) -> None:
+    """The client address and the scheme are different facts; naming one as the other refuses to start."""
+    with pytest.raises(serving.TrustedProxyError, match="HTTP_X_FORWARDED_FOR carries the client address"):
+        _declared(header, PROXY)
+    with pytest.raises(serving.TrustedProxyError):
+        _gunicorn_conf(header, PROXY)
+
+
+@pytest.mark.spec("req-tap-serving-proxy-1")
+def test_forwarded_host_is_not_believed_even_from_the_declared_proxy(settings: Any) -> None:
+    """The spec's opening paragraph and -1/-5 agree: forwarded host is honoured from no one."""
+    assert settings.USE_X_FORWARDED_HOST is False
+    settings.ALLOWED_HOSTS = ["tap.example.internal", "evil.example"]
+    settings.TAP_TRUSTED_PROXY = _declared(HEADER, PROXY)
+    settings.TAP_TRUSTED_PROXY_COUNT = 1
+    request = RequestFactory().get(
+        "/", REMOTE_ADDR=NGINX, HTTP_HOST="tap.example.internal", HTTP_X_FORWARDED_HOST="evil.example"
+    )
+    seen: dict[str, str] = {}
+
+    def view(req: Any) -> HttpResponse:
+        seen["host"] = req.get_host()
+        return HttpResponse()
+
+    UntrustedForwardedHeaderMiddleware(view)(request)
+    assert seen["host"] == "tap.example.internal"
+    spec = (_REPO / "specs" / "spec-tap-serving.md").read_text()
+    section = spec[spec.index("### Deployment Behind A Proxy") :]
+    opening = section[: section.index("This was initially scoped out")]
+    assert "forwarded-host header honoured from\nno one" in opening
+
+
+@pytest.mark.spec("req-tap-serving-proxy-5")
 def test_allauth_rate_limits_key_on_the_forwarded_client(settings: Any) -> None:
     """allauth's limiter asks the account adapter; the adapter answers with client_ip."""
     from allauth.core.internal.ratelimit import get_ip
@@ -228,9 +297,16 @@ def test_a_count_with_no_proxy_declared_is_refused() -> None:
 
 @pytest.mark.spec("req-tap-serving-proxy-6")
 def test_every_stack_that_runs_the_image_declares_the_count() -> None:
-    """The dev compose (which the CI overlay extends) and the Codespace each state a count."""
+    """Compose requires the count and can be told it; every source of a stack's environment states 0."""
     compose = (_REPO / "docker-compose.yml").read_text()
-    assert re.search(r'^\s+TAP_TRUSTED_PROXY_COUNT: "0"$', compose, re.M), "the dev stack has no proxy"
+    line = re.search(r"^\s+TAP_TRUSTED_PROXY_COUNT: (.+)$", compose, re.M)
+    assert line, "the web service passes the count"
+    assert line.group(1).startswith('"${TAP_TRUSTED_PROXY_COUNT:?'), "required and overridable, never defaulted"
+    assert re.search(r"^TAP_TRUSTED_PROXY_COUNT=0$", (_REPO / ".env").read_text(), re.M), ".env declares 0"
+    assert re.search(r'^\s+TAP_TRUSTED_PROXY_COUNT: "0"$', (_REPO / "docker-compose.ci.yml").read_text(), re.M)
+    spawn = (_REPO / "scripts" / "spawn-session.sh").read_text()
+    writer = spawn[spawn.index("cat > .env.local <<EOF") : spawn.index("tap_engine_persist")]
+    assert re.search(r"^TAP_TRUSTED_PROXY_COUNT=0$", writer, re.M), "spawn's .env.local declares 0"
     codespace = (_REPO / "scripts" / "codespace-env").read_text()
     count = re.search(r"^TAP_TRUSTED_PROXY_COUNT=(.+)$", codespace, re.M)
     ips = re.search(r"^TAP_TRUSTED_PROXY_IPS=(.+)$", codespace, re.M)

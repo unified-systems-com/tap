@@ -10,8 +10,9 @@ Both checks read the same declaration (``tap.serving.trusted_proxy``).
 The client address is the second forwarded fact. ``client_ip`` is the one place TAP decides it:
 ``REMOTE_ADDR``, unless the peer is a declared proxy and ``TAP_TRUSTED_PROXY_COUNT`` is above 0,
 in which case it is the ``X-Forwarded-For`` entry that many places from the right. The middleware
-removes ``X-Forwarded-For`` from every request that header is not believed on, so no library
-downstream can read a client-supplied one either.
+removes ``X-Forwarded-For`` from every request that header is not believed on, and on a request it is
+believed on cuts it to the entries the counted proxies appended, so no library downstream can read
+an entry the client supplied.
 """
 
 from __future__ import annotations
@@ -24,10 +25,14 @@ from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse
 
+from tap.serving import FORWARDED_FOR_META_HEADER as FORWARDED_FOR_META
+
 logger = logging.getLogger(__name__)
 
-#: ``X-Forwarded-For`` in Django's META form.
-FORWARDED_FOR_META = "HTTP_X_FORWARDED_FOR"
+
+def _entries(request: HttpRequest) -> list[str]:
+    """The ``X-Forwarded-For`` entries, each stripped; one empty entry when the header is absent."""
+    return [entry.strip() for entry in request.META.get(FORWARDED_FOR_META, "").split(",")]
 
 
 def _forwarded_for_believed(request: HttpRequest) -> bool:
@@ -41,7 +46,7 @@ def _forwarded_for_believed(request: HttpRequest) -> bool:
 def client_ip(request: HttpRequest) -> str:
     """The client's address, normalised; ``PermissionDenied`` when it cannot be known.
 
-    TAP-IMPLEMENTS: req-tap-serving-proxy@21598714d58f/b43ce4bed634 (enforcement) — believes X-Forwarded-For only
+    TAP-IMPLEMENTS: req-tap-serving-proxy@fbc7d555460a/443e08f438f0 (enforcement) — believes X-Forwarded-For only
         from a peer the one trusted-proxy declaration names, at the declared count; the client
         address every per-address throttle keys on (allauth through TapAccountAdapter.get_client_ip).
 
@@ -54,7 +59,7 @@ def client_ip(request: HttpRequest) -> str:
     """
     if _forwarded_for_believed(request):
         count = settings.TAP_TRUSTED_PROXY_COUNT
-        entries = [entry.strip() for entry in request.META.get(FORWARDED_FOR_META, "").split(",")]
+        entries = _entries(request)
         if len(entries) < count or not entries[-count]:
             logger.warning("a declared proxy's X-Forwarded-For has fewer entries than TAP_TRUSTED_PROXY_COUNT; refused")
             raise PermissionDenied("Unable to determine client IP address")
@@ -72,7 +77,8 @@ class UntrustedForwardedHeaderMiddleware:
 
     The declared scheme header is dropped when the peer is not a declared proxy
     (req-tap-serving-proxy-1); ``X-Forwarded-For`` is dropped whenever ``client_ip`` would not read
-    it (req-tap-serving-proxy-5).
+    it, and otherwise cut to its rightmost ``TAP_TRUSTED_PROXY_COUNT`` entries, the ones the counted
+    proxies appended (req-tap-serving-proxy-5). ``client_ip`` reads the same entry either way.
     """
 
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
@@ -84,4 +90,6 @@ class UntrustedForwardedHeaderMiddleware:
             request.META.pop(proxy.header, None)
         if not _forwarded_for_believed(request):
             request.META.pop(FORWARDED_FOR_META, None)
+        elif FORWARDED_FOR_META in request.META:
+            request.META[FORWARDED_FOR_META] = ", ".join(_entries(request)[-settings.TAP_TRUSTED_PROXY_COUNT :])
         return self.get_response(request)
