@@ -421,6 +421,7 @@ Search pagination already exists at the search service layer; this requirement d
 - In v1, pagination state is owned inside the panel rather than page-level shared state.
 - Table UI pagination state must remain consistent with the executed search window.
 - Search execution metadata needed for pagination may be derived from paginated search results and `info`.
+- Paging is the panel's own state, but the page's parameters are not: Prev, Next and the Rows selector keep every query parameter the panel was rendered with and replace only `offset` and `page_size` (`req-web-stdpanel-table-pagination-9`).
 
 #### Development
 Use server-backed pagination semantics even if Tabulator can paginate local arrays. The point of this requirement is correct behavior on large result sets, not only a nicer front-end widget.
@@ -437,6 +438,7 @@ Use server-backed pagination semantics even if Tabulator can paginate local arra
 | req-web-stdpanel-table-pagination-6 | Pagination Bar Always Rendered When Paginated | Proposed | The pagination bar renders whenever the result envelope contains pagination metadata (`count`, `limit`, `offset`), even when the result fits on a single page. | |
 | req-web-stdpanel-table-pagination-7 | Boundary Buttons Disabled Not Hidden | Proposed | Prev is disabled (not absent) when `offset == 0`. Next is disabled (not absent) when `offset + limit >= count`. | |
 | req-web-stdpanel-table-pagination-8 | Display Range Capped At Count | Proposed | The range label upper bound is `min(offset + limit, count)` — never exceeds total count. | |
+| req-web-stdpanel-table-pagination-9 | Page Parameters Kept | Implemented | Every panel URL the table rebuilds — Prev, Next, and the Rows selector reload (including the reload a stored page size triggers on mount) — carries the query parameters the panel was rendered with (the page parameters and any slot fixed inputs), minus `offset` and `page_size`, which it then sets exactly once. The nav bar renders those parameters URL-encoded and HTML-escaped as `data-tap-panel-query`; the Rows reload builds its URL from that attribute with `URLSearchParams`, not from the page slot (the panel is swapped `outerHTML`). A table bound to a search with a required input therefore pages and reloads with that input instead of failing validation. | `tap_web/tests/test_table_panel.py::TestPagingKeepsPageParameters`; `tap_web/tests/js/table_reload.test.mjs`. |
 
 #### Future
 Consider URL-backed page state for pagination once panel/page input coordination is implemented.

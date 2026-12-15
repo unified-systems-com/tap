@@ -34,7 +34,7 @@ from tap_web.panel import TABULATOR_CSS, TABULATOR_JS
 from tap_web.panels.row_url import ROW_URL_TEMPLATE_PATTERN, fill_row_url, is_same_origin_template
 
 if TYPE_CHECKING:
-    from django.http import HttpRequest
+    from django.http import HttpRequest, QueryDict
 
     from tap_grid.models import Search
     from tap_web.models import Panel
@@ -603,6 +603,11 @@ class TablePanelType:
             "has_next": page_limit is not None and (offset + page_limit) < total_count,
             "prev_offset": max(0, offset - (page_limit or 0)),
             "next_offset": offset + (page_limit or 0),
+            # The page parameters this panel was rendered with (?host=…), minus the
+            # nav bar's own keys: Prev/Next and the Rows selector rebuild the panel URL
+            # from it, so a search with a required input still gets that input on the
+            # next page (req-web-stdpanel-table-pagination-9).
+            "panel_query": _panel_query(request.GET),
         }
 
         group_by = config.get("group_by")
@@ -818,6 +823,24 @@ def _build_page_size_options(
         options[0]["selected"] = True
 
     return options
+
+
+# The query keys the nav bar sets itself on every page change.
+_NAV_QUERY_KEYS = ("offset", "page_size")
+
+
+def _panel_query(params: QueryDict) -> str:
+    """Return the panel's query string without its paging keys, URL-encoded.
+
+    Every other key (the page's own parameters, a slot's fixed inputs) passes
+    through with all its values, so the nav bar's Prev/Next URLs and the Rows
+    selector's reload ask for the same search inputs as the first load did
+    (req-web-stdpanel-table-pagination-9).
+    """
+    kept = params.copy()
+    for key in _NAV_QUERY_KEYS:
+        kept.pop(key, None)
+    return kept.urlencode()
 
 
 def _safe_int(value: Any, default: int) -> int:
