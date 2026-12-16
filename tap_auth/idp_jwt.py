@@ -265,7 +265,9 @@ def _fetch_jwks(url: str) -> dict[str, Any]:
         raise JwksUnavailable(f"HTTP {response.status_code}")
     try:
         document = response.json()
-    except ValueError:
+    except ValueError, RecursionError:
+        # RecursionError: a key set nested too deeply to decode is unusable, like any other bad JSON
+        # (review-mop-up tap#1998, finding a).
         raise JwksUnavailable("not JSON") from None
     entries = document.get("keys") if isinstance(document, dict) else None
     if not isinstance(entries, list):
@@ -293,8 +295,8 @@ def _rsa_signing_key(jwk: object) -> Any | None:
         return None
     # RFC 7517 §4.3: when the issuer publishes key_ops, it is a restriction; a key not listed for "verify"
     # never verifies a token here (PR #1991 review, round 3). Absent key_ops leaves the key usable.
-    key_ops = jwk.get("key_ops")
-    if key_ops is not None and (not isinstance(key_ops, list) or "verify" not in key_ops):
+    # A key_ops that is present but null is a published value, not an omission (tap#1998, finding c).
+    if "key_ops" in jwk and (not isinstance(jwk["key_ops"], list) or "verify" not in jwk["key_ops"]):
         return None
     try:
         return RSAAlgorithm.from_jwk(jwk)

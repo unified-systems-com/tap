@@ -219,8 +219,58 @@ and to `/admin/login/` when it is on.
 (`req-tap-auth-django-admin` in
 [spec-tap-auth-v0.md](../tap_auth/specs/spec-tap-auth-v0.md)).
 
-### Pending
+### 5. Optional: accept an upstream identity provider's signed token on the MCP route (`auth.idp_jwt`)
 
-This open pull request will add an entry here when it merges:
+**What to do.** Nothing, unless TAP sits behind a front door that signs in the user and forwards its
+own signed token, as Teleport MCP access does (`Authorization: Bearer {{internal.id_token}}`). For that
+case, declare the issuer in the boot record's `auth` section. Every field is required, and nothing is
+defaulted:
 
-- [tap#1991](https://github.com/unified-systems-com/tap/pull/1991): the `idp_jwt` credential kind.
+```json
+"auth": {
+  "idp_jwt": [
+    {
+      "id": "teleport",
+      "description": "Teleport MCP access in front of /api/mcp/",
+      "issuer": "https://<proxy>",
+      "jwks_url": "https://<proxy>/.well-known/jwks-oidc",
+      "audience": "<the exact aud your tokens carry>",
+      "user_claim": "sub",
+      "scopes": ["grid.read", "grid.discover", "health.read", "plugins.read"],
+      "leeway_seconds": 0,
+      "jwks_cache_seconds": 300,
+      "email_match": null
+    }
+  ]
+}
+```
+
+Read `issuer`, `audience` and `user_claim` off one decoded token (header and payload only). `scopes`
+may name only read capabilities. `leeway_seconds` 0 and `jwks_cache_seconds` 300 are TAP's
+conventions (owner ruling 2026-12-15). Then link each person once, as a user who already exists in TAP:
+
+```bash
+scripts/dc exec web uv run --no-sync python manage.py link_external_identity \
+  --issuer teleport --subject <user_claim value> --user <TAP username>
+```
+
+Each linked user also needs `ai.delegate` (the `tap_agent_reader` role carries it). To match by email
+instead of linking each person, set `email_match` to an object stating all four of its fields:
+`email_claim`, `email_verified_claim`, a non-empty `allowed_domains`, and `allowed_emails`
+(`[]` means no per-address restriction within those domains). An entry missing any of them is
+refused at boot (`req-tap-auth-idp-jwt-9` in the spec). An installed MCP plugin accepts these
+tokens only from the release whose `requires_tap` names this one.
+
+**Why.** Teleport authenticates the user and forwards a token its cluster signed. Before this release
+TAP read every bearer value as an OAuth token it had issued itself, and refused Teleport's as
+`revoked`. Nothing changes for an install that declares no `auth.idp_jwt`.
+
+**How to check.** `manage.py boot` prints `[auth] idp_jwt issuer <id>: trusted for ...` and refuses a
+record with a missing field, a write scope, or a repeated id. A call with an unlinked subject is
+refused `401`, with one `tap_auth.auth_failed` log record of kind `idp_jwt` and reason
+`unknown_principal`. A linked user's `tsh mcp connect` then completes an MCP `initialize`.
+
+**Introduced by** [tap#1991](https://github.com/unified-systems-com/tap/pull/1991)
+(`req-tap-auth-idp-jwt` in
+[spec-tap-auth-agent-oauth-v0.md](../tap_auth/specs/spec-tap-auth-agent-oauth-v0.md)), with the
+follow-up from [tap#1998](https://github.com/unified-systems-com/tap/issues/1998).

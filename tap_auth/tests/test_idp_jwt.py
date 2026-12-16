@@ -703,3 +703,48 @@ def test_published_key_ops_restrict_the_key(key_ops: Any, usable: bool) -> None:
     if key_ops is not None:
         jwk["key_ops"] = key_ops
     assert (idp_jwt._rsa_signing_key(jwk) is not None) is usable
+
+
+# --- review-mop-up tap#1998 -----------------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-6")
+def test_a_key_set_nested_too_deep_is_jwks_unavailable(
+    jwks: _Jwks, signing_key: Any, alice: Any, caplog: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import requests
+
+    class _Deep:
+        status_code = 200
+
+        @staticmethod
+        def json() -> Any:
+            raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(requests, "get", lambda url, **kwargs: _Deep())
+    assert _post(_token(signing_key)).status_code == 503
+    assert [a["reason"] for a in _audits(caplog)] == ["jwks_unavailable"]
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-8")
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param({"scopes": None}, id="scopes-null"),
+        pytest.param({"leeway_seconds": "0"}, id="leeway-string"),
+        pytest.param({"issuer": 7}, id="issuer-int"),
+        pytest.param({"email_match": {**EMAIL_MATCH, "allowed_domains": "example.test"}}, id="domains-string"),
+    ],
+)
+def test_settings_reader_drops_an_ill_typed_issuer(monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]) -> None:
+    from tap_auth import boot
+
+    bad = {**ISSUER_ENTRY, "id": "bad", **change}
+    monkeypatch.setattr(boot, "read_auth_section", lambda _profile: _section(ISSUER_ENTRY, bad))
+    assert boot.idp_jwt_for_settings("any") == [ISSUER_ENTRY]
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-6")
+def test_an_explicit_null_key_ops_is_a_restriction_not_an_omission() -> None:
+    jwk = {**json.loads(RSAAlgorithm.to_jwk(_rsa().public_key())), "kid": KID, "key_ops": None}
+    assert idp_jwt._rsa_signing_key(jwk) is None
