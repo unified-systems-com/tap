@@ -248,6 +248,18 @@ def test_the_run_history_purge_touches_only_tap_roles_old_rows() -> None:
     assert "end_time < now() - interval '7 days'" in command
 
 
+@pytest.mark.spec("req-tap-serving-session-cleanup-7")
+def test_the_cleanup_runs_at_03_17_utc_and_the_purge_at_03_47_after_it() -> None:
+    calls = re.findall(r"cron\.schedule_in_database\(\n(.*?)\n\);", _sql_text(), flags=re.DOTALL)
+    schedules = {}
+    for call in calls:
+        name, schedule = (line.strip().rstrip(",") for line in call.splitlines()[:2])
+        schedules[name] = schedule
+    assert schedules == {"'tap-clear-expired-sessions'": "'17 3 * * *'", "'tap-purge-cron-run-history'": "'47 3 * * *'"}
+    # The clock the schedules are read on is UTC, stated at initdb.
+    assert _initdb_settings()["cron.timezone"] == "UTC"
+
+
 @pytest.mark.spec("req-tap-serving-session-cleanup-5")
 def test_the_setup_is_one_transaction_that_leaves_an_existing_grant_alone() -> None:
     sql = _sql_text()

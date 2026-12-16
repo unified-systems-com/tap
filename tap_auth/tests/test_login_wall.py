@@ -52,7 +52,8 @@ class TestLoginWall:
         assert response.status_code == 401
 
     def test_admin_prefix_uses_admin_login_not_auth_login(self):
-        """/admin/ is exempt — Django admin handles its own staff login, so an
+        """/admin/ is exempt while Django admin is mounted (the test runner mounts it;
+        req-tap-auth-django-admin) — admin handles its own staff login, so an
         anonymous hit redirects to the admin login, not /auth/login/."""
         response = Client().get("/admin/")
         assert response.status_code == 302
