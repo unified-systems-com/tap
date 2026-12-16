@@ -15,6 +15,7 @@ import uuid
 from typing import TYPE_CHECKING, Final
 
 from tap_auth.agent_tokens import BEARER_REASONS
+from tap_auth.idp_jwt import IDP_JWT_REASONS
 from tap_auth.signed_request import SIGNED_REQUEST_REASONS
 
 if TYPE_CHECKING:
@@ -27,11 +28,14 @@ MESSAGE_CODE: Final = "tap_auth.auth_failed"
 
 #: Every reason a record may carry.
 AUDIT_REASONS: Final[frozenset[str]] = (
-    frozenset(BEARER_REASONS) | frozenset(SIGNED_REQUEST_REASONS) | {"kind_not_accepted", "resolver_error"}
+    frozenset(BEARER_REASONS)
+    | frozenset(SIGNED_REQUEST_REASONS)
+    | frozenset(IDP_JWT_REASONS)
+    | {"kind_not_accepted", "resolver_error"}
 )
 
 #: Every kind a record may carry.
-AUDIT_KINDS: Final[frozenset[str]] = frozenset({"oauth_bearer", "signed_request"})
+AUDIT_KINDS: Final[frozenset[str]] = frozenset({"oauth_bearer", "signed_request", "idp_jwt"})
 
 
 def request_id(request: HttpRequest) -> str:

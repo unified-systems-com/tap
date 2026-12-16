@@ -26,7 +26,7 @@ from tap_auth import bearer_routes
 from tap_auth.signed_request import SignedRequestScheme
 
 #: Every credential kind, closed in code: each needs a resolver here.
-CREDENTIAL_KINDS: Final[tuple[str, ...]] = ("session", "oauth_bearer", "signed_request")
+CREDENTIAL_KINDS: Final[tuple[str, ...]] = ("session", "oauth_bearer", "signed_request", "idp_jwt")
 
 _MOUNT = re.compile(r"/api/[A-Za-z_][A-Za-z0-9_]*/")
 
@@ -143,7 +143,7 @@ def token_outside_header(request: object, mount: MountCredentials | None) -> boo
         return True
     # Only a mount that accepts neither bearer tokens nor the session skips the body: there no token could
     # be meant and no cookie could stand in for one, and its signed body is read first by its verifier.
-    if mount is not None and not ({"oauth_bearer", "session"} & mount.kinds):
+    if mount is not None and not ({"oauth_bearer", "idp_jwt", "session"} & mount.kinds):
         return False
     meta = getattr(request, "META", {})
     content_type = str(meta.get("CONTENT_TYPE", "")).split(";", 1)[0].strip().lower()
@@ -159,7 +159,13 @@ def token_outside_header(request: object, mount: MountCredentials | None) -> boo
 def header_kind(request: object, mount: MountCredentials | None) -> str | None:
     """The explicit credential kind ``request``'s headers and query present; never reads the body."""
     meta = getattr(request, "META", {})
-    if "HTTP_AUTHORIZATION" in meta or "access_token" in getattr(request, "GET", {}):
+    if "HTTP_AUTHORIZATION" in meta:
+        from tap_auth.idp_jwt import issuer_for
+
+        # A Bearer JWT that names a configured upstream issuer is that kind's; the unverified read of `iss`
+        # only chooses the resolver, which then verifies it in full or refuses it (req-tap-auth-idp-jwt-2).
+        return "idp_jwt" if issuer_for(meta["HTTP_AUTHORIZATION"]) is not None else "oauth_bearer"
+    if "access_token" in getattr(request, "GET", {}):
         return "oauth_bearer"
     if mount is not None and mount.signed_request is not None and mount.signed_request.meta_key in meta:
         return "signed_request"
@@ -169,8 +175,9 @@ def header_kind(request: object, mount: MountCredentials | None) -> str | None:
 def explicit_kind(request: object, mount: MountCredentials | None) -> str | None:
     """The explicit credential kind ``request`` presents, or ``None`` for the session path.
 
-    Any ``Authorization`` header, even an empty one, or an ``access_token`` query parameter, is an
-    ``oauth_bearer`` attempt: a header this module does not understand is still an explicit credential
+    An ``Authorization`` header carrying a Bearer JWT whose unverified ``iss`` is an ``auth.idp_jwt`` issuer is an
+    ``idp_jwt`` attempt. Any other ``Authorization`` header, even an empty one, or an ``access_token`` query
+    parameter, is an ``oauth_bearer`` attempt: a header this module does not understand is still an explicit credential
     and is never ignored in favour of the session cookie (contract 1). The mount's signed-request header
     is ``signed_request``; it is checked before any body is parsed. Last, a form-encoded body token
     (:func:`token_outside_header`) is an ``oauth_bearer`` attempt.

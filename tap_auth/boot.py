@@ -236,6 +236,32 @@ def record_agent_oauth(section: dict[str, Any] | None, record_variable: Callable
             record_variable(SECTION, agent_oauth_ladder_key(name), UNUSABLE_VALUE, resolved.source[name])
 
 
+def idp_jwt_for_settings(profile_id: str) -> list[dict[str, Any]]:
+    """The ``auth.idp_jwt`` issuers for ``TAP_IDP_JWT_ISSUERS`` (req-tap-auth-idp-jwt), else ``[]``.
+
+    Tolerant like the other settings-time readers: an entry missing a stated field is left out here and
+    logged, and ``manage.py boot`` refuses the record loudly (``check_idp_jwt``). Nothing is defaulted.
+    """
+    from tap_auth.idp_jwt import EMAIL_MATCH_KEYS, ISSUER_KEYS
+
+    raw = read_auth_section(profile_id).get("idp_jwt")
+    if not isinstance(raw, list):
+        return []
+    kept = []
+    for entry in raw:
+        complete = isinstance(entry, dict) and all(key in entry for key in ISSUER_KEYS)
+        email_match = entry.get("email_match") if complete else None
+        # The nested email_match is checked too (PR #1991 review, round 2): an incomplete one would make
+        # tap_auth.idp_jwt.issuers() raise while classifying every Bearer header, OAuth's included.
+        if complete and email_match is not None:
+            complete = isinstance(email_match, dict) and all(key in email_match for key in EMAIL_MATCH_KEYS)
+        if complete:
+            kept.append({key: entry[key] for key in ISSUER_KEYS})
+        else:
+            logger.warning("[7c42] an auth.idp_jwt issuer is incomplete and is not trusted; boot refuses the record")
+    return kept
+
+
 def agent_oauth_for_settings(profile_id: str) -> dict[str, Any]:
     """The effective ``auth.agent_oauth`` settings when they ENABLE the agent authorization server, else ``{}``.
 
@@ -382,6 +408,40 @@ def check_agent_oauth(section: dict[str, Any], *, echo: Echo) -> AgentOAuth:
     return resolved
 
 
+def check_idp_jwt(section: dict[str, Any], *, echo: Echo) -> None:
+    """Refuse ``auth.idp_jwt`` issuers that cannot be trusted as declared (req-tap-auth-idp-jwt).
+
+    The schema already requires every field. This adds what a schema cannot say: ids and issuers are
+    unique, an id is not also an ``auth.providers`` id (both key ``ExternalIdentity`` rows), and every
+    scope is a read capability some registered read tool declares (the OAuth read vocabulary,
+    ``tap_auth.idp_adapter.tool_scopes``), so a token from an upstream issuer can never carry a write.
+    """
+    from tap_auth.idp_adapter import tool_scopes
+
+    entries = section.get("idp_jwt") or []
+    if not entries:
+        return
+    provider_ids = {p.get("id") for p in section.get("providers") or [] if isinstance(p, dict)}
+    read_scopes = set(tool_scopes())
+    seen_ids: set[str] = set()
+    seen_issuers: set[str] = set()
+    for entry in entries:
+        ident, issuer = entry["id"], entry["issuer"]
+        if ident in seen_ids or ident in provider_ids:
+            raise AuthBootError(f"auth.idp_jwt: issuer id {ident!r} is used twice (ids are shared with auth.providers)")
+        if issuer in seen_issuers:
+            raise AuthBootError(f"auth.idp_jwt: issuer {issuer!r} is declared twice")
+        seen_ids.add(ident)
+        seen_issuers.add(issuer)
+        outside = sorted(set(entry["scopes"]) - read_scopes)
+        if outside:
+            raise AuthBootError(
+                f"auth.idp_jwt {ident!r}: scopes {outside} are not read capabilities a registered read tool "
+                f"declares; allowed: {sorted(read_scopes)}"
+            )
+        echo(f"  [auth] idp_jwt issuer {ident}: trusted for {entry['audience']!r}, scopes {sorted(entry['scopes'])}")
+
+
 def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo) -> None:
     """Validate and apply the auth boot section (req-tap-auth-boot).
 
@@ -396,6 +456,7 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
     _validate_initial_grants(section)
     _validate_group_roles(section)
     check_agent_oauth(section, echo=echo)
+    check_idp_jwt(section, echo=echo)
 
     providers = section.get("providers") or []
     for raw in providers:
