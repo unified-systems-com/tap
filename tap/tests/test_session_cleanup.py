@@ -324,13 +324,26 @@ def _cache_keys() -> set[str]:
     return {key.split(":", 2)[2] for key in stored}
 
 
+def _database_now() -> datetime:
+    """PostgreSQL's ``now()``, the clock the scheduled statement reads.
+
+    Inside the test's transaction it is fixed at the transaction's start, while DatabaseCache reads
+    Python's wall clock, which is later. Expiries are placed against this clock and at least a minute
+    from it, so both clocks put every row on the same side, however slowly the test runs.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT now()")
+        now: datetime = cursor.fetchone()[0]
+    return now
+
+
 def _cache_rows(cache: DatabaseCache, now: datetime) -> dict[str, datetime]:
-    """Expiries away from the current second, so neither side meets the sub-second boundary."""
+    """Expiries at least a minute from ``now``, well away from the sub-second boundary."""
     offsets = {
         "old": -timedelta(days=30),
+        "hour-ago": -timedelta(hours=1),
         "minute-ago": -timedelta(minutes=1),
-        "five-seconds-ago": -timedelta(seconds=5),
-        "in-five-seconds": timedelta(seconds=5),
+        "in-a-minute": timedelta(minutes=1),
         "in-an-hour": timedelta(hours=1),
         "in-a-week": timedelta(days=7),
     }
@@ -353,7 +366,7 @@ def test_the_scheduled_cache_command_is_the_one_statement() -> None:
 @pytest.mark.spec("req-tap-serving-session-cleanup-9")
 def test_the_scheduled_cache_delete_removes_exactly_the_rows_databasecache_treats_as_expired() -> None:
     cache = _database_cache()
-    now = timezone.now()
+    now = _database_now()
     rows = _cache_rows(cache, now)
     expired = {key for key, at in rows.items() if at < now}
     unexpired = set(rows) - expired
@@ -380,7 +393,7 @@ def test_the_cull_and_the_scheduled_cache_delete_agree_on_the_same_rows() -> Non
     set the job must match; above it, the cull goes on to evict live rows, which the job never does.
     """
     cache = _database_cache()
-    now = timezone.now()
+    now = _database_now()
 
     first = _cache_rows(cache, now)
     with connection.cursor() as cursor:

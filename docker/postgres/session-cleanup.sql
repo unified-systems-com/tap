@@ -89,7 +89,7 @@ SELECT cron.schedule_in_database(
 -- at the same 03:17). Its own job, so a failure of one delete neither rolls back nor hides the other.
 -- `expires < now()` is Django's own test for an expired row: DatabaseCache.get_many treats a row
 -- with `expires < tz_now()` as missing and deletes it, and _cull's first statement is
--- `DELETE ... WHERE expires < %s` with now. tap/tests/test_session_cleanup.py runs the statement
+-- `DELETE ... WHERE expires < %s` with now truncated to the second. tap/tests/test_session_cleanup.py runs the statement
 -- inside the tap_cache_cleanup dollar quotes against DatabaseCache itself.
 SELECT cron.schedule_in_database(
     'tap-clear-expired-cache',
