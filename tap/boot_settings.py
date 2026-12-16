@@ -107,6 +107,7 @@ SETTINGS: Final[tuple[BootSetting, ...]] = (
     BootSetting("web", "branding__name", READ_BY_SERVER),
     BootSetting("web", "branding__glyph_plugin", READ_BY_SERVER, record_path="web.branding.glyph.plugin"),
     BootSetting("web", "branding__glyph_path", READ_BY_SERVER, record_path="web.branding.glyph.path"),
+    BootSetting("web", "django_admin_enabled", READ_BY_SERVER, values=BOOL_WORDS),
     BootSetting("ai", "bounds__requests_per_window", READ_BY_SERVER),
     BootSetting("ai", "bounds__window_seconds", READ_BY_SERVER),
     BootSetting("ai", "bounds__concurrent_calls", READ_BY_SERVER),

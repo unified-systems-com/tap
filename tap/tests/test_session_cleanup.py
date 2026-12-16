@@ -166,6 +166,38 @@ def test_the_image_installs_the_sql_file_and_the_init_hook() -> None:
     )
 
 
+#: Directories the tap-db image already has, 0755, before any `COPY --chmod` (read from the published
+#: image): `/opt` from the Wolfi base, `/var/lib/postgres/initdb` (and its parents) from
+#: postgresql-18-oci-entrypoint. Any other directory a `COPY --chmod` writes into is created first.
+_EXISTING_DIRECTORIES = frozenset({"/opt", "/var", "/var/lib", "/var/lib/postgres", "/var/lib/postgres/initdb"})
+
+
+@pytest.mark.spec("req-tap-serving-session-cleanup-4")
+def test_every_copy_chmod_destination_directory_is_created_0755_before_the_copy() -> None:
+    """A `COPY --chmod` that creates its own parents may give them the file's mode, without execute.
+
+    That is what the published tap-db did after PR# 1975 - tap: `/opt/tap` and `/opt/tap/postgres`
+    came out `drw-r--r--`, the postgres user could not reach the SQL file, and initdb failed.
+    """
+    lines = _dockerfile_text().splitlines()
+    created: set[str] = set()
+    copies = 0
+    for line in lines:
+        install = re.match(r"^RUN install -d -m 0755 (?P<dirs>.+)$", line)
+        if install:
+            created.update(install.group("dirs").split())
+        copy = re.match(r"^COPY --chmod=\S+ \S+ (?P<dest>/\S+)$", line)
+        if copy:
+            copies += 1
+            # The destination's parent and each of its ancestors, e.g. /opt/tap/postgres, /opt/tap, /opt.
+            ancestors = [copy.group("dest").rsplit("/", 1)[0]]
+            while ancestors[-1].count("/") > 1:
+                ancestors.append(ancestors[-1].rsplit("/", 1)[0])
+            missing = [d for d in ancestors if d not in created and d not in _EXISTING_DIRECTORIES]
+            assert not missing, f"{copy.group('dest')}: create {missing} with `install -d -m 0755` before the COPY"
+    assert copies >= 2, "no COPY --chmod lines found (the check would pass vacuously)"
+
+
 @pytest.mark.spec("req-tap-serving-session-cleanup-4")
 def test_the_hook_runs_the_file_against_postgres_with_both_variables() -> None:
     hook = _HOOK.read_text(encoding="utf-8")
@@ -214,6 +246,18 @@ def test_the_run_history_purge_touches_only_tap_roles_old_rows() -> None:
     assert command.startswith("DELETE FROM cron.job_run_details WHERE ")
     assert "username = current_user" in command
     assert "end_time < now() - interval '7 days'" in command
+
+
+@pytest.mark.spec("req-tap-serving-session-cleanup-7")
+def test_the_cleanup_runs_at_03_17_utc_and_the_purge_at_03_47_after_it() -> None:
+    calls = re.findall(r"cron\.schedule_in_database\(\n(.*?)\n\);", _sql_text(), flags=re.DOTALL)
+    schedules = {}
+    for call in calls:
+        name, schedule = (line.strip().rstrip(",") for line in call.splitlines()[:2])
+        schedules[name] = schedule
+    assert schedules == {"'tap-clear-expired-sessions'": "'17 3 * * *'", "'tap-purge-cron-run-history'": "'47 3 * * *'"}
+    # The clock the schedules are read on is UTC, stated at initdb.
+    assert _initdb_settings()["cron.timezone"] == "UTC"
 
 
 @pytest.mark.spec("req-tap-serving-session-cleanup-5")

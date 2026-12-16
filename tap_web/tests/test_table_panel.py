@@ -5,7 +5,7 @@ Covers:
   req-web-stdpanel-table-config — config JSON Schema validation; defaults; additionalProperties
   req-web-stdpanel-table-search — USES_SEARCH edge lifecycle; get_panel_search
   req-web-stdpanel-table-columns — common_metadata column set; nodes-only in V1
-  req-web-stdpanel-table-pagination — server-backed pagination; window metadata
+  req-web-stdpanel-table-pagination — server-backed pagination; window metadata; page parameters kept
   req-web-stdpanel-table-render — search executes server-side; embedded JSON payload
   req-web-stdpanel-table-edit  — editor form; handle_save; get_editor_initial
 """
@@ -1398,6 +1398,110 @@ class TestProjectionRows:
         assert _embedded(content, panel) == []
         assert "data-tap-table-mode" not in content
         assert "Showing 0 of 0" in content
+
+
+# ---------------------------------------------------------------------------
+# req-web-stdpanel-table-pagination-9 — paging and reload keep the page's parameters
+# ---------------------------------------------------------------------------
+
+_REQUIRED_HOST_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["host"],
+    "properties": {"host": {"type": "string"}},
+}
+
+
+def _nav_urls(content: str) -> tuple[list[str], list[str]]:
+    """The nav bars' Prev/Next hx-get URLs and data-tap-panel-query values, as the browser reads them."""
+    import html
+    import re
+
+    gets = [html.unescape(u) for u in re.findall(r'hx-get="(/panel/[^"]*)"', content)]
+    queries = [html.unescape(q) for q in re.findall(r'data-tap-panel-query="([^"]*)"', content)]
+    return gets, queries
+
+
+# transaction=True: the real search reads through `search_readonly` (see TestProjectionRows).
+@pytest.mark.django_db(transaction=True, databases=["default", "search_readonly"])
+class TestPagingKeepsPageParameters:
+    """A table bound to a search with a required input pages and reloads with that input.
+
+    The search requires ``host`` (as the Tenable host page's ``host-findings`` does), so a
+    rebuilt panel URL that drops the page's ``?host=`` fails with "'host' is a required
+    property". Real Gryphon search, real panel endpoint, no mocked envelope.
+    """
+
+    @staticmethod
+    def _bind() -> Panel:
+        panel = _create_table_panel(config={"default_page_size": 2})
+        search = TestProjectionRows._gryphon_search(_PROJECTION_QUERY, input_schema=_REQUIRED_HOST_SCHEMA)
+        _link_search(panel, search)
+        return panel
+
+    @pytest.mark.spec("req-web-stdpanel-table-pagination-9")
+    def test_the_search_really_needs_the_page_parameter(self):
+        """The control: without ``host`` the panel shows the reported error."""
+        TestProjectionRows._seed_links(3)
+        content = make_admin_client(username="table-admin").get(_panel_url(self._bind())).content.decode()
+        assert "Search execution failed" in content and "is a required property" in content
+
+    @pytest.mark.spec("req-web-stdpanel-table-pagination-9")
+    def test_nav_bar_urls_carry_the_page_parameters_once_with_paging_keys_once(self):
+        from urllib.parse import parse_qs, urlsplit
+
+        TestProjectionRows._seed_links(5)
+        panel = self._bind()
+        host = 'h-1 "&<x>'
+        content = (
+            make_admin_client(username="table-admin")
+            .get(_panel_url(panel), {"host": host, "tag": ["a", "b"], "offset": "2", "page_size": "2"})
+            .content.decode()
+        )
+        assert "Search execution failed" not in content
+        gets, queries = _nav_urls(content)
+        # Two nav bars (above and below the table), each with a Prev and a Next.
+        assert len(gets) == 4 and len(queries) == 2
+        for query in queries:
+            assert parse_qs(query) == {"host": [host], "tag": ["a", "b"]}
+        for url in gets:
+            parts = urlsplit(url)
+            assert parts.path == _panel_url(panel)
+            params = parse_qs(parts.query)
+            assert params["host"] == [host] and params["tag"] == ["a", "b"]
+            assert len(params["offset"]) == 1 and params["page_size"] == ["2"]
+        assert sorted({parse_qs(urlsplit(u).query)["offset"][0] for u in gets}) == ["0", "4"]
+        # The raw value never reaches the markup unescaped.
+        assert host not in content
+
+    @pytest.mark.spec("req-web-stdpanel-table-pagination-9")
+    def test_following_next_renders_the_next_page_not_the_error(self):
+        from urllib.parse import parse_qs, urlsplit
+
+        TestProjectionRows._seed_links(5)
+        panel = self._bind()
+        client = make_admin_client(username="table-admin")
+        first = client.get(_panel_url(panel), {"host": "h-1"}).content.decode()
+        assert "Showing 2 of 5" in first
+        (next_url,) = {u for u in _nav_urls(first)[0] if parse_qs(urlsplit(u).query)["offset"] == ["2"]}
+        second = client.get(next_url).content.decode()
+        assert "Search execution failed" not in second
+        assert "Showing 2 of 5" in second
+
+    @pytest.mark.spec("req-web-stdpanel-table-pagination-9")
+    def test_js_reload_keeps_page_params(self):
+        """Run the node test of the Rows selector's reload URL when node exists."""
+        import shutil
+        import subprocess
+        from pathlib import Path
+
+        node = shutil.which("node")
+        if node is None:
+            pytest.skip("node is not installed here; tap_web/tests/js/table_reload.test.mjs did not run")
+        js_test = Path(__file__).resolve().parent / "js" / "table_reload.test.mjs"
+        result = subprocess.run(  # noqa: S603  # nosec B603  # nosemgrep - fixed argv, repo-owned test file
+            [node, "--test", str(js_test)], capture_output=True, text=True, check=False, timeout=120
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.django_db

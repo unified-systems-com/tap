@@ -1099,6 +1099,8 @@
     window.__TAP_TABLE_TEST__.EDGE_COLUMNS = EDGE_COLUMNS;
     window.__TAP_TABLE_TEST__.FORMATTERS = FORMATTERS;
     window.__TAP_TABLE_TEST__.groupHeader = _groupHeader;
+    window.__TAP_TABLE_TEST__.panelReloadUrl = panelReloadUrl;
+    window.__TAP_TABLE_TEST__.reloadPanel = reloadPanel;
   }
 
   /**
@@ -1243,19 +1245,33 @@
   }
 
   /**
+   * The panel URL for a page-size change: the footer's data-tap-panel-query (the
+   * page parameters the panel was rendered with, minus offset and page_size) plus
+   * the new page_size and offset=0, so a search with a required input keeps it
+   * (req-web-stdpanel-table-pagination-9). Built from the footer, not the page
+   * slot's hx-get: the panel is swapped outerHTML and may have no slot at all.
+   */
+  function panelReloadUrl(footer, pageSize) {
+    var slug = footer.getAttribute("data-tap-panel-slug");
+    var panelId = footer.getAttribute("data-tap-panel-id");
+    if (!slug || !panelId) return null;
+    var params = new URLSearchParams(footer.getAttribute("data-tap-panel-query") || "");
+    params.set("page_size", String(pageSize));
+    params.set("offset", "0");
+    return "/panel/" + encodeURIComponent(slug) + "--" + encodeURIComponent(panelId) + "/?" + params.toString();
+  }
+
+  /**
    * Reload the panel fragment via HTMX with the given page_size.
    */
   function reloadPanel(selectEl, pageSize) {
     var footer = selectEl.closest("[data-tap-table-footer]");
     if (!footer) return;
-    var slug = footer.getAttribute("data-tap-panel-slug");
-    var panelId = footer.getAttribute("data-tap-panel-id");
-    if (!slug || !panelId) return;
+    var url = panelReloadUrl(footer, pageSize);
+    if (!url) return;
 
     var panelEl = footer.closest(".tap-panel--table");
     if (!panelEl) return;
-
-    var url = "/panel/" + slug + "--" + panelId + "/?page_size=" + pageSize + "&offset=0";
 
     /* global htmx */
     if (typeof htmx !== "undefined") {

@@ -26,4 +26,5 @@
 - [ ] Tests cover the new or changed behavior, and the suite (`scripts/test`) passes.
 - [ ] `black`, `ruff`, and `mypy` come back clean; any suppression carries a justification on the line.
 - [ ] Any requirement I added, or flipped to `Implemented`, carries evidence (a test citing it with `@pytest.mark.spec`, an implementation claim, or both) or a documented `Trace:` exclusion. See `docs/doc-dev-spec-driven-contribution.md`.
+- [ ] This needs an operator upgrade step → added to `docs/UPGRADING.md` under `Unreleased` (anything an existing deployment must do by hand, or it breaks or silently loses a feature; leave unchecked when there is none).
 - [ ] I have read the automated review feedback on this PR, including suppressed findings, and acted on it or dismissed it consciously (`scripts/pr-review-triage <pr>`).

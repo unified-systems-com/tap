@@ -166,6 +166,10 @@ def insufficient_scope_challenge(capability: str) -> str:
     return f'Bearer error="insufficient_scope", scope="{capability}"'
 
 
+#: The path Django admin is mounted at when the boot profile turns it on (tap/urls.py).
+ADMIN_PREFIX = "/admin/"
+
+
 class TapLoginRequiredMiddleware(LoginRequiredMiddleware):
     """Default-deny login wall (req-tap-auth-service-boundary).
 
@@ -173,7 +177,7 @@ class TapLoginRequiredMiddleware(LoginRequiredMiddleware):
     authenticated session by default, EXCEPT requests whose path starts with a
     prefix in `settings.TAP_LOGIN_EXEMPT_PREFIXES`. Those prefixes each carry
     their own enforcement (the login routes, the API's session_auth → 401, the
-    Django admin login, static assets), so applying an HTML login redirect on
+    Django admin login while admin is mounted, static assets), so applying an HTML login redirect on
     top would either loop or corrupt non-HTML clients.
 
     A non-exempt anonymous request is redirected to `LOGIN_URL` with `?next=` —
@@ -193,6 +197,10 @@ class TapLoginRequiredMiddleware(LoginRequiredMiddleware):
         for prefix in getattr(settings, "TAP_LOGIN_EXEMPT_PREFIXES", ()):
             if path.startswith(prefix):
                 return None
+        # Django admin carries its own staff login, so it is exempt, but only while it is mounted
+        # (req-tap-auth-django-admin). Off, /admin/ is walled like any other path.
+        if getattr(settings, "TAP_DJANGO_ADMIN_ENABLED", False) and path.startswith(ADMIN_PREFIX):
+            return None
         return super().process_view(request, view_func, view_args, view_kwargs)
 
 
