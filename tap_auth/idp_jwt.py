@@ -85,21 +85,27 @@ ISSUER_KEYS: Final[tuple[str, ...]] = (
     "email_match",
 )
 
-#: The fields an issuer's ``email_match`` states when it is not ``null`` (the boot schema requires them all).
-EMAIL_MATCH_KEYS: Final[tuple[str, ...]] = ("email_claim", "email_verified_claim", "allowed_domains", "allowed_emails")
+#: The fields every non-null ``email_match`` states. Besides these it states exactly one of
+#: ``email_verified_claim`` and ``issuer_vouches_for_email`` (the boot schema enforces it; owner ruling Q178a).
+EMAIL_MATCH_KEYS: Final[tuple[str, ...]] = ("email_claim", "allowed_domains", "allowed_emails")
 
 
 @dataclass(frozen=True)
 class EmailMatch:
     """How an issuer's token may name an existing TAP user by email (owner ruling Q166b).
 
-    The claim names are stated, never guessed. A token whose verified-flag claim is absent or not true gets no
-    email match. The email's domain must be in ``allowed_domains`` and, when ``allowed_emails`` is non-empty,
-    the email must be on it: the social adapter's own gate (``openid_connect.evaluate_access``).
+    The claim names are stated, never guessed. How the email counts as verified is stated too, one way or the
+    other (owner ruling Q178a, never inferred from absence, Q85c): either ``email_verified_claim`` names the
+    claim the issuer sets true, and a token without it true gets no email match; or the record states
+    ``issuer_vouches_for_email: true``, that this issuer only ever puts an email it has itself verified in
+    ``email_claim``, and no flag is read. The email's domain must be in ``allowed_domains`` and, when
+    ``allowed_emails`` is non-empty, the email must be on it: the social adapter's own gate
+    (``openid_connect.evaluate_access``).
     """
 
     email_claim: str
-    email_verified_claim: str
+    email_verified_claim: str | None
+    issuer_vouches_for_email: bool
     allowed_domains: frozenset[str]
     allowed_emails: frozenset[str]
 
@@ -172,7 +178,8 @@ def _email_match(raw: Mapping[str, Any] | None) -> EmailMatch | None:
         return None
     return EmailMatch(
         email_claim=raw["email_claim"],
-        email_verified_claim=raw["email_verified_claim"],
+        email_verified_claim=raw.get("email_verified_claim"),
+        issuer_vouches_for_email=raw.get("issuer_vouches_for_email") is True,
         allowed_domains=frozenset(str(d).strip().lower() for d in raw["allowed_domains"]),
         allowed_emails=frozenset(str(e).strip().lower() for e in raw["allowed_emails"]),
     )
@@ -476,7 +483,11 @@ def _user_by_verified_email(match: EmailMatch | None, claims: Mapping[str, Any])
     """
     from django.contrib.auth import get_user_model
 
-    if match is None or not _verified(claims.get(match.email_verified_claim)):
+    if match is None:
+        return None
+    if not match.issuer_vouches_for_email and (
+        match.email_verified_claim is None or not _verified(claims.get(match.email_verified_claim))
+    ):
         return None
     raw = claims.get(match.email_claim)
     if not isinstance(raw, str):

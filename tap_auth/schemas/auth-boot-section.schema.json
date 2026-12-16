@@ -422,7 +422,6 @@
                 "additionalProperties": false,
                 "required": [
                   "email_claim",
-                  "email_verified_claim",
                   "allowed_domains",
                   "allowed_emails"
                 ],
@@ -433,7 +432,7 @@
                     "minLength": 1
                   },
                   "email_verified_claim": {
-                    "description": "The claim the issuer sets true when it has verified that email, named exactly. A token without it, or with it not true, gets no email match.",
+                    "description": "The claim the issuer sets true when it has verified that email, named exactly. A token without it, or with it not true, gets no email match. State this or issuer_vouches_for_email, exactly one (owner ruling Q178a).",
                     "type": "string",
                     "minLength": 1
                   },
@@ -455,8 +454,34 @@
                       "minLength": 3
                     },
                     "uniqueItems": true
+                  },
+                  "issuer_vouches_for_email": {
+                    "description": "true: this issuer only ever puts an email it has itself verified in email_claim, so no verified-flag claim is read (owner ruling Q178a, for an issuer whose tokens carry no such flag). Written explicitly or not at all; never inferred from a missing email_verified_claim. State this or email_verified_claim, exactly one.",
+                    "const": true
                   }
-                }
+                },
+                "oneOf": [
+                  {
+                    "required": [
+                      "email_verified_claim"
+                    ],
+                    "not": {
+                      "required": [
+                        "issuer_vouches_for_email"
+                      ]
+                    }
+                  },
+                  {
+                    "required": [
+                      "issuer_vouches_for_email"
+                    ],
+                    "not": {
+                      "required": [
+                        "email_verified_claim"
+                      ]
+                    }
+                  }
+                ]
               }
             ]
           }
