@@ -283,7 +283,7 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
             .first()
         )
         if link is None or not link.user.is_active:
-            self._deny(
+            raise self._denial(
                 request,
                 provider_id=provider_id,
                 subject=subject,
@@ -348,6 +348,18 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
     ) -> NoReturn:
         """Log a structured security event and short-circuit with a specific,
         safe 403 page. Raises ImmediateHttpResponse — never returns."""
+        raise self._denial(request, provider_id=provider_id, subject=subject, decision=decision)
+
+    def _denial(
+        self,
+        request: HttpRequest,
+        *,
+        provider_id: str,
+        subject: str,
+        decision: AccessDecision,
+    ) -> ImmediateHttpResponse:
+        """Log the denial and build the 403 :meth:`_deny` raises. A caller whose flow continues after
+        the refusal writes ``raise self._denial(...)`` so the raise is visible where it happens."""
         logger.warning(
             "[4d89] login denied: provider=%s reason=%s rule=%s subject=%s email=%s detail=%s",
             provider_id,
@@ -363,7 +375,7 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
             {"reason": decision.reason, "message": decision.user_message},
             status=403,
         )
-        raise ImmediateHttpResponse(response)
+        return ImmediateHttpResponse(response)
 
     def _sync_external_identity(self, sociallogin: SocialLogin, user: Any) -> None:
         provider_id = sociallogin.account.provider
