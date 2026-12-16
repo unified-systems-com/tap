@@ -4,7 +4,7 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 2 |
+| mapped | 3 |
 | unbuilt | 12 |
 | 0-ACID (payable) | 0 |
 
@@ -12,5 +12,6 @@
 
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
+| `req-tap-auth-idp-jwt` | Proposed | Tested | — | `req-tap-auth-idp-jwt-1`, `req-tap-auth-idp-jwt-2`, `req-tap-auth-idp-jwt-3`, `req-tap-auth-idp-jwt-4`, `req-tap-auth-idp-jwt-5`, `req-tap-auth-idp-jwt-6`, `req-tap-auth-idp-jwt-7`, `req-tap-auth-idp-jwt-8`, `req-tap-auth-idp-jwt-9` |
 | `req-tap-auth-oauth-lifetimes` | Proposed | Tested | — | `req-tap-auth-oauth-lifetimes-1` |
 | `req-tap-auth-oauth-server` | Proposed | Tested | — | `req-tap-auth-oauth-server-6`, `req-tap-auth-oauth-server-7` |

@@ -1,0 +1,705 @@
+"""The ``idp_jwt`` credential kind: an upstream IdP's signed JWT, verified per request (req-tap-auth-idp-jwt).
+
+First case: Teleport MCP access forwards its cluster-signed ID token as ``Authorization: Bearer``. Every key
+here is generated at test time; the JWKS is served by a stub of ``requests.get``, so no network is used.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import secrets
+import time
+from collections.abc import Iterator
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from django.contrib.auth.models import Group
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.test import Client
+from django.utils import timezone
+from jwt.algorithms import RSAAlgorithm
+
+from tap_auth import idp_jwt, route_credentials
+from tap_auth.audit import MESSAGE_CODE
+from tap_auth.boot import AuthBootError, check_idp_jwt, validate_auth_section
+from tap_auth.models import ExternalIdentity, ExternalIdentityStatus
+
+pytestmark = pytest.mark.django_db
+
+ORIGIN = "http://localhost:8090"
+AGENT = "/api/agentapp/"
+JWT = "/api/jwtapp/"
+ISSUER = "https://idp.example.test"
+JWKS_URL = ISSUER + "/.well-known/jwks-oidc"
+AUDIENCE = "mcp+https://localhost:443/api/mcp/"
+SUBJECT = "subject-canary-7f3a"
+KID = "k1"
+SCOPES = ["grid.read", "health.read"]
+_LEAK_CANARY = "idp-jwt-leak-canary"
+
+ISSUER_ENTRY: dict[str, Any] = {
+    "id": "teleport-test",
+    "description": "test issuer",
+    "issuer": ISSUER,
+    "jwks_url": JWKS_URL,
+    "audience": AUDIENCE,
+    "user_claim": "sub",
+    "scopes": SCOPES,
+    "leeway_seconds": 0,
+    "jwks_cache_seconds": 300,
+    "email_match": None,
+}
+
+EMAIL_MATCH: dict[str, Any] = {
+    "email_claim": "email",
+    "email_verified_claim": "email_verified",
+    "allowed_domains": ["example.test"],
+    "allowed_emails": [],
+}
+
+
+def _rsa() -> Any:
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+class _Jwks:
+    """A stub of ``requests.get`` serving one JWKS, counting fetches."""
+
+    def __init__(self) -> None:
+        self.keys: dict[str, Any] = {}
+        self.status = 200
+        self.fetches = 0
+        self.redirect = False
+        self.seen: list[tuple[str, dict[str, Any]]] = []
+
+    def publish(self, kid: str, key: Any) -> None:
+        self.keys[kid] = key
+
+    def get(self, url: str, **kwargs: Any) -> Any:
+        self.fetches += 1
+        self.seen.append((url, kwargs))
+        jwks = self
+
+        class _Response:
+            status_code = 302 if jwks.redirect else jwks.status
+
+            @staticmethod
+            def json() -> Any:
+                docs = []
+                for kid, key in jwks.keys.items():
+                    doc = json.loads(RSAAlgorithm.to_jwk(key.public_key()))
+                    docs.append({**doc, "kid": kid, "use": "sig", "alg": "RS256"})
+                return {"keys": docs}
+
+        return _Response()
+
+
+@pytest.fixture
+def signing_key() -> Any:
+    return _rsa()
+
+
+@pytest.fixture
+def jwks(monkeypatch: pytest.MonkeyPatch, signing_key: Any) -> _Jwks:
+    import requests
+
+    stub = _Jwks()
+    stub.publish(KID, signing_key)
+    monkeypatch.setattr(requests, "get", stub.get)
+    return stub
+
+
+@pytest.fixture(autouse=True)
+def wired(settings: Any) -> Iterator[None]:
+    settings.ROOT_URLCONF = "tap_auth.tests.credential_api"
+    settings.TAP_AGENT_OAUTH = {"enabled": True}
+    settings.TAP_PASSKEY_ORIGIN = ORIGIN
+    settings.TAP_IDP_JWT_ISSUERS = [dict(ISSUER_ENTRY)]
+    idp_jwt._reset_jwks_for_tests()
+    saved = route_credentials._reset_for_tests()
+    route_credentials.register_mount_credentials(
+        AGENT, kinds=["session", "oauth_bearer"], is_serving=lambda: True, signed_request=None
+    )
+    route_credentials.register_mount_credentials(
+        JWT, kinds=["oauth_bearer", "idp_jwt"], is_serving=lambda: True, signed_request=None
+    )
+    try:
+        yield
+    finally:
+        route_credentials._restore_for_tests(saved)
+        idp_jwt._reset_jwks_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _capture(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="tap_auth")
+
+
+@pytest.fixture
+def alice(django_user_model: Any) -> Any:
+    user = django_user_model.objects.create_user(username="alice-tap", password="x")
+    user.groups.add(Group.objects.get(name="tap_agent_reader"))  # holds ai.delegate, grid.read
+    ExternalIdentity.objects.create(
+        provider_id=_link_id(), provider_type=idp_jwt.PROVIDER_TYPE, subject=SUBJECT, user=user
+    )
+    return user
+
+
+def _link_id() -> str:
+    return idp_jwt.link_provider_id(idp_jwt.issuers()[0])
+
+
+def _claims(**overrides: Any) -> dict[str, Any]:
+    now = int(time.time())
+    claims = {"iss": ISSUER, "aud": AUDIENCE, "sub": SUBJECT, "iat": now, "nbf": now, "exp": now + 300}
+    claims.update(overrides)
+    return {k: v for k, v in claims.items() if v is not None}
+
+
+def _token(key: Any, *, kid: str | None = KID, alg: str = "RS256", **overrides: Any) -> str:
+    headers = {"kid": kid} if kid is not None else {}
+    return jwt.encode(_claims(**overrides), key, algorithm=alg, headers=headers)
+
+
+def _post(token: str, path: str = "call", **extra: Any) -> Any:
+    return Client().post(JWT + path, HTTP_AUTHORIZATION=f"Bearer {token}", **extra)
+
+
+def _audits(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
+    return [r.__dict__["message_data"] for r in caplog.records if getattr(r, "message_code", None) == MESSAGE_CODE]
+
+
+def _b64(data: dict[str, Any]) -> str:
+    return base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=").decode()
+
+
+# --- accepted ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-1")
+def test_a_verified_token_for_a_linked_user_runs_as_that_user(jwks: _Jwks, signing_key: Any, alice: Any) -> None:
+    response = _post(_token(signing_key))
+    assert response.status_code == 200, response.content
+    body = response.json()
+    assert body == {"user": "alice-tap", "kind": "idp_jwt", "client_id": "teleport-test", "scopes": SCOPES}
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-1")
+def test_a_list_audience_naming_ours_is_accepted(jwks: _Jwks, signing_key: Any, alice: Any) -> None:
+    assert _post(_token(signing_key, aud=["other", AUDIENCE])).status_code == 200
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-5")
+def test_the_configured_scopes_are_the_ceiling(jwks: _Jwks, signing_key: Any, alice: Any) -> None:
+    """alice holds grid.discover through her role, but the issuer's scopes do not name it."""
+    token = _token(signing_key)
+    assert Client().get(JWT + "needs/grid.read", HTTP_AUTHORIZATION=f"Bearer {token}").status_code == 200
+    denied = Client().get(JWT + "needs/grid.discover", HTTP_AUTHORIZATION=f"Bearer {token}")
+    assert denied.status_code == 403
+    assert 'error="insufficient_scope"' in denied["WWW-Authenticate"]
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-7")
+def test_oauth_callers_are_unchanged_on_the_same_mount(alice: Any) -> None:
+    """A non-JWT bearer value, and a JWT naming an issuer nobody configured, stay oauth_bearer."""
+    _oauth_token(alice)
+    response = _post(_LEAK_CANARY)
+    assert response.status_code == 200
+    assert response.json()["kind"] == "oauth_bearer"
+    stranger = jwt.encode(_claims(iss="https://elsewhere.test"), _rsa(), algorithm="RS256", headers={"kid": KID})
+    assert route_credentials.header_kind(_FakeRequest(stranger), None) == "oauth_bearer"
+
+
+def _oauth_token(user: Any) -> None:
+    from allauth.idp.oidc.models import Client as OAuthClient
+    from allauth.idp.oidc.models import Token
+
+    token = Token(
+        client=OAuthClient.objects.create(name="test agent", type=OAuthClient.Type.PUBLIC),
+        user=user,
+        type=Token.Type.ACCESS_TOKEN,
+        expires_at=timezone.now() + timedelta(seconds=600),
+    )
+    token.set_value(_LEAK_CANARY)
+    token.set_user_auth_hash()
+    token.set_scopes(["grid.read"])
+    token.set_resources([ORIGIN + "/api/"])
+    token.save()
+
+
+class _FakeRequest:
+    def __init__(self, token: str) -> None:
+        self.META = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+        self.GET: dict[str, str] = {}
+
+
+# --- routing ----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-2")
+def test_a_token_naming_a_configured_issuer_is_this_kind_even_unsigned(signing_key: Any) -> None:
+    """The peek routes; it never decides. An unsigned token naming the issuer is routed here and refused."""
+    unsigned = f"{_b64({'alg': 'none'})}.{_b64(_claims())}."
+    assert route_credentials.header_kind(_FakeRequest(unsigned), None) == "idp_jwt"
+    assert route_credentials.header_kind(_FakeRequest(_token(signing_key)), None) == "idp_jwt"
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-2")
+def test_a_mount_that_does_not_accept_the_kind_refuses_it(jwks: _Jwks, signing_key: Any, caplog: Any) -> None:
+    response = Client().get(AGENT + "bearer", HTTP_AUTHORIZATION=f"Bearer {_token(signing_key)}")
+    assert response.status_code == 401
+    assert _audits(caplog)[-1]["kind"] == "idp_jwt"
+    assert _audits(caplog)[-1]["reason"] == "kind_not_accepted"
+    assert jwks.fetches == 0
+
+
+# --- refused, each audited once, nothing secret logged ----------------------------------------------------
+
+
+def _refusal_cases() -> list[Any]:
+    other = _rsa()
+    return [
+        pytest.param(lambda k: _token(k, aud="https://other.test/"), 401, "wrong_audience", id="wrong-audience"),
+        pytest.param(lambda k: _token(k, exp=int(time.time()) - 10), 401, "expired", id="expired"),
+        pytest.param(lambda k: _token(k, nbf=int(time.time()) + 120), 401, "not_yet_valid", id="not-yet-valid"),
+        pytest.param(lambda k: _token(other), 401, "bad_signature", id="bad-signature"),
+        pytest.param(lambda k: _token(k, kid="unknown"), 401, "unknown_key", id="unknown-kid"),
+        pytest.param(lambda k: _token(k, kid=None), 401, "unknown_key", id="no-kid"),
+        pytest.param(lambda k: _token(k, exp=None), 400, "malformed", id="no-exp"),
+        pytest.param(lambda k: _token(k, aud=None), 400, "malformed", id="no-aud"),
+        pytest.param(lambda k: _token(k, sub=None), 400, "malformed", id="no-user-claim"),
+        pytest.param(
+            lambda k: jwt.encode(_claims(), secrets.token_bytes(32), algorithm="HS256", headers={"kid": KID}),
+            401,
+            "bad_algorithm",
+            id="hs256",
+        ),
+        pytest.param(
+            lambda k: f"{_b64({'alg': 'none', 'kid': KID})}.{_b64(_claims())}.", 401, "bad_algorithm", id="none"
+        ),
+        pytest.param(
+            lambda k: _token(k, sub="mallory"),
+            401,
+            "unknown_principal",
+            id="unlinked-user",
+        ),
+    ]
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-3")
+@pytest.mark.parametrize(("make", "status", "reason"), _refusal_cases())
+def test_each_refusal_is_typed_and_audited_once(
+    jwks: _Jwks, signing_key: Any, alice: Any, caplog: Any, make: Any, status: int, reason: str
+) -> None:
+    token = make(signing_key)
+    response = _post(token)
+    assert response.status_code == status
+    if status == 401:
+        assert response["WWW-Authenticate"] == idp_jwt.CHALLENGE
+    audits = _audits(caplog)
+    assert [(a["kind"], a["reason"], a["status"]) for a in audits] == [("idp_jwt", reason, status)]
+    assert token not in caplog.text
+    assert SUBJECT not in caplog.text
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-4")
+def test_inactive_user_deactivated_link_and_no_delegation_are_refused(
+    jwks: _Jwks, signing_key: Any, alice: Any, caplog: Any
+) -> None:
+    alice.groups.clear()
+    assert _post(_token(signing_key)).status_code == 401
+    assert _audits(caplog)[-1]["reason"] == "not_delegated"
+    alice.groups.add(Group.objects.get(name="tap_agent_reader"))
+    ExternalIdentity.objects.filter(user=alice).update(status=ExternalIdentityStatus.DEACTIVATED)
+    assert _post(_token(signing_key)).status_code == 401
+    assert _audits(caplog)[-1]["reason"] == "unknown_principal"
+    ExternalIdentity.objects.filter(user=alice).update(status=ExternalIdentityStatus.ACTIVE)
+    alice.is_active = False
+    alice.save()
+    assert _post(_token(signing_key)).status_code == 401
+    assert _audits(caplog)[-1]["reason"] == "unknown_principal"
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-4")
+def test_a_link_under_another_provider_type_does_not_count(jwks: _Jwks, signing_key: Any, alice: Any) -> None:
+    ExternalIdentity.objects.filter(user=alice).update(provider_type="openid_connect")
+    assert _post(_token(signing_key)).status_code == 401
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-3")
+def test_a_token_in_the_query_is_refused(jwks: _Jwks, signing_key: Any, alice: Any, caplog: Any) -> None:
+    response = Client().post(JWT + "call?access_token=x", HTTP_AUTHORIZATION=f"Bearer {_token(signing_key)}")
+    assert response.status_code == 400
+    assert _audits(caplog)[-1]["reason"] == "malformed"
+
+
+# --- the key set ------------------------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-6")
+def test_jwks_is_fetched_only_from_the_configured_url_without_redirects(
+    jwks: _Jwks, signing_key: Any, alice: Any
+) -> None:
+    assert _post(_token(signing_key)).status_code == 200
+    assert [url for url, _ in jwks.seen] == [JWKS_URL]
+    assert jwks.seen[0][1]["allow_redirects"] is False
+    assert jwks.seen[0][1]["timeout"] == idp_jwt.JWKS_FETCH_TIMEOUT_SECONDS
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-6")
+def test_jwks_is_cached_refetched_on_an_unknown_kid_and_after_its_lifetime(
+    jwks: _Jwks, signing_key: Any, alice: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _post(_token(signing_key)).status_code == 200
+    assert _post(_token(signing_key)).status_code == 200
+    assert jwks.fetches == 1
+    rotated = _rsa()
+    jwks.publish("k2", rotated)
+    assert _post(_token(rotated, kid="k2")).status_code == 200  # unknown kid: refetched at once
+    assert jwks.fetches == 2
+    # A second unknown kid in the same window is refused without a fetch (Q167c), even once published.
+    jwks.publish("k3", rotated)
+    assert _post(_token(rotated, kid="k3")).status_code == 401
+    assert jwks.fetches == 2
+    later = time.monotonic() + ISSUER_ENTRY["jwks_cache_seconds"] + 1
+    monkeypatch.setattr(time, "monotonic", lambda: later)
+    assert _post(_token(signing_key)).status_code == 200
+    assert jwks.fetches == 3
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-6")
+@pytest.mark.parametrize("failure", ["status", "redirect"])
+def test_an_unreachable_or_redirecting_jwks_refuses_503(
+    jwks: _Jwks, signing_key: Any, alice: Any, caplog: Any, failure: str
+) -> None:
+    if failure == "status":
+        jwks.status = 500
+    else:
+        jwks.redirect = True
+    assert _post(_token(signing_key)).status_code == 503
+    assert _audits(caplog)[-1]["reason"] == "jwks_unavailable"
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-3")
+def test_leeway_is_the_configured_value(jwks: _Jwks, signing_key: Any, alice: Any, settings: Any) -> None:
+    settings.TAP_IDP_JWT_ISSUERS = [{**ISSUER_ENTRY, "leeway_seconds": 60}]
+    assert _post(_token(signing_key, exp=int(time.time()) - 10)).status_code == 200
+    assert _post(_token(signing_key, exp=int(time.time()) - 120)).status_code == 401
+
+
+# --- boot ---------------------------------------------------------------------------------------------------
+
+
+def _section(*issuers: dict[str, Any], providers: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    section: dict[str, Any] = {"description": "test", "idp_jwt": list(issuers)}
+    if providers is not None:
+        section["providers"] = providers
+    return section
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-8")
+@pytest.mark.parametrize("missing", idp_jwt.ISSUER_KEYS)
+def test_every_issuer_field_is_required(missing: str) -> None:
+    entry = {k: v for k, v in ISSUER_ENTRY.items() if k != missing}
+    with pytest.raises(AuthBootError):
+        validate_auth_section(_section(entry))
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-8")
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"issuer": "http://idp.example.test"}, "https"),
+        ({"jwks_url": "http://idp.example.test/jwks"}, "https"),
+        ({"scopes": []}, "empty"),
+        ({"leeway_seconds": -1}, "negative"),
+        ({"jwks_cache_seconds": 0}, "zero"),
+    ],
+)
+def test_the_schema_refuses_unusable_values(change: dict[str, Any], reason: str) -> None:
+    with pytest.raises(AuthBootError):
+        validate_auth_section(_section({**ISSUER_ENTRY, **change}))
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-8")
+def test_boot_refuses_a_write_scope_and_duplicate_or_colliding_ids() -> None:
+    with pytest.raises(AuthBootError, match="read capabilities"):
+        check_idp_jwt(_section({**ISSUER_ENTRY, "scopes": ["grid.write"]}), echo=lambda _: None)
+    with pytest.raises(AuthBootError, match="used twice"):
+        check_idp_jwt(_section(ISSUER_ENTRY, {**ISSUER_ENTRY, "issuer": "https://b.test"}), echo=lambda _: None)
+    with pytest.raises(AuthBootError, match="declared twice"):
+        check_idp_jwt(_section(ISSUER_ENTRY, {**ISSUER_ENTRY, "id": "other"}), echo=lambda _: None)
+    with pytest.raises(AuthBootError, match="used twice"):
+        check_idp_jwt(_section(ISSUER_ENTRY, providers=[{"id": "teleport-test"}]), echo=lambda _: None)
+    check_idp_jwt(_section(ISSUER_ENTRY), echo=lambda _: None)
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-8")
+def test_settings_reader_keeps_only_complete_issuers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tap_auth import boot
+
+    incomplete = {k: v for k, v in ISSUER_ENTRY.items() if k != "audience"}
+    nested = {
+        **ISSUER_ENTRY,
+        "id": "nested",
+        "email_match": {k: v for k, v in EMAIL_MATCH.items() if k != "email_verified_claim"},
+    }
+    not_object = {**ISSUER_ENTRY, "id": "not-object", "email_match": "email"}
+    monkeypatch.setattr(
+        boot, "read_auth_section", lambda _profile: _section(ISSUER_ENTRY, incomplete, nested, not_object)
+    )
+    assert boot.idp_jwt_for_settings("any") == [ISSUER_ENTRY]
+
+
+# --- linking --------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-4")
+def test_link_command_links_refuses_and_unlinks(django_user_model: Any, jwks: _Jwks, signing_key: Any) -> None:
+    bob = django_user_model.objects.create_user(username="bob", password="x")
+    bob.groups.add(Group.objects.get(name="tap_agent_reader"))
+    django_user_model.objects.create_user(username="carol", password="x")
+    with pytest.raises(CommandError, match="not an issuer"):
+        call_command("link_external_identity", issuer="nope", subject="bob-sub", user="bob")
+    with pytest.raises(CommandError, match="never creates"):
+        call_command("link_external_identity", issuer="teleport-test", subject="bob-sub", user="nobody")
+    call_command("link_external_identity", issuer="teleport-test", subject="bob-sub", user="bob")
+    assert _post(_token(signing_key, sub="bob-sub")).json()["user"] == "bob"
+    with pytest.raises(CommandError, match="another user"):
+        call_command("link_external_identity", issuer="teleport-test", subject="bob-sub", user="carol")
+    call_command("link_external_identity", issuer="teleport-test", subject="bob-sub", unlink=True)
+    assert _post(_token(signing_key, sub="bob-sub")).status_code == 401
+    call_command("link_external_identity", issuer="teleport-test", subject="bob-sub", user="carol")
+    assert ExternalIdentity.objects.get(subject="bob-sub").user.username == "carol"
+
+
+# --- matching by a verified email (owner ruling Q166b) ------------------------------------------------------
+
+
+@pytest.fixture
+def email_issuer(settings: Any) -> None:
+    settings.TAP_IDP_JWT_ISSUERS = [{**ISSUER_ENTRY, "email_match": dict(EMAIL_MATCH)}]
+
+
+@pytest.fixture
+def dana(django_user_model: Any) -> Any:
+    user = django_user_model.objects.create_user(username="dana-tap", email="Dana@Example.test", password="x")
+    user.groups.add(Group.objects.get(name="tap_agent_reader"))
+    return user
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-9")
+def test_a_verified_email_matches_an_existing_user(
+    jwks: _Jwks, signing_key: Any, email_issuer: None, dana: Any, caplog: Any
+) -> None:
+    response = _post(_token(signing_key, sub="dana-sub", email="dana@example.test", email_verified=True))
+    assert response.status_code == 200, response.content
+    assert response.json()["user"] == "dana-tap"
+    assert not ExternalIdentity.objects.filter(subject="dana-sub").exists()  # nothing created
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-9")
+@pytest.mark.parametrize(
+    "claims",
+    [
+        pytest.param({"email": "dana@example.test"}, id="no-verified-flag"),
+        pytest.param({"email": "dana@example.test", "email_verified": False}, id="verified-false"),
+        pytest.param({"email": "dana@example.test", "email_verified": "yes"}, id="verified-not-true"),
+        pytest.param({"email_verified": True}, id="no-email"),
+        pytest.param({"email": "dana@elsewhere.test", "email_verified": True}, id="domain-not-allowed"),
+        pytest.param({"mail": "dana@example.test", "verified": True}, id="other-claim-names-not-guessed"),
+    ],
+)
+def test_an_email_that_is_not_verified_or_not_allowed_is_refused(
+    jwks: _Jwks, signing_key: Any, email_issuer: None, dana: Any, caplog: Any, claims: dict[str, Any]
+) -> None:
+    assert _post(_token(signing_key, sub="dana-sub", **claims)).status_code == 401
+    audit = _audits(caplog)[-1]
+    assert audit["reason"] == "unknown_principal"
+    assert audit["credential_handle"].startswith("teleport-test:none:")
+    assert "dana@" not in caplog.text.lower()
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-9")
+def test_allowed_emails_narrows_within_the_domain(jwks: _Jwks, signing_key: Any, settings: Any, dana: Any) -> None:
+    settings.TAP_IDP_JWT_ISSUERS = [
+        {**ISSUER_ENTRY, "email_match": {**EMAIL_MATCH, "allowed_emails": ["someone-else@example.test"]}}
+    ]
+    assert _post(_token(signing_key, sub="d", email="dana@example.test", email_verified=True)).status_code == 401
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-9")
+def test_email_match_off_means_links_only(jwks: _Jwks, signing_key: Any, dana: Any) -> None:
+    assert _post(_token(signing_key, sub="d", email="dana@example.test", email_verified=True)).status_code == 401
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-9")
+def test_an_email_shared_by_two_active_users_matches_neither(
+    jwks: _Jwks, signing_key: Any, email_issuer: None, dana: Any, django_user_model: Any
+) -> None:
+    django_user_model.objects.create_user(username="dana-two", email="dana@example.test", password="x")
+    assert _post(_token(signing_key, sub="d", email="dana@example.test", email_verified=True)).status_code == 401
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-9")
+def test_a_link_wins_over_an_email_match_and_is_recorded(
+    jwks: _Jwks, signing_key: Any, email_issuer: None, alice: Any, dana: Any, caplog: Any
+) -> None:
+    """alice is linked to SUBJECT; the token also carries dana's verified email. The link decides."""
+    token = _token(signing_key, email="dana@example.test", email_verified=True)
+    assert _post(token).json()["user"] == "alice-tap"
+    alice.groups.clear()  # refused after matching, so the audit shows which path matched
+    assert _post(token).status_code == 401
+    assert _audits(caplog)[-1]["credential_handle"].startswith("teleport-test:link:")
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-9")
+def test_a_deactivated_link_is_not_bypassed_by_the_email(
+    jwks: _Jwks, signing_key: Any, email_issuer: None, alice: Any, dana: Any, caplog: Any
+) -> None:
+    ExternalIdentity.objects.filter(user=alice).update(status=ExternalIdentityStatus.DEACTIVATED)
+    assert _post(_token(signing_key, email="dana@example.test", email_verified=True)).status_code == 401
+    assert _audits(caplog)[-1]["credential_handle"].startswith("teleport-test:link:")
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-8")
+@pytest.mark.parametrize(
+    "email_match",
+    [
+        pytest.param({k: v for k, v in EMAIL_MATCH.items() if k != "email_verified_claim"}, id="no-verified-claim"),
+        pytest.param({k: v for k, v in EMAIL_MATCH.items() if k != "email_claim"}, id="no-email-claim"),
+        pytest.param({**EMAIL_MATCH, "allowed_domains": []}, id="empty-domains"),
+        pytest.param({k: v for k, v in EMAIL_MATCH.items() if k != "allowed_emails"}, id="no-allowed-emails"),
+    ],
+)
+def test_email_match_states_every_field(email_match: dict[str, Any]) -> None:
+    with pytest.raises(AuthBootError):
+        validate_auth_section(_section({**ISSUER_ENTRY, "email_match": email_match}))
+    validate_auth_section(_section({**ISSUER_ENTRY, "email_match": dict(EMAIL_MATCH)}))
+
+
+# --- PR #1991 review, round 1 -------------------------------------------------------------------------------
+
+
+def _nested(depth: int) -> str:
+    return base64.urlsafe_b64encode(("[" * depth + "]" * depth).encode()).rstrip(b"=").decode()
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-2")
+def test_a_payload_nested_too_deep_is_not_routed_and_never_a_500(jwks: _Jwks, caplog: Any) -> None:
+    token = f"{_b64({'alg': 'RS256', 'kid': KID})}.{_nested(200_000)}.sig"
+    assert route_credentials.header_kind(_FakeRequest(token), None) == "oauth_bearer"
+    assert _post(token).status_code == 401
+    assert _audits(caplog)[-1]["kind"] == "oauth_bearer"
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-3")
+def test_a_header_nested_too_deep_is_malformed_not_a_500(jwks: _Jwks, caplog: Any) -> None:
+    token = f"{_nested(200_000)}.{_b64(_claims())}.sig"
+    assert _post(token).status_code == 400
+    assert _audits(caplog)[-1]["reason"] == "malformed"
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-4")
+def test_links_do_not_carry_over_when_an_id_is_pointed_at_another_issuer(
+    jwks: _Jwks, alice: Any, settings: Any
+) -> None:
+    other_issuer = "https://other-idp.example.test"
+    settings.TAP_IDP_JWT_ISSUERS = [{**ISSUER_ENTRY, "issuer": other_issuer}]
+    other_key = _rsa()
+    jwks.publish(KID, other_key)
+    token = jwt.encode(_claims(iss=other_issuer), other_key, algorithm="RS256", headers={"kid": KID})
+    assert _post(token).status_code == 401  # alice's link was made under the first issuer
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-4")
+def test_unlink_never_touches_a_row_of_another_provider_type(alice: Any) -> None:
+    ExternalIdentity.objects.filter(user=alice).update(provider_type="openid_connect")
+    with pytest.raises(CommandError, match="openid_connect"):
+        call_command("link_external_identity", issuer="teleport-test", subject=SUBJECT, unlink=True)
+    assert ExternalIdentity.objects.get(user=alice).status == ExternalIdentityStatus.ACTIVE
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-6")
+def test_a_slow_jwks_for_one_issuer_never_delays_another_issuers_warm_key(
+    monkeypatch: pytest.MonkeyPatch, settings: Any
+) -> None:
+    import threading
+
+    import requests
+
+    slow_url = "https://slow.example.test/jwks"
+    key = _rsa()
+    released = threading.Event()
+    fast = _Jwks()
+    fast.publish(KID, key)
+
+    def get(url: str, **kwargs: Any) -> Any:
+        if url == slow_url:
+            released.wait(timeout=10)
+        return fast.get(url, **kwargs)
+
+    monkeypatch.setattr(requests, "get", get)
+    settings.TAP_IDP_JWT_ISSUERS = [
+        dict(ISSUER_ENTRY),
+        {**ISSUER_ENTRY, "id": "slow", "issuer": "https://slow.example.test", "jwks_url": slow_url},
+    ]
+    warm, slow = idp_jwt.issuers()
+    assert idp_jwt._signing_key(warm, KID) is not None  # warm the first issuer
+    blocked = threading.Thread(target=idp_jwt._signing_key, args=(slow, KID))
+    blocked.start()
+    try:
+        started = time.monotonic()
+        assert idp_jwt._signing_key(warm, KID) is not None
+        assert time.monotonic() - started < 1
+        assert blocked.is_alive()  # the slow issuer's fetch is still waiting
+    finally:
+        released.set()
+        blocked.join(timeout=10)
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-6")
+def test_a_failed_unknown_kid_refetch_still_counts_against_the_window(
+    jwks: _Jwks, signing_key: Any, alice: Any
+) -> None:
+    assert _post(_token(signing_key)).status_code == 200  # warm
+    jwks.status = 500
+    assert _post(_token(signing_key, kid="k-missing")).status_code == 503
+    assert jwks.fetches == 2
+    assert _post(_token(signing_key, kid="k-other")).status_code == 401  # within the window: no fetch
+    assert jwks.fetches == 2
+    assert _post(_token(signing_key)).status_code == 200  # the warm key still serves
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-4")
+def test_links_do_not_carry_over_when_the_user_claim_changes(
+    jwks: _Jwks, signing_key: Any, alice: Any, settings: Any
+) -> None:
+    settings.TAP_IDP_JWT_ISSUERS = [{**ISSUER_ENTRY, "user_claim": "preferred_username"}]
+    assert _post(_token(signing_key, preferred_username=SUBJECT)).status_code == 401
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-6")
+@pytest.mark.parametrize(
+    ("key_ops", "usable"),
+    [
+        (None, True),
+        (["verify"], True),
+        (["sign", "verify"], True),
+        (["encrypt"], False),
+        ([], False),
+        ("verify", False),
+    ],
+)
+def test_published_key_ops_restrict_the_key(key_ops: Any, usable: bool) -> None:
+    jwk = {**json.loads(RSAAlgorithm.to_jwk(_rsa().public_key())), "kid": KID}
+    if key_ops is not None:
+        jwk["key_ops"] = key_ops
+    assert (idp_jwt._rsa_signing_key(jwk) is not None) is usable
