@@ -242,23 +242,24 @@ def idp_jwt_for_settings(profile_id: str) -> list[dict[str, Any]]:
     Tolerant like the other settings-time readers: an entry missing a stated field is left out here and
     logged, and ``manage.py boot`` refuses the record loudly (``check_idp_jwt``). Nothing is defaulted.
     """
-    from tap_auth.idp_jwt import EMAIL_MATCH_KEYS, ISSUER_KEYS
+    from tap.jsonfiles import JsonFileError, load_schema, validate_json
+    from tap_auth.idp_jwt import ISSUER_KEYS
 
     raw = read_auth_section(profile_id).get("idp_jwt")
     if not isinstance(raw, list):
         return []
+    # Each entry is validated against the boot schema's own issuer definition, types included, not only
+    # for its keys (review-mop-up tap#1998, finding b): an ill-typed entry such as `scopes: null` would
+    # make tap_auth.idp_jwt.issuers() raise while classifying every Bearer header, OAuth's included.
+    item_schema = load_schema(_FRAGMENT_PATH)["properties"]["idp_jwt"]["items"]
     kept = []
     for entry in raw:
-        complete = isinstance(entry, dict) and all(key in entry for key in ISSUER_KEYS)
-        email_match = entry.get("email_match") if complete else None
-        # The nested email_match is checked too (PR #1991 review, round 2): an incomplete one would make
-        # tap_auth.idp_jwt.issuers() raise while classifying every Bearer header, OAuth's included.
-        if complete and email_match is not None:
-            complete = isinstance(email_match, dict) and all(key in email_match for key in EMAIL_MATCH_KEYS)
-        if complete:
-            kept.append({key: entry[key] for key in ISSUER_KEYS})
-        else:
-            logger.warning("[7c42] an auth.idp_jwt issuer is incomplete and is not trusted; boot refuses the record")
+        try:
+            validate_json(entry, item_schema, source="auth.idp_jwt")
+        except JsonFileError:
+            logger.warning("[7c42] an auth.idp_jwt issuer is not valid and is not trusted; boot refuses the record")
+            continue
+        kept.append({key: entry[key] for key in ISSUER_KEYS})
     return kept
 
 
