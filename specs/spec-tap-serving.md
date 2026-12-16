@@ -65,7 +65,7 @@ reachable before release.
 | req-tap-serving-connection-budget | [The Connection Budget Is Derived](#the-connection-budget-is-derived) | Implemented | `max_connections` derived from worker count + queue threads + alias count; the behaviour under load is NOT OBSERVED |
 | req-tap-serving-db-shared-memory | [The Database Has Room For Shared Memory](#the-database-has-room-for-shared-memory) | Implemented | The db container's `/dev/shm` defaults to 1GB, not Docker's 64MB, with an environment override |
 | req-tap-serving-session-cleanup | [Expired Sessions Are Deleted Inside The Database](#expired-sessions-are-deleted-inside-the-database) | Proposed | pg_cron in PostgreSQL runs `clearsessions`' delete daily, and the same delete for expired `tap_cache` rows (Q174b); one SQL setup for the tap-db container and RDS; time of day and the 7-day run-history retention ruled (Q151); the RDS run is not yet observed |
-| req-tap-serving-cache-capacity | [The Cache Holds Rate Limits Until They Expire](#the-cache-holds-rate-limits-until-they-expire) | Implemented | `DatabaseCache` `MAX_ENTRIES` stated as 100,000, not Django's 300, because allauth's rate-limit counters must not be culled before their timeout (Q174a) |
+| req-tap-serving-cache-capacity | [Live Rate-Limit Counters Are Far Less Likely To Be Evicted](#live-rate-limit-counters-are-far-less-likely-to-be-evicted) | Implemented | `DatabaseCache` `MAX_ENTRIES` stated as 100,000, not Django's 300, so allauth's live rate-limit counters are far less likely to be culled before their timeout; past the limit the cull still evicts live entries (Q174a) |
 | req-tap-serving-conn-max-age | [Persistent Connections Require Bounded Holders](#persistent-connections-require-bounded-holders) | Implemented | `TAP_DB_CONN_MAX_AGE`, default 0; the precondition is stated, not assumed |
 | req-tap-serving-static | [Static Assets Without Debug](#static-assets-without-debug) | Implemented | WhiteNoise over the finders in BOTH environments; nothing is collected |
 | req-tap-serving-static-plugins | [Plugin Assets Are Withdrawn From Collection](#plugin-assets-are-withdrawn-from-collection) | Retired | **Withdrawn, not resolved.** Its fork has no answer to get wrong once nothing is collected |
@@ -713,7 +713,7 @@ whose `expire_date` equals the moment of the run is kept by both.
 
 **The cache's expired rows too.** TAP's default cache is Django's `DatabaseCache` in table
 `tap_cache` (`CACHES`, `tap/settings.py`; see
-[The Cache Holds Rate Limits Until They Expire](#the-cache-holds-rate-limits-until-they-expire)).
+[Live Rate-Limit Counters Are Far Less Likely To Be Evicted](#live-rate-limit-counters-are-far-less-likely-to-be-evicted)).
 Django deletes its expired rows only when a read finds one, or in a cull, which runs only when a
 write finds more than `MAX_ENTRIES` rows. So a second job, `tap-clear-expired-cache`, runs
 `DELETE FROM tap_cache WHERE expires < now()` in TAP's database, daily. The owner ruled it on
@@ -821,7 +821,7 @@ surfaces do not yet read `cron.job_run_details`.
 | req-tap-serving-session-cleanup-8 | Works On RDS | Proposed | On an RDS for PostgreSQL instance prepared as above, the SQL file runs as the master user and all three jobs appear in `cron.job` under TAP's role and run. | NOT OBSERVED: no RDS instance yet (Issue# 1516 - tap) |
 | req-tap-serving-session-cleanup-9 | Same Rows As The Cache's Expiry | Implemented | A daily job, `tap-clear-expired-cache`, runs against TAP's database and deletes every `tap_cache` row whose `expires` is before the current time and no other row: the rows Django's `DatabaseCache` treats as expired on read (`get` and `has_key`). Away from the current whole second these are also the rows a cull deletes first; `_cull` truncates its cutoff to the second, so a row expiring within the current second is deleted by the job and kept by a cull. Unexpired rows remain and are still served by the cache. | Q174b, 2026-12-15; the test runs the command text taken from the SQL file against `DatabaseCache` itself |
 
-### The Cache Holds Rate Limits Until They Expire
+### Live Rate-Limit Counters Are Far Less Likely To Be Evicted
 ----
 RID: `req-tap-serving-cache-capacity`
 
@@ -840,7 +840,9 @@ included (Django tickets #32785 and #37129). Django's default `MAX_ENTRIES` is 3
 burst of failed logins from many addresses can pass.
 
 So `CACHES["default"]["OPTIONS"]` states `MAX_ENTRIES: 100000`. The owner ruled the value on
-2026-12-15 (Q174: "Q174 a yes, b yes"). `CULL_FREQUENCY` stays at Django's default, 3: it acts only
+2026-12-15 (Q174: "Q174 a yes, b yes"). It is headroom, not a guarantee: it makes live counters far
+less likely to be evicted, and once a write finds more than 100,000 rows the cull still evicts live
+entries, rate-limit counters included. `CULL_FREQUENCY` stays at Django's default, 3: it acts only
 once live entries exceed `MAX_ENTRIES`, when any value evicts live counters, and `0` would clear the
 whole cache. Expired rows are removed daily as well, by `tap-clear-expired-cache`
 (`req-tap-serving-session-cleanup-9`), so the count a write compares with `MAX_ENTRIES` is mostly
@@ -854,7 +856,7 @@ further before a cull.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-serving-cache-capacity-1 | MAX_ENTRIES Stated | Implemented | `tap/settings.py` gives the default `DatabaseCache` `OPTIONS` with `MAX_ENTRIES` set to 100000, explicitly, and does not set `CULL_FREQUENCY`, so Django's default of 3 applies. A `DatabaseCache` built from those settings reports a `_max_entries` of 100000. | Q174a, 2026-12-15; allauth rate-limit docs |
+| req-tap-serving-cache-capacity-1 | MAX_ENTRIES Makes Live Counters Far Less Likely To Be Evicted | Implemented | `tap/settings.py` gives the default `DatabaseCache` `OPTIONS` with `MAX_ENTRIES` set to 100000, explicitly, and does not set `CULL_FREQUENCY`, so Django's default of 3 applies. A `DatabaseCache` built from those settings reports a `_max_entries` of 100000. | Q174a, 2026-12-15; allauth rate-limit docs |
 
 ### Persistent Connections Require Bounded Holders
 ----

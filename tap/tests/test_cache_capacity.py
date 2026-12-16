@@ -1,4 +1,6 @@
-"""The default cache holds allauth's rate-limit counters until they expire (req-tap-serving-cache-capacity).
+"""The cache makes live allauth rate-limit counters far less likely to be evicted.
+
+req-tap-serving-cache-capacity.
 
 The test settings replace ``CACHES`` with LocMemCache, so these read the production settings module,
 ``tap.settings``, which ``tap.test_settings`` imports first.
