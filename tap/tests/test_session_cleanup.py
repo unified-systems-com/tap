@@ -311,7 +311,7 @@ def _cache_entry(cache: DatabaseCache, key: str, expires: datetime) -> str:
     cache.set(key, f"value-{key}", timeout=3600)
     stored = cache.make_and_validate_key(key)
     with connection.cursor() as cursor:
-        cursor.execute(f"UPDATE {_CACHE_TABLE} SET expires = %s WHERE cache_key = %s", [expires, stored])
+        cursor.execute("UPDATE tap_cache SET expires = %s WHERE cache_key = %s", [expires, stored])
         assert cursor.rowcount == 1
     return key
 
@@ -319,7 +319,7 @@ def _cache_entry(cache: DatabaseCache, key: str, expires: datetime) -> str:
 def _cache_keys() -> set[str]:
     """The user-facing keys in the table (DatabaseCache stores ``<prefix>:<version>:<key>``)."""
     with connection.cursor() as cursor:
-        cursor.execute(f"SELECT cache_key FROM {_CACHE_TABLE}")
+        cursor.execute("SELECT cache_key FROM tap_cache")
         stored = {row[0] for row in cursor.fetchall()}
     return {key.split(":", 2)[2] for key in stored}
 

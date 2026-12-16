@@ -252,8 +252,8 @@ lists `tap-clear-expired-sessions` and `tap-clear-expired-cache` at `17 3 * * *`
 `tap-purge-cron-run-history` at `47 3 * * *`. To see the cache job's runs after 03:17 UTC, add
 `SELECT jobid, status, return_message, end_time FROM cron.job_run_details ORDER BY end_time DESC`.
 
-**Introduced by** the pull request for
-[tap#2002](https://github.com/unified-systems-com/tap/issues/2002)
+**Introduced by** [tap#2005](https://github.com/unified-systems-com/tap/pull/2005), for
+issue [tap#2002](https://github.com/unified-systems-com/tap/issues/2002)
 (`req-tap-serving-session-cleanup-9` and `req-tap-serving-cache-capacity-1` in
 [spec-tap-serving.md](../specs/spec-tap-serving.md)).
 
