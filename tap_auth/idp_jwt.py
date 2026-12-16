@@ -475,10 +475,12 @@ def _verified(value: Any) -> bool:
 
 
 def _user_by_verified_email(match: EmailMatch | None, claims: Mapping[str, Any]) -> Any | None:
-    """The one existing active user whose email the token asserts AND marks verified, inside the allow-lists.
+    """The one existing active user whose email the token asserts as verified, inside the allow-lists.
 
-    ``None`` when the issuer states no email match, the claim is absent, the verified flag is absent or not
-    true, the domain or address is outside the allow-lists, or not exactly one active user has the email
+    Verified means the stated ``email_verified_claim`` is true, or the issuer vouches for the claim
+    (``issuer_vouches_for_email``, owner ruling Q178a). ``None`` when the issuer states no email match, the
+    claim is absent, the email is not verified in one of those two ways, the domain or address is outside
+    the allow-lists, or not exactly one active user has the email
     (email is not unique in TAP, so two matches are refused rather than one picked). Nothing is created.
     """
     from django.contrib.auth import get_user_model

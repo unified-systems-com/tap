@@ -71,9 +71,12 @@ issue [tap#2002](https://github.com/unified-systems-com/tap/issues/2002)
 ### 2. Optional: an `idp_jwt` issuer may vouch for the email itself (`issuer_vouches_for_email`)
 
 **What to do.** Nothing, unless an `auth.idp_jwt` issuer matches users by email
-([v0.8.0 entry 5](#5-optional-accept-an-upstream-identity-providers-signed-token-on-the-mcp-route-authidp_jwt))
-and its tokens carry the email but no verified-flag claim. For that issuer, replace
-`email_verified_claim` with `"issuer_vouches_for_email": true`:
+([v0.8.0 entry 5](#5-optional-accept-an-upstream-identity-providers-signed-token-on-the-mcp-route-authidp_jwt)),
+its tokens carry no verified-flag claim, **and you know the issuer only ever puts an email it has
+itself verified in that claim** (its documentation says so, or you control what it emits). A missing
+flag alone is not a reason: with vouching on, TAP treats the signed email as proof the caller owns
+it, and an unverified address would let someone match an existing user within your allow-lists. For
+such an issuer, replace `email_verified_claim` with `"issuer_vouches_for_email": true`:
 
 ```json
 "email_match": {
