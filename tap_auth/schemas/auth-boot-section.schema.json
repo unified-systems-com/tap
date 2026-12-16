@@ -340,6 +340,128 @@
           "signing_key_secret"
         ]
       }
+    },
+    "idp_jwt": {
+      "description": "Upstream identity providers whose signed JWTs a mount may accept per request as the 'idp_jwt' credential kind (spec-tap-auth-agent-oauth-v0, req-tap-auth-idp-jwt). First case: Teleport MCP access, which forwards its cluster-signed ID token. Omitted or empty: no such token is trusted. Every field of every issuer is stated; nothing is defaulted (Q85c). No secrets: the issuer's keys are public and fetched from jwks_url.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "description",
+          "issuer",
+          "jwks_url",
+          "audience",
+          "user_claim",
+          "scopes",
+          "leeway_seconds",
+          "jwks_cache_seconds",
+          "email_match"
+        ],
+        "properties": {
+          "id": {
+            "description": "Stable id for this issuer, at most 50 characters: the client id its calls are attributed to, and, with a digest of the issuer URL and the user claim name, the ExternalIdentity provider_id its users are linked under (manage.py link_external_identity), so pointing an id at a different issuer, or changing its user_claim, never carries old links over. Shares the namespace of auth.providers ids.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$",
+            "maxLength": 50
+          },
+          "description": {
+            "description": "Why this install trusts this issuer, and for which front door.",
+            "type": "string",
+            "minLength": 1
+          },
+          "issuer": {
+            "description": "The exact 'iss' value its tokens carry. A Bearer JWT naming it is routed to this issuer and verified in full; the unverified read only chooses the resolver.",
+            "type": "string",
+            "pattern": "^https://"
+          },
+          "jwks_url": {
+            "description": "The one URL its signing keys are fetched from. A redirect is refused, not followed.",
+            "type": "string",
+            "pattern": "^https://"
+          },
+          "audience": {
+            "description": "The exact 'aud' value its tokens must carry for this install. Read it off a real token; never a wildcard.",
+            "type": "string",
+            "minLength": 1
+          },
+          "user_claim": {
+            "description": "The claim whose value is the subject an ExternalIdentity row links to a TAP user, e.g. 'sub'.",
+            "type": "string",
+            "minLength": 1
+          },
+          "scopes": {
+            "description": "The fixed scopes every call authenticated by this issuer is limited to: read capabilities only (boot refuses any other), applied as the request's scope ceiling exactly like an OAuth token's.",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "leeway_seconds": {
+            "description": "Clock leeway allowed on exp and nbf, in seconds. Stated per install; TAP's convention is 0, the leeway allauth applies to the ID tokens TAP already verifies (owner ruling Q167a, 2026-12-15).",
+            "type": "integer",
+            "minimum": 0
+          },
+          "jwks_cache_seconds": {
+            "description": "How long a fetched key set is reused before it is fetched again, in seconds. A token naming a key not in a fresh set refetches at once, at most once per this window (Q167c). TAP's convention is 300, PyJWT's PyJWKClient default (owner ruling Q167b, 2026-12-15).",
+            "type": "integer",
+            "minimum": 1
+          },
+          "email_match": {
+            "description": "Whether, besides an explicit ExternalIdentity link, a token may name an existing active TAP user by an email it marks verified (owner ruling Q166b, 2026-12-15). Stated either way: null declares it off; an object turns it on. A link always wins over an email match, a deactivated link is never bypassed by one, and no user is ever created.",
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "email_claim",
+                  "email_verified_claim",
+                  "allowed_domains",
+                  "allowed_emails"
+                ],
+                "properties": {
+                  "email_claim": {
+                    "description": "The claim holding the email, named exactly; never guessed.",
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "email_verified_claim": {
+                    "description": "The claim the issuer sets true when it has verified that email, named exactly. A token without it, or with it not true, gets no email match.",
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "allowed_domains": {
+                    "description": "Email domains an email match may come from, as the social adapter's allowed_domains. Required and non-empty: there is no any-domain match.",
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  },
+                  "allowed_emails": {
+                    "description": "Individual emails an email match is narrowed to, within allowed_domains, as the social adapter's allowed_emails. Empty: domain-only.",
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 3
+                    },
+                    "uniqueItems": true
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
     }
   }
 }

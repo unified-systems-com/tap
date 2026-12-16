@@ -4,7 +4,7 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 16 |
+| mapped | 17 |
 | unbuilt | 7 |
 | retired | 1 |
 | 0-ACID (payable) | 0 |
@@ -14,6 +14,7 @@
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
 | `req-tap-serving-budgets` | Implemented | Tested | — | `req-tap-serving-budgets-1`, `req-tap-serving-budgets-2` |
+| `req-tap-serving-cache-capacity` | Implemented | Tested | — | `req-tap-serving-cache-capacity-1` |
 | `req-tap-serving-codespace` | Proposed | Tested | — | `req-tap-serving-codespace-5`, `req-tap-serving-codespace-7`, `req-tap-serving-codespace-8`, `req-tap-serving-codespace-9` |
 | `req-tap-serving-conn-max-age` | Implemented | Tested | — | `req-tap-serving-conn-max-age-1`, `req-tap-serving-conn-max-age-2`, `req-tap-serving-conn-max-age-3` |
 | `req-tap-serving-connection-budget` | Implemented | Tested | — | `req-tap-serving-connection-budget-1`, `req-tap-serving-connection-budget-3` |
@@ -24,7 +25,7 @@
 | `req-tap-serving-process-failure` | Proposed | Tested | — | `req-tap-serving-process-failure-2` |
 | `req-tap-serving-proxy` | Proposed | Verified | `client_ip`, `trusted_proxy` | `req-tap-serving-proxy-1`, `req-tap-serving-proxy-5`, `req-tap-serving-proxy-6` |
 | `req-tap-serving-server` | Implemented | Tested | — | `req-tap-serving-server-1`, `req-tap-serving-server-2`, `req-tap-serving-server-3`, `req-tap-serving-server-4`, `req-tap-serving-server-5` |
-| `req-tap-serving-session-cleanup` | Proposed | Tested | — | `req-tap-serving-session-cleanup-1`, `req-tap-serving-session-cleanup-2`, `req-tap-serving-session-cleanup-3`, `req-tap-serving-session-cleanup-4`, `req-tap-serving-session-cleanup-5`, `req-tap-serving-session-cleanup-6` |
+| `req-tap-serving-session-cleanup` | Proposed | Tested | — | `req-tap-serving-session-cleanup-1`, `req-tap-serving-session-cleanup-2`, `req-tap-serving-session-cleanup-3`, `req-tap-serving-session-cleanup-4`, `req-tap-serving-session-cleanup-5`, `req-tap-serving-session-cleanup-6`, `req-tap-serving-session-cleanup-7`, `req-tap-serving-session-cleanup-9` |
 | `req-tap-serving-static` | Implemented | Tested | — | `req-tap-serving-static-1`, `req-tap-serving-static-2`, `req-tap-serving-static-3` |
 | `req-tap-serving-static-unhashed` | Implemented | Tested | — | `req-tap-serving-static-unhashed-1` |
 | `req-tap-serving-unprivileged` | Implemented | Tested | — | `req-tap-serving-unprivileged-1`, `req-tap-serving-unprivileged-3` |

@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/de3d17c3ae03 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/7888c34315dc (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/de3d17c3ae03 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/7888c34315dc (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -279,6 +279,7 @@ def run_boot(
 
         # Before the phase that checks them, so a boot the check stops still records where each came from.
         _record_agent_oauth((profile.auth if profile is not None else None) or {}, rec)
+        _check_django_admin(profile, say, rec)
         with rec.phase("auth"):
             _phase_auth(profile, say)
         _record_ai_bounds(profile, rec)
@@ -593,6 +594,20 @@ def _record_agent_oauth(auth_section: dict[str, Any], rec: NullBootRecord) -> No
     from tap_auth.boot import record_agent_oauth
 
     record_agent_oauth(auth_section, rec.record_variable)
+
+
+def _check_django_admin(profile: BootProfile | None, say: Echo, rec: NullBootRecord) -> None:
+    """Record whether Django admin is mounted, with its layer, then refuse a value that is not a boolean.
+
+    req-tap-auth-django-admin. Recorded first, so a boot the check stops still says which layer set it.
+    """
+    from tap_web.boot import django_admin_problem, record_django_admin
+
+    section = profile.web if profile is not None else None
+    record_django_admin(section, rec.record_variable)
+    problem = django_admin_problem(section, echo=say)
+    if problem:
+        raise BootError(problem)
 
 
 def _phase_web(profile: BootProfile | None, say: Echo, rec: NullBootRecord) -> None:

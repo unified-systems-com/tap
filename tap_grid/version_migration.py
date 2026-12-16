@@ -575,6 +575,7 @@ def apply_version(
     is left as it is (rule 34), and the applied version is recorded. The checks before any change still run, and
     a grid at another version than ``to_version - 1`` is refused or left alone exactly as above.
     """
+    from tap_auth.actors import acting_as
     from tap_auth.capabilities import WRITE_CAPABILITY
     from tap_auth.enforcement import authorized
     from tap_grid import model_version
@@ -649,7 +650,12 @@ def apply_version(
 
         if held:
             actor = _actor()
-            with authorized(CallerContext(user=actor), WRITE_CAPABILITY, operation="apply_version"):
+            # Bound as well as authorized, as every no-request boundary binds its program actor
+            # (`acting_as`): `migrate` runs with no caller bound, and the batch's own gate
+            # (`create_batch`'s `grid.write` check) reads the bound caller, not this block's. Without
+            # the binding it found none and a step that changed a stored row aborted boot (Issue#
+            # 1999 - tap). The prior caller, if any, is bound again on exit.
+            with acting_as(actor), authorized(CallerContext(user=actor), WRITE_CAPABILITY, operation="apply_version"):
                 if carried_by:
                     ages = _EntryAges(_carried_at(type_slug, carried_by, using), using)
                 _carry_rows(target, link, to_version, using, actor, report, ages=ages)

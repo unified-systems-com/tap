@@ -26,9 +26,12 @@ URL caches when ``ROOT_URLCONF`` changes.
 from __future__ import annotations
 
 import sys
+from collections.abc import Iterator
 from typing import Any
 
+import pytest
 from django.conf import settings
+from django.core.cache import cache
 from django.core.signals import setting_changed
 from django.dispatch import receiver
 from django.urls import clear_url_caches
@@ -45,3 +48,16 @@ def _urlconf_follows_providers(*, setting: str, **_kwargs: Any) -> None:
     # Re-importing tap_auth.urls registers its path converter again, which Django refuses.
     REGISTERED_CONVERTERS.pop("invite_id", None)
     get_converters.cache_clear()  # type: ignore[attr-defined]  # an lru_cache; the stubs say plain callable
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rate_limit_buckets() -> Iterator[None]:
+    """Start every tap_auth test with empty rate-limit buckets.
+
+    The ceremony throttle (req-tap-auth-passkey-webauthn-17) counts calls per client in the default
+    cache, which is process-wide locmem in tests: without this, every test in a worker that posts to
+    a passkey route from 127.0.0.1 spends one shared budget, and a test fails on 429 depending on
+    how xdist dealt the files out.
+    """
+    cache.clear()
+    yield

@@ -216,7 +216,9 @@ Surface by surface:
 - **Internal Python APIs are not an API.** Anything not documented as an interface can change
   without notice.
 
-Breaking changes carry `!` in the commit and appear in [CHANGELOG.md](CHANGELOG.md). 1.0 arrives
+Breaking changes carry `!` in the commit and appear in [CHANGELOG.md](CHANGELOG.md). Anything an
+existing deployment must do by hand when it upgrades is in [docs/UPGRADING.md](docs/UPGRADING.md),
+one section per release. 1.0 arrives
 when the plugin interface has gone a full release cycle without one — a condition, not a date.
 
 ## Contributing
@@ -254,6 +256,7 @@ Each of TAP's external interfaces carries reference documentation:
 | --- | --- |
 | [`docs/doc-tap-intro.md`](docs/doc-tap-intro.md) | TAP in two pages — start here |
 | [`docs/doc-getting-started.md`](docs/doc-getting-started.md) | Tips, traps, the plugin catalog, and what TAP can / can't / should / shouldn't do |
+| [`docs/UPGRADING.md`](docs/UPGRADING.md) | The steps an operator takes by hand when upgrading an existing deployment, per release |
 | `architecture.md` | The architectural contract behind it |
 | `AGENTS.md` / `CLAUDE.md` | Orientation for AI assistants working in this repo |
 | [`GOVERNANCE.md`](https://github.com/unified-systems-com/.github/blob/main/GOVERNANCE.md) | Who decides what, how a decision becomes binding, and what happens when the maintainer stops (org-wide) |

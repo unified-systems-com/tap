@@ -22,6 +22,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
@@ -568,11 +569,15 @@ MIDDLEWARE = [
     # allauth account middleware — required by django-allauth (handles account
     # state / login-flow redirects). Must follow AuthenticationMiddleware.
     "allauth.account.middleware.AccountMiddleware",
+    # Per-client throttle on the anonymous sign-in ceremony routes (req-tap-auth-passkey-webauthn-17).
+    # After CsrfViewMiddleware, so a request CSRF refuses spends no budget.
+    "tap_auth.throttle.CeremonyThrottleMiddleware",
     # Default-deny login wall (req-tap-auth-service-boundary, launch-ready
     # "auth enforced"). Subclasses Django's LoginRequiredMiddleware: every view
     # requires an authenticated session EXCEPT the path prefixes in
     # TAP_LOGIN_EXEMPT_PREFIXES (the login routes themselves, the API which
-    # enforces its own session_auth → 401, Django admin which has its own login,
+    # enforces its own session_auth → 401, Django admin which has its own login
+    # while it is mounted,
     # and static assets). New pages are protected by construction; forgetting a
     # gate fails closed (redirect to login), not open.
     "tap_auth.middleware.TapLoginRequiredMiddleware",
@@ -852,13 +857,13 @@ ACCOUNT_LOGOUT_REDIRECT_URL = os.environ.get("TAP_LOGIN_URL") or "passkey_login"
 #   /auth/    — the login routes themselves (gating them would loop)
 #   /api/     — Django-Ninja session_auth returns 401 for anon (not an HTML
 #               login redirect, which would corrupt API clients)
-#   /admin/   — Django admin has its own staff login + redirect
 #   /static/, /favicon.ico — unauthenticated static assets
-# Everything else requires an authenticated session.
+# Everything else requires an authenticated session. /admin/ is exempt only while Django admin is
+# mounted (TAP_DJANGO_ADMIN_ENABLED below): it then has its own staff login + redirect. The login
+# wall adds it from that setting (tap_auth.middleware), so the two cannot disagree.
 TAP_LOGIN_EXEMPT_PREFIXES = [
     "/auth/",
     "/api/",
-    "/admin/",
     "/static/",
     "/favicon.ico",
     # No /healthz: the unauthenticated health endpoint was parked
@@ -919,6 +924,7 @@ _TAP_BOOT_PROFILE = os.environ.get("TAP_BOOT_PROFILE", "").strip()
 
 from tap_auth.boot import (  # noqa: E402
     agent_oauth_for_settings,
+    idp_jwt_for_settings,
     initial_admins_for_settings,
     initial_grants_for_settings,
     local_password_enabled_from_profile,
@@ -1029,6 +1035,22 @@ TAP_LOCAL_PASSWORD_ENABLED = (
     else local_password_enabled_from_profile(_TAP_BOOT_PROFILE)
 )
 
+# Upstream identity providers whose signed JWTs a mount may accept per request as the `idp_jwt`
+# credential kind (spec-tap-auth-agent-oauth-v0, req-tap-auth-idp-jwt): first case, Teleport MCP access.
+# Empty unless the boot profile's auth.idp_jwt declares issuers; every field is stated there, none defaulted.
+TAP_IDP_JWT_ISSUERS = idp_jwt_for_settings(_TAP_BOOT_PROFILE)
+
+# Django admin at /admin/ (req-tap-auth-django-admin). Off unless the boot profile's
+# web.django_admin_enabled, or TAP_BOOT_WEB__DJANGO_ADMIN_ENABLED, turns it on: the owner chose
+# off as the undeclared value (Q150 a, 2026-12-15), an explicit exception to Q85c. Off, tap/urls.py
+# mounts a 404 at /admin/ and the login wall does not exempt it. django.contrib.admin stays in
+# INSTALLED_APPS either way: an app with no routes serves nothing, and keeping it keeps the schema
+# (django_admin_log) and the four apps' admin.py registrations the same on every install.
+# Recovery is manage.py on the host (createsuperuser, changepassword), never this surface.
+from tap_web.boot import django_admin_enabled_for_settings  # noqa: E402
+
+TAP_DJANGO_ADMIN_ENABLED = django_admin_enabled_for_settings(_TAP_BOOT_PROFILE)
+
 # TAP as an OAuth authorization server for agents (spec-tap-auth-agent-oauth-v0;
 # owner rulings 2026-12-06, Q2 and Q3a). On only when the boot profile's auth.agent_oauth
 # enables it; then allauth.idp.oidc is installed and its lifetimes are the profile's stated
@@ -1051,6 +1073,37 @@ ACCOUNT_LOGIN_METHODS = {"username"}
 ACCOUNT_EMAIL_VERIFICATION = "none"
 
 # -----------------------------------------------------------------------------
+# Sign-in ceremony throttle (req-tap-auth-passkey-webauthn-17; Q140c)
+# -----------------------------------------------------------------------------
+# tap_auth.throttle.CeremonyThrottleMiddleware answers 429 to one client (allauth's per-`ip` key)
+# that calls a ceremony route more often than these rates, using allauth's limiter (state in the
+# DatabaseCache below). The `ip` is TAP's one client address, tap.proxy_trust.client_ip, which
+# allauth reads through TapAccountAdapter.get_client_ip, so clients behind the declared proxy are
+# counted apart (req-tap-auth-passkey-webauthn-19, req-tap-serving-proxy-5; Q144b). Format is allauth's: "<count>/<period>/<key>". Each is stated here, never
+# left to a library default (Q85c); the middleware refuses to start if one is missing.
+#
+# Sources. No published guidance gives a per-client REQUEST rate for these endpoints: NIST SP
+# 800-63B-4 sec. 3.2.2 bounds consecutive FAILED attempts per account and authenticator (at most
+# 100), and the OWASP Authentication and Passkey Security cheat sheets say to rate-limit without
+# giving a number. So each rate is the one django-allauth ships for the matching ceremony of its
+# own (docs.allauth.org, account/rate_limits.html; the 65.23.1 defaults), which keeps TAP's own
+# sign-in doors at the rate its password door already runs at. Approved by the owner (Q144a).
+#
+# Passkey sign-in: options + verify share it, so 30 calls are 15 sign-ins a minute per client.
+# allauth "login" default, 30/m/ip.
+TAP_AUTH_THROTTLE_PASSKEY_LOGIN = "30/m/ip"
+# Invitation enrollment: options + verify. allauth "signup" default, 20/m/ip.
+TAP_AUTH_THROTTLE_PASSKEY_ENROLL = "20/m/ip"
+# SAML sign-in start, once the saml provider mounts `saml_login`. allauth "login" default, 30/m/ip.
+TAP_AUTH_THROTTLE_SAML_LOGIN = "30/m/ip"
+# allauth merges this dict over its own defaults, which stay in force for its own views.
+ACCOUNT_RATE_LIMITS = {
+    "tap_passkey_login": TAP_AUTH_THROTTLE_PASSKEY_LOGIN,
+    "tap_passkey_enroll": TAP_AUTH_THROTTLE_PASSKEY_ENROLL,
+    "tap_saml_login": TAP_AUTH_THROTTLE_SAML_LOGIN,
+}
+
+# -----------------------------------------------------------------------------
 # Sessions & cache — DB-backed, no external cache (hot-swap-survivable)
 # -----------------------------------------------------------------------------
 # Sessions live in Postgres so a web-container hot-swap loses no logins, and so
@@ -1060,10 +1113,21 @@ ACCOUNT_EMAIL_VERIFICATION = "none"
 # Redis/Memcached dependency. createcachetable provisions the table (run in
 # boot/migrate; tests override CACHES to locmem in tap/test_settings.py).
 SESSION_ENGINE = "django.contrib.sessions.backends.db"
-CACHES = {
+# MAX_ENTRIES is 100,000, stated rather than left at Django's default of 300 (ruled Q174,
+# req-tap-serving-cache-capacity). allauth keeps its rate-limit counters in this cache and
+# requires it to "have sufficient capacity to prevent rate-limit entries from being evicted
+# before their timeout" (https://docs.allauth.org/en/latest/account/rate_limits.html): an
+# evicted counter resets its limit early. DatabaseCache culls when a write finds more than
+# MAX_ENTRIES rows: it deletes the expired rows, then, if still over, a third of the rest
+# (1/CULL_FREQUENCY), unexpired included. CULL_FREQUENCY stays at Django's default (3): it
+# only acts once live entries exceed MAX_ENTRIES, when any value evicts live counters, and
+# 0 would clear the whole cache. Expired rows are also deleted daily by pg_cron
+# (docker/postgres/session-cleanup.sql, req-tap-serving-session-cleanup).
+CACHES: dict[str, dict[str, Any]] = {
     "default": {
         "BACKEND": "django.core.cache.backends.db.DatabaseCache",
         "LOCATION": "tap_cache",
+        "OPTIONS": {"MAX_ENTRIES": 100_000},
     },
 }
 

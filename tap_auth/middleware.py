@@ -154,9 +154,10 @@ class CallerContextMiddleware:
 
 
 def _scope_ceiling(request: HttpRequest) -> frozenset[str] | None:
-    """The token's scopes for an OAuth bearer request; ``None`` for a session or a signed request (Q7a)."""
+    """The credential's scopes for an OAuth bearer or ``idp_jwt`` request; ``None`` for a session or a signed
+    request (Q7a; req-tap-auth-idp-jwt-5)."""
     credential = getattr(request, "tap_credential", None)
-    if credential is None or credential.kind != "oauth_bearer":
+    if credential is None or credential.kind not in ("oauth_bearer", "idp_jwt"):
         return None
     return frozenset(credential.scopes)
 
@@ -166,6 +167,10 @@ def insufficient_scope_challenge(capability: str) -> str:
     return f'Bearer error="insufficient_scope", scope="{capability}"'
 
 
+#: The path Django admin is mounted at when the boot profile turns it on (tap/urls.py).
+ADMIN_PREFIX = "/admin/"
+
+
 class TapLoginRequiredMiddleware(LoginRequiredMiddleware):
     """Default-deny login wall (req-tap-auth-service-boundary).
 
@@ -173,7 +178,7 @@ class TapLoginRequiredMiddleware(LoginRequiredMiddleware):
     authenticated session by default, EXCEPT requests whose path starts with a
     prefix in `settings.TAP_LOGIN_EXEMPT_PREFIXES`. Those prefixes each carry
     their own enforcement (the login routes, the API's session_auth → 401, the
-    Django admin login, static assets), so applying an HTML login redirect on
+    Django admin login while admin is mounted, static assets), so applying an HTML login redirect on
     top would either loop or corrupt non-HTML clients.
 
     A non-exempt anonymous request is redirected to `LOGIN_URL` with `?next=` —
@@ -193,6 +198,10 @@ class TapLoginRequiredMiddleware(LoginRequiredMiddleware):
         for prefix in getattr(settings, "TAP_LOGIN_EXEMPT_PREFIXES", ()):
             if path.startswith(prefix):
                 return None
+        # Django admin carries its own staff login, so it is exempt, but only while it is mounted
+        # (req-tap-auth-django-admin). Off, /admin/ is walled like any other path.
+        if getattr(settings, "TAP_DJANGO_ADMIN_ENABLED", False) and path.startswith(ADMIN_PREFIX):
+            return None
         return super().process_view(request, view_func, view_args, view_kwargs)
 
 
@@ -278,6 +287,8 @@ class CredentialMiddleware:
             return _refusal(401, 'Bearer error="invalid_token"')
         if kind == "oauth_bearer":
             return self._bearer(request, mount)
+        if kind == "idp_jwt":
+            return self._idp_jwt(request, mount)
         return self._signed(request, mount)
 
     def _bearer(self, request: HttpRequest, mount: Any) -> HttpResponse | None:
@@ -315,6 +326,41 @@ class CredentialMiddleware:
             ),
         )
         return None
+
+    def _idp_jwt(self, request: HttpRequest, mount: Any) -> HttpResponse | None:
+        from tap_auth.audit import record_auth_failure
+        from tap_auth.idp_jwt import CHALLENGE, issuer_for, verify
+        from tap_auth.route_credentials import ResolvedCredential, token_outside_header
+
+        authorization = request.META.get("HTTP_AUTHORIZATION")
+        issuer = issuer_for(authorization)
+        if issuer is None:  # classification and resolution read the same header; a programming error
+            raise RuntimeError("idp_jwt resolver reached without a configured issuer")
+        if token_outside_header(request, mount):
+            # As for an OAuth token: a token in the query or body is refused, header or not (contract 1).
+            verdict_reason, status, handle = "malformed", 400, issuer.id
+        else:
+            verdict = verify(authorization, issuer)
+            if verdict.ok:
+                _bind(
+                    request,
+                    ResolvedCredential(
+                        kind="idp_jwt",
+                        mount=mount.mount,
+                        user=verdict.user,
+                        client_id=verdict.client_id,
+                        scopes=verdict.scopes,
+                        credential_handle=verdict.credential_handle,
+                    ),
+                )
+                return None
+            verdict_reason, handle = verdict.reason, verdict.credential_handle
+            # The issuer's keys being unreachable is not the caller's fault and is worth retrying.
+            status = {"malformed": 400, "jwks_unavailable": 503}.get(verdict_reason, 401)
+        record_auth_failure(
+            request, kind="idp_jwt", reason=verdict_reason, credential_handle=handle, mount=mount.mount, status=status
+        )
+        return _refusal(status, CHALLENGE if status == 401 else None)
 
     def _signed(self, request: HttpRequest, mount: Any) -> HttpResponse | None:
         from tap_auth.audit import record_auth_failure
