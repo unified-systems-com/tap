@@ -572,7 +572,8 @@ MIDDLEWARE = [
     # "auth enforced"). Subclasses Django's LoginRequiredMiddleware: every view
     # requires an authenticated session EXCEPT the path prefixes in
     # TAP_LOGIN_EXEMPT_PREFIXES (the login routes themselves, the API which
-    # enforces its own session_auth → 401, Django admin which has its own login,
+    # enforces its own session_auth → 401, Django admin which has its own login
+    # while it is mounted,
     # and static assets). New pages are protected by construction; forgetting a
     # gate fails closed (redirect to login), not open.
     "tap_auth.middleware.TapLoginRequiredMiddleware",
@@ -852,13 +853,13 @@ ACCOUNT_LOGOUT_REDIRECT_URL = os.environ.get("TAP_LOGIN_URL") or "passkey_login"
 #   /auth/    — the login routes themselves (gating them would loop)
 #   /api/     — Django-Ninja session_auth returns 401 for anon (not an HTML
 #               login redirect, which would corrupt API clients)
-#   /admin/   — Django admin has its own staff login + redirect
 #   /static/, /favicon.ico — unauthenticated static assets
-# Everything else requires an authenticated session.
+# Everything else requires an authenticated session. /admin/ is exempt only while Django admin is
+# mounted (TAP_DJANGO_ADMIN_ENABLED below): it then has its own staff login + redirect. The login
+# wall adds it from that setting (tap_auth.middleware), so the two cannot disagree.
 TAP_LOGIN_EXEMPT_PREFIXES = [
     "/auth/",
     "/api/",
-    "/admin/",
     "/static/",
     "/favicon.ico",
     # No /healthz: the unauthenticated health endpoint was parked
@@ -1028,6 +1029,17 @@ TAP_LOCAL_PASSWORD_ENABLED = (
     if _env_local is not None
     else local_password_enabled_from_profile(_TAP_BOOT_PROFILE)
 )
+
+# Django admin at /admin/ (req-tap-auth-django-admin). Off unless the boot profile's
+# web.django_admin_enabled, or TAP_BOOT_WEB__DJANGO_ADMIN_ENABLED, turns it on: the owner chose
+# off as the undeclared value (Q150 a, 2026-12-15), an explicit exception to Q85c. Off, tap/urls.py
+# mounts a 404 at /admin/ and the login wall does not exempt it. django.contrib.admin stays in
+# INSTALLED_APPS either way: an app with no routes serves nothing, and keeping it keeps the schema
+# (django_admin_log) and the four apps' admin.py registrations the same on every install.
+# Recovery is manage.py on the host (createsuperuser, changepassword), never this surface.
+from tap_web.boot import django_admin_enabled_for_settings  # noqa: E402
+
+TAP_DJANGO_ADMIN_ENABLED = django_admin_enabled_for_settings(_TAP_BOOT_PROFILE)
 
 # TAP as an OAuth authorization server for agents (spec-tap-auth-agent-oauth-v0;
 # owner rulings 2026-12-06, Q2 and Q3a). On only when the boot profile's auth.agent_oauth

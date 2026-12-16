@@ -6,7 +6,7 @@
     "secret_key": "environment",
     "note": "Development and CI: TAP_GRID_ID and SECRET_KEY come from the environment, and no initializer runs (tap#1731)."
   },
-  "description": "Core dev tier with the agent authorization server on: core_dev (core plus the core-suite fixtures grid_fixtures, gryphon_playground and validation_sample) and, on top, auth.agent_oauth enabled with the shared dev signing key (owner rulings 2026-12-06, Q11a and Q18a). Booted on purpose, after minting the key, for the MCP end-to-end proof and any work on agent OAuth: core_dev itself stays secrets-free, because CI's fuzz lanes, spawn, gate-lean, the entrypoint fallback and Codespaces all boot it. Everything else, installs and population included, is core_dev's; keep the two in step.",
+  "description": "Core dev tier with the agent authorization server on: core_dev (core plus the core-suite fixtures grid_fixtures, gryphon_playground and validation_sample) and, on top, auth.agent_oauth enabled with the shared dev signing key (owner rulings 2026-12-06, Q11a and Q18a). Booted on purpose, after minting the key, for the MCP end-to-end proof and any work on agent OAuth: core_dev itself stays secrets-free, because CI's fuzz lanes, spawn, gate-lean, the entrypoint fallback and Codespaces all boot it. Everything else, installs and population included, is core_dev's; keep the two in step. Development only: web.django_admin_enabled mounts Django admin at /admin/ for the developer; it is off unless a record turns it on (req-tap-auth-django-admin, owner ruling Q150), and no shipped or customer record does.",
   "secrets": [
     {
       "scope": "auth",
@@ -81,5 +81,8 @@
         "note": "The cold-boot canary's one not-configurable run configuration: the gate's collector:cycle fires the canary, which cannot run without it (req-tap-cares-runconfig-selection-2). grid_fixtures carries it from v0.4.0, its TAP 0.6.0 reset release."
       }
     ]
+  },
+  "web": {
+    "django_admin_enabled": true
   }
 }
