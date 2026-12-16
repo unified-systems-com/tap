@@ -534,12 +534,44 @@ def tap_allauth_urlpatterns() -> list[Any]:
             ),
         )
     ]
-    patterns += apply_surface(
-        list(allauth_urls.build_provider_urlpatterns()),
-        provider_dispositions(),
-        source="allauth.urls.build_provider_urlpatterns",
+    patterns += _override_views(
+        apply_surface(
+            list(allauth_urls.build_provider_urlpatterns()),
+            provider_dispositions(),
+            source="allauth.urls.build_provider_urlpatterns",
+        )
     )
     return patterns
+
+
+#: Provider routes TAP serves with its own view in place of allauth's, by route name. The ruling (SERVE) is
+#: unchanged; only the view is. ``saml_finish_acs``: allauth validates and logs in within one method, and
+#: TAP's checks on the signed assertion and its single-use request consume must run between the two
+#: (tap_auth/specs/spec-tap-auth-saml-v0.md, req-tap-auth-saml-assertion).
+PROVIDER_VIEW_OVERRIDES: Final[dict[str, str]] = {"saml_finish_acs": "tap_auth.saml_finish.finish_acs"}
+
+
+def _override_views(patterns: list[Any]) -> list[Any]:
+    """Swap the view of each route named in :data:`PROVIDER_VIEW_OVERRIDES`, keeping pattern and name."""
+    out: list[Any] = []
+    for pattern in patterns:
+        if isinstance(pattern, URLResolver):
+            out.append(
+                URLResolver(
+                    pattern.pattern,
+                    _override_views(list(pattern.url_patterns)),
+                    pattern.default_kwargs,
+                    pattern.app_name,
+                    pattern.namespace,
+                )
+            )
+        elif getattr(pattern, "name", None) in PROVIDER_VIEW_OVERRIDES:
+            module, _, attr = PROVIDER_VIEW_OVERRIDES[pattern.name].rpartition(".")
+            view = getattr(import_module(module), attr)
+            out.append(URLPattern(pattern.pattern, view, pattern.default_args, pattern.name))
+        else:
+            out.append(pattern)
+    return out
 
 
 def tap_idp_urlpatterns() -> list[Any]:

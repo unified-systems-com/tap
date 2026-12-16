@@ -61,7 +61,10 @@ class SamlGateMiddleware:
             refused = _algorithm_refusal(request, match["provider"])
             if refused is not None:
                 return refused
-        return self.get_response(request)
+        response = self.get_response(request)
+        if match["route"] == "login/":
+            _record_outstanding_request(request, response, match["provider"])
+        return response
 
     def process_exception(self, request: HttpRequest, exception: Exception) -> HttpResponse | None:
         from tap_auth.saml_metadata import SamlMetadataUnavailable
@@ -103,3 +106,31 @@ def _algorithm_refusal(request: HttpRequest, provider: str) -> HttpResponse | No
             status=400,
         )
     return None
+
+
+def _record_outstanding_request(request: HttpRequest, response: HttpResponse, provider: str) -> None:
+    """When ``saml_login`` sends the browser to the IdP, record the AuthnRequest for single use
+    (req-tap-auth-saml-assertion). The session is saved by then (SessionMiddleware runs inside this one), so its
+    key exists; only a hash of it is stored."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from tap_auth.saml_assertion import record_request
+
+    location = response.get("Location", "") if response.status_code in (301, 302, 303, 307) else ""
+    encoded = parse_qs(urlsplit(location).query).get("SAMLRequest", [""])[0]
+    session_key = getattr(getattr(request, "session", None), "session_key", None)
+    if not encoded or not session_key:
+        return
+    import zlib
+
+    from onelogin.saml2.xmlparser import fromstring
+
+    try:
+        document = fromstring(zlib.decompress(base64.b64decode(encoded), -15), forbid_dtd=True)
+    except Exception:  # noqa: BLE001 - TAP built this request; a failure here means it never reached the IdP.
+        logger.error("[5a74] SAML login: could not read the AuthnRequest TAP sent (provider=%r)", provider)
+        return
+    request_id = document.get("ID")
+    if request_id:
+        record_request(request_id, provider, session_key)
+

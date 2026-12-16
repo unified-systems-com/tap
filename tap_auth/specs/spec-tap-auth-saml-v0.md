@@ -230,7 +230,7 @@ Status: `Proposed`
 ----
 RID: `req-tap-auth-saml-assertion`
 
-Status: `Proposed`
+Status: `Implemented`
 
 #### Implementation
 
@@ -265,9 +265,22 @@ TAP writes allauth's `advanced` block in full:
     - `NotBefore`, if present, is not in the future (same skew);
     - `InResponseTo` equals the consumed request ID.
 
-    Evidence split across elements is refused with `subject_confirmation_invalid`, for example one element with the right `InResponseTo` and another with the right `Recipient`. The `InResponseTo` check above is this same check.
+    Evidence split across elements is refused: no single element passes, for example one element with the right `InResponseTo` and another with the right `Recipient`. The `InResponseTo` check above is this same check.
+  - **Audience must be present.** python3-saml 1.16 checks the audience only when the assertion names one (`response.py`, `if valid_audiences and sp_entity_id not in valid_audiences`, **read**), so an assertion with no `AudienceRestriction` passes it. TAP requires the signed assertion's `Conditions/AudienceRestriction/Audience` to include this provider's `sp_entity_id` (tap#1957 must-fix 1).
+  - **One refusal code per failure** (tap#1957 must-fix 2). The checks run in this order, and the first that fails names the refusal:
+
+    | Code | Failure |
+    | --- | --- |
+    | `audience_missing` | No `Audience` in the signed assertion names this SP |
+    | `subject_confirmation_invalid` | No element has `Method` bearer and a `Recipient` equal to the canonical ACS URL |
+    | `confirmation_expired` | Among those, none has a `NotOnOrAfter` that is present and not passed |
+    | `confirmation_not_yet_valid` | Among those, every one within `NotOnOrAfter` has a `NotBefore` in the future |
+    | `in_response_to_mismatch` | Among those in time, none has an `InResponseTo` that is present and equal to the Response's outer `InResponseTo` (the request whose state allauth unstashes). An IdP-initiated Response, with no `InResponseTo`, ends here |
+    | `request_state_consumed` | The outstanding-request record for that ID, this provider and this browser session is absent: used already, started on another provider or in another session, or older than its lifetime |
+
+  - **Where TAP's checks run.** allauth's `FinishACSView.dispatch` validates with python3-saml and completes the login in one method, with no hook between (**read**, 65.23). TAP mounts its own `saml_finish_acs` view in place of allauth's: the same sequence, with the checks above and the consume run after python3-saml's validation and before any login (`tap_auth/saml_finish.py`). The route's ruling (SERVE) is unchanged. A test pins allauth's `dispatch` by hash, so an allauth upgrade that changes it fails until TAP's copy is reviewed against it.
   - Used once has to hold under concurrency, and against a stale session save, and allauth's session-held state guarantees neither (What allauth's SAML provider already does). So the single-use check does not live in the session.
-  - **The outstanding-request record.** When TAP sends an AuthnRequest, it writes one database row: the request ID, the provider id, a hash of the browser's session key, and the time. `finish_acs` consumes it with a single `DELETE ... WHERE request_id = ? AND provider_id = ? AND session_key_hash = ? RETURNING`. That statement succeeds for exactly one caller; a second overlapping completion, or any later one, deletes nothing and is refused with `request_state_consumed`.
+  - **The outstanding-request record.** When TAP sends an AuthnRequest, it writes one database row: the request ID, the provider id, a hash of the browser's session key, and the time. `finish_acs` consumes it with a `DELETE ... WHERE request_id = ? AND provider_id = ? AND session_key_hash = ?` and proceeds only if that statement removed the row. The database lets exactly one caller remove it; a second overlapping completion, or any later one, deletes nothing and is refused with `request_state_consumed`.
   - A session save cannot undo it, because the row is not in the session. allauth's stashed state is still read for `process` and `next`, but a login proceeds only when the row was deleted by this request.
   - The row lives at most allauth's own state lifetime (`STATE_TTL = 600` s, **read**, `statekit.py`); older rows count as absent and are swept. No new number is introduced.
   - This records TAP's own outstanding requests, not assertions the IdP sent, so it is not the assertion-ID cache S6 ruled out. It keeps nothing after a login.
@@ -284,17 +297,17 @@ TAP writes allauth's `advanced` block in full:
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-auth-saml-assertion-1 | Unsigned Refused | Proposed | An assertion that is unsigned, signed by a key not in the IdP metadata, or wrapped (a signed Response around an unsigned assertion) is refused. | |
-| req-tap-auth-saml-assertion-2 | Audience And Destination | Proposed | An assertion for another audience, or posted to another ACS URL, is refused. | |
-| req-tap-auth-saml-assertion-3 | No Replay | Proposed | The same Response posted twice, or into a second browser session, is refused; an IdP-initiated Response is refused. | |
-| req-tap-auth-saml-assertion-4 | Expiry | Proposed | An assertion past NotOnOrAfter plus 300 s is refused. | S7 |
-| req-tap-auth-saml-assertion-5 | Group Gate | Proposed | With `required_groups`, an assertion whose groups attribute names none of them is refused with the existing group-gate reason. | S5 |
-| req-tap-auth-saml-assertion-6 | One Login Per State | Proposed | Two overlapping `finish_acs` requests carrying the same valid Response in the same browser session produce at most one login; the other is refused. | S6 |
-| req-tap-auth-saml-assertion-7 | Temporary ACS State Only | Proposed | After `finish_acs`, whether it succeeds or fails, no session row holds the raw `SAMLResponse`, and no log line from a refused assertion contains its attribute values. | |
-| req-tap-auth-saml-assertion-8 | Signed Correlation | Proposed | With `want_message_signed: false`, a Response whose signed assertion's `SubjectConfirmationData` has no `InResponseTo`, or one that differs from the outstanding request ID (even when the unsigned outer `InResponseTo` matches), is refused with `in_response_to_mismatch`. | |
-| req-tap-auth-saml-assertion-9 | Stale Session Save | Proposed | After a login consumes a request, a concurrent request that loaded the session before the consume saves it (writing the old stashed state back); a later `finish_acs` with the same Response is still refused with `request_state_consumed`. | S6 |
-| req-tap-auth-saml-assertion-10 | Same Provider Only | Proposed | With two `saml` providers configured, a Response for a request started on provider A, posted to provider B's ACS, is refused, and the outstanding request on A is left unconsumed. | |
-| req-tap-auth-saml-assertion-11 | One Confirmation Holds All | Proposed | An assertion is accepted only when a single bearer `SubjectConfirmation` carries `Method` bearer, a `Recipient` equal to the canonical ACS URL, an unexpired `NotOnOrAfter` and an `InResponseTo` equal to the consumed request ID. An assertion with two confirmations that each carry only part of that evidence (one the right `InResponseTo`, the other the right `Recipient` and `NotOnOrAfter`) is refused with `subject_confirmation_invalid`, as are a `Recipient` that merely contains the ACS URL and a confirmation with no `Method`. | |
+| req-tap-auth-saml-assertion-1 | Unsigned Refused | Implemented | An assertion that is unsigned, signed by a key not in the IdP metadata, or wrapped (a signed Response around an unsigned assertion) is refused. | python3-saml refuses all three before TAP's checks |
+| req-tap-auth-saml-assertion-2 | Audience And Destination | Implemented | An assertion for another audience, or that names no audience, is refused with `audience_missing`; one posted to another ACS URL is refused. | tap#1957 must-fix 1: python3-saml passes an assertion with no audience |
+| req-tap-auth-saml-assertion-3 | No Replay | Implemented | The same Response posted twice, or into a second browser session, is refused with `request_state_consumed`; an IdP-initiated Response is refused. | |
+| req-tap-auth-saml-assertion-4 | Time Window | Implemented | A confirmation past `NotOnOrAfter` plus 300 s, or with no `NotOnOrAfter`, is refused with `confirmation_expired`; one whose `NotBefore` is more than 300 s in the future is refused with `confirmation_not_yet_valid`. | S7; tap#1957 must-fix 2 adds `NotBefore` |
+| req-tap-auth-saml-assertion-5 | Group Gate | Implemented | With `required_groups`, an assertion whose groups attribute names none of them is refused with the existing group-gate reason. | S5 |
+| req-tap-auth-saml-assertion-6 | One Login Per State | Implemented | Two overlapping `finish_acs` requests carrying the same valid Response in the same browser session produce at most one login; the other is refused with `request_state_consumed`. | S6. Rests on one `DELETE` removing the row for exactly one caller; the test consumes twice in sequence |
+| req-tap-auth-saml-assertion-7 | Temporary ACS State Only | Implemented | After `finish_acs`, whether it succeeds or fails, no session row holds the raw `SAMLResponse`, and no log line from a refused assertion contains its attribute values. | |
+| req-tap-auth-saml-assertion-8 | Signed Correlation | Implemented | With `want_message_signed: false`, a Response whose signed assertion's bearer confirmation has no `InResponseTo`, or one that differs from the outer `InResponseTo`, is refused with `in_response_to_mismatch`; one whose signed `InResponseTo` names no outstanding request of this session and provider is refused with `request_state_consumed`. | tap#1957 must-fix 2: one code per failure |
+| req-tap-auth-saml-assertion-9 | Stale Session Save | Implemented | After a login consumes a request, a concurrent request that loaded the session before the consume saves it (writing the old stashed state back); a later `finish_acs` with the same Response is still refused with `request_state_consumed`. | S6 |
+| req-tap-auth-saml-assertion-10 | Same Provider Only | Implemented | With two `saml` providers configured, a Response for a request started on provider A, posted to provider B's ACS, is refused, and the outstanding request on A is left unconsumed. | |
+| req-tap-auth-saml-assertion-11 | One Confirmation Holds All | Implemented | An assertion is accepted only when a single bearer `SubjectConfirmation` carries `Method` bearer, a `Recipient` equal to the canonical ACS URL, an unexpired `NotOnOrAfter`, no future `NotBefore`, and an `InResponseTo` equal to the consumed request ID. Evidence split across two confirmations is refused with the code of the first check no single element passes (assertion-4, -8, or `subject_confirmation_invalid`); a `Recipient` that merely contains the ACS URL, a confirmation with no `Method`, and a non-bearer one are refused with `subject_confirmation_invalid`. | tap#1957 must-fix 2 |
 
 ---
 

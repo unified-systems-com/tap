@@ -48,6 +48,11 @@ def _entry(idp: SyntheticIdp, **changes: Any) -> dict[str, Any]:
 
 @pytest.fixture
 def idp(settings: Any, monkeypatch: pytest.MonkeyPatch) -> SyntheticIdp:
+    return serve_idp(settings, monkeypatch)
+
+
+def serve_idp(settings: Any, monkeypatch: pytest.MonkeyPatch) -> SyntheticIdp:
+    """A synthetic IdP whose metadata ``requests.get`` serves, configured as the ``teleport`` provider."""
     import requests
 
     synthetic = SyntheticIdp()
@@ -118,6 +123,10 @@ def _signed_in_as(client: Any) -> Any:
 
 @pytest.fixture
 def ada(django_user_model: Any) -> Any:
+    return make_ada(django_user_model)
+
+
+def make_ada(django_user_model: Any) -> Any:
     return django_user_model.objects.create_user(username="ada", email="ada@example.test", password="x")
 
 

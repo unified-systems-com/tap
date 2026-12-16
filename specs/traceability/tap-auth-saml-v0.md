@@ -4,14 +4,14 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 5 |
-| unbuilt | 1 |
+| mapped | 6 |
 | 0-ACID (payable) | 0 |
 
 ## Evidence
 
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
+| `req-tap-auth-saml-assertion` | Implemented | Tested | — | `req-tap-auth-saml-assertion-1`, `req-tap-auth-saml-assertion-10`, `req-tap-auth-saml-assertion-11`, `req-tap-auth-saml-assertion-2`, `req-tap-auth-saml-assertion-3`, `req-tap-auth-saml-assertion-4`, `req-tap-auth-saml-assertion-5`, `req-tap-auth-saml-assertion-6`, `req-tap-auth-saml-assertion-7`, `req-tap-auth-saml-assertion-8`, `req-tap-auth-saml-assertion-9` |
 | `req-tap-auth-saml-dependency` | Proposed | Tested | — | `req-tap-auth-saml-dependency-1`, `req-tap-auth-saml-dependency-2`, `req-tap-auth-saml-dependency-3`, `req-tap-auth-saml-dependency-4`, `req-tap-auth-saml-dependency-6`, `req-tap-auth-saml-dependency-7` |
 | `req-tap-auth-saml-identity` | Proposed | Tested | — | `req-tap-auth-saml-identity-1`, `req-tap-auth-saml-identity-2`, `req-tap-auth-saml-identity-3`, `req-tap-auth-saml-identity-4`, `req-tap-auth-saml-identity-5`, `req-tap-auth-saml-identity-6` |
 | `req-tap-auth-saml-lockdown` | Proposed | Tested | — | `req-tap-auth-saml-lockdown-1`, `req-tap-auth-saml-lockdown-2`, `req-tap-auth-saml-lockdown-3` |

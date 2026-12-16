@@ -29,7 +29,8 @@ _SAMLP = "urn:oasis:names:tc:SAML:2.0:protocol"
 _SAML = "urn:oasis:names:tc:SAML:2.0:assertion"
 
 
-def _instant(delta_seconds: int = 0) -> str:
+def instant(delta_seconds: int = 0) -> str:
+    """An ISO-8601 UTC instant `delta_seconds` from now, in the form SAML uses."""
     moment = datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=delta_seconds)
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -76,14 +77,21 @@ class SyntheticIdp:
         *,
         in_response_to: str,
         acs_url: str,
-        audience: str,
+        audience: str | None,
         attributes: dict[str, list[str]],
         name_id: str = "nameid-value",
         sign_assertion: bool = True,
         sign_response: bool = False,
         lifetime_seconds: int = 300,
+        confirmations: list[dict[str, str | None]] | None = None,
+        outer_in_response_to: str | None = "",
     ) -> str:
-        """A base64 SAML Response answering ``in_response_to``, signed as asked, attributes in ``uri`` form."""
+        """A base64 SAML Response answering ``in_response_to``, signed as asked, attributes in ``uri`` form.
+
+        ``audience=None`` leaves out the AudienceRestriction. ``confirmations`` replaces the one well-formed
+        bearer confirmation: each dict gives ``Method`` and the ``SubjectConfirmationData`` attributes, and a
+        ``None`` value leaves that attribute out. ``outer_in_response_to`` sets the Response's own
+        ``InResponseTo``: ``""`` (default) copies ``in_response_to``, ``None`` leaves it out."""
         import lxml.etree as etree
         import xmlsec
 
@@ -94,21 +102,41 @@ class SyntheticIdp:
             + "</saml:Attribute>"
             for name, values in attributes.items()
         )
+        if confirmations is None:
+            confirmations = [
+                {
+                    "Method": BEARER,
+                    "NotOnOrAfter": instant(lifetime_seconds),
+                    "Recipient": acs_url,
+                    "InResponseTo": in_response_to,
+                }
+            ]
+        subject_confirmations = "".join(
+            "<saml:SubjectConfirmation"
+            + (f' Method="{c["Method"]}"' if c.get("Method") else "")
+            + "><saml:SubjectConfirmationData "
+            + " ".join(f'{k}="{v}"' for k, v in c.items() if k != "Method" and v is not None)
+            + "/></saml:SubjectConfirmation>"
+            for c in confirmations
+        )
+        outer = in_response_to if outer_in_response_to == "" else outer_in_response_to
+        outer_attr = f' InResponseTo="{outer}"' if outer else ""
+        restriction = (
+            f"<saml:AudienceRestriction><saml:Audience>{audience}</saml:Audience></saml:AudienceRestriction>"
+            if audience is not None
+            else ""
+        )
         xml = (
             f'<samlp:Response xmlns:samlp="{_SAMLP}" xmlns:saml="{_SAML}" ID="{response_id}" Version="2.0" '
-            f'IssueInstant="{_instant()}" Destination="{acs_url}" InResponseTo="{in_response_to}">'
+            f'IssueInstant="{instant()}" Destination="{acs_url}"{outer_attr}>'
             f"<saml:Issuer>{self.entity_id}</saml:Issuer>"
             '<samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>'
-            f'<saml:Assertion ID="{assertion_id}" Version="2.0" IssueInstant="{_instant()}">'
+            f'<saml:Assertion ID="{assertion_id}" Version="2.0" IssueInstant="{instant()}">'
             f"<saml:Issuer>{self.entity_id}</saml:Issuer>"
-            f"<saml:Subject><saml:NameID>{name_id}</saml:NameID>"
-            f'<saml:SubjectConfirmation Method="{BEARER}"><saml:SubjectConfirmationData '
-            f'NotOnOrAfter="{_instant(lifetime_seconds)}" Recipient="{acs_url}" InResponseTo="{in_response_to}"/>'
-            "</saml:SubjectConfirmation></saml:Subject>"
-            f'<saml:Conditions NotBefore="{_instant(-5)}" NotOnOrAfter="{_instant(lifetime_seconds)}">'
-            f"<saml:AudienceRestriction><saml:Audience>{audience}</saml:Audience></saml:AudienceRestriction>"
-            "</saml:Conditions>"
-            f'<saml:AuthnStatement AuthnInstant="{_instant()}" SessionIndex="{assertion_id}"><saml:AuthnContext>'
+            f"<saml:Subject><saml:NameID>{name_id}</saml:NameID>{subject_confirmations}</saml:Subject>"
+            f'<saml:Conditions NotBefore="{instant(-5)}" NotOnOrAfter="{instant(lifetime_seconds)}">'
+            f"{restriction}</saml:Conditions>"
+            f'<saml:AuthnStatement AuthnInstant="{instant()}" SessionIndex="{assertion_id}"><saml:AuthnContext>'
             "<saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:unspecified</saml:AuthnContextClassRef>"
             "</saml:AuthnContext></saml:AuthnStatement>"
             f"<saml:AttributeStatement>{attrs}</saml:AttributeStatement>"
