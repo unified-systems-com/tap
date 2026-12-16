@@ -11,11 +11,13 @@ from __future__ import annotations
 from tap_auth.providers.base import Provider
 from tap_auth.providers.github_oauth import GitHubOAuthProvider
 from tap_auth.providers.openid_connect import OpenIdConnectProvider
+from tap_auth.providers.saml import SamlProvider
 
 # The set of supported provider types. New types register here.
 _PROVIDERS: dict[str, Provider] = {
     OpenIdConnectProvider.type: OpenIdConnectProvider(),
     GitHubOAuthProvider.type: GitHubOAuthProvider(),
+    SamlProvider.type: SamlProvider(),
 }
 
 

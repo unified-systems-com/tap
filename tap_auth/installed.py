@@ -47,3 +47,35 @@ ALLAUTH_APPS: list[str] = [
 #: It cannot come from a plugin: INSTALLED_APPS is fixed at settings import and a plugin
 #: joins it only as its own AppConfig (owner ruling 2026-12-06, Q2).
 AGENT_OAUTH_APP = "allauth.idp.oidc"
+
+#: allauth's SAML provider (tap_auth/specs/spec-tap-auth-saml-v0.md). Conditional like the agent server,
+#: unlike the two provider apps above: settings append it only when the boot record names a ``saml``
+#: provider, so its routes mount, and python3-saml and xmlsec import, only on an instance that uses SAML
+#: (owner ruling S1; req-tap-auth-saml-provider-4).
+SAML_APP = "allauth.socialaccount.providers.saml"
+
+
+def saml_providers_needing_xmlsec(raw_providers: object) -> list[str]:
+    """The ids of the ``saml`` providers in ``raw_providers``; raise if xmlsec cannot be imported for them.
+
+    Called at settings import (req-tap-auth-saml-dependency-4): a record that names a ``saml`` provider on an
+    image where xmlsec cannot be imported stops the process, naming the provider and the reason, rather than
+    failing at the first sign-in. With no ``saml`` provider nothing is imported.
+    """
+    ids = [
+        str(entry.get("id"))
+        for entry in (raw_providers if isinstance(raw_providers, list) else [])
+        if isinstance(entry, dict) and entry.get("type") == "saml"
+    ]
+    if ids:
+        try:
+            import xmlsec  # noqa: F401
+        except Exception as exc:  # noqa: BLE001 - any import failure is the finding.
+            from django.core.exceptions import ImproperlyConfigured
+
+            raise ImproperlyConfigured(
+                f"saml provider(s) {ids} are configured, but xmlsec cannot be imported on this image "
+                f"({type(exc).__name__}): SAML signatures cannot be checked (req-tap-auth-saml-dependency-4)"
+            ) from None
+    return ids
+

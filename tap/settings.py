@@ -37,7 +37,7 @@ from tap.installation_secret import resolve_secret_key
 # tap_auth owns the declaration of allauth's INSTALLED_APPS entries (the
 # django-oscar pattern); settings spreads it below. Import-safe: a bare list
 # constant, no Django access at module top.
-from tap_auth.installed import AGENT_OAUTH_APP, ALLAUTH_APPS
+from tap_auth.installed import AGENT_OAUTH_APP, ALLAUTH_APPS, SAML_APP, saml_providers_needing_xmlsec
 
 # =============================================================================
 # Paths
@@ -550,6 +550,10 @@ MIDDLEWARE = [
     # reaching authorization, rather than by an exempt-prefix list that has to stay
     # correct. Everything below this line is page-request machinery only.
     "whitenoise.middleware.WhiteNoiseMiddleware",
+    # The SAML routes' gate (spec-tap-auth-saml-v0): a request under /auth/saml/ off the canonical origin is
+    # refused before allauth builds any URL from its Host; the ACS Response passes TAP's algorithm allow-list
+    # before python3-saml; a metadata failure renders sign-in-unavailable. Inert on every other path.
+    "tap_auth.saml_gate.SamlGateMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -1007,6 +1011,12 @@ TAP_AUTH_OWNER_ROLE = (os.environ.get("TAP_AUTH_OWNER_ROLE") or "").strip()
 _env_providers = os.environ.get("TAP_AUTH_PROVIDERS")
 TAP_AUTH_PROVIDERS = json.loads(_env_providers) if _env_providers else providers_for_settings(_TAP_BOOT_PROFILE)
 SOCIALACCOUNT_PROVIDERS = build_socialaccount_providers(TAP_AUTH_PROVIDERS)
+
+# SAML (spec-tap-auth-saml-v0): allauth's saml provider app is installed only when the record names a
+# `saml` provider, so its routes mount and xmlsec imports only there (S1). A record that names one on an
+# image where xmlsec cannot be imported stops here, naming the provider (req-tap-auth-saml-dependency-4).
+if saml_providers_needing_xmlsec(TAP_AUTH_PROVIDERS):
+    INSTALLED_APPS.append(SAML_APP)
 
 # Verified emails granted tap_admin on first login (req-tap-auth-boot). Add-only
 # (a typo cannot revoke admin). From the boot profile's auth section; env override

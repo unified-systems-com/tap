@@ -202,6 +202,33 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
         if sociallogin.is_existing and getattr(sociallogin.user, "pk", None):
             self._reconcile_group_roles(sociallogin, sociallogin.user)
 
+    def list_apps(self, request: HttpRequest, provider: Any = None, client_id: Any = None) -> list[Any]:
+        """allauth's apps, with a ``saml`` app's IdP block filled from TAP's own metadata fetch.
+
+        Only when allauth asks for one SAML app by its slug (its SAML views do, through ``get_app``), so a
+        page that merely lists providers never fetches metadata. The fetch refuses redirects and non-https
+        URLs and caches for an hour (``tap_auth.saml_metadata``; S3, S13, S14); a failure raises
+        ``SamlMetadataUnavailable``, which ``tap_auth.saml_gate`` answers with the sign-in-unavailable page
+        (req-tap-auth-saml-provider-3). allauth's own ``metadata_url`` fetch never runs."""
+        apps: list[Any] = super().list_apps(request, provider=provider, client_id=client_id)
+        if provider != "saml" or not client_id:
+            return apps
+        import copy
+
+        from tap_auth.saml_metadata import fetch_idp
+
+        filled = []
+        for app in apps:
+            config = get_provider_config(app.provider_id or app.client_id)
+            if config is None or config.type != "saml":
+                filled.append(app)
+                continue
+            block = fetch_idp(str(config.config["idp_metadata_url"]), str(config.config["idp_entity_id"]))
+            app = copy.copy(app)
+            app.settings = {**copy.deepcopy(app.settings), "idp": block.as_allauth_idp()}
+            filled.append(app)
+        return filled
+
     def is_open_for_signup(self, request: HttpRequest, sociallogin: SocialLogin) -> bool:
         # Social provisioning must NOT be gated by the LOCAL public-signup toggle.
         # allauth's default delegates this to the account adapter's

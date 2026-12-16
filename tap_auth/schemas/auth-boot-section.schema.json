@@ -33,11 +33,12 @@
             "pattern": "^[a-z][a-z0-9-]*$"
           },
           "type": {
-            "description": "Provider type. 'openid_connect' (any OpenID Connect IdP — Google Workspace, Okta, Entra ID, Keycloak, Cognito — on allauth's stock openid_connect app) or 'github_oauth' (GitHub, plain OAuth 2.0 — GitHub publishes no OpenID discovery document for user login). Unknown types fail boot immediately (req-tap-auth-providers). Each type reads a DIFFERENT set of the config fields below; the allOf branches at the end of this section enforce that, so a field belonging to the other type is rejected rather than accepted and ignored.",
+            "description": "Provider type. 'openid_connect' (any OpenID Connect IdP — Google Workspace, Okta, Entra ID, Keycloak, Cognito — on allauth's stock openid_connect app) or 'github_oauth' (GitHub, plain OAuth 2.0 — GitHub publishes no OpenID discovery document for user login). Unknown types fail boot immediately (req-tap-auth-providers). Each type reads a DIFFERENT set of the config fields below; the allOf branches at the end of this section enforce that, so a field belonging to the other type is rejected rather than accepted and ignored. 'saml' (any SAML 2.0 IdP, on allauth's stock saml provider; tap_auth/specs/spec-tap-auth-saml-v0.md).",
             "type": "string",
             "enum": [
               "openid_connect",
-              "github_oauth"
+              "github_oauth",
+              "saml"
             ]
           },
           "display_name": {
@@ -164,6 +165,40 @@
           "owner_only": {
             "description": "github_oauth: permit only the account that created this instance. The owner's value is DERIVED at boot from the environment (TAP_AUTH_INSTANCE_OWNER), never written here, so a single-operator standup declares the intent without hardcoding a handle in committed config. The owner is matched by NUMERIC user_id only; an owner supplied as a login alone is unresolvable. When declared against an unresolvable owner the provider's self-test FAILs and every login is refused (policy_unresolvable) — a declared policy with no value denies, it never degrades to allow-anyone.",
             "type": "boolean"
+          },
+          "idp_entity_id": {
+            "description": "saml: the IdP's entity ID, as its metadata names it. allauth needs it to pick the IdP out of the metadata.",
+            "type": "string",
+            "minLength": 1
+          },
+          "idp_metadata_url": {
+            "description": "saml: the IdP metadata URL, https only. TAP fetches it itself at login (redirects refused, 10 s timeout, cached 1 hour; owner rulings S3, S13, S14) and trusts the TLS certificate of the server that answers.",
+            "type": "string",
+            "pattern": "^https://"
+          },
+          "sp_entity_id": {
+            "description": "saml: TAP's entity ID as registered at the IdP: an https URL on the canonical origin (TAP_PASSKEY_ORIGIN), exactly; boot refuses another scheme, host or port.",
+            "type": "string",
+            "pattern": "^https://"
+          },
+          "want_message_signed": {
+            "description": "saml: true when the IdP signs the whole Response as well as the assertion, false when it signs the assertion only. Required with no default, because what an IdP signs differs (Q85c); the assertion signature is required either way.",
+            "type": "boolean"
+          },
+          "subject_attribute": {
+            "description": "saml: the SAML attribute name carrying the identity key, e.g. Teleport's 'urn:oid:0.9.2342.19200300.100.1.1' (uid). Never NameID.",
+            "type": "string",
+            "minLength": 1
+          },
+          "email_attribute": {
+            "description": "saml: the attribute name carrying the email (a profile field, never identity, never verified), or 'none' to declare that the IdP sends none.",
+            "type": "string",
+            "minLength": 1
+          },
+          "groups_attribute": {
+            "description": "saml: the attribute name carrying group memberships, e.g. Teleport's 'urn:oid:1.3.6.1.4.1.5923.1.1.1.1' (its roles). Required with required_groups.",
+            "type": "string",
+            "minLength": 1
           }
         },
         "allOf": [
@@ -199,7 +234,14 @@
                   "minItems": 1
                 },
                 "allowed_user_ids": false,
-                "owner_only": false
+                "owner_only": false,
+                "idp_entity_id": false,
+                "idp_metadata_url": false,
+                "sp_entity_id": false,
+                "want_message_signed": false,
+                "subject_attribute": false,
+                "email_attribute": false,
+                "groups_attribute": false
               }
             }
           },
@@ -246,7 +288,60 @@
                 "required_groups": false,
                 "group_roles": false,
                 "server_url": false,
-                "scopes": false
+                "scopes": false,
+                "idp_entity_id": false,
+                "idp_metadata_url": false,
+                "sp_entity_id": false,
+                "want_message_signed": false,
+                "subject_attribute": false,
+                "email_attribute": false,
+                "groups_attribute": false
+              }
+            }
+          },
+          {
+            "description": "saml (spec-tap-auth-saml-v0, req-tap-auth-saml-provider): every IdP fact is declared, none defaulted (Q85c). auto_provision must be stated and false: a person reaches TAP through a link only. The OIDC and GitHub fields are not its vocabulary; group_roles is refused in v0 (S5: gate yes, map later); no secret (S4).",
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "saml"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "required": [
+                "idp_entity_id",
+                "idp_metadata_url",
+                "sp_entity_id",
+                "want_message_signed",
+                "subject_attribute",
+                "email_attribute",
+                "auto_provision"
+              ],
+              "dependentRequired": {
+                "required_groups": [
+                  "groups_attribute"
+                ]
+              },
+              "properties": {
+                "auto_provision": {
+                  "const": false
+                },
+                "allowed_domains": false,
+                "allowed_emails": false,
+                "domain_source": false,
+                "groups_claim": false,
+                "group_roles": false,
+                "scopes": false,
+                "server_url": false,
+                "allowed_user_ids": false,
+                "device_flow": false,
+                "client_id": false,
+                "owner_only": false,
+                "secret": false
               }
             }
           }
