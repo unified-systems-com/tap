@@ -80,9 +80,10 @@ All of the following is **read** from allauth 65.23.0 unless marked. It is what 
 | req-tap-auth-saml-dependency | [Dependency And Image](#dependency-and-image) | Proposed | allauth's `saml` extra in every image, with `xmlsec` and `lxml` built from source against the image's own libxml2, xmlsec1 and OpenSSL, so the FIPS provider governs SAML signature checks |
 | req-tap-auth-saml-provider | [The saml Provider Type](#the-saml-provider-type) | Proposed | A generic `saml` provider type beside `openid_connect`, on allauth's stock SAML app, with IdP metadata fetched from a declared URL and every allauth setting stated |
 | req-tap-auth-saml-identity | [Identity And Linking](#identity-and-linking) | Proposed | The key is provider id plus a declared subject attribute; no sign-up; the record links its first operator at boot, and a command links others |
-| req-tap-auth-saml-assertion | [Assertion Checks](#assertion-checks) | Proposed | Signed assertion required, strict mode, SP-initiated only, single-use request state, 300 s skew |
+| req-tap-auth-saml-assertion | [Assertion Checks](#assertion-checks) | Implemented | Signed assertion required, strict mode, SP-initiated only, single-use request state, 300 s skew |
 | req-tap-auth-saml-lockdown | [Single Sign-In Method](#single-sign-in-method) | Proposed | A record can declare a SAML provider the only way in: every other login method stated on or off, and the login wall sends people straight to the IdP, so one IdP sign-in is the only sign-in |
 | req-tap-auth-saml-session | [Session And Logout](#session-and-logout) | Proposed | TAP keeps its own session length; logout sends the person to a declared IdP logout URL |
+| req-tap-auth-saml-e2e | [End-to-End Lane](#end-to-end-lane) | Implemented | An opt-in lane signs a real browser in through a real SAML IdP (Keycloak) to a TAP served behind its own TLS edge, and refuses an unlinked IdP user |
 
 ---
 
@@ -359,6 +360,37 @@ Status: `Proposed`
 | req-tap-auth-saml-session-1 | TAP Session Length | Implemented | A session signed in through `saml` has the same lifetime settings as any other TAP session. | Q134a |
 | req-tap-auth-saml-session-2 | Logout Redirect | Implemented | With `logout_redirect_url` declared, TAP logout ends the TAP session and redirects there. | |
 | req-tap-auth-saml-session-3 | Inactive Refused | Implemented | A linked subject whose TAP user is inactive is refused. | |
+
+---
+
+### End-to-End Lane
+----
+RID: `req-tap-auth-saml-e2e`
+
+Status: `Implemented`
+
+Trace: `non-python` — scripts/saml-e2e
+
+#### Implementation
+
+Owner ruling Q179 ("Q179 yes"): a real IdP in a dev/test profile, an opt-in lane separate from the core_ci lines. The unit and flow tests above use a synthetic IdP, which signs what TAP expects; this lane checks TAP against an IdP that TAP's authors did not write.
+
+- **What runs.** `scripts/saml-e2e` is the whole procedure; `.github/workflows/saml-e2e.yml` runs it on dispatch or on a pull request labelled `saml-e2e`, and nothing else calls it. It is not a required check.
+- **The stack** (`docker-compose.saml-e2e.yml`, test only, layered on the developer or CI compose files):
+  - Keycloak 26.8.1, pinned by digest, with realm `tap` and a SAML client for TAP, imported from `tap_auth/tests/e2e_saml/realm.template.json` with passwords filled in at run time. The client signs the Response and the assertion with RSA-SHA256 and sends `uid` (`urn:oid:0.9.2342.19200300.100.1.1`) and `mail` in `uri` NameFormat, as Teleport does.
+  - TAP behind tap-nginx, its own TLS edge, built from the tree in CI. The edge sends TAP the bare server name, so TAP's canonical origin is `https://tap.e2e.test` on 443, as behind a deployment's load balancer. Gunicorn does not terminate TLS (`req-tap-serving-proxy`).
+  - Boot record `saml_e2e`: core with no plugins, one `saml` provider for the realm, and a `links` entry making Keycloak user `ada` the first operator. No superuser is minted: the link alone has to bring the instance up with an administrator.
+- **Secrets.** A test CA, Keycloak's certificate and every password are made per run in a temporary directory and removed at exit. The test CA is trusted only by the web container (`REQUESTS_CA_BUNDLE`), for TAP's metadata fetch. The browser does not trust it; that hop is not under test.
+- **The browser** is drive-browser's hash-pinned Playwright and Chromium (`tap_auth/tests/e2e_saml/drive.py`). It starts at the provider's login URL, presses allauth's confirm button (a POST: sign-in on a GET is held pending Q183), signs in at Keycloak and follows the Response back.
+- **Measured.** Locally, the whole lane takes about 60 s: Keycloak serves the realm in about 18 s, and TAP is healthy behind the edge at about 53 s. CI adds image provision and the browser install.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-auth-saml-e2e-1 | Linked User Signs In | Implemented | Keycloak user `ada`, linked only by the boot record, signs in at Keycloak in a real browser and reaches TAP's home page, behind the login wall, with a TAP session. | Evidence: `scripts/saml-e2e` (`drive.py`, journey 1); not a pytest test |
+| req-tap-auth-saml-e2e-2 | Unlinked User Refused | Implemented | Keycloak user `eve`, with no link, signs in at Keycloak and TAP refuses her as not linked, with no TAP session. | Evidence: `scripts/saml-e2e` (`drive.py`, journey 2) |
+| req-tap-auth-saml-e2e-3 | Test Only | Implemented | The IdP, its realm and the `saml_e2e` record are used by the lane alone: no shipped image, product compose file or other workflow reads them, and nothing secret is committed. | |
 
 ---
 

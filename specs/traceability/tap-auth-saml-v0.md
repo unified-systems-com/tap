@@ -5,7 +5,16 @@
 | Bucket | Count |
 | --- | ---: |
 | mapped | 6 |
+| excluded | 1 |
 | 0-ACID (payable) | 0 |
+
+## Exclusions
+
+Reasons verbatim from each `Trace:` line; ⚠ marks zero-ACID exempt.
+
+| RID | Category | 0-ACID | Reason |
+| --- | --- | :---: | --- |
+| `req-tap-auth-saml-e2e` | non-python |  | scripts/saml-e2e |
 
 ## Evidence
 
