@@ -255,8 +255,10 @@ scripts/dc exec web uv run --no-sync python manage.py link_external_identity \
 ```
 
 Each linked user also needs `ai.delegate` (the `tap_agent_reader` role carries it). To match by email
-instead of linking each person, set `email_match` to an object naming the email claim, the
-verified-flag claim and the allowed domains (see the spec). An installed MCP plugin accepts these
+instead of linking each person, set `email_match` to an object stating all four of its fields:
+`email_claim`, `email_verified_claim`, a non-empty `allowed_domains`, and `allowed_emails`
+(`[]` means no per-address restriction within those domains). An entry missing any of them is
+refused at boot (`req-tap-auth-idp-jwt-9` in the spec). An installed MCP plugin accepts these
 tokens only from the release whose `requires_tap` names this one.
 
 **Why.** Teleport authenticates the user and forwards a token its cluster signed. Before this release
