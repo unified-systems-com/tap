@@ -1,9 +1,12 @@
-"""Expired Django sessions are deleted inside PostgreSQL by pg_cron (req-tap-serving-session-cleanup).
+"""Expired Django sessions and cache rows are deleted inside PostgreSQL by pg_cron.
+
+req-tap-serving-session-cleanup.
 
 The setup is one psql file, ``docker/postgres/session-cleanup.sql``, shared by the tap-db image (an
 init hook runs it at first initdb) and an RDS operator (who runs it by hand). These tests read the
-committed files: the scheduled delete is taken from the SQL file and run against the test database
-beside Django's own ``clear_expired``, and the image's pin, settings and hook are read from the
+committed files: each scheduled delete is taken from the SQL file and run against the test database
+beside Django's own code for the same rows (``clear_expired`` for sessions, ``DatabaseCache`` for
+the cache), and the image's pin, settings and hook are read from the
 Dockerfile. CI does not build tap-db from a PR's tree, so the running job is observed on a locally
 built image, not here.
 """
@@ -18,6 +21,8 @@ from pathlib import Path
 import pytest
 from django.contrib.sessions.backends.db import SessionStore
 from django.contrib.sessions.models import Session
+from django.core.cache.backends.db import DatabaseCache
+from django.core.management import call_command
 from django.db import connection
 from django.utils import timezone
 
@@ -225,7 +230,7 @@ def test_the_jobs_are_scheduled_as_tap_role_without_the_superuser_only_username_
     set_role = sql.index('SET ROLE :"tap_role";')
     reset_role = sql.index("RESET ROLE;")
     schedules = [m.start() for m in re.finditer(r"cron\.schedule_in_database\(\n", sql)]
-    assert len(schedules) == 2
+    assert len(schedules) == 3
     assert all(set_role < at < reset_role for at in schedules)
     # Four arguments each (name, schedule, command, database): no fifth `username`, which needs a superuser.
     calls = re.findall(r"cron\.schedule_in_database\(\n(.*?)\n\);", sql, flags=re.DOTALL)
@@ -233,7 +238,9 @@ def test_the_jobs_are_scheduled_as_tap_role_without_the_superuser_only_username_
         assert len([line for line in call.splitlines() if line.strip()]) == 4, call
     assert "'tap-clear-expired-sessions'" in calls[0]
     assert ":'tap_database'" in calls[0]
-    assert "'tap-purge-cron-run-history'" in calls[1]
+    assert "'tap-clear-expired-cache'" in calls[1]
+    assert ":'tap_database'" in calls[1]
+    assert "'tap-purge-cron-run-history'" in calls[2]
     grant = "GRANT EXECUTE ON FUNCTION cron.schedule_in_database(text, text, text, text, text, boolean)"
     revoke = "REVOKE EXECUTE ON FUNCTION cron.schedule_in_database(text, text, text, text, text, boolean)"
     assert sql.index(grant) < set_role
@@ -249,13 +256,18 @@ def test_the_run_history_purge_touches_only_tap_roles_old_rows() -> None:
 
 
 @pytest.mark.spec("req-tap-serving-session-cleanup-7")
-def test_the_cleanup_runs_at_03_17_utc_and_the_purge_at_03_47_after_it() -> None:
+@pytest.mark.spec("req-tap-serving-session-cleanup-9")
+def test_the_cleanups_run_at_03_17_utc_and_the_purge_at_03_47_after_them() -> None:
     calls = re.findall(r"cron\.schedule_in_database\(\n(.*?)\n\);", _sql_text(), flags=re.DOTALL)
     schedules = {}
     for call in calls:
         name, schedule = (line.strip().rstrip(",") for line in call.splitlines()[:2])
         schedules[name] = schedule
-    assert schedules == {"'tap-clear-expired-sessions'": "'17 3 * * *'", "'tap-purge-cron-run-history'": "'47 3 * * *'"}
+    assert schedules == {
+        "'tap-clear-expired-sessions'": "'17 3 * * *'",
+        "'tap-clear-expired-cache'": "'17 3 * * *'",
+        "'tap-purge-cron-run-history'": "'47 3 * * *'",
+    }
     # The clock the schedules are read on is UTC, stated at initdb.
     assert _initdb_settings()["cron.timezone"] == "UTC"
 
@@ -273,9 +285,127 @@ def test_the_setup_is_one_transaction_that_leaves_an_existing_grant_alone() -> N
         "  REVOKE EXECUTE ON FUNCTION cron.schedule_in_database(",
     )
     assert all(begin < sql.index(statement) < commit for statement in statements)
-    assert sql.count("cron.schedule_in_database(\n") == 2
+    assert sql.count("cron.schedule_in_database(\n") == 3
     # The temporary grant and its revoke both sit inside the same "tap_role did not already hold it" branch.
     branch = "\\if :tap_role_already_schedules\n\\else\n  "
     assert sql.count(branch + "GRANT EXECUTE ON FUNCTION cron.schedule_in_database(") == 1
     assert sql.count(branch + "REVOKE EXECUTE ON FUNCTION cron.schedule_in_database(") == 1
     assert "has_function_privilege(:'tap_role', 'cron.schedule_in_database(" in sql
+
+
+# --- The cache delete (req-tap-serving-session-cleanup-9) ------------------------------------------
+#
+# The test settings swap the cache for LocMemCache, so these build a DatabaseCache over a `tap_cache`
+# table that `createcachetable` makes inside the test's transaction, as boot makes it.
+
+_CACHE_TABLE = "tap_cache"
+
+
+def _database_cache() -> DatabaseCache:
+    call_command("createcachetable", _CACHE_TABLE, database="default", verbosity=0)
+    return DatabaseCache(_CACHE_TABLE, {"OPTIONS": {"MAX_ENTRIES": 100_000}})
+
+
+def _cache_entry(cache: DatabaseCache, key: str, expires: datetime) -> str:
+    """Write ``key`` through DatabaseCache, then set its ``expires`` column directly."""
+    cache.set(key, f"value-{key}", timeout=3600)
+    stored = cache.make_and_validate_key(key)
+    with connection.cursor() as cursor:
+        cursor.execute("UPDATE tap_cache SET expires = %s WHERE cache_key = %s", [expires, stored])
+        assert cursor.rowcount == 1
+    return key
+
+
+def _cache_keys() -> set[str]:
+    """The user-facing keys in the table (DatabaseCache stores ``<prefix>:<version>:<key>``)."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT cache_key FROM tap_cache")
+        stored = {row[0] for row in cursor.fetchall()}
+    return {key.split(":", 2)[2] for key in stored}
+
+
+def _database_now() -> datetime:
+    """PostgreSQL's ``now()``, the clock the scheduled statement reads.
+
+    Inside the test's transaction it is fixed at the transaction's start, while DatabaseCache reads
+    Python's wall clock, which is later. Expiries are placed against this clock and at least a minute
+    from it, so both clocks put every row on the same side, however slowly the test runs.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT now()")
+        now: datetime = cursor.fetchone()[0]
+    return now
+
+
+def _cache_rows(cache: DatabaseCache, now: datetime) -> dict[str, datetime]:
+    """Expiries at least a minute from ``now``, well away from the sub-second boundary."""
+    offsets = {
+        "old": -timedelta(days=30),
+        "hour-ago": -timedelta(hours=1),
+        "minute-ago": -timedelta(minutes=1),
+        "in-a-minute": timedelta(minutes=1),
+        "in-an-hour": timedelta(hours=1),
+        "in-a-week": timedelta(days=7),
+    }
+    return {_cache_entry(cache, key, now + offset): now + offset for key, offset in offsets.items()}
+
+
+def _run_scheduled_cache_delete() -> int:
+    with connection.cursor() as cursor:
+        cursor.execute(_dollar_quoted("tap_cache_cleanup"))
+        deleted: int = cursor.rowcount
+    return deleted
+
+
+@pytest.mark.spec("req-tap-serving-session-cleanup-9")
+def test_the_scheduled_cache_command_is_the_one_statement() -> None:
+    assert _dollar_quoted("tap_cache_cleanup") == "DELETE FROM tap_cache WHERE expires < now()"
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-serving-session-cleanup-9")
+def test_the_scheduled_cache_delete_removes_exactly_the_rows_databasecache_treats_as_expired() -> None:
+    cache = _database_cache()
+    now = _database_now()
+    rows = _cache_rows(cache, now)
+    expired = {key for key, at in rows.items() if at < now}
+    unexpired = set(rows) - expired
+    assert expired and unexpired
+    assert _cache_keys() == set(rows)
+
+    # Before the job: DatabaseCache already reads the expired rows as missing and the rest as present.
+    assert {key for key in rows if not cache.has_key(key)} == expired
+
+    deleted = _run_scheduled_cache_delete()
+
+    assert deleted == len(expired)
+    assert _cache_keys() == unexpired
+    # Every surviving row is still served, with its value.
+    assert {key: cache.get(key) for key in unexpired} == {key: f"value-{key}" for key in unexpired}
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-serving-session-cleanup-9")
+def test_the_cull_and_the_scheduled_cache_delete_agree_on_the_same_rows() -> None:
+    """Run Django's own cull and the job on identical rows; they leave the same survivors.
+
+    Below MAX_ENTRIES, `_cull` runs only its first statement, the expired-row delete, which is the
+    set the job must match; above it, the cull goes on to evict live rows, which the job never does.
+    """
+    cache = _database_cache()
+    now = _database_now()
+
+    first = _cache_rows(cache, now)
+    with connection.cursor() as cursor:
+        # The arguments DatabaseCache._base_set passes: the alias, the cursor, now to the second, the count.
+        cache._cull("default", cursor, timezone.now().replace(microsecond=0), len(first))  # type: ignore[attr-defined]
+    kept_by_cull = _cache_keys()
+    cache.clear()
+    assert _cache_keys() == set()
+
+    second = _cache_rows(cache, now)
+    assert set(second) == set(first)
+    _run_scheduled_cache_delete()
+    kept_by_job = _cache_keys()
+
+    assert kept_by_job == kept_by_cull == {key for key, at in first.items() if at > now}

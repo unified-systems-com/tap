@@ -64,7 +64,8 @@ reachable before release.
 | req-tap-serving-server-crypto | [The Server Introduces No Crypto Provider](#the-server-introduces-no-crypto-provider) | Proposed | Standing constraint on this and any future server swap; the deciding factor against granian |
 | req-tap-serving-connection-budget | [The Connection Budget Is Derived](#the-connection-budget-is-derived) | Implemented | `max_connections` derived from worker count + queue threads + alias count; the behaviour under load is NOT OBSERVED |
 | req-tap-serving-db-shared-memory | [The Database Has Room For Shared Memory](#the-database-has-room-for-shared-memory) | Implemented | The db container's `/dev/shm` defaults to 1GB, not Docker's 64MB, with an environment override |
-| req-tap-serving-session-cleanup | [Expired Sessions Are Deleted Inside The Database](#expired-sessions-are-deleted-inside-the-database) | Proposed | pg_cron in PostgreSQL runs `clearsessions`' delete daily; one SQL setup for the tap-db container and RDS; time of day and the 7-day run-history retention ruled (Q151); the RDS run is not yet observed |
+| req-tap-serving-session-cleanup | [Expired Sessions Are Deleted Inside The Database](#expired-sessions-are-deleted-inside-the-database) | Proposed | pg_cron in PostgreSQL runs `clearsessions`' delete daily, and the same delete for expired `tap_cache` rows (Q174b); one SQL setup for the tap-db container and RDS; time of day and the 7-day run-history retention ruled (Q151); the RDS run is not yet observed |
+| req-tap-serving-cache-capacity | [Live Rate-Limit Counters Are Far Less Likely To Be Evicted](#live-rate-limit-counters-are-far-less-likely-to-be-evicted) | Implemented | `DatabaseCache` `MAX_ENTRIES` stated as 100,000, not Django's 300, so allauth's live rate-limit counters are far less likely to be culled before their timeout; past the limit the cull still evicts live entries (Q174a) |
 | req-tap-serving-conn-max-age | [Persistent Connections Require Bounded Holders](#persistent-connections-require-bounded-holders) | Implemented | `TAP_DB_CONN_MAX_AGE`, default 0; the precondition is stated, not assumed |
 | req-tap-serving-static | [Static Assets Without Debug](#static-assets-without-debug) | Implemented | WhiteNoise over the finders in BOTH environments; nothing is collected |
 | req-tap-serving-static-plugins | [Plugin Assets Are Withdrawn From Collection](#plugin-assets-are-withdrawn-from-collection) | Retired | **Withdrawn, not resolved.** Its fork has no answer to get wrong once nothing is collected |
@@ -710,10 +711,28 @@ database backend. Django 6.1's `SessionStore.clear_expired`
 and with `USE_TZ = True` the column is a `timestamptz` compared with the current instant. A row
 whose `expire_date` equals the moment of the run is kept by both.
 
+**The cache's expired rows too.** TAP's default cache is Django's `DatabaseCache` in table
+`tap_cache` (`CACHES`, `tap/settings.py`; see
+[Live Rate-Limit Counters Are Far Less Likely To Be Evicted](#live-rate-limit-counters-are-far-less-likely-to-be-evicted)).
+Django deletes its expired rows only when a read finds one, or in a cull, which runs only when a
+write finds more than `MAX_ENTRIES` rows. So a second job, `tap-clear-expired-cache`, runs
+`DELETE FROM tap_cache WHERE expires < now()` in TAP's database, daily. The owner ruled it on
+2026-12-15 (Q174: "Q174 a yes, b yes"). `createcachetable` makes `expires` a
+`timestamp with time zone NOT NULL` (Django 6.1, `DateTimeField(name="expires", db_index=True)` in
+`django/core/management/commands/createcachetable.py`), and `expires < now()` is Django's own test
+for an expired row: `DatabaseCache.get_many` (`django/core/cache/backends/db.py`) treats a row with
+`expires < tz_now()` as missing and deletes it, and `_cull` first runs
+`DELETE ... WHERE expires < %s` with the current time. `_cull` truncates that time to the whole
+second, so a row whose expiry falls within the current second is deleted by the job and not by the
+cull; `get` already treats such a row as missing. The job is its own entry, not a second statement
+in the session job, so a failure of one delete neither rolls back nor hides the other in
+`cron.job_run_details`. `tap_role` must own `tap_cache` as well as `django_session`; in the
+container both are created by TAP's role.
+
 **One setup, two places.** The setup is one psql file, `docker/postgres/session-cleanup.sql`, run
 as a database administrator connected to the database named by `cron.database_name`, with two
 variables and no defaults: `tap_database` (TAP's database) and `tap_role` (the role that owns
-`django_session`). It creates the extension, then schedules the jobs **as `tap_role`** after
+`django_session` and `tap_cache`). It creates the extension, then schedules the jobs **as `tap_role`** after
 `SET ROLE`, with `cron.schedule_in_database`. Scheduling as the owning role, not passing pg_cron's
 `username` argument, is what makes the same file work on RDS: pg_cron lets only a true superuser
 name another role, and an `rds_superuser` is not one. The jobs then hold no privilege TAP's own
@@ -753,8 +772,8 @@ Choosing `cron.log_run=off` (below) removes the purge job and with it any need f
   3. `psql -v ON_ERROR_STOP=1 -d postgres -v tap_database=<db> -v tap_role=<tap_role> -f
      docker/postgres/session-cleanup.sql`.
   4. Check: `SELECT jobname, schedule, database, username, active FROM cron.job;` lists
-     `tap-clear-expired-sessions` in TAP's database and `tap-purge-cron-run-history` in `postgres`,
-     both under `tap_role`.
+     `tap-clear-expired-sessions` and `tap-clear-expired-cache` in TAP's database and
+     `tap-purge-cron-run-history` in `postgres`, all under `tap_role`.
 
 **Why `cron.database_name=postgres`.** pg_cron keeps its tables (`cron.job`, `cron.job_run_details`)
 in one database. RDS keeps them in `postgres`, and so does the container, so one setup and one
@@ -777,10 +796,12 @@ README (citusdata/pg_cron) sets `cron.log_run` on by default, says the run recor
 automatically, and recommends a daily pg_cron job deleting rows older than 7 days. AWS's pg_cron documentation uses the same 7 days. The owner ruled the retention on
 2026-12-15 (Q151: "a yes, b a presuming that's the best practice ... c yes").
 
-**The time of day (a decision for the owner).** Both jobs are daily, in UTC: the cleanup at
+**The time of day (a decision for the owner).** The jobs are daily, in UTC: the session cleanup at
 **03:17**, the purge at **03:47**, after it. The minutes are off the hour so the jobs do not start
 with everything else scheduled on it. The owner accepted these times on 2026-12-15 (Q151, quoted
-above).
+above). The cache cleanup reuses **03:17** (Q174b): it touches a different table, so running
+beside the session cleanup costs one more background worker for the length of a delete, and a new
+time would need a reason it does not have.
 
 **Out of scope.** TAP's scheduler (`tap_cares` schedules) does not run this, by ruling. No Django
 migration creates the extension or the jobs, because TAP's role cannot on RDS. TAP's health
@@ -794,10 +815,48 @@ surfaces do not yet read `cron.job_run_details`.
 | req-tap-serving-session-cleanup-2 | Scheduler Pinned | Implemented | The tap-db image installs `pg_cron-18` with an exact `=version-rN` pin, for the same PostgreSQL major as `postgresql-18`. | Wolfi APKINDEX, 2026-12-15 |
 | req-tap-serving-session-cleanup-3 | Settings Stated At initdb | Implemented | The image's `POSTGRES_INITDB_ARGS` set `shared_preload_libraries=pg_cron`, `cron.database_name=postgres`, `cron.use_background_workers=on`, `cron.timezone=UTC` and `cron.log_run=on`, each explicitly. | |
 | req-tap-serving-session-cleanup-4 | Setup Runs At First initdb | Implemented | The image installs the SQL file and an init hook in the entrypoint's init directory; the hook runs the file against `postgres` with `tap_database` and `tap_role` taken from `POSTGRES_DB` and `POSTGRES_USER`, under `ON_ERROR_STOP`. | Observed on a locally built image; CI does not build tap-db from the PR tree |
-| req-tap-serving-session-cleanup-5 | One Setup For Container And RDS | Implemented | The SQL file requires both variables, refuses to run outside the `cron.database_name` database, runs as one transaction, schedules both jobs with `cron.schedule_in_database` after `SET ROLE` to `tap_role` without pg_cron's `username` argument, and grants and revokes `schedule_in_database` only when `tap_role` did not already hold it. | The RDS run itself is `-8` |
+| req-tap-serving-session-cleanup-5 | One Setup For Container And RDS | Implemented | The SQL file requires both variables, refuses to run outside the `cron.database_name` database, runs as one transaction, schedules every job with `cron.schedule_in_database` after `SET ROLE` to `tap_role` without pg_cron's `username` argument, and grants and revokes `schedule_in_database` only when `tap_role` did not already hold it. | The RDS run itself is `-8` |
 | req-tap-serving-session-cleanup-6 | Run History Is Purged | Implemented | A daily job deletes `tap_role`'s `cron.job_run_details` rows older than 7 days. | Q151, 2026-12-15; 7 days is pg_cron's README recommendation |
-| req-tap-serving-session-cleanup-7 | Time Of Day | Implemented | The cleanup runs daily at 03:17 UTC and the purge daily at 03:47 UTC, after it. | Q151, 2026-12-15 |
-| req-tap-serving-session-cleanup-8 | Works On RDS | Proposed | On an RDS for PostgreSQL instance prepared as above, the SQL file runs as the master user and both jobs appear in `cron.job` under TAP's role and run. | NOT OBSERVED: no RDS instance yet (Issue# 1516 - tap) |
+| req-tap-serving-session-cleanup-7 | Time Of Day | Implemented | The session cleanup and the cache cleanup run daily at 03:17 UTC and the purge daily at 03:47 UTC, after them. | Q151, Q174b, 2026-12-15 |
+| req-tap-serving-session-cleanup-8 | Works On RDS | Proposed | On an RDS for PostgreSQL instance prepared as above, the SQL file runs as the master user and all three jobs appear in `cron.job` under TAP's role and run. | NOT OBSERVED: no RDS instance yet (Issue# 1516 - tap) |
+| req-tap-serving-session-cleanup-9 | Same Rows As The Cache's Expiry | Implemented | A daily job, `tap-clear-expired-cache`, runs against TAP's database and deletes every `tap_cache` row whose `expires` is before the current time and no other row: the rows Django's `DatabaseCache` treats as expired on read (`get` and `has_key`). Away from the current whole second these are also the rows a cull deletes first; `_cull` truncates its cutoff to the second, so a row expiring within the current second is deleted by the job and kept by a cull. Unexpired rows remain and are still served by the cache. | Q174b, 2026-12-15; the test runs the command text taken from the SQL file against `DatabaseCache` itself |
+
+### Live Rate-Limit Counters Are Far Less Likely To Be Evicted
+----
+RID: `req-tap-serving-cache-capacity`
+
+Status: `Implemented`
+
+TAP's default cache is Django's `DatabaseCache` in table `tap_cache` (`CACHES`, `tap/settings.py`),
+and allauth keeps its rate-limit counters there. allauth's rate-limit documentation
+(https://docs.allauth.org/en/latest/account/rate_limits.html) requires that the cache "must have
+sufficient capacity to prevent rate-limit entries from being evicted before their timeout",
+because an evicted counter starts again from zero and the limit resets early.
+
+`DatabaseCache` evicts by culling. When a write finds more than `MAX_ENTRIES` rows, `_cull`
+(`django/core/cache/backends/db.py`, Django 6.1) deletes the expired rows and then, if more than
+`MAX_ENTRIES` remain, the first `1/CULL_FREQUENCY` of the remainder by `cache_key`, unexpired rows
+included (Django tickets #32785 and #37129). Django's default `MAX_ENTRIES` is 300, a number a
+burst of failed logins from many addresses can pass.
+
+So `CACHES["default"]["OPTIONS"]` states `MAX_ENTRIES: 100000`. The owner ruled the value on
+2026-12-15 (Q174: "Q174 a yes, b yes"). It is headroom, not a guarantee: it makes live counters far
+less likely to be evicted, and once a write finds more than 100,000 rows the cull still evicts live
+entries, rate-limit counters included. `CULL_FREQUENCY` stays at Django's default, 3: it acts only
+once live entries exceed `MAX_ENTRIES`, when any value evicts live counters, and `0` would clear the
+whole cache. Expired rows are removed daily as well, by `tap-clear-expired-cache`
+(`req-tap-serving-session-cleanup-9`), so the count a write compares with `MAX_ENTRIES` is mostly
+live entries.
+
+Every write to the cache counts the table (`SELECT COUNT(*)`) before deciding whether to cull. That
+is Django's behaviour at any `MAX_ENTRIES`; the larger limit lets the table, and that count, grow
+further before a cull.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-serving-cache-capacity-1 | MAX_ENTRIES Makes Live Counters Far Less Likely To Be Evicted | Implemented | `tap/settings.py` gives the default `DatabaseCache` `OPTIONS` with `MAX_ENTRIES` set to 100000, explicitly, and does not set `CULL_FREQUENCY`, so Django's default of 3 applies. A `DatabaseCache` built from those settings reports a `_max_entries` of 100000. | Q174a, 2026-12-15; allauth rate-limit docs |
 
 ### Persistent Connections Require Bounded Holders
 ----

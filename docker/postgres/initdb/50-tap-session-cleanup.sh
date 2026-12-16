@@ -1,5 +1,6 @@
 # shellcheck shell=bash
-# Schedule the daily expired-session delete inside PostgreSQL (req-tap-serving-session-cleanup).
+# Schedule the daily expired-session and expired-cache deletes inside PostgreSQL
+# (req-tap-serving-session-cleanup).
 #
 # The image copies this file into /var/lib/postgres/initdb/, which is the init directory Wolfi's
 # postgresql-18-oci-entrypoint processes (its equivalent of docker-library's
