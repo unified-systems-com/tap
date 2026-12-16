@@ -115,6 +115,9 @@ def enroll_options(request: HttpRequest, public_id: str) -> HttpResponse:
         challenge_bytes,
         bound={"invite": public_id, "handle": user_handle.hex()},
     )
+    # An anonymous invitee's session expires with this challenge (req-tap-auth-passkey-webauthn-16);
+    # redeem's auth.login restores the normal length (tap_auth.signals).
+    challenge.bound_anonymous_session(request, _challenge_kind(public_id))
     logger.info("[0880] enrollment options issued public_id=%s action=%s", public_id, invitation.action)
     return _harden(HttpResponse(options_json, content_type="application/json"))
 

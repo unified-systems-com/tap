@@ -568,6 +568,9 @@ MIDDLEWARE = [
     # allauth account middleware — required by django-allauth (handles account
     # state / login-flow redirects). Must follow AuthenticationMiddleware.
     "allauth.account.middleware.AccountMiddleware",
+    # Per-client throttle on the anonymous sign-in ceremony routes (req-tap-auth-passkey-webauthn-17).
+    # After CsrfViewMiddleware, so a request CSRF refuses spends no budget.
+    "tap_auth.throttle.CeremonyThrottleMiddleware",
     # Default-deny login wall (req-tap-auth-service-boundary, launch-ready
     # "auth enforced"). Subclasses Django's LoginRequiredMiddleware: every view
     # requires an authenticated session EXCEPT the path prefixes in
@@ -1067,6 +1070,37 @@ if TAP_AGENT_OAUTH:
 # external IdP login is the customer path (req-tap-auth-local).
 ACCOUNT_LOGIN_METHODS = {"username"}
 ACCOUNT_EMAIL_VERIFICATION = "none"
+
+# -----------------------------------------------------------------------------
+# Sign-in ceremony throttle (req-tap-auth-passkey-webauthn-17; Q140c)
+# -----------------------------------------------------------------------------
+# tap_auth.throttle.CeremonyThrottleMiddleware answers 429 to one client (allauth's per-`ip` key)
+# that calls a ceremony route more often than these rates, using allauth's limiter (state in the
+# DatabaseCache below). The `ip` is TAP's one client address, tap.proxy_trust.client_ip, which
+# allauth reads through TapAccountAdapter.get_client_ip, so clients behind the declared proxy are
+# counted apart (req-tap-auth-passkey-webauthn-19, req-tap-serving-proxy-5; Q144b). Format is allauth's: "<count>/<period>/<key>". Each is stated here, never
+# left to a library default (Q85c); the middleware refuses to start if one is missing.
+#
+# Sources. No published guidance gives a per-client REQUEST rate for these endpoints: NIST SP
+# 800-63B-4 sec. 3.2.2 bounds consecutive FAILED attempts per account and authenticator (at most
+# 100), and the OWASP Authentication and Passkey Security cheat sheets say to rate-limit without
+# giving a number. So each rate is the one django-allauth ships for the matching ceremony of its
+# own (docs.allauth.org, account/rate_limits.html; the 65.23.1 defaults), which keeps TAP's own
+# sign-in doors at the rate its password door already runs at. Approved by the owner (Q144a).
+#
+# Passkey sign-in: options + verify share it, so 30 calls are 15 sign-ins a minute per client.
+# allauth "login" default, 30/m/ip.
+TAP_AUTH_THROTTLE_PASSKEY_LOGIN = "30/m/ip"
+# Invitation enrollment: options + verify. allauth "signup" default, 20/m/ip.
+TAP_AUTH_THROTTLE_PASSKEY_ENROLL = "20/m/ip"
+# SAML sign-in start, once the saml provider mounts `saml_login`. allauth "login" default, 30/m/ip.
+TAP_AUTH_THROTTLE_SAML_LOGIN = "30/m/ip"
+# allauth merges this dict over its own defaults, which stay in force for its own views.
+ACCOUNT_RATE_LIMITS = {
+    "tap_passkey_login": TAP_AUTH_THROTTLE_PASSKEY_LOGIN,
+    "tap_passkey_enroll": TAP_AUTH_THROTTLE_PASSKEY_ENROLL,
+    "tap_saml_login": TAP_AUTH_THROTTLE_SAML_LOGIN,
+}
 
 # -----------------------------------------------------------------------------
 # Sessions & cache — DB-backed, no external cache (hot-swap-survivable)
