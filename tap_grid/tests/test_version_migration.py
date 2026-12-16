@@ -911,7 +911,7 @@ class TestADerivingStepAppliesAtBoot:
     ambient caller, and ``authorized()`` alone does not bind one.
     """
 
-    @pytest.mark.spec(f"{RID}-36")
+    @pytest.mark.spec("req-grid-entity-model-version-36")
     def test_a_deriving_step_over_existing_rows_applies_with_no_caller_bound(self, widget_v1: ProjectState) -> None:
         from tap_auth.actors import BOOTLOADER, get_builtin_actor
         from tap_grid.caller_context import get_caller_context, set_caller_context
@@ -935,7 +935,7 @@ class TestADerivingStepAppliesAtBoot:
         for entity in Entity.objects.filter(pk__in=ids):
             assert str(entity.last_changed_batch_id) == report.batch_id
 
-    @pytest.mark.spec(f"{RID}-36")
+    @pytest.mark.spec("req-grid-entity-model-version-36")
     def test_the_step_writes_as_the_migration_actor_not_the_bound_caller(self, widget_v1: ProjectState) -> None:
         """A caller bound around ``migrate`` lends the step nothing and takes nothing from it: the batch
         is gated and recorded as the bootloader, and the caller is bound again afterwards.
@@ -973,4 +973,29 @@ class TestADerivingStepAppliesAtBoot:
             set_caller_context(prior)
 
         assert Batch.objects.get(entity_id=seen[0].batch_id).actor == get_builtin_actor(BOOTLOADER)
+        assert mv.applied_version(WIDGET) == 2
+
+    @pytest.mark.spec("req-grid-entity-model-version-36")
+    def test_the_writes_after_the_row_carry_need_no_caller(self, widget_v1: ProjectState) -> None:
+        """The history discard, the applied version and the deferred checks run after the migration
+        actor is unbound. None of them opens a batch or reaches a capability gate, so with no caller
+        bound (boot's ``migrate``) a declared discard still applies."""
+        from tap_grid.caller_context import get_caller_context, set_caller_context
+
+        version_links.declare(
+            WIDGET,
+            {2: Step(_widget_step, renames={"title": "label"}, may_refuse="x", discards_history=("size",))},
+        )
+        entity_id = _row(widget_v1, "VmWidget", WIDGET, name="d", label="D", size="5")
+        _history_row(widget_v1, entity_id, name="d", label="D", size="several")
+        seen: list[Any] = []
+        prior = get_caller_context()
+        set_caller_context(None)
+        try:
+            state = _apply(widget_v1, _widget_operations(seen))
+        finally:
+            set_caller_context(prior)
+
+        assert seen[0].history_discarded == {"size": 1}
+        assert None in _history_values(state, "size")
         assert mv.applied_version(WIDGET) == 2
