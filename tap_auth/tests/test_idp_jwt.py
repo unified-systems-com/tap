@@ -461,23 +461,57 @@ def test_settings_reader_keeps_only_complete_issuers(tmp_path: Path, monkeypatch
 # --- linking --------------------------------------------------------------------------------------------------
 
 
+@pytest.fixture
+def admin(django_user_model: Any) -> Any:
+    user = django_user_model.objects.create_user(username="root-admin", password="x")
+    user.groups.add(Group.objects.get(name="tap_admin"))  # holds auth.manage_users
+    return user
+
+
+def _link_cmd(**options: Any) -> None:
+    call_command("link_external_identity", **{"as_user": "root-admin", "reason": "test", **options})
+
+
 @pytest.mark.spec("req-tap-auth-idp-jwt-4")
-def test_link_command_links_refuses_and_unlinks(django_user_model: Any, jwks: _Jwks, signing_key: Any) -> None:
+def test_link_command_links_refuses_and_unlinks(
+    django_user_model: Any, jwks: _Jwks, signing_key: Any, admin: Any, caplog: Any
+) -> None:
+    caplog.set_level(logging.WARNING, logger="tap_auth")
     bob = django_user_model.objects.create_user(username="bob", password="x")
     bob.groups.add(Group.objects.get(name="tap_agent_reader"))
-    django_user_model.objects.create_user(username="carol", password="x")
-    with pytest.raises(CommandError, match="not an issuer"):
-        call_command("link_external_identity", issuer="nope", subject="bob-sub", user="bob")
+    carol = django_user_model.objects.create_user(username="carol", password="x")
+    with pytest.raises(CommandError, match="neither an auth.idp_jwt issuer nor a saml provider"):
+        _link_cmd(provider="nope", subject="bob-sub", user_id=bob.pk)
     with pytest.raises(CommandError, match="never creates"):
-        call_command("link_external_identity", issuer="teleport-test", subject="bob-sub", user="nobody")
-    call_command("link_external_identity", issuer="teleport-test", subject="bob-sub", user="bob")
+        _link_cmd(provider="teleport-test", subject="bob-sub", user_id=999999)
+    _link_cmd(provider="teleport-test", subject="bob-sub", user_id=bob.pk)
     assert _post(_token(signing_key, sub="bob-sub")).json()["user"] == "bob"
+    assert "identity linked: kind=idp_jwt provider=teleport-test" in caplog.text and "actor=root-admin" in caplog.text
     with pytest.raises(CommandError, match="another user"):
-        call_command("link_external_identity", issuer="teleport-test", subject="bob-sub", user="carol")
-    call_command("link_external_identity", issuer="teleport-test", subject="bob-sub", unlink=True)
+        _link_cmd(provider="teleport-test", subject="bob-sub", user_id=carol.pk)
+    call_command("unlink_external_identity", provider="teleport-test", subject="bob-sub", as_user="root-admin", reason="t")
     assert _post(_token(signing_key, sub="bob-sub")).status_code == 401
-    call_command("link_external_identity", issuer="teleport-test", subject="bob-sub", user="carol")
+    _link_cmd(provider="teleport-test", subject="bob-sub", user_id=carol.pk)
     assert ExternalIdentity.objects.get(subject="bob-sub").user.username == "carol"
+    assert "bob-sub" not in caplog.text
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-4")
+def test_linking_needs_an_administrator(django_user_model: Any, admin: Any) -> None:
+    bob = django_user_model.objects.create_user(username="bob", password="x")
+    with pytest.raises(CommandError, match="lacks auth.manage_users"):
+        call_command(
+            "link_external_identity", provider="teleport-test", subject="s", user_id=bob.pk, as_user="bob", reason="t"
+        )
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-4")
+@pytest.mark.parametrize(("flag", "replacement"), [("--issuer", "--provider"), ("--user", "--user-id"), ("--unlink", "unlink_external_identity")])
+def test_the_v0_8_0_flags_are_gone_and_name_their_replacement(flag: str, replacement: str) -> None:
+    from tap_auth.management.commands.link_external_identity import Command
+
+    with pytest.raises(SystemExit, match=replacement):
+        Command().run_from_argv(["manage.py", "link_external_identity", flag, "x"])
 
 
 # --- matching by a verified email (owner ruling Q166b) ------------------------------------------------------
@@ -620,10 +654,10 @@ def test_links_do_not_carry_over_when_an_id_is_pointed_at_another_issuer(
 
 
 @pytest.mark.spec("req-tap-auth-idp-jwt-4")
-def test_unlink_never_touches_a_row_of_another_provider_type(alice: Any) -> None:
+def test_unlink_never_touches_a_row_of_another_provider_type(alice: Any, admin: Any) -> None:
     ExternalIdentity.objects.filter(user=alice).update(provider_type="openid_connect")
-    with pytest.raises(CommandError, match="openid_connect"):
-        call_command("link_external_identity", issuer="teleport-test", subject=SUBJECT, unlink=True)
+    with pytest.raises(CommandError, match="not linked"):
+        call_command("unlink_external_identity", provider="teleport-test", subject=SUBJECT, as_user="root-admin", reason="t")
     assert ExternalIdentity.objects.get(user=alice).status == ExternalIdentityStatus.ACTIVE
 
 

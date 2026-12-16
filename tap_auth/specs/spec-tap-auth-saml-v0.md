@@ -202,7 +202,7 @@ Status: `Proposed`
   - At boot each link ensures a TAP user exists for that subject, writes the `ExternalIdentity` row, and grants the listed roles. It is recorded as the record's act (tap#1903's principle).
   - A link whose subject is already linked to a different user fails boot.
   - The last-admin invariant (`req-tap-auth-boot`) counts a link that grants `tap_admin` as a declared admin, so a record with only a SAML operator passes boot without `initial_admins`.
-- **A command links others on a running instance:**
+- **A command links others on a running instance** (owner ruling Q181c: one command for `saml` providers and `auth.idp_jwt` issuers, `--provider` naming exactly one of them, v0.8.0's idp_jwt-only flags removed; `tap_auth/identity_links.py`):
 
   ```
   manage.py link_external_identity --provider <id> --subject <value> --user-id <tap user id> --as <admin username> --reason "<why>"
@@ -217,12 +217,12 @@ Status: `Proposed`
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-auth-saml-identity-1 | No Sign-Up | Proposed | A valid assertion for an unlinked subject creates no user, never reaches the signup form, and is refused with `identity_not_linked`. | Q85c |
-| req-tap-auth-saml-identity-2 | Ready From Boot | Proposed | A record whose `saml` entry links one subject with `tap_admin` boots with no `initial_admins`, and that subject's first assertion signs in as an administrator. | S2 |
-| req-tap-auth-saml-identity-3 | Explicit Link | Proposed | After `link_external_identity`, the same assertion signs in as the linked user; the link carries an audit record naming the administrator and the reason. | |
-| req-tap-auth-saml-identity-4 | No Email Linking | Proposed | An assertion for a new subject whose email matches an existing user is refused, not linked. | `req-tap-auth-external-identity` |
-| req-tap-auth-saml-identity-5 | No NameID Fallback | Proposed | An assertion without the declared subject attribute is refused with `subject_missing`, even when it carries a NameID. | Q85c |
-| req-tap-auth-saml-identity-6 | Links Bound To The IdP | Proposed | After a provider's `idp_entity_id` changes, an assertion from the new IdP with a subject linked under the old one is refused with `identity_not_linked`; after its `subject_attribute` changes, an assertion whose new attribute's value equals a subject linked under the old attribute is refused the same way; boot warns with the provider and the count of such links; after a signing-certificate change with the same entity ID, the same link still signs in. | |
+| req-tap-auth-saml-identity-1 | No Sign-Up | Implemented | A valid assertion for an unlinked subject creates no user, never reaches the signup form, and is refused with `identity_not_linked`. | Q85c |
+| req-tap-auth-saml-identity-2 | Ready From Boot | Implemented | A record whose `saml` entry links one subject with `tap_admin` boots with no `initial_admins`, and that subject's first assertion signs in as an administrator. | S2 |
+| req-tap-auth-saml-identity-3 | Explicit Link | Implemented | After `link_external_identity`, the same assertion signs in as the linked user; the link carries an audit record naming the administrator and the reason. | |
+| req-tap-auth-saml-identity-4 | No Email Linking | Implemented | An assertion for a new subject whose email matches an existing user is refused, not linked. | `req-tap-auth-external-identity` |
+| req-tap-auth-saml-identity-5 | No NameID Fallback | Implemented | An assertion without the declared subject attribute is refused with `subject_missing`, even when it carries a NameID. | Q85c |
+| req-tap-auth-saml-identity-6 | Links Bound To The IdP | Implemented | After a provider's `idp_entity_id` changes, an assertion from the new IdP with a subject linked under the old one is refused with `identity_not_linked`; after its `subject_attribute` changes, an assertion whose new attribute's value equals a subject linked under the old attribute is refused the same way; boot warns with the provider and the count of such links; after a signing-certificate change with the same entity ID, the same link still signs in. | |
 
 ---
 
@@ -313,16 +313,16 @@ This covers Q132's "TAP reachable only through the IdP's proxy" generically. It 
   - `local_password_enabled`: false, or true.
   - `passkeys_enabled`: a new field. Passkeys have no switch in the record today (**read**), and `LOGIN_URL` is the passkey page.
   - each other `providers` entry: `also_allowed: true` or `also_allowed: false`. An entry that leaves it unstated is refused. With `false`, none of that provider's routes is mounted (404) and it is not offered on any page: for an OIDC or GitHub provider its login and callback routes; for a `saml` provider `saml_login`, `saml_acs`, `saml_finish_acs` and `saml_metadata`.
-- **The login wall** sends a signed-out person to that provider's `saml_login`, so they go straight to the IdP. This is what makes one sign-in the only sign-in (Q134b): a person already signed in at the IdP gets an assertion back without a prompt (not settled by Teleport's docs; checked in Field Verification) and lands on the page they asked for. They never see a TAP login page.
+- **The login wall** sends a signed-out person to that provider's `saml_login`, so they go straight to the IdP. With `only_provider` named, settings set `LOGIN_URL` to it and turn on allauth's `SOCIALACCOUNT_LOGIN_ON_GET`, because allauth otherwise shows a confirm page on GET; the start is throttled per client (`req-tap-auth-passkey-webauthn-17`) and every other door is stated. This is what makes one sign-in the only sign-in (Q134b): a person already signed in at the IdP gets an assertion back without a prompt (not settled by Teleport's docs; checked in Field Verification) and lands on the page they asked for. They never see a TAP login page.
 - **Recovery** with every other method off is the out-of-band management command, as `req-tap-auth-local` already says. Nothing new is added.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-auth-saml-lockdown-1 | Unstated Is Refused | Proposed | A record with `auth.only_provider` that leaves `local_password_enabled`, `passkeys_enabled` or another provider's `also_allowed` unstated fails boot. | Q85c |
-| req-tap-auth-saml-lockdown-2 | Other Doors Closed | Proposed | With the others off, the password and passkey login pages and their POST endpoints return 404; every provider with `also_allowed: false` has all its routes return 404 (OIDC and GitHub: login and callback; `saml`: `saml_login`, `saml_acs`, `saml_finish_acs`, `saml_metadata`); and the login wall redirects to the SAML login. | |
-| req-tap-auth-saml-lockdown-3 | One Sign-In | Proposed | With `auth.only_provider` set, a signed-out request for a TAP page, from a browser already signed in at the IdP, ends on that page signed in, with no TAP login page shown. | Q134b |
+| req-tap-auth-saml-lockdown-1 | Unstated Is Refused | Implemented | A record with `auth.only_provider` that leaves `local_password_enabled`, `passkeys_enabled` or another provider's `also_allowed` unstated fails boot. | Q85c |
+| req-tap-auth-saml-lockdown-2 | Other Doors Closed | Implemented | With the others off, the password and passkey login pages and their POST endpoints return 404; every provider with `also_allowed: false` has all its routes return 404 (OIDC and GitHub: login and callback; `saml`: `saml_login`, `saml_acs`, `saml_finish_acs`, `saml_metadata`); and the login wall redirects to the SAML login. | |
+| req-tap-auth-saml-lockdown-3 | One Sign-In | Implemented | With `auth.only_provider` set, a signed-out request for a TAP page, from a browser already signed in at the IdP, ends on that page signed in, with no TAP login page shown. | Q134b TAP's half tested (the wall goes straight to the IdP with no TAP page); the IdP not re-prompting is Field Verification. |
 
 ---
 
@@ -343,9 +343,9 @@ Status: `Proposed`
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-auth-saml-session-1 | TAP Session Length | Proposed | A session signed in through `saml` has the same lifetime settings as any other TAP session. | Q134a |
-| req-tap-auth-saml-session-2 | Logout Redirect | Proposed | With `logout_redirect_url` declared, TAP logout ends the TAP session and redirects there. | |
-| req-tap-auth-saml-session-3 | Inactive Refused | Proposed | A linked subject whose TAP user is inactive is refused. | |
+| req-tap-auth-saml-session-1 | TAP Session Length | Implemented | A session signed in through `saml` has the same lifetime settings as any other TAP session. | Q134a |
+| req-tap-auth-saml-session-2 | Logout Redirect | Implemented | With `logout_redirect_url` declared, TAP logout ends the TAP session and redirects there. | |
+| req-tap-auth-saml-session-3 | Inactive Refused | Implemented | A linked subject whose TAP user is inactive is refused. | |
 
 ---
 

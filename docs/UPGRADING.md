@@ -68,6 +68,37 @@ issue [tap#2002](https://github.com/unified-systems-com/tap/issues/2002)
 [spec-tap-serving.md](../specs/spec-tap-serving.md)).
 
 
+### 2. `link_external_identity` takes `--provider`, `--user-id`, `--as` and `--reason`; the v0.8.0 flags are gone
+
+**What to do.** If a script or runbook calls `manage.py link_external_identity` with v0.8.0's flags,
+change it. One command now links both kinds of upstream identity, an `auth.idp_jwt` issuer and a
+`saml` provider, and every link is attributed to an administrator and audited (owner ruling Q181c):
+
+| v0.8.0 | v0.8.1 |
+| --- | --- |
+| `--issuer <id>` | `--provider <id>` (an `auth.idp_jwt` issuer or a `saml` provider) |
+| `--user <username>` | `--user-id <TAP user id>` |
+| `--unlink` | `manage.py unlink_external_identity --provider <id> --subject <value> --as <admin> --reason "<why>"` |
+| (none) | `--as <admin username>`, required: an active user holding `auth.manage_users` |
+| (none) | `--reason "<why>"`, required: written to the audit record |
+
+```bash
+scripts/dc exec web uv run --no-sync python manage.py link_external_identity \
+  --provider teleport --subject <value> --user-id <TAP user id> --as <your admin username> --reason "<why>"
+```
+
+The old flags are not accepted: each names its replacement and the command stops. Existing links are
+unchanged; only the command's interface moved.
+
+**Why.** SAML needs the same linking, and a link decides who someone is, so it is now always
+attributed to a named administrator with a reason, for both kinds.
+
+**How to check.** `manage.py link_external_identity --issuer x` stops with "use --provider". A link
+writes one log record `identity linked: kind=... provider=... user=... actor=... reason=...`.
+
+**Introduced by** the SAML identity PR, [tap#1982](https://github.com/unified-systems-com/tap/issues/1982)
+(`req-tap-auth-idp-jwt-4`, `req-tap-auth-saml-identity-3`).
+
 ## v0.8.0
 
 Released by [tap#1875](https://github.com/unified-systems-com/tap/pull/1875).
@@ -297,6 +328,9 @@ conventions (owner ruling 2026-12-15). Then link each person once, as a user who
 scripts/dc exec web uv run --no-sync python manage.py link_external_identity \
   --issuer teleport --subject <user_claim value> --user <TAP username>
 ```
+
+From v0.8.1 this command takes different flags; see
+[Unreleased entry 2](#2-link_external_identity-takes---provider---user-id---as-and---reason-the-v080-flags-are-gone).
 
 Each linked user also needs `ai.delegate` (the `tap_agent_reader` role carries it). To match by email
 instead of linking each person, set `email_match` to an object stating all four of its fields:

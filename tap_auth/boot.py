@@ -263,6 +263,48 @@ def idp_jwt_for_settings(profile_id: str) -> list[dict[str, Any]]:
     return kept
 
 
+def lockdown_for_settings(profile_id: str) -> dict[str, Any]:
+    """``auth.only_provider`` and ``auth.passkeys_enabled`` for settings (req-tap-auth-saml-lockdown).
+
+    Tolerant like the other settings-time readers; ``manage.py boot`` refuses a record that names
+    ``only_provider`` without stating every other door (``check_lockdown``). ``passkeys_enabled`` unstated means
+    passkeys stay on, as before the field existed, and is allowed only when no ``only_provider`` is named.
+    """
+    section = read_auth_section(profile_id)
+    only = section.get("only_provider")
+    passkeys = section.get("passkeys_enabled")
+    return {
+        "only_provider": only if isinstance(only, str) and only else None,
+        "passkeys_enabled": passkeys if isinstance(passkeys, bool) else True,
+    }
+
+
+def providers_allowed_beside(providers: list[dict[str, Any]], only_provider: str | None) -> list[dict[str, Any]]:
+    """The providers that serve: all of them, or, under ``only_provider``, it and those stating ``also_allowed: true``.
+
+    A provider left out builds no allauth app, so its login, callback and SAML routes answer 404 and no page
+    offers it (req-tap-auth-saml-lockdown-2).
+    """
+    if not only_provider:
+        return providers
+    return [p for p in providers if p.get("id") == only_provider or p.get("also_allowed") is True]
+
+
+def check_lockdown(section: dict[str, Any]) -> None:
+    """Refuse an ``only_provider`` record that leaves any other door unstated (req-tap-auth-saml-lockdown-1, Q85c)."""
+    only = section.get("only_provider")
+    if not only:
+        return
+    providers = [p for p in section.get("providers") or [] if isinstance(p, dict)]
+    named = [p for p in providers if p.get("id") == only]
+    if not named or named[0].get("type") != "saml":
+        raise AuthBootError(f"auth.only_provider {only!r} must name a saml provider in auth.providers")
+    unstated = [key for key in ("local_password_enabled", "passkeys_enabled") if key not in section]
+    unstated += [f"providers[{p.get('id')}].also_allowed" for p in providers if p.get("id") != only and "also_allowed" not in p]
+    if unstated:
+        raise AuthBootError(f"auth.only_provider is {only!r}, so every other sign-in method must be stated: {unstated}")
+
+
 def agent_oauth_for_settings(profile_id: str) -> dict[str, Any]:
     """The effective ``auth.agent_oauth`` settings when they ENABLE the agent authorization server, else ``{}``.
 
@@ -458,6 +500,7 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
     _validate_group_roles(section)
     check_agent_oauth(section, echo=echo)
     check_idp_jwt(section, echo=echo)
+    check_lockdown(section)
 
     providers = section.get("providers") or []
     for raw in providers:
@@ -487,6 +530,7 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
             logger.warning("[3b6d] non-critical provider %s self-test FAILED: %s", config.id, [r.check for r in fails])
 
     _sweep_stale_idp_grants(section, echo=echo)
+    apply_saml_links(section, echo=echo)
 
     _enforce_last_admin_invariant(
         allow_lockout=bool(section.get("allow_admin_lockout", False)),
@@ -561,6 +605,12 @@ def _declares_admin_path(section: dict[str, Any]) -> bool:
     if isinstance(grants, dict) and any(isinstance(r, list) and _ADMIN_ROLE in r for r in grants.values()):
         return True
     for provider in section.get("providers") or []:
+        # A saml provider's record links are the record's own act: one granting tap_admin is a declared admin
+        # (req-tap-auth-saml-identity-2, S2), so a record with only a SAML operator passes without initial_admins.
+        if isinstance(provider, dict) and provider.get("type") == "saml":
+            links = provider.get("links") or []
+            if any(isinstance(link, dict) and _ADMIN_ROLE in (link.get("roles") or []) for link in links):
+                return True
         # Only a provider that can CREATE the user on first login is a bootstrap path: with
         # auto_provision false it can promote an existing linked user, never the first admin.
         if not isinstance(provider, dict) or provider.get("auto_provision", True) is False:
@@ -569,6 +619,91 @@ def _declares_admin_path(section: dict[str, Any]) -> bool:
         if isinstance(mapping, dict) and any(isinstance(r, list) and _ADMIN_ROLE in r for r in mapping.values()):
             return True
     return False
+
+
+def apply_saml_links(section: dict[str, Any], *, echo: Echo) -> None:
+    """Apply each ``saml`` provider's record ``links`` (req-tap-auth-saml-identity, S2) and warn of stale links.
+
+    Each link names a subject, the person's email, the human-assignable roles to grant and why. The record is
+    the authority: the link is written bound to the provider's current IdP entity ID and subject attribute, to
+    the existing user with that email or to a new one, and the roles are granted. A subject already linked to a
+    different user fails boot. Every link written is logged as the record's act.
+
+    Links of the provider made under another entity ID or subject attribute no longer match any login
+    (req-tap-auth-saml-identity-6); boot counts them per provider in a warning, and the operator unlinks them.
+    """
+    from django.contrib.auth import get_user_model
+    from django.contrib.auth.models import Group
+    from django.db import transaction
+
+    from tap_auth.models import ExternalIdentity, ExternalIdentityStatus, UserKind
+    from tap_auth.roles import HUMAN_ASSIGNABLE_ROLES
+
+    user_model = get_user_model()
+    for provider in section.get("providers") or []:
+        if not isinstance(provider, dict) or provider.get("type") != "saml":
+            continue
+        pid = str(provider["id"])
+        entity, attribute = str(provider["idp_entity_id"]), str(provider["subject_attribute"])
+        stale = (
+            ExternalIdentity.objects.filter(provider_id=pid, provider_type="saml", status=ExternalIdentityStatus.ACTIVE)
+            .exclude(idp_entity_id=entity, subject_attribute=attribute)
+            .count()
+        )
+        if stale:
+            logger.warning(
+                "[7c45] saml provider %s: %d link(s) were made under another IdP entity ID or subject attribute and "
+                "no longer match any login; unlink and relink them",
+                pid,
+                stale,
+            )
+            echo(f"  [auth] WARN saml provider {pid}: {stale} stale link(s) (another IdP entity ID or subject attribute)")
+        for link in provider.get("links") or []:
+            subject, email = str(link["subject"]), str(link["email"]).strip().lower()
+            roles = list(link["roles"])
+            bad = sorted(r for r in roles if r not in HUMAN_ASSIGNABLE_ROLES)
+            if bad:
+                raise AuthBootError(f"saml provider {pid!r}: a link grants non-human-grantable or unknown role(s) {bad}")
+            with transaction.atomic():
+                existing = (
+                    ExternalIdentity.objects.select_for_update().filter(provider_id=pid, subject=subject).first()
+                )
+                user = user_model.objects.filter(email__iexact=email).order_by("pk").first()
+                if existing is not None and user is not None and existing.user_id != user.pk:
+                    raise AuthBootError(
+                        f"saml provider {pid!r}: the record links a subject that is already linked to a different user"
+                    )
+                if user is None:
+                    user = existing.user if existing is not None else None
+                if user is None:
+                    user = user_model.objects.create_user(username=email, email=email, user_kind=UserKind.HUMAN)
+                    user.set_unusable_password()
+                    user.save(update_fields=["password"])
+                if existing is None:
+                    ExternalIdentity.objects.create(
+                        provider_id=pid,
+                        provider_type="saml",
+                        subject=subject,
+                        user=user,
+                        email_snapshot=email,
+                        idp_entity_id=entity,
+                        subject_attribute=attribute,
+                    )
+                else:
+                    existing.user = user
+                    existing.status = ExternalIdentityStatus.ACTIVE
+                    existing.idp_entity_id, existing.subject_attribute = entity, attribute
+                    existing.save(update_fields=["user", "status", "idp_entity_id", "subject_attribute", "last_seen"])
+                for role in roles:
+                    user.groups.add(Group.objects.get(name=role))
+            logger.info(
+                "[7c46] saml provider %s: the record links a subject to user %s with roles %s (reason: %s)",
+                pid,
+                user.pk,
+                roles,
+                link["reason"],
+            )
+            echo(f"  [auth] saml provider {pid}: record link -> user {user.pk} roles {roles}")
 
 
 def _validate_initial_grants(section: dict[str, Any]) -> None:

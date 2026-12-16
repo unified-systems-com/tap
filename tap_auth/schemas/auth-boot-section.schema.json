@@ -199,6 +199,56 @@
             "description": "saml: the attribute name carrying group memberships, e.g. Teleport's 'urn:oid:1.3.6.1.4.1.5923.1.1.1.1' (its roles). Required with required_groups.",
             "type": "string",
             "minLength": 1
+          },
+          "links": {
+            "description": "saml: people the record links at boot (owner ruling S2: the record links its first operator, so the instance comes up ready). Each link binds a subject value to the TAP user with that email (created if none), under the provider's current IdP entity ID and subject attribute, and grants the roles. A subject already linked to another user fails boot. A link granting tap_admin counts as a declared admin for the last-admin invariant (req-tap-auth-saml-identity-2).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "subject",
+                "email",
+                "roles",
+                "reason"
+              ],
+              "properties": {
+                "subject": {
+                  "description": "The value of the provider's subject_attribute for this person, exactly.",
+                  "type": "string",
+                  "minLength": 1
+                },
+                "email": {
+                  "description": "The TAP user's email: the existing user with it is linked, or a user is created with it. A profile field, never identity.",
+                  "type": "string",
+                  "format": "email",
+                  "minLength": 3
+                },
+                "roles": {
+                  "description": "Human-assignable roles granted to the linked user, e.g. ['tap_admin'] for the first operator.",
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "uniqueItems": true
+                },
+                "reason": {
+                  "description": "Why the record links this person; logged as the record's act.",
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "also_allowed": {
+            "description": "Under auth.only_provider, whether this provider still serves beside it. false: none of its routes is mounted (404) and no page offers it. Required on every provider except the one named, when only_provider is named.",
+            "type": "boolean"
+          },
+          "logout_redirect_url": {
+            "description": "saml: where TAP's logout sends a person who signed in through this provider, after ending the TAP session: a path on TAP's own address, e.g. '/teleport-logout' to end a Teleport application session (req-tap-auth-saml-session-2). A path only, so it cannot be an open redirect.",
+            "type": "string",
+            "pattern": "^/[^/\\\\]"
           }
         },
         "allOf": [
@@ -241,7 +291,9 @@
                 "want_message_signed": false,
                 "subject_attribute": false,
                 "email_attribute": false,
-                "groups_attribute": false
+                "groups_attribute": false,
+                "links": false,
+                "logout_redirect_url": false
               }
             }
           },
@@ -295,7 +347,9 @@
                 "want_message_signed": false,
                 "subject_attribute": false,
                 "email_attribute": false,
-                "groups_attribute": false
+                "groups_attribute": false,
+                "links": false,
+                "logout_redirect_url": false
               }
             }
           },
@@ -557,6 +611,15 @@
           }
         }
       }
+    },
+    "only_provider": {
+      "description": "The id of the one saml provider people sign in through (req-tap-auth-saml-lockdown). When named, local_password_enabled, passkeys_enabled and every other provider's also_allowed must be stated (boot refuses otherwise, Q85c); the login wall sends a signed-out person straight to that provider's sign-in, and it starts on a GET.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "passkeys_enabled": {
+      "description": "Whether the passkey sign-in pages serve. false: the passkey login page and its options and verify endpoints answer 404 (req-tap-auth-saml-lockdown-2). Required when only_provider is named; unstated otherwise means passkeys stay on.",
+      "type": "boolean"
     }
   }
 }

@@ -16,6 +16,7 @@ under ``/auth/`` so the login wall never gates it (that would loop).
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from django.conf import settings
 from django.contrib.auth import login as auth_login
@@ -35,6 +36,25 @@ _PASSKEY_BACKEND = "tap_auth.auth_backends.PasskeyBackend"
 _CHALLENGE_KIND = "auth"
 
 
+def _passkeys_enabled(view: Any) -> Any:
+    """404 when the record turns passkey sign-in off (``auth.passkeys_enabled: false``,
+    req-tap-auth-saml-lockdown-2): the page and its options and verify endpoints do not exist."""
+    import functools
+
+    from django.http import Http404
+
+    @functools.wraps(view)
+    def wrapped(request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        if not getattr(settings, "TAP_PASSKEYS_ENABLED", True):
+            raise Http404
+        response: HttpResponse = view(request, *args, **kwargs)
+        return response
+
+    return wrapped
+
+
+
+@_passkeys_enabled
 @require_GET
 @ensure_csrf_cookie
 def login_page(request: HttpRequest) -> HttpResponse:
@@ -86,6 +106,7 @@ def _canonical_login_url(request: HttpRequest) -> str | None:
     return origins[0].rstrip("/") + request.get_full_path()
 
 
+@_passkeys_enabled
 @require_POST
 def login_options(request: HttpRequest) -> HttpResponse:
     """Return usernameless (discoverable) authentication options + stash the challenge.
@@ -101,6 +122,7 @@ def login_options(request: HttpRequest) -> HttpResponse:
     return HttpResponse(options_json, content_type="application/json")
 
 
+@_passkeys_enabled
 @require_POST
 def login_verify(request: HttpRequest) -> HttpResponse:
     """Verify the assertion and establish an authenticated session (key cycled)."""

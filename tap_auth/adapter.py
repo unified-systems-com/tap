@@ -61,6 +61,9 @@ from tap_auth.roles import is_login_grantable
 
 logger = logging.getLogger(__name__)
 
+#: The session key naming the ``saml`` provider a session signed in through (req-tap-auth-saml-session-2).
+SAML_PROVIDER_SESSION_KEY = "tap_saml_provider"
+
 
 def user_display(user: Any) -> str:
     """Human-facing label for a user (allauth ``ACCOUNT_USER_DISPLAY``).
@@ -165,6 +168,12 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
                 ),
             )
 
+        if config.type == "saml":
+            # SAML signs people in only through an explicit link, never by sign-up or email
+            # (tap_auth/specs/spec-tap-auth-saml-v0.md, req-tap-auth-saml-identity).
+            self._saml_login(request, sociallogin, config, claims)
+            return
+
         decision = get_provider(config.type).evaluate_access(config, claims)
         if not decision.allowed:
             # A verified token that no longer passes the gate (dropped from required_groups,
@@ -228,6 +237,81 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
             app.settings = {**copy.deepcopy(app.settings), "idp": block.as_allauth_idp()}
             filled.append(app)
         return filled
+
+    def _saml_login(self, request: HttpRequest, sociallogin: SocialLogin, config: Any, claims: dict[str, Any]) -> None:
+        """A SAML login: the declared subject attribute, the group gate, then the explicit link.
+
+        - The subject is the declared ``subject_attribute``'s value. allauth falls back to the NameID when it is
+          absent; TAP refuses that (``subject_missing``, req-tap-auth-saml-identity-5).
+        - The link must be active and bound to this provider's current IdP entity ID and subject attribute
+          (req-tap-auth-saml-identity-6); otherwise ``identity_not_linked``, and nothing is created (-1, -4).
+        - An inactive TAP user is refused whatever the IdP says (req-tap-auth-saml-session-3).
+        - allauth's own ``SocialAccount`` follows the link: TAP's ``ExternalIdentity`` is the authority, so a
+          relinked subject signs in as the user it is linked to now.
+        """
+        provider_id = config.id
+        attribute = str(config.config.get("subject_attribute", ""))
+        values = claims.get(attribute)
+        if isinstance(values, str):
+            values = [values]
+        subject = str(values[0]).strip() if values else ""
+        if not subject or subject != str(sociallogin.account.uid):
+            self._deny(
+                request,
+                provider_id=provider_id,
+                subject=subject or "<none>",
+                decision=AccessDecision(
+                    allowed=False,
+                    reason="subject_missing",
+                    user_message="Your identity provider did not send the identifier this deployment signs people in by.",
+                    log_detail=f"declared subject attribute {attribute!r} absent; NameID is not used",
+                ),
+            )
+        decision = get_provider(config.type).evaluate_access(config, claims)
+        if not decision.allowed:
+            self._deny(request, provider_id=provider_id, subject=subject, decision=decision)
+        link = (
+            ExternalIdentity.objects.filter(
+                provider_id=provider_id,
+                provider_type="saml",
+                subject=subject,
+                idp_entity_id=str(config.config.get("idp_entity_id", "")),
+                subject_attribute=attribute,
+                status=ExternalIdentityStatus.ACTIVE,
+            )
+            .select_related("user")
+            .first()
+        )
+        if link is None or not link.user.is_active:
+            self._deny(
+                request,
+                provider_id=provider_id,
+                subject=subject,
+                decision=AccessDecision(
+                    allowed=False,
+                    reason="identity_not_linked" if link is None else "inactive_actor",
+                    user_message=(
+                        "Your account is not linked to a user on this deployment. An administrator must link it."
+                        if link is None
+                        else "Your account on this deployment is not active."
+                    ),
+                    log_detail="no active link for this subject under the current IdP and attribute"
+                    if link is None
+                    else "the linked TAP user is inactive",
+                ),
+            )
+        user = link.user
+        if not sociallogin.is_existing:
+            sociallogin.user = user
+            sociallogin.save(request, connect=True)
+        elif sociallogin.user.pk != user.pk:
+            sociallogin.account.user = user
+            sociallogin.account.save(update_fields=["user"])
+            sociallogin.user = user
+        link.last_login = timezone.now()
+        link.save(update_fields=["last_login", "last_seen"])
+        # Which provider this session came from, for the logout redirect (req-tap-auth-saml-session-2).
+        request.session[SAML_PROVIDER_SESSION_KEY] = provider_id
 
     def is_open_for_signup(self, request: HttpRequest, sociallogin: SocialLogin) -> bool:
         # Social provisioning must NOT be gated by the LOCAL public-signup toggle.
@@ -609,6 +693,19 @@ class TapAccountAdapter(DefaultAccountAdapter):
 
     def is_open_for_signup(self, request: HttpRequest) -> bool:
         return False
+
+    def get_logout_redirect_url(self, request: HttpRequest) -> str:
+        """Where logout lands: a ``saml`` provider's declared ``logout_redirect_url`` when the person signed in
+        through it (req-tap-auth-saml-session-2), e.g. ``/teleport-logout`` to end the Teleport application
+        session; otherwise allauth's own setting. allauth's logout view asks for this before it ends the
+        session, so the session still names the provider."""
+        provider_id = request.session.get(SAML_PROVIDER_SESSION_KEY) if hasattr(request, "session") else None
+        if provider_id:
+            config = get_provider_config(provider_id)
+            target = config.config.get("logout_redirect_url") if config is not None else None
+            if isinstance(target, str) and target.startswith("/"):
+                return target
+        return str(super().get_logout_redirect_url(request))
 
     def get_client_ip(self, request: HttpRequest) -> str:
         """The address allauth's rate limits key on: TAP's one client address (req-tap-serving-proxy-5).

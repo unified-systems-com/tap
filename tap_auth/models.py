@@ -298,6 +298,23 @@ class ExternalIdentity(models.Model):
         default="",
         help_text="Most recent returned hosted-domain (Google 'hd') the access decision matched on.",
     )
+    idp_entity_id = models.TextField(
+        blank=True,
+        default="",
+        help_text=(
+            "saml: the IdP entity ID in force when this link was made. A login matches only a link whose "
+            "entity ID equals the provider's current one, so repointing a provider at another IdP carries no "
+            "link over (req-tap-auth-saml-identity-6). Empty for other provider types."
+        ),
+    )
+    subject_attribute = models.TextField(
+        blank=True,
+        default="",
+        help_text=(
+            "saml: the subject attribute name in force when this link was made; a login matches only a link "
+            "made under the provider's current one (req-tap-auth-saml-identity-6). Empty for other types."
+        ),
+    )
     first_seen = models.DateTimeField(
         auto_now_add=True,
         help_text="When this external identity was first provisioned.",
