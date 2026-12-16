@@ -22,6 +22,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
@@ -1072,10 +1073,21 @@ ACCOUNT_EMAIL_VERIFICATION = "none"
 # Redis/Memcached dependency. createcachetable provisions the table (run in
 # boot/migrate; tests override CACHES to locmem in tap/test_settings.py).
 SESSION_ENGINE = "django.contrib.sessions.backends.db"
-CACHES = {
+# MAX_ENTRIES is 100,000, stated rather than left at Django's default of 300 (ruled Q174,
+# req-tap-serving-cache-capacity). allauth keeps its rate-limit counters in this cache and
+# requires it to "have sufficient capacity to prevent rate-limit entries from being evicted
+# before their timeout" (https://docs.allauth.org/en/latest/account/rate_limits.html): an
+# evicted counter resets its limit early. DatabaseCache culls when a write finds more than
+# MAX_ENTRIES rows: it deletes the expired rows, then, if still over, a third of the rest
+# (1/CULL_FREQUENCY), unexpired included. CULL_FREQUENCY stays at Django's default (3): it
+# only acts once live entries exceed MAX_ENTRIES, when any value evicts live counters, and
+# 0 would clear the whole cache. Expired rows are also deleted daily by pg_cron
+# (docker/postgres/session-cleanup.sql, req-tap-serving-session-cleanup).
+CACHES: dict[str, dict[str, Any]] = {
     "default": {
         "BACKEND": "django.core.cache.backends.db.DatabaseCache",
         "LOCATION": "tap_cache",
+        "OPTIONS": {"MAX_ENTRIES": 100_000},
     },
 }
 

@@ -219,6 +219,44 @@ and to `/admin/login/` when it is on.
 (`req-tap-auth-django-admin` in
 [spec-tap-auth-v0.md](../tap_auth/specs/spec-tap-auth-v0.md)).
 
+### 5. tap-db adds a third pg_cron job, for the cache: re-run the setup file on an existing volume
+
+**What to do.** The pg_cron setup now schedules `tap-clear-expired-cache` beside the two jobs in
+entry 2. A fresh volume gets all three at initdb. An existing volume gets the new job only when the
+setup file runs again, with the new tap-db image running:
+
+- **The volume already has the two jobs from entry 2:** move the db container to the new image as in
+  step 0 of entry 2 (`scripts/dc pull db`, `scripts/dc up -d db`, keeping the volume), wait for it to
+  accept connections, then run step 3 of entry 2 again. The pg_cron settings are already in place, so
+  steps 1 and 2 are not needed. The file is one transaction and safe to re-run: the two existing jobs
+  are replaced by identical ones under the same names.
+- **The volume never had pg_cron:** follow entry 2 with the new image; it schedules all three jobs.
+- **Recreating the volume** (as in entry 2) also gives all three.
+
+On Amazon RDS, re-run the setup file as in `req-tap-serving-session-cleanup`, step 3.
+
+**Why.** TAP's cache (`DatabaseCache`, table `tap_cache`) deletes an expired row only when a read
+finds it or when a write finds more than `MAX_ENTRIES` rows, and this release raises `MAX_ENTRIES`
+from Django's default of 300 to 100,000 so allauth's rate-limit counters are not evicted before
+they expire (George, Q174). Expired rows would otherwise stay until the table reaches that size.
+Without this step TAP works, but expired cache rows are not deleted daily. The `MAX_ENTRIES` change
+itself needs no step: it takes effect when the web container runs the new image.
+
+**How to check.**
+
+```bash
+scripts/dc exec -T db sh -c 'psql -U "$POSTGRES_USER" -d postgres -c "SELECT jobname, schedule FROM cron.job"'
+```
+
+lists `tap-clear-expired-sessions` and `tap-clear-expired-cache` at `17 3 * * *` and
+`tap-purge-cron-run-history` at `47 3 * * *`. To see the cache job's runs after 03:17 UTC, add
+`SELECT jobid, status, return_message, end_time FROM cron.job_run_details ORDER BY end_time DESC`.
+
+**Introduced by** the pull request for
+[tap#2002](https://github.com/unified-systems-com/tap/issues/2002)
+(`req-tap-serving-session-cleanup-9` and `req-tap-serving-cache-capacity-1` in
+[spec-tap-serving.md](../specs/spec-tap-serving.md)).
+
 ### Pending
 
 This open pull request will add an entry here when it merges:
