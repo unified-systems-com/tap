@@ -86,7 +86,7 @@ def _run(op: str, *args: str, fips_loaded: bool, tmp_path: Path) -> str:
         cnf = tmp_path / "no-fips.cnf"
         cnf.write_text(_NO_FIPS_CNF, encoding="utf-8")
         env["OPENSSL_CONF"] = str(cnf)
-    result = subprocess.run(
+    result = subprocess.run(  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — this interpreter, a fixed test module, an operation name and test-made paths; no shell
         [sys.executable, "-m", "tap_auth.tests.saml_signing", op, *args],
         capture_output=True,
         text=True,
