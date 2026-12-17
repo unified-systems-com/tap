@@ -71,7 +71,7 @@ issue [tap#2002](https://github.com/unified-systems-com/tap/issues/2002)
 
 **What to do.** If your boot record has an `auth.agent_oauth` block, rename its
 `signing_key_secret` field to `signing_key_ref` and keep the value as it is. If you set
-`TAP_BOOT_AUTH__AGENT_OAUTH__SIGNING_KEY_SECRET`, rename that variable to
+`TAP_BOOT_AUTH__AGENT_OAUTH__SIGNING_KEY_SECRET` (to anything but blank), rename that variable to
 `TAP_BOOT_AUTH__AGENT_OAUTH__SIGNING_KEY_REF`. The secret itself (for example `auth:agent-oauth`)
 keeps its key and its file name.
 
