@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from tap import plugin_deps
 from tap.plugin_deps import DeclaredDep, compute_violations
 
@@ -180,3 +182,15 @@ def test_compute_violations_unparseable_installed_version_does_not_fail() -> Non
     observed = {"samsite": {"sigstore_core"}}
     # A version string we cannot compare must not trip the gate (fail on missing dist elsewhere).
     assert compute_violations(order, declared, observed, versions={"sigstore_core": "not-a-version"}) == []
+
+
+@pytest.mark.spec("req-tap-plugin-arch-dependencies-6")
+def test_scan_observed_imports_skips_test_files_but_keeps_migrations(tmp_path: Path) -> None:
+    pkg = tmp_path / "tap_plugin" / "samsite"
+    _write(pkg, "runtime.py", "import tap_plugin.github_core\n")
+    _write(pkg, "migrations/0001_baseline.py", "import tap_plugin.aws_core\n")
+    _write(pkg, "tests/test_x.py", "import tap_plugin.grid_fixtures\n")
+    _write(pkg, "tests/factories.py", "import tap_plugin.roscale\n")
+    _write(pkg, "test_top.py", "import tap_plugin.sigstore_core\n")
+    _write(pkg, "conftest.py", "import tap_plugin.gryphon_playground\n")
+    assert plugin_deps.scan_observed_imports(pkg, own_slug="samsite") == {"github_core", "aws_core"}

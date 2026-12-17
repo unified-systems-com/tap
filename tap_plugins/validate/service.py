@@ -1,6 +1,6 @@
 """Plugin validation service.
 
-TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/46bb1e9e15b2 (derivation) — the
+TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/936f73d91861 (derivation) — the
     validation capability's own package subtree, as the requirement locates it.
 
 Implements req-tap-plugin-validate-* from spec-tap-plugin-validation.md.
@@ -308,6 +308,7 @@ def _run_structure_checks(
         _check_tests_dir(package_root, result)
         _check_identity_coherence(plugin_root, package_root, manifest, result)
         _check_declared_dependencies(package_root, manifest, result)
+        _check_scan_manifest(package_root, result)
         _check_ci_record(package_root, manifest, result, legacy_record=ci_record)
         _check_requires_tap(manifest, result, core_version=core_version)
         _check_plugin_version_form(manifest, result)
@@ -1200,6 +1201,40 @@ def _check_declared_dependencies(package_root: Path, manifest: Any, result: Vali
     if not observed and not declared:
         check.info("No cross-plugin dependencies")
 
+    result.checks.append(check)
+
+
+def _check_scan_manifest(package_root: Path, result: ValidationResult) -> None:
+    """Hold the committed scan manifest equal to a fresh scan of the package (plugin CI's match check).
+
+    A missing manifest WARNS, so ``--strict`` (plugin CI's conformance job) fails it while a local
+    run only reports it; an unreadable or out-of-date one FAILS everywhere, because the report would
+    otherwise distrust it on every instance without anyone being told at release time.
+
+    TAP-IMPLEMENTS: req-tap-plugin-validate-scan-manifest@f5237957c420/49ef9004c9f0 (enforcement) — the
+        plugin-CI call site: validate_plugin --strict refuses a plugin whose committed manifest is
+        missing or differs from a fresh scan.
+    """
+    from tap_plugins import scan_manifest
+
+    check = CheckResult(id="scan-manifest", name="Committed scan manifest equals a fresh scan")
+    try:
+        outcome = scan_manifest.check(package_root)
+    except scan_manifest.ScanManifestError as exc:
+        check.fail(f"cannot build the scan manifest: {exc}")
+        result.checks.append(check)
+        return
+    rel = outcome.path.name
+    if outcome.missing:
+        check.warn(
+            f"no {rel} — write it with `manage.py plugin_scan_manifest <plugin repo>` and commit it, or the "
+            "plugin report scans this plugin's source on every call (req-tap-plugin-arch-scan-manifest)",
+            path=rel,
+        )
+    for problem in outcome.problems:
+        check.fail(f"{rel}: {problem} — rewrite it with `manage.py plugin_scan_manifest <plugin repo>`", path=rel)
+    if outcome.ok:
+        check.info(f"{rel} matches a fresh scan")
     result.checks.append(check)
 
 

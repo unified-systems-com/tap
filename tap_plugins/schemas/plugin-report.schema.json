@@ -8,9 +8,9 @@
   "required": ["schema_version", "plugin_count", "plugins", "plugin_data"],
   "properties": {
     "schema_version": {
-      "description": "Report schema version. 1 for v0; 2 adds the plugin data directory facts (`data_directory` per plugin, `plugin_data` for the instance; tap_plugins/specs/spec-tap-plugin-data-directory.md, req-tap-plugin-datadir-report); 3 adds `collectors` and `emitters` to each plugin's `surfaces` (Issue# 1436 - tap).",
+      "description": "Report schema version. 1 for v0; 2 adds the plugin data directory facts (`data_directory` per plugin, `plugin_data` for the instance; tap_plugins/specs/spec-tap-plugin-data-directory.md, req-tap-plugin-datadir-report); 3 adds `collectors` and `emitters` to each plugin's `surfaces` (Issue# 1436 - tap); 4 adds `observed_imports_source` to each plugin's `dependencies`, saying whether the observed imports came from the plugin's scan manifest or a live scan and why, and observed imports count runtime code only, never test files (Issue# 2026 - tap).",
       "type": "integer",
-      "const": 3
+      "const": 4
     },
     "plugin_data": { "$ref": "#/$defs/plugin_data" },
     "plugin_count": {
@@ -114,7 +114,7 @@
             "description": "The cross-plugin CODE dependency graph, BOTH directions on every row (consolidated so humans never hunt across rows). Does NOT include runtime-DATA dependencies (collector-produced nodes) — those stay profile-explicit and invisible to the import graph by design (req-tap-plugin-arch-dependencies-3).",
             "type": "object",
             "additionalProperties": false,
-            "required": ["depends_on", "required_by", "observed_imports", "undeclared_imports", "declared_detail"],
+            "required": ["depends_on", "required_by", "observed_imports", "undeclared_imports", "observed_imports_source", "declared_detail"],
             "properties": {
               "depends_on": {
                 "description": "Slugs this plugin declares it depends on (Tier-1 out-edges) — 'what this plugin needs'.",
@@ -127,7 +127,7 @@
                 "items": { "type": "string" }
               },
               "observed_imports": {
-                "description": "Slugs this plugin actually imports via `tap_plugin.<other>` (AST-derived reality). In a healthy instance this equals depends_on for code deps.",
+                "description": "Slugs this plugin's runtime code imports via `tap_plugin.<other>` (AST-derived reality; test files excluded, req-tap-plugin-arch-dependencies-6). Read from the plugin's scan manifest or scanned live, as `observed_imports_source` says. In a healthy instance this equals depends_on for code deps.",
                 "type": "array",
                 "items": { "type": "string" }
               },
@@ -135,6 +135,32 @@
                 "description": "observed_imports minus depends_on — cross-plugin imports NOT declared. Empty in a healthy instance (the pre-boot consistency gate fails closed on any); non-empty means the gate was bypassed or the report drifted.",
                 "type": "array",
                 "items": { "type": "string" }
+              },
+              "observed_imports_source": {
+                "description": "Where `observed_imports` (and so `undeclared_imports`) came from, and why (req-tap-plugin-arch-scan-manifest-4). A missing, unreadable or mismatched manifest is never used silently: the report scans live and names the reason here.",
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["source", "reason", "detail"],
+                "properties": {
+                  "source": {
+                    "description": "`manifest`: read from `tap_plugin/<slug>/<slug>.scan-manifest.json`. `live_scan`: parsed from the installed source on this call.",
+                    "type": "string",
+                    "enum": ["manifest", "live_scan"]
+                  },
+                  "reason": {
+                    "description": "Why that source: `manifest_matches_install` (source manifest; the manifest's plugin_version equals the installed package version); otherwise live_scan because the install is a checkout (`checkout_install`), there is no manifest (`manifest_missing`), it does not read against the schema, this core's schema version or this slug (`manifest_invalid`), the installed distribution has no version (`version_unknown`), or its version differs from the manifest's (`version_mismatch`).",
+                    "type": "string",
+                    "enum": [
+                      "manifest_matches_install",
+                      "checkout_install",
+                      "manifest_missing",
+                      "manifest_invalid",
+                      "version_unknown",
+                      "version_mismatch"
+                    ]
+                  },
+                  "detail": { "description": "One human-readable sentence naming the specifics (versions, file, error).", "type": "string" }
+                }
               },
               "declared_detail": {
                 "description": "Full declared dependency edges with their optional min-version, optional flag, and intent note.",

@@ -29,6 +29,7 @@ The validator is a TAP feature, not a third-party lint layer. It should live ins
 | req-tap-plugin-validate-runs | [Runs Level](#runs-level) | Implemented | Service-layer smoke tests with rollback transaction |
 | req-tap-plugin-validate-identity | [Identity Coherence](#identity-coherence) | Implemented | Structure check: package-mode identity chain agrees on disk |
 | req-tap-plugin-validate-deps | [Declared Dependencies](#declared-dependencies) | Implemented | Structure check: cross-plugin imports are declared in depends_on |
+| req-tap-plugin-validate-scan-manifest | [Scan Manifest Matches](#scan-manifest-matches) | Implemented | Structure check: the committed scan manifest equals a fresh scan; missing warns (fails under `--strict`), differing fails |
 | req-tap-plugin-validate-compat | [Compatibility Floor](#compatibility-floor) | Implemented | Structure check: `requires_tap` is declared and satisfied by the harness core |
 | req-tap-plugin-validate-version | [Version Form](#version-form) | Implemented | Structure check: `plugin_version` is a bare release number, never the `v`-prefixed tag |
 | req-tap-plugin-validate-repo | [Repository Scope](#repository-scope) | In Development | Opt-in structure checks on the repository SHELL: CODEOWNERS, the CI lanes, the reusable-caller pin and grant, the nightly lane's shape, the release lane, the waiver ledger |
@@ -290,6 +291,26 @@ This check, the per-commit `PluginDependencyConsistencyGuard` (`tap_plugins/guar
 | req-tap-plugin-validate-deps-2 | Declared Import Passes | Implemented | An imported plugin declared in `depends_on` passes. | |
 | req-tap-plugin-validate-deps-3 | Data Dependency Allowed | Implemented | A declared-but-unimported dependency (data/vocabulary) is informational, not a failure. | |
 | req-tap-plugin-validate-deps-4 | Reuses Scanner | Implemented | The check reuses `tap.plugin_deps` rather than re-implementing import scanning. | |
+
+### Scan Manifest Matches
+----
+RID: `req-tap-plugin-validate-scan-manifest`
+
+Status: `Implemented`
+
+A structure-level check holds the plugin's committed scan manifest (`req-tap-plugin-arch-scan-manifest`) equal to a fresh scan of its source. It is the CI half of the manifest's trust: the plugin report reads the file instead of scanning only because this check refused every release whose file was wrong.
+
+#### Implementation
+
+The `scan-manifest` check (structure level, no Django) builds the manifest the package should carry — `slug` and `plugin_version` from `tap-plugin.toml`, `observed_imports` from `tap.plugin_deps.scan_observed_imports` — and compares each field with the committed `tap_plugin/<slug>/<slug>.scan-manifest.json`. It shares one implementation (`tap_plugins.scan_manifest.check`) with `manage.py plugin_scan_manifest --check`. Plugin CI's conformance job runs `validate_plugin --strict`, so the check needs no new step in the reusable workflow.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-plugin-validate-scan-manifest-1 | Missing Warns | Implemented | A plugin without a scan manifest gets a warning naming the writer command, which `--strict` turns into a failure. | A local run reports it; CI refuses it |
+| req-tap-plugin-validate-scan-manifest-2 | Difference Fails | Implemented | A manifest that does not read against its schema, or whose `schema_version`, `slug`, `plugin_version` or `observed_imports` differs from a fresh scan, fails the check with each difference named. | |
+| req-tap-plugin-validate-scan-manifest-3 | Match Passes | Implemented | A manifest equal to a fresh scan passes. | |
 
 ### Edge Naming Conformance
 ----
