@@ -160,20 +160,23 @@ def _process(middleware: throttle.CeremonyThrottleMiddleware, request: HttpReque
 
 
 @pytest.mark.spec("req-tap-auth-passkey-webauthn-17")
-def test_saml_sign_in_start_is_throttled_by_name_including_get(settings):
-    """`saml_login` is not mounted yet; the throttle names it, so it applies the moment it is. Its
-    sign-in start is a GET, which allauth's limiter exempts unless told otherwise."""
+@pytest.mark.spec("req-tap-auth-saml-lockdown-5")
+def test_saml_sign_in_start_is_throttled_by_name_on_post_and_a_get_spends_nothing(settings):
+    """The throttle names `saml_login`, so it applies wherever it is mounted. The start is a POST (Q183a);
+    a GET only shows allauth's confirm page, and any page can make a browser send one, so it is free."""
     _rates(settings, tap_saml_login="1/m/ip")
     middleware = throttle.CeremonyThrottleMiddleware(lambda r: HttpResponse())
     factory = RequestFactory()
 
-    def request() -> HttpRequest:
-        req = factory.get("/auth/saml/idp/login/")
+    def request(method: str) -> HttpRequest:
+        req = getattr(factory, method)("/auth/saml/idp/login/")
         req.resolver_match = ResolverMatch(_view, (), {}, url_name="saml_login")
         return req
 
-    assert _process(middleware, request()) is None
-    response = _process(middleware, request())
+    for _ in range(3):
+        assert _process(middleware, request("get")) is None
+    assert _process(middleware, request("post")) is None
+    response = _process(middleware, request("post"))
     assert response is not None and response.status_code == 429
 
 

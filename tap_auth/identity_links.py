@@ -10,6 +10,11 @@ A ``saml`` link is bound to the provider's current IdP entity ID and subject att
 lives under the issuer's ``link_provider_id`` (id plus a digest of its URL and user claim). Unlinking a
 ``saml`` subject also ends that user's sessions that signed in through the provider; an ``idp_jwt`` caller
 has no session, since every call carries its own token.
+
+Each provider type declares its link contract (``CONTRACTS``, owner rulings Q182 and Q184): where the subject
+comes from, what a link is bound to, and whether an email may join it. A type with no contract is never linked
+or joined. Email auto-join (``auto_join_by_email``, Q216) writes the same audited link a person would, once;
+after that the link alone signs the subject in, and a link row in any state blocks another join.
 """
 
 from __future__ import annotations
@@ -27,6 +32,42 @@ CAP_MANAGE_USERS = "auth.manage_users"
 
 class LinkError(Exception):
     """A link or unlink that cannot be done as asked. The message names no subject value."""
+
+
+@dataclass(frozen=True)
+class LinkContract:
+    """What one provider type's links are (owner ruling Q182; spec-tap-auth-saml-v0, req-tap-auth-saml-identity-9)."""
+
+    #: Where the subject is read from.
+    subject_source: str
+    #: What a link row is bound to besides the provider id and subject.
+    bound_to: tuple[str, ...]
+    #: Whether an email may join a subject with no link: only through the type's stated ``email_match``.
+    email_auto_join: bool
+    #: How a person with no link gets in otherwise.
+    sign_up: str
+
+
+#: Every provider type's contract. ``openid_connect`` and ``github_oauth`` declare their behaviour today
+#: (Q184a): allauth's own account rows, no email auto-join, sign-up only through ``auto_provision``. They have
+#: no ``ExternalIdentity`` link command. ``saml`` and ``idp_jwt`` link only through this service (Q216).
+CONTRACTS: dict[str, LinkContract] = {
+    "saml": LinkContract("subject_attribute", ("idp_entity_id", "subject_attribute"), True, "none: a link or email_match"),
+    "idp_jwt": LinkContract("user_claim", ("issuer", "user_claim"), True, "none: a link or email_match"),
+    "openid_connect": LinkContract("sub", (), False, "auto_provision"),
+    "github_oauth": LinkContract("numeric user id", (), False, "auto_provision"),
+}
+
+#: The types this service links, unlinks and joins.
+LINKED_TYPES: frozenset[str] = frozenset({"saml", "idp_jwt"})
+
+
+def contract_for(kind: str) -> LinkContract:
+    """The contract of provider type ``kind``; refused when it declares none."""
+    contract = CONTRACTS.get(kind)
+    if contract is None:
+        raise LinkError(f"provider type {kind!r} declares no link contract, so it cannot be linked")
+    return contract
 
 
 @dataclass(frozen=True)
@@ -51,8 +92,10 @@ def resolve_provider(provider_id: str) -> LinkTarget:
     if issuer is not None and saml is not None:
         raise LinkError(f"{provider_id!r} names both an auth.idp_jwt issuer and a saml provider; rename one")
     if issuer is not None:
+        contract_for("idp_jwt")
         return LinkTarget("idp_jwt", provider_id, link_provider_id(issuer), "", "")
     if saml is not None:
+        contract_for("saml")
         return LinkTarget(
             "saml",
             provider_id,
@@ -164,3 +207,69 @@ def unlink_identity(actor: Any, *, provider_id: str, subject: str, reason: str) 
         reason,
     )
     return ended
+
+
+def auto_join_by_email(target: LinkTarget, *, subject: str, user: Any) -> Any | None:
+    """Write the link an email match earned, once (owner ruling Q216b); ``None`` when one may not be written.
+
+    The caller has already matched ``user`` under the provider's stated ``email_match``. This writes an active
+    ``ExternalIdentity`` row for ``subject`` under ``target`` and audits it like a manual link (``[e3a3]``,
+    reason ``email_match``). Any existing row for the subject, in any state or binding, blocks it: an unlinked
+    subject is never re-joined, and an older binding is the operator's to clear. A concurrent join of the
+    same subject loses to the first one and gets ``None``.
+    """
+    from django.db import IntegrityError
+
+    from tap_auth.models import ExternalIdentity
+
+    contract = contract_for(target.kind)
+    if not contract.email_auto_join or target.kind not in LINKED_TYPES:
+        raise LinkError(f"provider type {target.kind!r} does not join by email")
+    if not user.is_active:
+        return None
+    try:
+        with transaction.atomic():
+            if ExternalIdentity.objects.select_for_update().filter(
+                provider_id=target.link_provider_id, subject=subject
+            ).exists():
+                return None
+            link = ExternalIdentity.objects.create(
+                provider_id=target.link_provider_id,
+                provider_type=target.kind,
+                subject=subject,
+                user=user,
+                idp_entity_id=target.idp_entity_id,
+                subject_attribute=target.subject_attribute,
+            )
+    except IntegrityError:
+        return None
+    logger.warning(
+        "[e3a3] identity linked by email match: kind=%s provider=%s user=%s actor=%s reason=%r",
+        target.kind,
+        target.provider_id,
+        user.pk,
+        f"{target.provider_id}.email_match",
+        "email_match",
+    )
+    return link
+
+
+def user_for_email(raw: Any, *, allowed_domains: frozenset[str], allowed_emails: frozenset[str]) -> Any | None:
+    """The one existing active user with email ``raw``, inside the allow-lists; ``None`` otherwise.
+
+    The shared email rule of every type that may join by email (Q166b, Q216a): the domain must be in
+    ``allowed_domains`` and, when ``allowed_emails`` is non-empty, the address on it. Email is not unique in
+    TAP, so two active users with it are refused rather than one picked. Nothing is created.
+    """
+    from django.contrib.auth import get_user_model
+
+    if not isinstance(raw, str):
+        return None
+    email = raw.strip().lower()
+    local, sep, domain = email.rpartition("@")
+    if not sep or not local or domain not in allowed_domains:
+        return None
+    if allowed_emails and email not in allowed_emails:
+        return None
+    users = list(get_user_model().objects.filter(email__iexact=email, is_active=True)[:2])
+    return users[0] if len(users) == 1 else None

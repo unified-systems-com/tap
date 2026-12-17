@@ -195,6 +195,54 @@
             "type": "string",
             "minLength": 1
           },
+          "email_match": {
+            "description": "saml: whether an assertion for a subject with no link may join the one existing active TAP user with its email (owner rulings Q184, Q216a, 2026-12-17). Stated either way: null declares it off; an object turns it on. The first join writes an audited ExternalIdentity link, and later sign-ins use only that link. A link row in any state blocks the join, so an unlinked person is never re-joined. No user is ever created, and an email two active users share joins neither. It mirrors auth.idp_jwt's email_match.",
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "email_attribute",
+                  "issuer_vouches_for_email",
+                  "allowed_domains",
+                  "allowed_emails"
+                ],
+                "properties": {
+                  "email_attribute": {
+                    "description": "The SAML attribute holding the email, named exactly; never guessed.",
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "issuer_vouches_for_email": {
+                    "description": "The operator's statement that this IdP only asserts addresses it has verified. SAML carries no verified flag, so this statement is what lets the match act; it must be true (Q216a).",
+                    "const": true
+                  },
+                  "allowed_domains": {
+                    "description": "Email domains a join may come from. Required and non-empty: there is no any-domain join.",
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  },
+                  "allowed_emails": {
+                    "description": "Individual emails a join is narrowed to, within allowed_domains. Empty: domain-only.",
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "uniqueItems": true
+                  }
+                }
+              }
+            ]
+          },
           "groups_attribute": {
             "description": "saml: the attribute name carrying group memberships, e.g. Teleport's 'urn:oid:1.3.6.1.4.1.5923.1.1.1.1' (its roles). Required with required_groups.",
             "type": "string",
@@ -291,6 +339,7 @@
                 "want_message_signed": false,
                 "subject_attribute": false,
                 "email_attribute": false,
+                "email_match": false,
                 "groups_attribute": false,
                 "links": false,
                 "logout_redirect_url": false
@@ -347,6 +396,7 @@
                 "want_message_signed": false,
                 "subject_attribute": false,
                 "email_attribute": false,
+                "email_match": false,
                 "groups_attribute": false,
                 "links": false,
                 "logout_redirect_url": false
@@ -373,6 +423,7 @@
                 "want_message_signed",
                 "subject_attribute",
                 "email_attribute",
+                "email_match",
                 "auto_provision"
               ],
               "dependentRequired": {

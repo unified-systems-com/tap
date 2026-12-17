@@ -99,6 +99,27 @@ writes one log record `identity linked: kind=... provider=... user=... actor=...
 **Introduced by** the SAML identity PR, [tap#1982](https://github.com/unified-systems-com/tap/issues/1982)
 (`req-tap-auth-idp-jwt-4`, `req-tap-auth-saml-identity-3`).
 
+### 3. An `auth.idp_jwt` email match now writes a link the first time; to stop someone, unlink them
+
+**What to do.** Only if an `auth.idp_jwt` issuer in your record states `email_match` (an object, not
+`null`). Nothing in the record changes. What changes is how you stop a person: remove their access with
+`manage.py unlink_external_identity --provider <issuer id> --subject <value> --as <admin> --reason "<why>"`.
+Removing `email_match`, or changing the user's email, no longer stops someone who has already signed in
+by email, because their first matched call wrote a link.
+
+**Why.** Owner rulings Q184d and Q216 (2026-12-17) put `idp_jwt` on the same rule as a `saml`
+provider's email auto-join. The first email match writes an `ExternalIdentity` link, audited like a
+manual one, and every later call uses only that link. Unlinking deactivates the link, and an email
+match never bypasses a deactivated link, so an unlinked person is not re-joined by email. Before this
+release the email was matched again on every call and nothing was written.
+
+**How to check.** After a caller's first call admitted by email, the log has one
+`identity linked by email match: kind=idp_jwt provider=<issuer id> user=<id> ... reason='email_match'`
+record, and `link_external_identity`'s unlink counterpart finds that subject as linked.
+
+**Introduced by** the SAML identity PR, [tap#1982](https://github.com/unified-systems-com/tap/issues/1982)
+(`req-tap-auth-idp-jwt-10`).
+
 ## v0.8.0
 
 Released by [tap#1875](https://github.com/unified-systems-com/tap/pull/1875).

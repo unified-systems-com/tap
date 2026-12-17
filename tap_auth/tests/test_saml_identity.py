@@ -42,6 +42,7 @@ def _entry(idp: SyntheticIdp, **changes: Any) -> dict[str, Any]:
         "want_message_signed": False,
         "subject_attribute": UID_OID,
         "email_attribute": "email",
+        "email_match": None,
         **changes,
     }
 
@@ -153,6 +154,115 @@ def test_an_email_matching_an_existing_user_does_not_link(idp: SyntheticIdp, ada
     assert finished.status_code == 403
     assert _signed_in_as(client) is None
     assert not ExternalIdentity.objects.filter(subject="new-subject").exists()
+
+
+# --- email auto-join (owner rulings Q184, Q216) ---------------------------------------------------------------
+
+_MATCH: dict[str, Any] = {
+    "email_attribute": "email",
+    "issuer_vouches_for_email": True,
+    "allowed_domains": ["example.test"],
+    "allowed_emails": [],
+}
+
+
+def _with_match(settings: Any, idp: SyntheticIdp, **match: Any) -> None:
+    _configure(settings, _entry(idp, email_match={**_MATCH, **match}))
+
+
+@pytest.mark.spec("req-tap-auth-saml-identity-7")
+def test_the_first_email_join_writes_an_audited_link_used_from_then_on(
+    idp: SyntheticIdp, ada: Any, settings: Any, caplog: Any
+) -> None:
+    caplog.set_level(logging.WARNING, logger="tap_auth")
+    _with_match(settings, idp)
+    users = get_user_model().objects.count()
+    client = https_client(HOST)
+    assert _sign_in(client, idp, {UID_OID: ["ada-teleport"], "email": ["ADA@example.test"]}).status_code == 302
+    assert _signed_in_as(client) == ada
+    link = ExternalIdentity.objects.get(provider_id="teleport", subject="ada-teleport")
+    assert link.user == ada and link.status == ExternalIdentityStatus.ACTIVE
+    assert (link.provider_type, link.idp_entity_id, link.subject_attribute) == ("saml", idp.entity_id, UID_OID)
+    assert "[e3a3]" in caplog.text and "reason='email_match'" in caplog.text
+    assert get_user_model().objects.count() == users, "no user is ever created"
+    # From now on the link alone: the email is not read again.
+    ada.email = "ada@elsewhere.test"
+    ada.save(update_fields=["email"])
+    again = https_client(HOST)
+    assert _sign_in(again, idp, {UID_OID: ["ada-teleport"], "email": ["other@nowhere.test"]}).status_code == 302
+    assert _signed_in_as(again) == ada
+    assert ExternalIdentity.objects.filter(subject="ada-teleport").count() == 1
+
+
+@pytest.mark.spec("req-tap-auth-saml-identity-7")
+@pytest.mark.parametrize(
+    "attributes,match",
+    [
+        pytest.param({"email": ["ada@other.test"]}, {}, id="domain-outside"),
+        pytest.param({"email": ["ada@example.test"]}, {"allowed_emails": ["bob@example.test"]}, id="email-outside"),
+        pytest.param({}, {}, id="attribute-absent"),
+        pytest.param({"email": ["ada@example.test", "bob@example.test"]}, {}, id="two-values"),
+        pytest.param({"mail": ["ada@example.test"]}, {}, id="another-attribute"),
+    ],
+)
+def test_an_email_outside_the_rule_joins_no_one(
+    idp: SyntheticIdp, ada: Any, settings: Any, attributes: dict[str, list[str]], match: dict[str, Any]
+) -> None:
+    _with_match(settings, idp, **match)
+    client = https_client(HOST)
+    assert _sign_in(client, idp, {UID_OID: ["ada-teleport"], **attributes}).status_code == 403
+    assert _signed_in_as(client) is None
+    assert not ExternalIdentity.objects.filter(subject="ada-teleport").exists()
+
+
+@pytest.mark.spec("req-tap-auth-saml-identity-7")
+def test_a_shared_email_joins_no_one(idp: SyntheticIdp, ada: Any, settings: Any, django_user_model: Any) -> None:
+    django_user_model.objects.create_user(username="ada2", email="ada@example.test", password="x")
+    _with_match(settings, idp)
+    assert _sign_in(https_client(HOST), idp, {UID_OID: ["ada-teleport"], "email": ["ada@example.test"]}).status_code == 403
+    assert not ExternalIdentity.objects.filter(subject="ada-teleport").exists()
+
+
+@pytest.mark.spec("req-tap-auth-saml-identity-8")
+def test_an_unlinked_subject_is_never_re_joined_by_email(idp: SyntheticIdp, ada: Any, settings: Any) -> None:
+    _with_match(settings, idp)
+    link = _link(ada, "ada-teleport", idp)
+    link.status = ExternalIdentityStatus.DEACTIVATED
+    link.save(update_fields=["status"])
+    client = https_client(HOST)
+    assert _sign_in(client, idp, {UID_OID: ["ada-teleport"], "email": ["ada@example.test"]}).status_code == 403
+    assert _signed_in_as(client) is None
+    link.refresh_from_db()
+    assert link.status == ExternalIdentityStatus.DEACTIVATED
+
+
+@pytest.mark.spec("req-tap-auth-saml-identity-8")
+def test_an_explicit_link_wins_over_a_matching_email(
+    idp: SyntheticIdp, ada: Any, settings: Any, django_user_model: Any
+) -> None:
+    bob = django_user_model.objects.create_user(username="bob", email="bob@example.test", password="x")
+    _with_match(settings, idp)
+    _link(bob, "ada-teleport", idp)
+    client = https_client(HOST)
+    assert _sign_in(client, idp, {UID_OID: ["ada-teleport"], "email": ["ada@example.test"]}).status_code == 302
+    assert _signed_in_as(client) == bob
+
+
+@pytest.mark.spec("req-tap-auth-saml-identity-9")
+def test_every_type_declares_a_link_contract_and_email_login_stays_off(settings: Any) -> None:
+    import json
+    from pathlib import Path
+
+    from tap_auth.identity_links import CONTRACTS, LinkError, contract_for
+
+    schema = json.loads((Path(__file__).resolve().parents[1] / "schemas" / "auth-boot-section.schema.json").read_text())
+    provider_types = set(schema["properties"]["providers"]["items"]["properties"]["type"]["enum"])
+    assert provider_types | {"idp_jwt"} == set(CONTRACTS)
+    assert {kind for kind, c in CONTRACTS.items() if c.email_auto_join} == {"saml", "idp_jwt"}
+    assert {CONTRACTS["openid_connect"].sign_up, CONTRACTS["github_oauth"].sign_up} == {"auto_provision"}
+    with pytest.raises(LinkError, match="declares no link contract"):
+        contract_for("ldap")
+    assert settings.SOCIALACCOUNT_EMAIL_AUTHENTICATION is False
 
 
 @pytest.mark.spec("req-tap-auth-saml-identity-5")
@@ -296,24 +406,115 @@ def test_other_doors_are_closed(idp: SyntheticIdp, settings: Any) -> None:
     kept = {"id": "kept", "type": "openid_connect", "also_allowed": True}
     allowed = providers_allowed_beside([_entry(idp), google, kept], "teleport")
     assert [p["id"] for p in allowed] == ["teleport", "kept"]
+    settings.TAP_AUTH_ONLY_PROVIDER = "teleport"
     settings.TAP_PASSKEYS_ENABLED = False
+    settings.TAP_LOCAL_PASSWORD_ENABLED = True
     client = https_client(HOST)
-    assert client.get("/auth/passkey/login/").status_code == 404
     assert client.post("/auth/passkey/login/options/").status_code == 404
     assert client.post("/auth/passkey/login/verify/").status_code == 404
+    page = client.get("/auth/passkey/login/")
+    assert page.status_code == 200, "the wall's page serves: it carries the one SAML button (Q183b)"
+    html = page.content.decode()
+    assert 'id="login-btn"' not in html and "navigator.credentials" not in html, "no passkey control"
+    assert "/auth/login/" not in html, "no password link under only_provider, even with the password allowed"
+    settings.TAP_AUTH_ONLY_PROVIDER = None
     settings.TAP_PASSKEYS_ENABLED = True
-    assert client.get("/auth/passkey/login/").status_code == 200
+    assert 'id="login-btn"' in client.get("/auth/passkey/login/").content.decode()
+
+
+def _forms(html: str) -> list[dict[str, Any]]:
+    """Each POST form on the page: its action and its hidden inputs."""
+    from html.parser import HTMLParser
+
+    class _Parser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.forms: list[dict[str, Any]] = []
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            fields = dict(attrs)
+            if tag == "form":
+                self.forms.append({"method": fields.get("method"), "action": fields.get("action"), "inputs": {}})
+            elif tag == "input" and self.forms and fields.get("type") == "hidden":
+                self.forms[-1]["inputs"][fields.get("name")] = fields.get("value")
+
+    parser = _Parser()
+    parser.feed(html)
+    return parser.forms
 
 
 @pytest.mark.spec("req-tap-auth-saml-lockdown-3")
-def test_the_login_wall_goes_straight_to_the_idp(idp: SyntheticIdp, settings: Any) -> None:
-    settings.LOGIN_URL = "/auth/saml/teleport/login/"
-    settings.SOCIALACCOUNT_LOGIN_ON_GET = True
+def test_the_login_wall_reaches_the_idp_through_one_button(idp: SyntheticIdp, settings: Any) -> None:
+    settings.TAP_AUTH_ONLY_PROVIDER = "teleport"
+    settings.TAP_PASSKEYS_ENABLED = False
     client = https_client(HOST)
     wall = client.get("/")
-    assert wall.status_code == 302 and wall["Location"].startswith("/auth/saml/teleport/login/")
-    start = client.get(wall["Location"])
+    assert wall.status_code == 302 and wall["Location"].startswith("/auth/passkey/login/?next=")
+    page = client.get(wall["Location"])
+    (form,) = _forms(page.content.decode())
+    assert form["method"] == "post" and form["action"] == "/auth/saml/teleport/login/"
+    assert form["inputs"]["next"] == "/" and form["inputs"]["csrfmiddlewaretoken"]
+    start = client.post(form["action"], form["inputs"])
     assert start.status_code == 302 and start["Location"].startswith(idp.sso_url + "?")
+
+
+@pytest.mark.spec("req-tap-auth-saml-lockdown-3")
+def test_under_only_provider_an_also_allowed_saml_provider_gets_no_button(idp: SyntheticIdp, settings: Any) -> None:
+    other = _entry(idp, id="okta", display_name="Okta", also_allowed=True)
+    settings.TAP_AUTH_PROVIDERS = [_entry(idp), other]
+    settings.TAP_AUTH_ONLY_PROVIDER = "teleport"
+    forms = _forms(https_client(HOST).get("/auth/passkey/login/").content.decode())
+    assert [f["action"] for f in forms] == ["/auth/saml/teleport/login/"]
+
+
+@pytest.mark.spec("req-tap-auth-saml-lockdown-4")
+def test_the_login_page_shows_one_post_button_per_saml_provider(idp: SyntheticIdp, settings: Any) -> None:
+    other = _entry(idp, id="okta", display_name="Okta")
+    settings.TAP_AUTH_PROVIDERS = [_entry(idp), other, {"id": "google", "type": "openid_connect"}]
+    settings.SOCIALACCOUNT_PROVIDERS = build_socialaccount_providers([_entry(idp), other])
+    settings.TAP_AUTH_ONLY_PROVIDER = None
+    settings.TAP_PASSKEYS_ENABLED = True
+    client = https_client(HOST)
+    page = client.get("/auth/passkey/login/?next=/graph/")
+    html = page.content.decode()
+    forms = _forms(html)
+    assert [(f["method"], f["action"]) for f in forms] == [
+        ("post", "/auth/saml/teleport/login/"),
+        ("post", "/auth/saml/okta/login/"),
+    ]
+    assert all(f["inputs"]["next"] == "/graph/" and f["inputs"]["csrfmiddlewaretoken"] for f in forms)
+    assert "Sign in with Teleport" in html and "Sign in with Okta" in html
+    assert 'id="login-btn"' in html, "the passkey control stays beside the buttons"
+    start = client.post(forms[0]["action"], forms[0]["inputs"])
+    assert start.status_code == 302 and start["Location"].startswith(idp.sso_url + "?")
+
+
+@pytest.mark.spec("req-tap-auth-saml-lockdown-5")
+def test_a_get_never_starts_a_saml_sign_in(idp: SyntheticIdp, settings: Any) -> None:
+    settings.TAP_AUTH_ONLY_PROVIDER = "teleport"
+    assert settings.SOCIALACCOUNT_LOGIN_ON_GET is False
+    response = https_client(HOST).get("/auth/saml/teleport/login/")
+    assert response.status_code == 200, "allauth's confirm page, not a redirect to the IdP"
+    assert idp.sso_url not in response.get("Location", "")
+
+
+@pytest.mark.spec("req-tap-auth-saml-lockdown-5")
+def test_settings_never_turn_on_a_get_start() -> None:
+    """Pinned at the source: every assignment of SOCIALACCOUNT_LOGIN_ON_GET in tap/settings.py is False,
+    under every branch, so no record (only_provider included) can turn it on (Q183a)."""
+    import ast
+    from pathlib import Path
+
+    import tap.settings
+
+    tree = ast.parse(Path(tap.settings.__file__).read_text())
+    values = [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "SOCIALACCOUNT_LOGIN_ON_GET" for t in node.targets)
+    ]
+    assert values and all(isinstance(v, ast.Constant) and v.value is False for v in values)
 
 
 # --- the one link command (owner ruling Q181c) ----------------------------------------------------------------

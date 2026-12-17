@@ -50,6 +50,7 @@ ENTRY: dict[str, Any] = {
     "want_message_signed": False,
     "subject_attribute": UID_OID,
     "email_attribute": "email",
+    "email_match": None,
 }
 
 
@@ -126,6 +127,15 @@ def _config(**changes: Any) -> ProviderConfig:
     return ProviderConfig.from_dict({**ENTRY, **changes})
 
 
+#: A stated SAML email match (owner ruling Q216a); the field-refusal cases each break one part of it.
+_MATCH: dict[str, Any] = {
+    "email_attribute": "email",
+    "issuer_vouches_for_email": True,
+    "allowed_domains": ["example.test"],
+    "allowed_emails": [],
+}
+
+
 def _section(*providers: dict[str, Any]) -> dict[str, Any]:
     return {"description": "test", "providers": list(providers)}
 
@@ -143,6 +153,7 @@ def _section(*providers: dict[str, Any]) -> dict[str, Any]:
         "want_message_signed",
         "subject_attribute",
         "email_attribute",
+        "email_match",
         "auto_provision",
     ],
 )
@@ -160,6 +171,12 @@ def test_every_required_field_is_stated(missing: str) -> None:
         pytest.param({"want_message_signed": "false"}, id="want-message-signed-string"),
         pytest.param({"allowed_domains": ["example.test"]}, id="oidc-field"),
         pytest.param({"secret": "x"}, id="secret"),
+        pytest.param({"email_match": {**_MATCH, "issuer_vouches_for_email": False}}, id="email-match-no-vouch"),
+        pytest.param({"email_match": {**_MATCH, "allowed_domains": []}}, id="email-match-no-domain"),
+        pytest.param(
+            {"email_match": {k: v for k, v in _MATCH.items() if k != "allowed_emails"}}, id="email-match-unstated"
+        ),
+        pytest.param({"email_match": {**_MATCH, "email_verified_claim": "x"}}, id="email-match-foreign-field"),
     ],
 )
 def test_the_schema_refuses_unusable_values(change: dict[str, Any]) -> None:
