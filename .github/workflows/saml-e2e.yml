@@ -31,7 +31,6 @@ jobs:
       SAML_E2E_COMPOSE_BASE: docker-compose.yml:docker-compose.ci.yml
       SAML_E2E_EDGE_IMAGE: tap-nginx:saml-e2e
       TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE: "false"
-      TAP_PLAYWRIGHT_VENV: ${{ runner.temp }}/tap-playwright
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -48,9 +47,14 @@ jobs:
           build-attempts: "1"
       - name: Build the TLS edge from this tree
         run: docker build -q -f docker/nginx/Dockerfile -t tap-nginx:saml-e2e .
+      # The `runner` context is not available in a job-level env, so the venv path is set per step.
       - name: Install the browser (drive-browser's hash-pinned Playwright, plus Chromium's system libraries)
+        env:
+          TAP_PLAYWRIGHT_VENV: ${{ runner.temp }}/tap-playwright
         run: |
           scripts/drive-browser install
           "$TAP_PLAYWRIGHT_VENV/bin/python" -m playwright install-deps chromium
       - name: Run the lane
+        env:
+          TAP_PLAYWRIGHT_VENV: ${{ runner.temp }}/tap-playwright
         run: scripts/saml-e2e
