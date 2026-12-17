@@ -191,6 +191,7 @@ def test_scan_observed_imports_skips_test_files_but_keeps_migrations(tmp_path: P
     _write(pkg, "migrations/0001_baseline.py", "import tap_plugin.aws_core\n")
     _write(pkg, "tests/test_x.py", "import tap_plugin.grid_fixtures\n")
     _write(pkg, "tests/factories.py", "import tap_plugin.roscale\n")
-    _write(pkg, "test_top.py", "import tap_plugin.sigstore_core\n")
     _write(pkg, "conftest.py", "import tap_plugin.gryphon_playground\n")
-    assert plugin_deps.scan_observed_imports(pkg, own_slug="samsite") == {"github_core", "aws_core"}
+    # A test_-prefixed name outside tests/ can be runtime code (a management command): still scanned.
+    _write(pkg, "management/commands/test_connection.py", "import tap_plugin.sigstore_core\n")
+    assert plugin_deps.scan_observed_imports(pkg, own_slug="samsite") == {"github_core", "aws_core", "sigstore_core"}

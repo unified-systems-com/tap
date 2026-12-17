@@ -29,7 +29,7 @@ The validator is a TAP feature, not a third-party lint layer. It should live ins
 | req-tap-plugin-validate-runs | [Runs Level](#runs-level) | Implemented | Service-layer smoke tests with rollback transaction |
 | req-tap-plugin-validate-identity | [Identity Coherence](#identity-coherence) | Implemented | Structure check: package-mode identity chain agrees on disk |
 | req-tap-plugin-validate-deps | [Declared Dependencies](#declared-dependencies) | Implemented | Structure check: cross-plugin imports are declared in depends_on |
-| req-tap-plugin-validate-scan-manifest | [Scan Manifest Matches](#scan-manifest-matches) | Implemented | Structure check: the committed scan manifest equals a fresh scan; missing warns (fails under `--strict`), differing fails |
+| req-tap-plugin-validate-scan-manifest | [Scan Manifest Matches](#scan-manifest-matches) | Partially Implemented | Structure check: the committed scan manifest equals a fresh scan; differing fails; missing is reported, and becomes a warning (a `--strict` failure) once the fleet ships manifests |
 | req-tap-plugin-validate-compat | [Compatibility Floor](#compatibility-floor) | Implemented | Structure check: `requires_tap` is declared and satisfied by the harness core |
 | req-tap-plugin-validate-version | [Version Form](#version-form) | Implemented | Structure check: `plugin_version` is a bare release number, never the `v`-prefixed tag |
 | req-tap-plugin-validate-repo | [Repository Scope](#repository-scope) | In Development | Opt-in structure checks on the repository SHELL: CODEOWNERS, the CI lanes, the reusable-caller pin and grant, the nightly lane's shape, the release lane, the waiver ledger |
@@ -296,7 +296,7 @@ This check, the per-commit `PluginDependencyConsistencyGuard` (`tap_plugins/guar
 ----
 RID: `req-tap-plugin-validate-scan-manifest`
 
-Status: `Implemented`
+Status: `Partially Implemented`
 
 A structure-level check holds the plugin's committed scan manifest (`req-tap-plugin-arch-scan-manifest`) equal to a fresh scan of its source. It is the CI half of the manifest's trust: the plugin report reads the file instead of scanning only because this check refused every release whose file was wrong.
 
@@ -304,13 +304,16 @@ A structure-level check holds the plugin's committed scan manifest (`req-tap-plu
 
 The `scan-manifest` check (structure level, no Django) builds the manifest the package should carry — `slug` and `plugin_version` from `tap-plugin.toml`, `observed_imports` from `tap.plugin_deps.scan_observed_imports` — and compares each field with the committed `tap_plugin/<slug>/<slug>.scan-manifest.json`. It shares one implementation (`tap_plugins.scan_manifest.check`) with `manage.py plugin_scan_manifest --check`. Plugin CI's conformance job runs `validate_plugin --strict`, so the check needs no new step in the reusable workflow.
 
+A missing manifest is reported, not warned, until the fleet ships one: `--strict` turns every warning into a failure, and each plugin's nightly row runs against core `main`, so a warning would turn every plugin red the night this lands, before its rollout. The gap stays visible meanwhile — the plugin report labels the plugin `manifest_missing` on every instance — and raising it to a warning (-4) is part of the rollout.
+
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-plugin-validate-scan-manifest-1 | Missing Warns | Implemented | A plugin without a scan manifest gets a warning naming the writer command, which `--strict` turns into a failure. | A local run reports it; CI refuses it |
+| req-tap-plugin-validate-scan-manifest-1 | Missing Is Reported | Implemented | A plugin without a scan manifest gets an informational message naming the writer command; the check does not fail. | Transitional; -4 replaces it |
 | req-tap-plugin-validate-scan-manifest-2 | Difference Fails | Implemented | A manifest that does not read against its schema, or whose `schema_version`, `slug`, `plugin_version` or `observed_imports` differs from a fresh scan, fails the check with each difference named. | |
 | req-tap-plugin-validate-scan-manifest-3 | Match Passes | Implemented | A manifest equal to a fresh scan passes. | |
+| req-tap-plugin-validate-scan-manifest-4 | Missing Warns | Proposed | Once every plugin ships a scan manifest, a missing one is a warning, which `--strict` (plugin CI) turns into a failure. | Raised with `req-tap-plugin-arch-scan-manifest-6` |
 
 ### Edge Naming Conformance
 ----

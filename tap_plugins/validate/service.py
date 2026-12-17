@@ -1,6 +1,6 @@
 """Plugin validation service.
 
-TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/936f73d91861 (derivation) — the
+TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/c8801db3e187 (derivation) — the
     validation capability's own package subtree, as the requirement locates it.
 
 Implements req-tap-plugin-validate-* from spec-tap-plugin-validation.md.
@@ -1207,13 +1207,17 @@ def _check_declared_dependencies(package_root: Path, manifest: Any, result: Vali
 def _check_scan_manifest(package_root: Path, result: ValidationResult) -> None:
     """Hold the committed scan manifest equal to a fresh scan of the package (plugin CI's match check).
 
-    A missing manifest WARNS, so ``--strict`` (plugin CI's conformance job) fails it while a local
-    run only reports it; an unreadable or out-of-date one FAILS everywhere, because the report would
-    otherwise distrust it on every instance without anyone being told at release time.
+    A missing manifest is REPORTED (info) while the fleet adopts it: plugin CI runs ``--strict``,
+    which turns any warning into a failure, and every plugin's nightly row runs against core
+    ``main``, so a warning here would turn the whole fleet red the day this lands. The report
+    labels such a plugin ``manifest_missing`` on every instance, so the gap stays visible.
+    Raising it to a warning is ``req-tap-plugin-validate-scan-manifest-4``. An unreadable or
+    out-of-date manifest FAILS everywhere, because the report would otherwise distrust it on every
+    instance without anyone being told at release time.
 
-    TAP-IMPLEMENTS: req-tap-plugin-validate-scan-manifest@f5237957c420/49ef9004c9f0 (enforcement) — the
-        plugin-CI call site: validate_plugin --strict refuses a plugin whose committed manifest is
-        missing or differs from a fresh scan.
+    TAP-IMPLEMENTS: req-tap-plugin-validate-scan-manifest@895b099a0188/d6e7843d8802 (enforcement) — the
+        plugin-CI call site: validate_plugin refuses a plugin whose committed manifest differs from
+        a fresh scan, and reports one that has none.
     """
     from tap_plugins import scan_manifest
 
@@ -1226,7 +1230,7 @@ def _check_scan_manifest(package_root: Path, result: ValidationResult) -> None:
         return
     rel = outcome.path.name
     if outcome.missing:
-        check.warn(
+        check.info(
             f"no {rel} — write it with `manage.py plugin_scan_manifest <plugin repo>` and commit it, or the "
             "plugin report scans this plugin's source on every call (req-tap-plugin-arch-scan-manifest)",
             path=rel,

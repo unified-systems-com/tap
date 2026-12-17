@@ -227,7 +227,7 @@ def resolve_observed_imports(
     than the release tag's installs as a development or local version that cannot equal the
     released ``plugin_version`` the manifest carries.
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-scan-manifest@de6fff547a88/cde2694252c3 (derivation) — the
+    TAP-IMPLEMENTS: req-tap-plugin-arch-scan-manifest@61630f18d0f6/cde2694252c3 (derivation) — the
         single trust decision for a manifest's facts, and the label that says which source the
         report used and why.
     """

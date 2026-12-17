@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tap.plugin_identity import NAMESPACE_PACKAGE
-from tap.source_scan import default_out_of_scope, first_party_source_roots, iter_parsed_sources
+from tap.source_scan import first_party_source_roots, iter_parsed_sources
 
 # The PEP 420 namespace every package-mode plugin imports under (req-tap-plugin-arch-identity-3).
 # Declared once in tap.plugin_identity (stdlib-only, so pre-Django callers can import it).
@@ -59,8 +59,14 @@ def _tap_plugin_segment(dotted: str) -> str | None:
 
 
 def _runtime_out_of_scope(scoped: Path) -> bool:
-    """True for a test file: the observed-import scan counts runtime imports only."""
-    return default_out_of_scope(scoped, tests=True, migrations=False)
+    """True for a test file: anything under a ``tests`` directory, and ``conftest.py``.
+
+    Deliberately narrower than ``tap.source_scan.default_out_of_scope``: a ``test_*.py`` name is not
+    enough, because runtime code can carry one (a management command ``test_connection.py``), and a
+    runtime import missed here would pass the boot gate undeclared. Plugin tests live in ``tests/``
+    (``req-tap-plugin-arch-tests``), so the directory rule is what excludes them.
+    """
+    return "tests" in scoped.parts[1:] or scoped.name == "conftest.py"
 
 
 def scan_observed_imports(package_dir: Path, own_slug: str) -> set[str]:
@@ -70,12 +76,13 @@ def scan_observed_imports(package_dir: Path, own_slug: str) -> set[str]:
     ``from tap_plugin.x[.…] import …`` (absolute imports only). The plugin's own slug is
     excluded. Unparseable files are skipped (they surface elsewhere), never fatal here.
 
-    Test files are out of scope — a ``tests`` directory, ``test_*.py`` and ``conftest.py``, the
-    shared ``default_out_of_scope`` predicate — because a test may import a plugin the code under
-    test never does (a fixture plugin, a sibling it exercises against), and only what the plugin
-    imports at run time is a dependency. Migrations stay in scope: they run on every install.
+    Test files are out of scope — anything under a ``tests`` directory, and ``conftest.py`` —
+    because a test may import a plugin the code under test never does (a fixture plugin, a sibling
+    it exercises against), and only what the plugin imports at run time is a dependency. A
+    ``test_*.py`` name alone does not exclude a file, and migrations stay in scope: both can be code
+    that runs on an install.
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-dependencies@18daee93ffa5/c10f770ec241 (derivation) — the one
+    TAP-IMPLEMENTS: req-tap-plugin-arch-dependencies@b6288beab127/c10f770ec241 (derivation) — the one
         observed-import scan behind the boot gate, the validator, the scan manifest and the report, so all four count
         runtime imports only.
     """

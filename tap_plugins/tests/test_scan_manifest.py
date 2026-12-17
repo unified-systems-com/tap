@@ -75,11 +75,11 @@ def test_manifest_counts_runtime_imports_only(tmp_path: Path) -> None:
             "migrations/0001_baseline.py": "from tap_plugin.migration_dep import x\n",
             "tests/test_logic.py": "import tap_plugin.test_only_dep\n",
             "tests/helpers.py": "import tap_plugin.helper_only_dep\n",
-            "test_top.py": "import tap_plugin.top_test_dep\n",
+            "management/commands/test_connection.py": "import tap_plugin.command_dep\n",
             "conftest.py": "import tap_plugin.conftest_dep\n",
         },
     )
-    assert scan_manifest.build(pkg)["observed_imports"] == ["migration_dep", "runtime_dep"]
+    assert scan_manifest.build(pkg)["observed_imports"] == ["command_dep", "migration_dep", "runtime_dep"]
 
 
 # --- CI match check ------------------------------------------------------------------------------
@@ -114,12 +114,13 @@ def test_check_reports_an_unreadable_manifest(tmp_path: Path) -> None:
 
 
 @pytest.mark.spec("req-tap-plugin-validate-scan-manifest-1")
-def test_validator_warns_on_a_missing_manifest(tmp_path: Path) -> None:
+def test_validator_reports_a_missing_manifest_without_failing_strict(tmp_path: Path) -> None:
     result = ValidationResult(ok=True, level="structure", plugin_path=str(tmp_path), strict=False)
     _check_scan_manifest(_plugin(tmp_path), result)
     (check,) = result.checks
-    assert check.id == "scan-manifest" and check.status == "warn"
-    assert "plugin_scan_manifest" in check.messages[0].text
+    assert check.id == "scan-manifest" and check.status == "pass"
+    (message,) = check.messages
+    assert message.severity == "info" and "plugin_scan_manifest" in message.text
 
 
 @pytest.mark.spec("req-tap-plugin-validate-scan-manifest-2")
