@@ -423,7 +423,7 @@ _MINT_AUTH = {
         "enabled": True,
         "access_token_lifetime_seconds": 3600,
         "refresh_token_lifetime_seconds": 2592000,
-        "signing_key_secret": "agent-oauth",
+        "signing_key_ref": "agent-oauth",
     }
 }
 

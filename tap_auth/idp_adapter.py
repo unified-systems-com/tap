@@ -142,9 +142,9 @@ def _configured_private_keys() -> tuple[Any, ...]:
     from allauth.idp.oidc.models import PrivateKey
 
     block = getattr(settings, "TAP_AGENT_OAUTH", {}) or {}
-    key = block.get("signing_key_secret")
+    key = block.get("signing_key_ref")
     if not key:
-        raise SigningKeyError("auth.agent_oauth.signing_key_secret is not stated")
+        raise SigningKeyError("auth.agent_oauth.signing_key_ref is not stated")
     return (PrivateKey(pem=load_signing_key_pem(str(key))),)
 
 
