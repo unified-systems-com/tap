@@ -52,7 +52,9 @@ class LinkContract:
 #: (Q184a): allauth's own account rows, no email auto-join, sign-up only through ``auto_provision``. They have
 #: no ``ExternalIdentity`` link command. ``saml`` and ``idp_jwt`` link only through this service (Q216).
 CONTRACTS: dict[str, LinkContract] = {
-    "saml": LinkContract("subject_attribute", ("idp_entity_id", "subject_attribute"), True, "none: a link or email_match"),
+    "saml": LinkContract(
+        "subject_attribute", ("idp_entity_id", "subject_attribute"), True, "none: a link or email_match"
+    ),
     "idp_jwt": LinkContract("user_claim", ("issuer", "user_claim"), True, "none: a link or email_match"),
     "openid_connect": LinkContract("sub", (), False, "auto_provision"),
     "github_oauth": LinkContract("numeric user id", (), False, "auto_provision"),
@@ -229,9 +231,11 @@ def auto_join_by_email(target: LinkTarget, *, subject: str, user: Any) -> Any | 
         return None
     try:
         with transaction.atomic():
-            if ExternalIdentity.objects.select_for_update().filter(
-                provider_id=target.link_provider_id, subject=subject
-            ).exists():
+            if (
+                ExternalIdentity.objects.select_for_update()
+                .filter(provider_id=target.link_provider_id, subject=subject)
+                .exists()
+            ):
                 return None
             link = ExternalIdentity.objects.create(
                 provider_id=target.link_provider_id,

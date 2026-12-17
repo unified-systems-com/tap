@@ -54,7 +54,6 @@ def _passkeys_enabled(view: Any) -> Any:
     return wrapped
 
 
-
 def saml_buttons() -> list[dict[str, str]]:
     """The SAML sign-in buttons TAP's login page shows (req-tap-auth-saml-lockdown-4, owner ruling Q183b).
 

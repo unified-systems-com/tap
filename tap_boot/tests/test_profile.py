@@ -479,4 +479,3 @@ def test_a_saml_provider_consumes_no_secret(boot_dir, caplog):
     _write(boot_dir, "p", {"version": 1, "auth": {"description": "test", "providers": [saml]}})
     load_profile("p")
     assert "[b5e3]" not in caplog.text
-

@@ -219,7 +219,9 @@ def test_an_email_outside_the_rule_joins_no_one(
 def test_a_shared_email_joins_no_one(idp: SyntheticIdp, ada: Any, settings: Any, django_user_model: Any) -> None:
     django_user_model.objects.create_user(username="ada2", email="ada@example.test", password="x")
     _with_match(settings, idp)
-    assert _sign_in(https_client(HOST), idp, {UID_OID: ["ada-teleport"], "email": ["ada@example.test"]}).status_code == 403
+    assert (
+        _sign_in(https_client(HOST), idp, {UID_OID: ["ada-teleport"], "email": ["ada@example.test"]}).status_code == 403
+    )
     assert not ExternalIdentity.objects.filter(subject="ada-teleport").exists()
 
 
@@ -470,7 +472,11 @@ def test_under_only_provider_an_also_allowed_saml_provider_gets_no_button(idp: S
 @pytest.mark.spec("req-tap-auth-saml-lockdown-4")
 def test_the_login_page_shows_one_post_button_per_saml_provider(idp: SyntheticIdp, settings: Any) -> None:
     other = _entry(idp, id="okta", display_name="Okta")
-    settings.TAP_AUTH_PROVIDERS = [_entry(idp), other, {"id": "google", "type": "openid_connect"}]
+    settings.TAP_AUTH_PROVIDERS = [
+        _entry(idp),
+        other,
+        {"id": "google", "type": "openid_connect", "display_name": "Google"},
+    ]
     settings.SOCIALACCOUNT_PROVIDERS = build_socialaccount_providers([_entry(idp), other])
     settings.TAP_AUTH_ONLY_PROVIDER = None
     settings.TAP_PASSKEYS_ENABLED = True

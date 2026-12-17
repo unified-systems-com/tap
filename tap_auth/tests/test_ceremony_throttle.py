@@ -169,7 +169,7 @@ def test_saml_sign_in_start_is_throttled_by_name_on_post_and_a_get_spends_nothin
     factory = RequestFactory()
 
     def request(method: str) -> HttpRequest:
-        req = getattr(factory, method)("/auth/saml/idp/login/")
+        req = factory.post("/auth/saml/idp/login/") if method == "post" else factory.get("/auth/saml/idp/login/")
         req.resolver_match = ResolverMatch(_view, (), {}, url_name="saml_login")
         return req
 
@@ -208,7 +208,7 @@ def test_a_namespaced_route_is_still_throttled(settings):
     factory = RequestFactory()
 
     def request() -> HttpRequest:
-        req = factory.get("/auth/saml/idp/login/")
+        req = factory.post("/auth/saml/idp/login/")
         req.resolver_match = ResolverMatch(_view, (), {}, url_name="saml_login", namespaces=["saml"])
         return req
 

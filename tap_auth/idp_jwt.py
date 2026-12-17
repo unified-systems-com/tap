@@ -450,8 +450,10 @@ def _principal(issuer: IdpJwtIssuer, claims: Mapping[str, Any]) -> IdpJwtVerdict
 
         target = LinkTarget(PROVIDER_TYPE, issuer.id, link_provider_id(issuer), "", "")
         if auto_join_by_email(target, subject=subject, user=user) is None:
-            return _principal(issuer, claims) if _has_link(issuer, subject) else _fail(
-                issuer, "unknown_principal", subject, "none"
+            return (
+                _principal(issuer, claims)
+                if _has_link(issuer, subject)
+                else _fail(issuer, "unknown_principal", subject, "none")
             )
         path = "email"
     if not holds_delegation(user):
