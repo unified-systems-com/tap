@@ -409,7 +409,8 @@ Owner ruling Q179 ("Q179 yes"): a real IdP in a dev/test profile, an opt-in lane
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-auth-saml-e2e-1 | Linked User Signs In | Implemented | Keycloak user `ada`, linked only by the boot record, signs in at Keycloak in a real browser and reaches TAP's home page, behind the login wall, with a TAP session. | Evidence: `scripts/saml-e2e` (`drive.py`, journey 1); not a pytest test |
+| req-tap-auth-saml-e2e-1 | Linked User Signs In | Implemented | Keycloak user `ada`, linked only by the boot record, opens TAP's home page in a real browser. The login wall sends her to TAP's login page, she clicks its Keycloak button (a POST, Q183b), signs in at Keycloak, and reaches the home page with a TAP session. | Evidence: `scripts/saml-e2e` (`drive.py`, journey 1); not a pytest test |
+| req-tap-auth-saml-e2e-4 | No GET Start Against A Real IdP | Implemented | In the same browser, a GET of the provider's `saml_login` stays on TAP and never reaches Keycloak. | Q183a. Evidence: `scripts/saml-e2e` (`drive.py`, journey 0) |
 | req-tap-auth-saml-e2e-2 | Unlinked User Refused | Implemented | Keycloak user `eve`, with no link, signs in at Keycloak and TAP refuses her as not linked, with no TAP session. | Evidence: `scripts/saml-e2e` (`drive.py`, journey 2) |
 | req-tap-auth-saml-e2e-3 | Test Only | Implemented | The IdP, its realm and the `saml_e2e` record are used by the lane alone: no shipped image, product compose file or other workflow reads them, and nothing secret is committed. | |
 
