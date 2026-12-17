@@ -244,7 +244,9 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
         - The subject is the declared ``subject_attribute``'s value. allauth falls back to the NameID when it is
           absent; TAP refuses that (``subject_missing``, req-tap-auth-saml-identity-5).
         - The link must be active and bound to this provider's current IdP entity ID and subject attribute
-          (req-tap-auth-saml-identity-6); otherwise ``identity_not_linked``, and nothing is created (-1, -4).
+          (req-tap-auth-saml-identity-6); otherwise ``identity_not_linked``, and no user is created (-1, -4).
+        - Failing a link, and only for a subject with no link row at all, the provider's stated ``email_match``
+          may join the one active user with the asserted email; that writes the link (-7, -8; Q216).
         - An inactive TAP user is refused whatever the IdP says (req-tap-auth-saml-session-3).
         - allauth's own ``SocialAccount`` follows the link: TAP's ``ExternalIdentity`` is the authority, so a
           relinked subject signs in as the user it is linked to now.
@@ -282,6 +284,8 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
             .select_related("user")
             .first()
         )
+        if link is None:
+            link = self._saml_email_join(config, claims, subject)
         if link is None or not link.user.is_active:
             raise self._denial(
                 request,
@@ -312,6 +316,31 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
         link.save(update_fields=["last_login", "last_seen"])
         # Which provider this session came from, for the logout redirect (req-tap-auth-saml-session-2).
         request.session[SAML_PROVIDER_SESSION_KEY] = provider_id
+
+    @staticmethod
+    def _saml_email_join(config: Any, claims: dict[str, Any], subject: str) -> Any | None:
+        """The link an email match writes for ``subject``, or ``None`` (owner rulings Q184, Q216).
+
+        Acts only when the provider states ``email_match`` with ``issuer_vouches_for_email: true``; SAML has
+        no verified flag, so the operator's vouch is what lets it act. ``auto_join_by_email`` refuses when any
+        row exists for the subject, so a deactivated link is never bypassed.
+        """
+        from tap_auth.identity_links import auto_join_by_email, resolve_provider, user_for_email
+
+        match = config.config.get("email_match")
+        if not isinstance(match, dict) or match.get("issuer_vouches_for_email") is not True:
+            return None
+        values = claims.get(str(match.get("email_attribute", "")))
+        if isinstance(values, (list, tuple)):
+            values = values[0] if len(values) == 1 else None
+        user = user_for_email(
+            values,
+            allowed_domains=frozenset(str(d).strip().lower() for d in match.get("allowed_domains") or ()),
+            allowed_emails=frozenset(str(e).strip().lower() for e in match.get("allowed_emails") or ()),
+        )
+        if user is None:
+            return None
+        return auto_join_by_email(resolve_provider(config.id), subject=subject, user=user)
 
     def is_open_for_signup(self, request: HttpRequest, sociallogin: SocialLogin) -> bool:
         # Social provisioning must NOT be gated by the LOCAL public-signup toggle.

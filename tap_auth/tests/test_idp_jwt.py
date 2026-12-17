@@ -19,6 +19,7 @@ from typing import Any
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
+from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -536,7 +537,44 @@ def test_a_verified_email_matches_an_existing_user(
     response = _post(_token(signing_key, sub="dana-sub", email="dana@example.test", email_verified=True))
     assert response.status_code == 200, response.content
     assert response.json()["user"] == "dana-tap"
-    assert not ExternalIdentity.objects.filter(subject="dana-sub").exists()  # nothing created
+    assert get_user_model().objects.filter(username="dana-tap").count() == 1  # no user created
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-10")
+def test_the_first_email_match_writes_the_link_and_later_calls_use_it(
+    jwks: _Jwks, signing_key: Any, email_issuer: None, dana: Any, settings: Any, caplog: Any
+) -> None:
+    caplog.set_level(logging.WARNING, logger="tap_auth")
+    first = _post(_token(signing_key, sub="dana-sub", email="dana@example.test", email_verified=True))
+    assert first.status_code == 200 and first.json()["user"] == "dana-tap"
+    (link,) = ExternalIdentity.objects.filter(subject="dana-sub")
+    issuer = idp_jwt.issuers()[0]
+    assert (link.provider_id, link.provider_type, link.user, link.status) == (
+        idp_jwt.link_provider_id(issuer),
+        "idp_jwt",
+        dana,
+        ExternalIdentityStatus.ACTIVE,
+    )
+    assert "[e3a3]" in caplog.text and "reason='email_match'" in caplog.text
+    # Later calls take the link, even with the email changed and the issuer's email_match removed.
+    dana.email = "dana@elsewhere.test"
+    dana.save(update_fields=["email"])
+    settings.TAP_IDP_JWT_ISSUERS = [dict(ISSUER_ENTRY)]
+    later = _post(_token(signing_key, sub="dana-sub"))
+    assert later.status_code == 200 and later.json()["user"] == "dana-tap"
+    assert ExternalIdentity.objects.filter(subject="dana-sub").count() == 1
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-10")
+def test_an_unlinked_caller_is_never_re_joined_by_email(
+    jwks: _Jwks, signing_key: Any, email_issuer: None, dana: Any, caplog: Any
+) -> None:
+    token = _token(signing_key, sub="dana-sub", email="dana@example.test", email_verified=True)
+    assert _post(token).status_code == 200
+    ExternalIdentity.objects.filter(subject="dana-sub").update(status=ExternalIdentityStatus.DEACTIVATED)
+    assert _post(token).status_code == 401
+    assert _audits(caplog)[-1]["credential_handle"].startswith("teleport-test:link:")
+    assert ExternalIdentity.objects.get(subject="dana-sub").status == ExternalIdentityStatus.DEACTIVATED
 
 
 @pytest.mark.spec("req-tap-auth-idp-jwt-9")
