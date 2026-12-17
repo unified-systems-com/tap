@@ -83,6 +83,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, Final
@@ -548,7 +549,15 @@ def tap_allauth_urlpatterns() -> list[Any]:
 #: unchanged; only the view is. ``saml_finish_acs``: allauth validates and logs in within one method, and
 #: TAP's checks on the signed assertion and its single-use request consume must run between the two
 #: (tap_auth/specs/spec-tap-auth-saml-v0.md, req-tap-auth-saml-assertion).
-PROVIDER_VIEW_OVERRIDES: Final[dict[str, str]] = {"saml_finish_acs": "tap_auth.saml_finish.finish_acs"}
+#: Each value loads its view on call: the import is deferred (the SAML provider app is installed only where a
+#: record names one) and is a plain ``from ... import``, never a module named by data.
+def _saml_finish_acs_view() -> Any:
+    from tap_auth.saml_finish import finish_acs
+
+    return finish_acs
+
+
+PROVIDER_VIEW_OVERRIDES: Final[dict[str, Callable[[], Any]]] = {"saml_finish_acs": _saml_finish_acs_view}
 
 
 def _override_views(patterns: list[Any]) -> list[Any]:
@@ -566,8 +575,7 @@ def _override_views(patterns: list[Any]) -> list[Any]:
                 )
             )
         elif getattr(pattern, "name", None) in PROVIDER_VIEW_OVERRIDES:
-            module, _, attr = PROVIDER_VIEW_OVERRIDES[pattern.name].rpartition(".")
-            view = getattr(import_module(module), attr)
+            view = PROVIDER_VIEW_OVERRIDES[pattern.name]()
             out.append(URLPattern(pattern.pattern, view, pattern.default_args, pattern.name))
         else:
             out.append(pattern)
