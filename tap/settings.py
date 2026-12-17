@@ -1019,12 +1019,9 @@ TAP_AUTH_ONLY_PROVIDER = _LOCKDOWN["only_provider"]
 TAP_PASSKEYS_ENABLED = _LOCKDOWN["passkeys_enabled"]
 TAP_AUTH_PROVIDERS = providers_allowed_beside(TAP_AUTH_PROVIDERS, TAP_AUTH_ONLY_PROVIDER)
 SOCIALACCOUNT_PROVIDERS = build_socialaccount_providers(TAP_AUTH_PROVIDERS)
-if TAP_AUTH_ONLY_PROVIDER:
-    # The login wall sends a signed-out person straight to the IdP (one sign-in, Q134b), so the SAML start is a
-    # GET: allauth otherwise shows a confirm page on GET. The start is throttled per client
-    # (req-tap-auth-passkey-webauthn-17), and every other sign-in door is stated off or allowed.
-    LOGIN_URL = f"/auth/saml/{TAP_AUTH_ONLY_PROVIDER}/login/"
-    SOCIALACCOUNT_LOGIN_ON_GET = True
+# Under only_provider the login wall still sends a signed-out person to TAP's login page (LOGIN_URL), which then
+# shows that provider's one POST button (req-tap-auth-saml-lockdown, owner ruling Q183b). SOCIALACCOUNT_LOGIN_ON_GET
+# stays False above in every case (Q183a): no sign-in is ever started by a GET.
 
 # SAML (spec-tap-auth-saml-v0): allauth's saml provider app is installed only when the record names a
 # `saml` provider, so its routes mount and xmlsec imports only there (S1). A record that names one on an

@@ -24,6 +24,20 @@ assertion verifies. Self-contained, styled with the shared auth.css.
     <main class="tap-auth-main">
         <div class="tap-auth-card">
             <h1 class="tap-auth-title">Sign in</h1>
+            {% comment %}
+            One POST form per serving SAML provider (req-tap-auth-saml-lockdown-4, owner ruling Q183b). A POST,
+            never a link: SOCIALACCOUNT_LOGIN_ON_GET stays False (Q183a), so only this form starts a sign-in.
+            Under auth.only_provider this is the page's only control.
+            {% endcomment %}
+            {% for provider in saml_buttons %}
+            <form method="post" action="{% url 'saml_login' organization_slug=provider.id %}" class="tap-auth-provider-form">
+                {% csrf_token %}
+                <input type="hidden" name="process" value="login">
+                {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+                <button type="submit" class="tap-auth-btn" data-saml-provider="{{ provider.id }}">Sign in with {{ provider.label }}</button>
+            </form>
+            {% endfor %}
+            {% if passkeys_offered %}
             {% if canonical_login_url %}
             {% comment %}
             req-tap-auth-passkey-rollout-6: this request's origin is one the passkey
@@ -45,6 +59,7 @@ assertion verifies. Self-contained, styled with the shared auth.css.
             </p>
             <button id="login-btn" type="button" class="tap-auth-btn">Sign in with a passkey</button>
             <p id="status" class="tap-auth-sub" role="status" aria-live="polite"></p>
+            {% endif %}
             {% if local_password_enabled %}
             <p class="tap-auth-sub">
                 <a class="tap-auth-link" href="{% url 'account_login' %}{% if next %}?next={{ next|urlencode }}{% endif %}">Sign in with a password instead</a>
@@ -52,6 +67,7 @@ assertion verifies. Self-contained, styled with the shared auth.css.
             {% endif %}
         </div>
     </main>
+    {% if passkeys_offered %}
     <script>
     (function () {
         "use strict";
@@ -157,5 +173,6 @@ assertion verifies. Self-contained, styled with the shared auth.css.
         btn.addEventListener("click", signIn);
     })();
     </script>
+    {% endif %}
 </body>
 </html>

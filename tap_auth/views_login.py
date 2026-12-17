@@ -38,7 +38,8 @@ _CHALLENGE_KIND = "auth"
 
 def _passkeys_enabled(view: Any) -> Any:
     """404 when the record turns passkey sign-in off (``auth.passkeys_enabled: false``,
-    req-tap-auth-saml-lockdown-2): the page and its options and verify endpoints do not exist."""
+    req-tap-auth-saml-lockdown-2): the ceremony's options and verify endpoints do not exist. The page
+    itself still serves, without a passkey control, because it carries the SAML button (Q183b)."""
     import functools
 
     from django.http import Http404
@@ -53,8 +54,26 @@ def _passkeys_enabled(view: Any) -> Any:
     return wrapped
 
 
+def saml_buttons() -> list[dict[str, str]]:
+    """The SAML sign-in buttons TAP's login page shows (req-tap-auth-saml-lockdown-4, owner ruling Q183b).
 
-@_passkeys_enabled
+    One per serving ``saml`` provider, in record order, each ``{"id", "label"}``. Under
+    ``auth.only_provider`` only that provider's button: providers stating ``also_allowed: true`` keep
+    their routes but get no button ("just that one button"). Settings already dropped the providers that
+    do not serve (``providers_allowed_beside``), so a provider with no app never gets a button.
+    """
+    only = getattr(settings, "TAP_AUTH_ONLY_PROVIDER", None)
+    buttons = []
+    for provider in getattr(settings, "TAP_AUTH_PROVIDERS", None) or []:
+        if not isinstance(provider, dict) or provider.get("type") != "saml" or not provider.get("id"):
+            continue
+        if only and provider["id"] != only:
+            continue
+        provider_id = str(provider["id"])
+        buttons.append({"id": provider_id, "label": str(provider.get("display_name") or provider_id)})
+    return buttons
+
+
 @require_GET
 @ensure_csrf_cookie
 def login_page(request: HttpRequest) -> HttpResponse:
@@ -75,14 +94,23 @@ def login_page(request: HttpRequest) -> HttpResponse:
     the browser rejects RP-ID ``localhost`` before any prompt appears. Detecting the
     mismatch server-side lets the page say "sign in over there" BEFORE the click,
     instead of a dead button and a post-hoc SecurityError message.
+
+    The page also offers each serving SAML provider as a POST button (``saml_buttons``, Q183b). It is
+    served whatever ``auth.passkeys_enabled`` says, because under ``auth.only_provider`` it is where the
+    login wall sends people (req-tap-auth-saml-lockdown-2/-3). There it shows only the one SAML button:
+    no passkey control and no password link. With passkeys off, the ceremony endpoints still answer 404.
     """
+    lockdown = bool(getattr(settings, "TAP_AUTH_ONLY_PROVIDER", None))
+    passkeys = getattr(settings, "TAP_PASSKEYS_ENABLED", True) and not lockdown
     return render(
         request,
         "tap_web/auth/passkey_login.html",
         {
             "next": _safe_next(request),
-            "local_password_enabled": settings.TAP_LOCAL_PASSWORD_ENABLED,
-            "canonical_login_url": _canonical_login_url(request),
+            "local_password_enabled": settings.TAP_LOCAL_PASSWORD_ENABLED and not lockdown,
+            "passkeys_offered": passkeys,
+            "saml_buttons": saml_buttons(),
+            "canonical_login_url": _canonical_login_url(request) if passkeys else None,
         },
     )
 
