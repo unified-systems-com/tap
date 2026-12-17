@@ -273,3 +273,28 @@ def test_command_refuses_to_write_into_a_package_install(monkeypatch: pytest.Mon
     )
     with pytest.raises(CommandError, match="installed as a package"):
         call_command("plugin_scan_manifest", slug)
+
+
+@pytest.mark.spec("req-tap-plugin-arch-scan-manifest-2")
+@pytest.mark.parametrize("slug", ["../escape", "/etc/evil", "Not-A-Slug", ""])
+def test_writer_refuses_a_slug_that_is_not_a_plugin_slug(tmp_path: Path, slug: str) -> None:
+    pkg = tmp_path / "tap_plugin" / "sample"
+    pkg.mkdir(parents=True)
+    (pkg / "tap-plugin.toml").write_text(f'slug = "{slug}"\nplugin_version = "1.0.0"\n', encoding="utf-8")
+    (pkg / "logic.py").write_text("x = 1\n", encoding="utf-8")
+    with pytest.raises(scan_manifest.ScanManifestError, match="valid plugin `slug`"):
+        scan_manifest.write(pkg)
+    assert not list(tmp_path.rglob("*.scan-manifest.json"))
+
+
+@pytest.mark.spec("req-tap-plugin-arch-scan-manifest-2")
+def test_command_refuses_to_write_a_path_inside_site_packages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sysconfig
+
+    pkg = _plugin(tmp_path)
+    monkeypatch.setattr(sysconfig, "get_paths", lambda: {"purelib": str(tmp_path), "platlib": str(tmp_path)})
+    with pytest.raises(CommandError, match="installed package"):
+        call_command("plugin_scan_manifest", str(pkg))
+    assert not (pkg / "sample.scan-manifest.json").exists()
+    with pytest.raises(CommandError, match="missing"):  # checking an installed copy is still allowed
+        call_command("plugin_scan_manifest", str(pkg), "--check")

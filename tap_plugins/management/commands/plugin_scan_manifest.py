@@ -7,13 +7,15 @@
     manage.py plugin_scan_manifest <slug> --check    # the same, for a loaded plugin's installed package
 
 ``<path>`` is a plugin repository root or its ``tap_plugin/<slug>/`` package directory. A slug names a
-loaded plugin; writing through a slug is allowed only for a checkout (editable or path) install, so
-the command never writes into an installed package. Plugin CI runs the same check through
+loaded plugin; writing through a slug is allowed only for a checkout (editable or path) install, and
+writing to a path inside the interpreter's site-packages is refused, so the command never writes
+into an installed package. Plugin CI runs the same check through
 ``validate_plugin`` (its ``scan-manifest`` check), which needs no Django.
 """
 
 from __future__ import annotations
 
+import sysconfig
 from pathlib import Path
 from typing import Any
 
@@ -59,9 +61,14 @@ class Command(BaseCommand):
         path = Path(target)
         if path.is_dir():
             try:
-                return scan_manifest.resolve_package_dir(path)
+                package_dir = scan_manifest.resolve_package_dir(path)
             except scan_manifest.ScanManifestError as exc:
                 raise CommandError(str(exc)) from exc
+            if writing and _inside_site_packages(package_dir):
+                raise CommandError(
+                    f"{package_dir} is an installed package; write its manifest in its repository checkout instead"
+                )
+            return package_dir
         return self._loaded_package_dir(target, writing=writing)
 
     def _loaded_package_dir(self, slug: str, *, writing: bool) -> Path:
@@ -84,3 +91,10 @@ class Command(BaseCommand):
                     "the installed copy (pass the checkout's path)"
                 )
         return Path(config.path)
+
+
+def _inside_site_packages(path: Path) -> bool:
+    """True when *path* lies under this interpreter's purelib or platlib (an installed copy)."""
+    real = path.resolve()
+    roots = {Path(sysconfig.get_paths()[key]).resolve() for key in ("purelib", "platlib")}
+    return any(real.is_relative_to(root) for root in roots)

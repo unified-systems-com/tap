@@ -132,7 +132,7 @@
                 "items": { "type": "string" }
               },
               "undeclared_imports": {
-                "description": "observed_imports minus depends_on — cross-plugin imports NOT declared. Empty in a healthy instance (the pre-boot consistency gate fails closed on any); non-empty means the gate was bypassed or the report drifted.",
+                "description": "observed_imports minus depends_on — cross-plugin imports NOT declared. Empty in a healthy instance (the pre-boot consistency gate live-scans and fails closed on any). When `observed_imports_source.source` is `live_scan`, non-empty means the gate was bypassed or the installed code drifted; when it is `manifest`, these come from the release's committed scan manifest, not from reading the installed files, and the pre-boot gate remains the live check.",
                 "type": "array",
                 "items": { "type": "string" }
               },

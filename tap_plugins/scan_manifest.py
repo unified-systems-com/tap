@@ -29,6 +29,7 @@ from typing import Any
 
 from tap import plugin_deps
 from tap.jsonfiles import JsonFileError, load_json_file
+from tap.plugin_identity import valid_slug
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "scan-manifest.schema.json"
 
@@ -90,8 +91,9 @@ def _read_plugin_identity(package_dir: Path) -> tuple[str, str]:
         raise ScanManifestError(f"cannot read {toml_path}: {exc}") from exc
     slug = raw.get("slug")
     version = raw.get("plugin_version")
-    if not isinstance(slug, str) or not slug:
-        raise ScanManifestError(f"{toml_path} declares no string `slug`")
+    if not isinstance(slug, str) or not valid_slug(slug):
+        # The slug names the manifest file, so only the canonical alphabet may reach a path.
+        raise ScanManifestError(f"{toml_path} declares no valid plugin `slug` (got {slug!r})")
     if not isinstance(version, str) or not version:
         raise ScanManifestError(f"{toml_path} declares no string `plugin_version`")
     return slug, version
@@ -121,6 +123,8 @@ def write(package_dir: Path) -> Path:
     """Scan *package_dir* and write its scan manifest; returns the path written."""
     document = build(package_dir)
     path = manifest_path(package_dir, document["slug"])
+    if path.parent != package_dir:  # belt: valid_slug already excludes separators
+        raise ScanManifestError(f"refusing to write {path}: outside {package_dir}")
     try:
         path.write_text(render(document), encoding="utf-8")
     except OSError as exc:
@@ -223,7 +227,7 @@ def resolve_observed_imports(
     than the release tag's installs as a development or local version that cannot equal the
     released ``plugin_version`` the manifest carries.
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-scan-manifest@7ae15476c957/cde2694252c3 (derivation) — the
+    TAP-IMPLEMENTS: req-tap-plugin-arch-scan-manifest@de6fff547a88/cde2694252c3 (derivation) — the
         single trust decision for a manifest's facts, and the label that says which source the
         report used and why.
     """
