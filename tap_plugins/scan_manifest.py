@@ -169,8 +169,10 @@ def check(package_dir: Path) -> CheckOutcome:
     """
     expected = build(package_dir)
     path = manifest_path(package_dir, expected["slug"])
-    if not path.is_file():
+    if not _present(path):
         return CheckOutcome(path=path, missing=True, problems=())
+    if not path.is_file():
+        return CheckOutcome(path=path, missing=False, problems=("present but not a regular file",))
     try:
         committed = read(path)
     except ScanManifestError as exc:
@@ -196,14 +198,19 @@ class ObservedImports:
         return {"source": self.source, "reason": self.reason, "detail": self.detail}
 
 
+def _present(path: Path) -> bool:
+    """True when anything sits at *path*: a file, a directory, or a symlink, dangling or not."""
+    return path.exists() or path.is_symlink()
+
+
 def _versions_equal(a: str, b: str) -> bool:
-    """PEP 440 equality, falling back to string equality for a version that does not parse."""
+    """PEP 440 equality. A version that does not parse is never equal: it cannot prove a release."""
     from packaging.version import InvalidVersion, Version
 
     try:
         return Version(a) == Version(b)
     except InvalidVersion:
-        return a == b
+        return False
 
 
 def resolve_observed_imports(
@@ -227,15 +234,17 @@ def resolve_observed_imports(
     than the release tag's installs as a development or local version that cannot equal the
     released ``plugin_version`` the manifest carries.
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-scan-manifest@61630f18d0f6/cde2694252c3 (derivation) — the
+    TAP-IMPLEMENTS: req-tap-plugin-arch-scan-manifest@4ea88f50cfb3/b34e87d1a632 (derivation) — the
         single trust decision for a manifest's facts, and the label that says which source the
         report used and why.
     """
     if mode != "package":
         return _live(package_dir, slug, REASON_CHECKOUT_INSTALL, f"{mode} install: source may differ from any release")
     path = manifest_path(package_dir, slug)
-    if not path.is_file():
+    if not _present(path):
         return _live(package_dir, slug, REASON_MISSING, f"no {path.name} in the installed package")
+    if not path.is_file():
+        return _live(package_dir, slug, REASON_INVALID, f"{path.name} is present but not a regular file")
     try:
         document = read(path)
     except ScanManifestError as exc:

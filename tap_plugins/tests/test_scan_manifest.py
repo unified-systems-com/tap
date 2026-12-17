@@ -299,3 +299,33 @@ def test_command_refuses_to_write_a_path_inside_site_packages(tmp_path: Path, mo
     assert not (pkg / "sample.scan-manifest.json").exists()
     with pytest.raises(CommandError, match="missing"):  # checking an installed copy is still allowed
         call_command("plugin_scan_manifest", str(pkg), "--check")
+
+
+@pytest.mark.spec("req-tap-plugin-validate-scan-manifest-2")
+@pytest.mark.parametrize("shape", ["directory", "dangling_symlink"])
+def test_a_manifest_path_that_is_not_a_regular_file_fails_rather_than_reading_as_missing(
+    tmp_path: Path, shape: str
+) -> None:
+    pkg = _plugin(tmp_path)
+    path = pkg / "sample.scan-manifest.json"
+    if shape == "directory":
+        path.mkdir()
+    else:
+        path.symlink_to(tmp_path / "nowhere.json")
+    outcome = scan_manifest.check(pkg)
+    assert not outcome.missing and outcome.problems == ("present but not a regular file",)
+    result = ValidationResult(ok=True, level="structure", plugin_path=str(tmp_path), strict=False)
+    _check_scan_manifest(pkg, result)
+    assert result.checks[0].status == "fail"
+    observed = scan_manifest.resolve_observed_imports(pkg, SLUG, installed_version="1.2.3", mode="package")
+    assert (observed.source, observed.reason) == ("live_scan", "manifest_invalid")
+
+
+@pytest.mark.spec("req-tap-plugin-arch-scan-manifest-4")
+def test_an_unparseable_version_is_never_trusted_even_when_the_strings_match(tmp_path: Path) -> None:
+    pkg = _plugin(tmp_path)
+    document = {"schema_version": 1, "slug": SLUG, "plugin_version": "not a version", "observed_imports": []}
+    (pkg / "sample.scan-manifest.json").write_text(scan_manifest.render(document), encoding="utf-8")
+    observed = scan_manifest.resolve_observed_imports(pkg, SLUG, installed_version="not a version", mode="package")
+    assert (observed.source, observed.reason) == ("live_scan", "version_mismatch")
+    assert observed.slugs == frozenset({"other_core"})

@@ -311,7 +311,7 @@ A missing manifest is reported, not warned, until the fleet ships one: `--strict
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-plugin-validate-scan-manifest-1 | Missing Is Reported | Implemented | A plugin without a scan manifest gets an informational message naming the writer command; the check does not fail. | Transitional; -4 replaces it |
-| req-tap-plugin-validate-scan-manifest-2 | Difference Fails | Implemented | A manifest that does not read against its schema, or whose `schema_version`, `slug`, `plugin_version` or `observed_imports` differs from a fresh scan, fails the check with each difference named. | |
+| req-tap-plugin-validate-scan-manifest-2 | Difference Fails | Implemented | Anything at the manifest path that is not a regular file (a directory, a dangling symlink), a manifest that does not read against its schema, or whose `schema_version`, `slug`, `plugin_version` or `observed_imports` differs from a fresh scan, fails the check with each difference named. | |
 | req-tap-plugin-validate-scan-manifest-3 | Match Passes | Implemented | A manifest equal to a fresh scan passes. | |
 | req-tap-plugin-validate-scan-manifest-4 | Missing Warns | Proposed | Once every plugin ships a scan manifest, a missing one is a warning, which `--strict` (plugin CI) turns into a failure. | Raised with `req-tap-plugin-arch-scan-manifest-6` |
 

@@ -1215,7 +1215,7 @@ def _check_scan_manifest(package_root: Path, result: ValidationResult) -> None:
     out-of-date manifest FAILS everywhere, because the report would otherwise distrust it on every
     instance without anyone being told at release time.
 
-    TAP-IMPLEMENTS: req-tap-plugin-validate-scan-manifest@895b099a0188/d6e7843d8802 (enforcement) — the
+    TAP-IMPLEMENTS: req-tap-plugin-validate-scan-manifest@04ba9a77f464/d6e7843d8802 (enforcement) — the
         plugin-CI call site: validate_plugin refuses a plugin whose committed manifest differs from
         a fresh scan, and reports one that has none.
     """
