@@ -148,15 +148,19 @@ class User(AbstractUser):
         — `tap_auth.sync` is the sole intended writer of built-in keys. DB
         uniqueness backs the per-key invariant independently.
         """
+        row_exists = False
         if self.pk is not None:
-            previous_key = type(self).objects.filter(pk=self.pk).values_list("tap_builtin_key", flat=True).first()
+            stored = list(type(self).objects.filter(pk=self.pk).values_list("tap_builtin_key", flat=True)[:1])
+            row_exists = bool(stored)
+            previous_key = stored[0] if stored else None
             if previous_key is not None and previous_key != self.tap_builtin_key:
                 raise ValidationError({"tap_builtin_key": "tap_builtin_key is immutable once set."})
         # The save guard (req-tap-auth-saml-session-4): a full save of an existing row never writes the salt, so an
         # instance read before a rotation (allauth's SocialLogin.save() on a first sign-in racing an unlink) cannot
         # write the old salt back over it. Only an update_fields that names it does; rotate_session_auth_salt
-        # writes it with a queryset update.
-        if not self._state.adding and not kwargs.get("force_insert") and kwargs.get("update_fields") is None:
+        # writes it with a queryset update. The row's existence is read, not taken from _state.adding: an instance
+        # built in memory with an existing pk is "adding" yet its save updates that row (AI review, PR# 2057 - tap).
+        if row_exists and not kwargs.get("force_insert") and kwargs.get("update_fields") is None:
             deferred = self.get_deferred_fields()
             kwargs["update_fields"] = [
                 field.name

@@ -824,6 +824,10 @@ def test_a_first_sign_in_racing_the_unlink_never_keeps_its_session(
     assert SocialAccount.objects.filter(uid="ada-teleport").exists(), "the first-sign-in save must have run"
     rotated = get_user_model().objects.get(pk=ada.pk).session_auth_salt
     assert rotated, "the unlink rotated the salt and the sign-in's full save did not write it back"
+    # The interrupted sign-in did save an authenticated session (AI review, PR# 2057 - tap): only its hash is stale.
+    from django.contrib.auth import HASH_SESSION_KEY
+
+    assert _signed_in_as(client) == ada and client.session.get(HASH_SESSION_KEY)
     client.get("/")
     assert _signed_in_as(client) is None
 
@@ -839,6 +843,15 @@ def test_a_full_save_of_a_stale_user_keeps_the_rotated_salt(ada: Any) -> None:
     stale.save()
     fresh = get_user_model().objects.get(pk=ada.pk)
     assert (fresh.first_name, fresh.session_auth_salt) == ("Ada", rotated)
+    # An instance built in memory with an existing pk is "adding", yet its save updates that row: the guard reads
+    # whether the row exists rather than trusting _state.adding (AI review, PR# 2057 - tap).
+    built = get_user_model()(**{f.attname: getattr(fresh, f.attname) for f in fresh._meta.concrete_fields})
+    built.session_auth_salt = ""
+    built.last_name = "Lovelace"
+    assert built._state.adding
+    built.save()
+    fresh = get_user_model().objects.get(pk=ada.pk)
+    assert (fresh.last_name, fresh.session_auth_salt) == ("Lovelace", rotated)
     # Only an update_fields that names the salt writes it.
     stale.save(update_fields=["session_auth_salt"])
     assert get_user_model().objects.get(pk=ada.pk).session_auth_salt == ""
@@ -918,6 +931,31 @@ def test_the_upgrade_ends_only_sessions_the_removed_middleware_would_have(idp: S
         keys["live"],
         keys["plain"],
     }
+
+
+@pytest.mark.spec("req-tap-auth-saml-session-4")
+def test_a_rollback_never_revives_a_session_an_unlink_revoked(django_user_model: Any, ada: Any) -> None:
+    """0007's reverse runs before 0006's drops the salt (AI review, PR# 2057 - tap)."""
+    import importlib
+
+    from django.apps import apps
+    from django.contrib.sessions.backends.db import SessionStore
+    from django.contrib.sessions.models import Session
+
+    from tap_auth.models import rotate_session_auth_salt
+
+    migration = importlib.import_module("tap_auth.migrations.0007_end_sessions_of_unlinked_saml_links")
+    bob = django_user_model.objects.create_user(username="bob", password="x")
+    rotate_session_auth_salt(ada.pk)
+    keys = {}
+    for user in (ada, bob):
+        store = SessionStore()
+        store.update({"_auth_user_id": str(user.pk)})
+        store.create()
+        keys[user.username] = store.session_key
+    migration.end_sessions_of_rotated_users(apps, None)
+    remaining = set(Session.objects.filter(session_key__in=keys.values()).values_list("session_key", flat=True))
+    assert remaining == {keys["bob"]}
 
 
 @pytest.mark.spec("req-tap-auth-saml-identity-6")

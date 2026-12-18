@@ -1,5 +1,6 @@
 """End, once, the sessions the removed SAML session middleware would still have ended (tap#2049).
 
+Its reverse ends the sessions of every user whose salt was rotated, before 0006's reverse drops the salt.
 Its own migration, apart from 0006's schema change: a migration after the baseline that rewrites rows does
 nothing else (req-boot-upgrade-parity-9).
 """
@@ -37,6 +38,29 @@ def end_sessions_of_unlinked_saml_links(apps: Any, schema_editor: Any) -> None:
             session.delete()
 
 
+def end_sessions_of_rotated_users(apps: Any, schema_editor: Any) -> None:
+    """On rollback, delete every session of a user whose salt was rotated, before 0006's reverse drops the salt.
+
+    An unlink rotates the salt and leaves the session rows; only the salt makes their stored hash wrong. Dropping
+    the column restores Django's own hash, which would make a session revoked by an unlink valid again, a session
+    from any sign-in method, which the old middleware never checked (AI review, PR# 2057 - tap). Every session of
+    such a user is deleted: its hash changes with the column either way, so this signs out only users whose
+    sessions would change anyway.
+    """
+    from django.contrib.auth import SESSION_KEY
+    from django.contrib.sessions.backends.db import SessionStore
+
+    session_model = apps.get_model("sessions", "Session")
+    user_model = apps.get_model("tap_auth", "User")
+    rotated = {str(pk) for pk in user_model.objects.exclude(session_auth_salt="").values_list("pk", flat=True)}
+    if not rotated:
+        return
+    store = SessionStore()
+    for session in session_model.objects.iterator():
+        if str(store.decode(session.session_data).get(SESSION_KEY)) in rotated:
+            session.delete()
+
+
 class Migration(migrations.Migration):
     dependencies = [
         ("tap_auth", "0006_user_session_auth_salt"),
@@ -44,5 +68,5 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.RunPython(end_sessions_of_unlinked_saml_links, migrations.RunPython.noop),
+        migrations.RunPython(end_sessions_of_unlinked_saml_links, end_sessions_of_rotated_users),
     ]
