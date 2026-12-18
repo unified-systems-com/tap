@@ -283,8 +283,8 @@ def test_a_digest_outside_any_signature_is_not_a_signature_algorithm() -> None:
 
 
 @pytest.mark.spec("req-tap-auth-saml-dependency-7")
-def test_a_refusal_repeats_only_a_w3c_identifier() -> None:
-    """Codex and Grok review, PR# 1985 - tap: the `Algorithm` value is untrusted input."""
+def test_a_refusal_repeats_only_a_known_identifier() -> None:
+    """Codex and Grok review, PR# 1985 - tap: the `Algorithm` value is untrusted input, W3C-shaped or not."""
     with pytest.raises(SamlAlgorithmRefused) as refused:
         check_signature_algorithms(_with_signature(saml_signing.RSA_SHA1, saml_signing.SHA256))
     assert saml_signing.RSA_SHA1 in str(refused.value)
@@ -292,4 +292,8 @@ def test_a_refusal_repeats_only_a_w3c_identifier() -> None:
     with pytest.raises(SamlAlgorithmRefused) as refused:
         check_signature_algorithms(_with_signature(planted.replace("<", "&lt;"), saml_signing.SHA256))
     assert "_LEAK_CANARY" not in str(refused.value)
-    assert "not a W3C algorithm identifier" in str(refused.value)
+    assert "does not recognise" in str(refused.value)
+    shaped = "https://www.w3.org/caller-chosen-path_LEAK_CANARY"
+    with pytest.raises(SamlAlgorithmRefused) as refused:
+        check_signature_algorithms(_with_signature(shaped, saml_signing.SHA256))
+    assert "_LEAK_CANARY" not in str(refused.value)
