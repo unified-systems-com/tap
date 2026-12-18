@@ -18,7 +18,7 @@ Grid history records how TAP's stored graph state changed over time. It exists t
 | RID | Name | Status | Notes |
 | --- | --- | :---: | --- |
 | req-grid-history-backend | [History Backend and Independence](#history-backend-and-independence) | Proposed | Initial backend may use `django-simple-history`, but the capability is specified independently of the backend |
-| req-grid-history-query | [Composable History Queries](#composable-history-queries) | Proposed | Query model must support bounded windows and latest-before semantics |
+| req-grid-history-query | [Composable History Queries](#composable-history-queries) | Implemented | Time bounds and filters as keyword arguments of `timeline()` and `timelines()`: `as_of` and `recorded_after` on transaction time, `event_window` on event time, `actors` and `batch_ids`; a subject not yet created or retired at `as_of` answered with `present` false; no second read path |
 | req-grid-history-timeline | [One Subject's Timeline](#one-subjects-timeline) | Implemented | `timeline()`: one node's or edge's versions in write order, each with its time, actor, batch, event time, values and changed fields; explicit failure states; the call module Searches make and a later Gryphon construct would wrap |
 | req-grid-history-timelines | [Many Subjects' Timelines](#many-subjects-timelines) | Implemented | `timelines()`: the timelines of many nodes and edges in one statement per history table, each the same as `timeline()` returns; authorization checked once; a missing or untracked subject is reported, not raised; no split and no cap |
 | req-grid-history-time | [History Time Semantics](#history-time-semantics) | Proposed | `recorded_at` is system-owned; `observed_at` is source/world time where available |
@@ -75,37 +75,85 @@ Future work may replace the initial backend with a graph-native or append-only t
 ----
 RID: `req-grid-history-query`
 
-Status: `Proposed`
+Status: `Implemented`
 
-History must support composable, Postgres-friendly query patterns so TAP can bound search space by time and later support time-scoped graph traversal. The key requirement is query shape, not a specific SQL implementation.
+A history read bounded in time: the versions of a node or edge as the grid had recorded them at an instant, or in a window, optionally narrowed to the versions whose event time falls in a window of its own, or that a given actor or batch wrote. It is how a dated report states the grid at its generation time, so that nothing written after that instant changes it. The bounds are options of the two reads that already exist, `timeline()` (`req-grid-history-timeline`) and `timelines()` (`req-grid-history-timelines`). They are not a second read path.
 
 #### Status Details
-Not yet implemented in `tap_grid`. This requirement is intended to guide the history adapter and indexing strategy before historical UI and traversal features are built.
+
+Approved by the maintainer on 2026-12-17 (Q223b, Issue# 2036 - tap): "i also approve writing the give me the record as of time T pass now ... this is a great use case, let's put the grid to work." The shape was ruled the same day: "and include a plural version of it so both timeline and timelines continue working - i presume this will be an argument to those functions vs a net-new set of functions." So the bounds are keyword arguments of `timeline()` and `timelines()`, and the three stubs `HistoryService.between`, `latest_before` and `as_of`, which raised `NotImplementedError` and had no caller, are retired (rule 11). The scope was widened the same day to the rest of this requirement's list: "i'm inclined to include the other time functions in the build - i think they were range functions with an earliest event, latest event, and maybe an all events version. if that's the case it may be worthwhile knocking them all out now while it's in a dedicated context window." The earliest and latest versions in a range are the first and last entries of the bounded timeline (`Timeline.first`, `Timeline.last`), and all of them are its entries. Which clock is the cut was framed the same day: "if we considered 'report as of now' to be grid-time, then we wouldn't care about back-dated issues, because they could be backdated to an event time, but not to the grid-time."
+
+Motivated by a plugin's dated report, which states the grid at its generation time. Without a core read it cut by hand, leaving out each entity whose `created_at` or `updated_at` is after that time, and read history one subject at a time. A hand cut on the current row can only treat a row rewritten after the instant as absent, not as the version it was, so a later rewrite still changed an earlier report.
+
+Built in `tap_grid/history.py` (the bounds on `timeline()` and `timelines()`, applied in the shared builder `_build_timeline`; `Timeline.present`, `Timelines.absent`), with its tests in `tap_grid/tests/test_history_as_of.py`. Measured on one session stack when built (Issue# 2036 - tap): 20,000 nodes with three versions each, filtered on one field, read by `timelines()` in 2 statements, in 5.5 to 6.9 seconds unbounded and 5.5 to 5.8 seconds with `as_of` across two runs of each, so the bound costs nothing measurable; read one by one with `as_of`, 1,000 of them took 3.3 to 3.8 seconds and 2,000 statements.
 
 #### Implementation
-The history query model must support, at minimum:
 
-1. A subject's ordered change history: `timeline(subject)`, specified and built on its own as `req-grid-history-timeline`, the first slice of this requirement.
-2. `between(start, end)` returning history rows in a bounded time window.
-3. `latest_before(timestamp)` returning the latest known stored state prior to a cutoff.
-4. `as_of(timestamp)` as a service-level composition over `latest_before`.
-5. Additional filters such as model type, entity id, actor, and batch where available.
+**The call.** Five keyword arguments, each `None` by default, on `timeline(subject, *, fields=None, as_of=None, recorded_after=None, event_window=None, actors=None, batch_ids=None)`, on `timelines(subjects, *, ...)` with the same names, and on `HistoryService(instance).timeline(...)`, which delegates.
 
-The implementation should be designed with indexable predicates and bounded queries in mind, similar to how row scoping is handled in multi-tenant systems. The goal is to avoid unbounded scans as the history corpus grows.
+| Argument | Clock | Keeps an entry when |
+| --- | --- | --- |
+| `as_of` | Grid time (transaction time) | its `recorded_at` (the history row's `history_date`) is at or before `as_of`. |
+| `recorded_after` | Grid time (transaction time) | its `recorded_at` is after `recorded_after`. With `as_of`, the window is `(recorded_after, as_of]`. |
+| `event_window` | Event time | its event time may fall in the half-open window `[start, end)`, given as the pair `(start, end)`, by the overlap test the grid publishes (`tap_grid.event_time.overlaps`, `req-grid-entity-event-time` rules 6 and 19). |
+| `actors` | (none) | its `actor` is one of the given user primary keys. `None` in the collection keeps an entry recorded with no user. |
+| `batch_ids` | (none) | its `batch_id` is one of the given batch ids. `None` in the collection keeps an entry recorded with no batch. |
+
+Grid time, which this spec also calls transaction time, is when the grid recorded a version: TAP sets it as it writes the history row and takes it from no caller (`req-grid-history-time` rule 1). It is the primary bound and the cut, and it is what makes a bounded read reproducible: once the writes in flight at `T` have committed, a read as of `T` repeated later gives the same versions, because no write after `T` can record a version at or before `T` (`req-grid-history-version` rule 6; Development says why the commit matters). A record's event time can be backdated, since it is what the source says; its grid time cannot. Event time is a secondary filter for questions about the world, such as what was in force or what happened in a window, and never the cut.
+
+`as_of` alone is the latest version recorded at or before an instant, what this requirement first named `latest_before` and `as_of`. `recorded_after` with `as_of` is the window this requirement first named `between`. The other filters this requirement first listed are already the call's: the subject names the entity, its type names the model type, and `actors` and `batch_ids` name the actor and the batch.
+
+| Added field | Meaning |
+| --- | --- |
+| `Timeline.present` | Whether the subject existed at `as_of`, or at the read when `as_of` is not given: a history row recorded at or before it exists, and the last such row in `history_id` order is not a retirement. |
+| `Timelines.absent` | Derived: the entity ids in `timelines` whose `Timeline.present` is false, in the order given. |
+| `Timeline.first`, `Timeline.last` | Derived: the first and the last of `entries`, or `None` when there are none. They read `entries` and nothing else. |
+
+**Rules.**
+
+1. Selection is by grid time and order is by append order. An entry is kept when its `recorded_at` passes the grid-time bounds; the kept entries stay in `history_id` order (`req-grid-history-time` rule 3, `req-grid-history-version` rule 5). `recorded_at` never orders entries and never breaks a tie.
+2. A bounded timeline's entries are exactly the entries of the unbounded timeline for the same subject, fields and database state that pass every bound given. The bounds drop entries and change nothing in the entries they keep: `version`, `values`, `changed` and `change` are what the unbounded timeline holds, so `changed` is still against the previous version in `history_id` order, kept or not.
+3. The bounds compose. `fields` (`req-grid-history-timeline` rule 2), each bound and each filter are applied to the same unbounded entries and an entry is kept only when it passes all of them. The event-time bound narrows what the grid-time bounds keep and never replaces them: a version recorded after `as_of` is left out whatever its event time. A record backdated in event time, with an event time before `as_of` and recorded after it, is therefore absent as of `as_of`: it can be backdated in event time, not in grid time.
+4. The version in force at `as_of` is `Timeline.last` of `timeline(subject, as_of=T)` when no other bound and no `fields` is given. With `fields`, the last entry holds the named fields as they were at `as_of`, because every version that changed one of them is kept (`req-grid-history-timeline` rule 2). With `recorded_after`, `event_window`, `actors` or `batch_ids`, the last entry is not necessarily the version in force, and the caller reads `present` and an `as_of`-only read for it.
+5. A subject not yet created at `as_of` has an entity row today, so it is answered: it is in `Timelines.timelines` with no entries and `present` false, and `timeline()` returns that timeline and does not raise. A subject retired at or before `as_of` has its entries up to and including its retirement and `present` false. A subject retired after `as_of` has `present` true, and its retirement entry is left out. Nodes and edges are answered alike: an edge's existence at `as_of` is its own history's, read from the `Edge` history table. Whether its endpoints existed at `as_of` is a question about the endpoints, which a caller asks of them in the same call.
+6. `present` is decided by `as_of` alone, in grid time. `recorded_after`, `event_window`, `actors`, `batch_ids` and `fields` do not change it.
+7. The counts are not bounded. `recorded_versions`, `expected_versions` and `complete` describe the subject's whole history, read in the same statement (`req-grid-history-timeline` rule 11), so `complete` keeps saying whether the history is intact. A bounded read issues the same statements as the unbounded one: one per history table, plus the spine statement for subjects passed as ids (`req-grid-history-timelines` rule 7). The rows recorded after `as_of` are read and left out in the shared builder, never by a second statement.
+8. A bad bound is a problem with the call and raises `ValueError` before any read: a value that is not a `datetime`, a `datetime` with no time zone, a `recorded_after` that is not before `as_of`, an `event_window` that is not a pair of zoned `datetime` values whose end is after its start, and an `actors` or `batch_ids` that is a single value (text or a number) rather than a collection. An empty collection is not an error: it keeps no entry.
+9. Authorization is unchanged: the bounded read is a history read, gated by `grid.read_history` on top of `grid.read` and checked before any statement and before the bounds are checked (`req-grid-history-timeline` rule 7, `req-grid-history-timelines` rule 3).
+10. A call that gives no bound returns what it returned before this requirement, with `present` added.
+11. `HistoryService.between`, `HistoryService.latest_before` and `HistoryService.as_of` do not exist. A second set of names for the same read would be a second read path (`req-grid-history-timelines` rule 11), and the stubs had no caller.
+12. There is no cap, split or timeout. A subject's history is bounded by its version count and the call by the subjects passed (`req-grid-service-read-many` rule 9).
 
 #### Development
-The important architectural move here is to specify the query contract early. Whether the backing store is `django-simple-history` tables, a custom history table, or a later append-only event store, the rest of TAP should be coded against these grid-level query semantics.
+
+The two clocks follow the prior art this spec already names. SQL:2011 system-versioned tables answer `FOR SYSTEM_TIME AS OF t` with the row version whose system-time period contains `t`, which is the latest version recorded at or before `t`, the `as_of` here and its inclusive bound. SQL:2011's `FROM t1 TO t2` is half open at the end and `BETWEEN t1 AND t2` closed; the window here is `(recorded_after, as_of]`, open at the start, so consecutive windows `(t1, t2]` and `(t2, t3]` share no version and miss none, and `as_of` keeps one meaning whether alone or in a window. XTDB keeps valid time and transaction time apart and lets a query bound both, transaction time deciding what the database knew and valid time what held: the event-time bound here is the valid-time side, and rule 3 is why it composes with the transaction-time cut rather than standing in for it.
+
+Applying the bounds in the builder rather than in the statement keeps rules 2 and 7: the version numbers and `changed` need the earlier rows, and the counts need all of them. It reads the rows recorded after `as_of`, which for a report generated moments before its read are few. The measurement is on Issue# 2036 - tap.
+
+`recorded_at` is the time the write recorded its history row, which is before its transaction commits. A write that recorded a row before `as_of` and committed after the reader took `as_of` is in a later read as of `as_of`. That is the property of transaction time taken at the write, which SQL:2011 system time shares; a reader that must exclude it takes `as_of` from a time at which every write it cares about has committed.
+
+A Gryphon construct over history (Issue# 1384 - tap) and the time-travel projection (`spec-grid-history-timetravel-BACKLOG.md`) build on these bounds rather than reading history tables on their own.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grid-history-query-1 | Bounded Window Query | Proposed | History services can retrieve changes within a caller-specified time range. | |
-| req-grid-history-query-2 | Latest Before Query | Proposed | History services can retrieve the latest stored entry prior to a specified timestamp. | Critical for future time-dial UX |
-| req-grid-history-query-3 | Composable Filters | Proposed | Time filtering composes with subject and type filtering rather than requiring bespoke query paths for each case. | |
+| req-grid-history-query-1 | Bounded Window Query | Implemented | For a node changed four times, `recorded_after=t1, as_of=t3`, taken from its entries' `recorded_at`, keeps exactly the entries recorded after `t1` and at or before `t3`, with their versions. | |
+| req-grid-history-query-2 | Latest Before Query | Implemented | `as_of=T` keeps the entries recorded at or before `T`, an entry recorded exactly at `T` included; the last kept entry's `values` are the version in force at `T`, and a later version is left out. | Rule 4. |
+| req-grid-history-query-3 | Composable Filters | Implemented | With `fields`, `as_of`, `recorded_after`, `event_window`, `actors` and `batch_ids` in combinations, the entries equal the unbounded timeline's entries filtered by each bound, versions and `changed` unchanged. | Rules 2 and 3. |
+| req-grid-history-query-4 | Absent At T | Implemented | A node created after `T` is answered with no entries and `present` false, by `timeline()` and in `Timelines.absent`; a node retired before `T` ends with its retirement and `present` false; one retired after `T` has `present` true and no retirement entry; an edge is answered the same way. | Rules 5 and 6. |
+| req-grid-history-query-5 | Backdated Record Is Absent | Implemented | A node whose event time is before `T` and which is recorded after `T` has no entries and `present` false as of `T`, with or without an `event_window` that covers its event time. | Rule 3. |
+| req-grid-history-query-6 | Many Subjects Bounded | Implemented | Each `Timeline` in `timelines(subjects, as_of=T, ...)` equals `timeline(subject, as_of=T, ...)` for nodes of two types and an edge, and the bounded call issues the same number of statements on `search_readonly` as the unbounded one. | Rules 7 and `req-grid-service-read-many` rule 2. |
+| req-grid-history-query-7 | Counts Are Whole | Implemented | A bounded timeline's `recorded_versions`, `expected_versions` and `complete` equal the unbounded timeline's. | Rule 7. |
+| req-grid-history-query-8 | Bad Bounds Raise | Implemented | A naive `as_of`, a non-`datetime` bound, `recorded_after` not before `as_of`, and a reversed or malformed `event_window` each raise `ValueError` before any statement on `search_readonly`. | Rule 8. |
+| req-grid-history-query-9 | Same Gate | Implemented | A caller holding `grid.read` but not `grid.read_history` is refused with `PermissionDenied` by a bounded `timeline()` and `timelines()` before any statement. | Rule 9. |
+| req-grid-history-query-10 | No Second Path | Implemented | `HistoryService` has no `between`, `latest_before` or `as_of`; `HistoryService(instance).timeline(as_of=T)` equals `timeline(instance, as_of=T)`. | Rule 11. |
+| req-grid-history-query-11 | Earliest And Latest | Implemented | `Timeline.first` and `Timeline.last` are the first and last of `entries`, and `None` for a timeline with no entries. | |
+| req-grid-history-query-12 | Actor And Batch | Implemented | `actors` keeps exactly the entries recorded by the named users, `None` keeping those with no user; `batch_ids` keeps exactly the entries of the named batches, `None` keeping those with no batch; a single value raises `ValueError`. | |
 
 #### Future
-Time-scoped graph traversal should build on these primitives rather than inventing a separate history access path.
+
+Time-scoped graph traversal (`spec-grid-history-timetravel-BACKLOG.md`) builds on these bounds rather than inventing a separate history access path. An index fitted to this query shape, such as `history_date` with the subject, waits for a measurement that calls for it (`req-grid-history-event-time` rule 7).
 
 ### One Subject's Timeline
 ----
@@ -119,11 +167,11 @@ One node's or edge's change history, read back in the order TAP wrote it. Every 
 
 Motivated by the FedRAMP VDR export in `fedramp_20x_vdr`. Its Vulnerability Detail Report lists each time a vulnerability's PAIN rating went down (`painReductionEvents`, VER-RPT-VDT), and a method stores its rating on a `vdr_evaluation` that it overwrites in place. The past ratings exist only in that row's history. Approved 2026-12-03 (regscale session, Q127a–c).
 
-Built in `tap_grid/history.py` (`timeline()`, `Timeline`, `HistoryEntry`; `HistoryService.timeline()` delegates), with its tests in `tap_grid/tests/test_history_timeline.py`, together with `req-grid-history-read-capability.sec`. Before it, `HistoryService.timeline()` raised `NotImplementedError`. Gryphon has no construct that reads history. `between`, `latest_before` and `as_of` still raise and stay with `req-grid-history-query`.
+Built in `tap_grid/history.py` (`timeline()`, `Timeline`, `HistoryEntry`; `HistoryService.timeline()` delegates), with its tests in `tap_grid/tests/test_history_timeline.py`, together with `req-grid-history-read-capability.sec`. Before it, `HistoryService.timeline()` raised `NotImplementedError`. Gryphon has no construct that reads history. The time bounds and filters (`as_of`, `recorded_after`, `event_window`, `actors`, `batch_ids`) are options of this call, specified by `req-grid-history-query`.
 
 #### Implementation
 
-**The call.** `tap_grid.history.timeline(subject, *, fields=None) -> Timeline`, and `HistoryService(instance).timeline(fields=None)` delegating to it. `subject` is a typed node instance, an `Edge`, or an entity id (a UUID or its string), which is resolved through the spine to its type. A module Search runner calls this function. It is the single history-read path, and a Gryphon construct over history, when one is specified, calls it too rather than reading history tables on its own (`req-grid-history-query`, Future).
+**The call.** `tap_grid.history.timeline(subject, *, fields=None, as_of=None, recorded_after=None, event_window=None, actors=None, batch_ids=None) -> Timeline`, and `HistoryService(instance).timeline(...)` with the same options delegating to it. The options after `fields` are the time bounds and filters of `req-grid-history-query`; with none given, the rules below describe the whole timeline. `subject` is a typed node instance, an `Edge`, or an entity id (a UUID or its string), which is resolved through the spine to its type. A module Search runner calls this function. It is the single history-read path, and a Gryphon construct over history, when one is specified, calls it too rather than reading history tables on its own (`req-grid-history-query`, Future).
 
 **What it returns.**
 
@@ -135,6 +183,7 @@ Built in `tap_grid/history.py` (`timeline()`, `Timeline`, `HistoryEntry`; `Histo
 | `expected_versions` | `Entity.version`. |
 | `complete` | `recorded_versions == expected_versions` (`req-grid-history-version` rule 5). |
 | `entries` | The `HistoryEntry` values, oldest first. |
+| `present` | Whether the subject existed at the read, or at `as_of` when it is given (`req-grid-history-query` rule 6). |
 
 | `HistoryEntry` field | Meaning |
 | --- | --- |
@@ -188,7 +237,7 @@ A core `module` Search wrapping the call was considered and not specified. A mod
 
 #### Future
 
-A Gryphon construct that reads a subject's history (for example a procedure call yielding `Timeline.rows()`) is a language capability for the maintainer to rule on (Issue# 1384 - tap), specified in `spec-grid-traversal-language.md`, and calls this function. This requirement settles two of the points that issue lists: an untracked type raises (rule 3) and a retired subject's history stays visible (rule 6). `between`, `latest_before` and `as_of` build on the same entries.
+A Gryphon construct that reads a subject's history (for example a procedure call yielding `Timeline.rows()`) is a language capability for the maintainer to rule on (Issue# 1384 - tap), specified in `spec-grid-traversal-language.md`, and calls this function. This requirement settles two of the points that issue lists: an untracked type raises (rule 3) and a retired subject's history stays visible (rule 6). The time bounds of `req-grid-history-query` are options of this call and build on the same entries.
 
 ### Many Subjects' Timelines
 ----
@@ -206,7 +255,7 @@ Approved by the maintainer on 2026-12-11 (Issue# 1712 - tap; the shape and the c
 
 #### Implementation
 
-**The call.** `tap_grid.history.timelines(subjects, *, fields=None) -> Timelines`. `subjects` is a collection whose members are each what `timeline()` accepts: a typed node instance, an `Edge`, or an entity id (a UUID or its string). The members may be of different types and may mix instances and ids. A subject named twice is answered once, whether it was named as an instance, as an id or as both. When one of its namings is an instance, that instance's type is the subject's type, whichever naming came first.
+**The call.** `tap_grid.history.timelines(subjects, *, fields=None, as_of=None, recorded_after=None, event_window=None, actors=None, batch_ids=None) -> Timelines`, the options being `timeline()`'s (`req-grid-history-query`). `subjects` is a collection whose members are each what `timeline()` accepts: a typed node instance, an `Edge`, or an entity id (a UUID or its string). The members may be of different types and may mix instances and ids. A subject named twice is answered once, whether it was named as an instance, as an id or as both. When one of its namings is an instance, that instance's type is the subject's type, whichever naming came first.
 
 **What it returns.**
 
@@ -215,6 +264,7 @@ Approved by the maintainer on 2026-12-11 (Issue# 1712 - tap; the shape and the c
 | `timelines` | Each subject that was read, as its entity id mapped to its `Timeline`. A subject in `missing` or `untracked` has no entry here, and never an empty `Timeline`. |
 | `missing` | The entity ids with no entity row: what rule 4 of `req-grid-history-timeline` raises `LookupError` for. A purged subject of a tracked type is here, and so is a purged subject named only by its id (rule 9). |
 | `untracked` | The entity ids whose type declares `TRACK_HISTORY = False`: what rule 3 of `req-grid-history-timeline` raises `HistoryNotTracked` for. |
+| `absent` | Derived, not a fourth outcome: the entity ids in `timelines` whose `Timeline.present` is false (`req-grid-history-query` rule 5). |
 | `incomplete` | Derived, not a fourth outcome: the entity ids in `timelines` whose `Timeline.complete` is false, so a caller that must refuse a partial history can name every one. |
 
 `Timelines.timeline(subject)` gives one subject's answer the way `timeline()` would: its `Timeline`, or `LookupError` for a missing one, or `HistoryNotTracked` for an untracked one. A subject that was not asked for raises `KeyError`.
@@ -261,7 +311,7 @@ Splitting a long subject list into several statements was left out on purpose. N
 
 #### Future
 
-`between`, `latest_before` and `as_of` (`req-grid-history-query`) get a many-subject form when they are built, under the same convention. A bound that leaves out entries recorded after a given time, which a report wants so that it matches its own generation time, belongs with them and is not part of this call. A Gryphon construct over history (Issue# 1384 - tap) calls this reader.
+The time bounds and filters (`req-grid-history-query`) are options of this call, so the many-subject form has them as the one-subject form does. A Gryphon construct over history (Issue# 1384 - tap) calls this reader.
 
 ### History Time Semantics
 ----
@@ -281,7 +331,7 @@ The required semantics are:
 
 1. `recorded_at` / transaction time is generated by TAP and is never trusted from the client.
 2. `observed_at` is source/world time supplied by the write path when available.
-3. History entries are ordered by append order, `history_id`. This applies to every history read, not only `timeline()`; it restates the owner ruling of 2026-11-25 already in `req-grid-history-version` rule 5 ("ordered by `history_id` alone, never by `history_date`"), which this item had not been updated to match. Transaction time is recorded on every entry, but it never orders entries or breaks a tie. A time cutoff (`between`, `latest_before`, `as_of`) selects rows by transaction time, then orders the selected rows by `history_id`.
+3. History entries are ordered by append order, `history_id`. This applies to every history read, not only `timeline()`; it restates the owner ruling of 2026-11-25 already in `req-grid-history-version` rule 5 ("ordered by `history_id` alone, never by `history_date`"), which this item had not been updated to match. Transaction time is recorded on every entry, but it never orders entries or breaks a tie. A time cutoff (`as_of`, `recorded_after`, `req-grid-history-query`) selects rows by transaction time, then orders the selected rows by `history_id`.
 4. Historical reconstruction in v1 is defined in terms of TAP stored state, not full real-world temporal truth.
 5. Perspective-enabled writes may also include `observed_at`, but that does not replace TAP's own recorded time.
 

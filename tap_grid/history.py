@@ -10,9 +10,10 @@ Architecture notes:
 - Actor information is threaded through the history user context here;
   call set_history_user(user) at the start of request handling.
 - One subject's timeline (``timeline()``, req-grid-history-timeline) and many
-  subjects' timelines (``timelines()``, req-grid-history-timelines) are built;
-  the window queries (between, latest_before, as_of) remain deferred to the
-  time-travel implementation pass.
+  subjects' timelines (``timelines()``, req-grid-history-timelines) are built,
+  and both take the time bounds and filters of req-grid-history-query as
+  keyword arguments (``as_of``, ``recorded_after``, ``event_window``,
+  ``actors``, ``batch_ids``) rather than through separate functions.
 
 History Scope Configuration:
   Per-model enablement is built (req-grid-history-optout): a type that declares
@@ -37,7 +38,7 @@ from typing import TYPE_CHECKING, Any
 from django.db import models
 from simple_history.models import HistoricalRecords
 
-from tap_grid.event_time import EVENT_PRECISIONS
+from tap_grid.event_time import EVENT_PRECISIONS, overlaps
 
 if TYPE_CHECKING:
     # Generic over AUTH_USER_MODEL — not the concrete tap_auth.User
@@ -453,10 +454,10 @@ class HistoryService:
         records = svc.raw_records()  # DSH queryset, for low-level use
 
     ``timeline()`` delegates to the module-level :func:`timeline`
-    (req-grid-history-timeline). The window queries (between, latest_before,
-    as_of) are not implemented here. They belong to the time-travel pass. See
-    spec-grid-history.md req-grid-history-query and
-    spec-grid-history-timetravel-BACKLOG.md.
+    (req-grid-history-timeline), time bounds and filters included
+    (req-grid-history-query). There is no ``between``, ``latest_before`` or
+    ``as_of`` method: those are the ``recorded_after`` and ``as_of`` bounds of
+    the one read, never a second read path (req-grid-history-query rule 11).
     """
 
     def __init__(self, instance: Any) -> None:
@@ -484,44 +485,28 @@ class HistoryService:
             raise HistoryNotTracked(self._instance.__class__)
         return self._instance.history.all()
 
-    def timeline(self, fields: Iterable[str] | None = None) -> Timeline:
-        """This instance's timeline: :func:`timeline` for the bound instance (req-grid-history-timeline)."""
-        return timeline(self._instance, fields=fields)
+    def timeline(
+        self,
+        fields: Iterable[str] | None = None,
+        *,
+        as_of: dt.datetime | None = None,
+        recorded_after: dt.datetime | None = None,
+        event_window: tuple[dt.datetime, dt.datetime] | None = None,
+        actors: Iterable[Any] | None = None,
+        batch_ids: Iterable[Any] | None = None,
+    ) -> Timeline:
+        """This instance's timeline: :func:`timeline` for the bound instance (req-grid-history-timeline).
 
-    def between(self, start: Any, end: Any) -> Any:
-        """Return history entries within a bounded time window.
-
-        Raises:
-            NotImplementedError: Composable queries are backlogged.
+        The time bounds and filters are :func:`timeline`'s (req-grid-history-query).
         """
-        raise NotImplementedError(
-            "between() is not yet implemented. "
-            "Composable history queries are deferred to the time-travel pass. "
-            "See spec-grid-history.md req-grid-history-query."
-        )
-
-    def latest_before(self, timestamp: Any) -> Any:
-        """Return the latest stored entry prior to a timestamp cutoff.
-
-        Raises:
-            NotImplementedError: Composable queries are backlogged.
-        """
-        raise NotImplementedError(
-            "latest_before() is not yet implemented. "
-            "Composable history queries are deferred to the time-travel pass. "
-            "See spec-grid-history.md req-grid-history-query."
-        )
-
-    def as_of(self, timestamp: Any) -> Any:
-        """Return the object state at a specific point in time.
-
-        Raises:
-            NotImplementedError: Composable queries are backlogged.
-        """
-        raise NotImplementedError(
-            "as_of() is not yet implemented. "
-            "Composable history queries are deferred to the time-travel pass. "
-            "See spec-grid-history.md req-grid-history-query."
+        return timeline(
+            self._instance,
+            fields=fields,
+            as_of=as_of,
+            recorded_after=recorded_after,
+            event_window=event_window,
+            actors=actors,
+            batch_ids=batch_ids,
         )
 
 
@@ -578,7 +563,24 @@ class Timeline:
     recorded_versions: int
     expected_versions: int
     complete: bool
+    # Whether the subject existed at ``as_of``, or at the read when no ``as_of`` was given
+    # (req-grid-history-query rules 5 and 6).
+    present: bool
     entries: list[HistoryEntry] = field(default_factory=list)
+
+    @property
+    def first(self) -> HistoryEntry | None:
+        """The first of ``entries``, or ``None`` when there are none (req-grid-history-query-11)."""
+        return self.entries[0] if self.entries else None
+
+    @property
+    def last(self) -> HistoryEntry | None:
+        """The last of ``entries``, or ``None`` when there are none (req-grid-history-query-11).
+
+        With ``as_of`` and no other bound or ``fields``, this is the version in force at ``as_of``
+        (req-grid-history-query rule 4).
+        """
+        return self.entries[-1] if self.entries else None
 
     def rows(self) -> list[dict[str, Any]]:
         """The entries as flat rows: the shape a module Search returns."""
@@ -667,12 +669,102 @@ def _wanted_fields(model_cls: type, own: list[Any], fields: Iterable[str] | None
     return wanted
 
 
+def _identity_key(value: Any) -> Any:
+    """An actor or batch id as the entries hold it: a UUID as its string, anything else as it is."""
+    return str(value) if isinstance(value, uuid.UUID) else value
+
+
+def _zoned(name: str, value: Any) -> dt.datetime:
+    """A bound as a zoned ``datetime``, or ``ValueError`` naming it (req-grid-history-query rule 8)."""
+    if not isinstance(value, dt.datetime):
+        raise ValueError(f"{name} must be a datetime, not {type(value).__name__}")
+    if value.utcoffset() is None:
+        raise ValueError(f"{name} must carry a time zone; got the naive {value.isoformat()}")
+    return value
+
+
+def _identities(name: str, values: Iterable[Any] | None) -> frozenset[Any] | None:
+    """An ``actors`` or ``batch_ids`` filter as a set of keys; a single value raises (rule 8)."""
+    if values is None:
+        return None
+    if isinstance(values, (str, bytes, int, uuid.UUID)):
+        raise ValueError(f"{name} must be a collection, not the single value {values!r}")
+    return frozenset(_identity_key(v) for v in values)
+
+
+@dataclass(frozen=True)
+class _Bounds:
+    """The time bounds and filters of one call, checked (req-grid-history-query)."""
+
+    as_of: dt.datetime | None = None
+    recorded_after: dt.datetime | None = None
+    event_window: tuple[dt.datetime, dt.datetime] | None = None
+    actors: frozenset[Any] | None = None
+    batch_ids: frozenset[Any] | None = None
+
+    def keeps(self, entry: HistoryEntry) -> bool:
+        """Whether ``entry`` passes every bound and filter given (rules 1 to 3).
+
+        TAP-IMPLEMENTS: req-grid-history-query@c1afcad71eff/a29127499f89 (derivation) — the one place a history entry
+            is kept or dropped by time, event time, actor or batch.
+        """
+        if self.as_of is not None and entry.recorded_at > self.as_of:
+            return False
+        if self.recorded_after is not None and entry.recorded_at <= self.recorded_after:
+            return False
+        if self.event_window is not None and not overlaps(entry.event_start, entry.event_end, *self.event_window):
+            return False
+        if self.actors is not None and _identity_key(entry.actor) not in self.actors:
+            return False
+        return self.batch_ids is None or entry.batch_id in self.batch_ids
+
+
+_UNBOUNDED = _Bounds()
+
+
+def _bounds(
+    as_of: Any = None,
+    recorded_after: Any = None,
+    event_window: Any = None,
+    actors: Iterable[Any] | None = None,
+    batch_ids: Iterable[Any] | None = None,
+) -> _Bounds:
+    """Rule 8: the bounds checked, before any read, or ``ValueError`` naming the bad one."""
+    if as_of is None and recorded_after is None and event_window is None and actors is None and batch_ids is None:
+        return _UNBOUNDED  # rule 10: a call with no bound builds exactly what it built before
+    upper =None if as_of is None else _zoned("as_of", as_of)
+    lower = None if recorded_after is None else _zoned("recorded_after", recorded_after)
+    if upper is not None and lower is not None and not lower < upper:
+        raise ValueError(f"recorded_after must be before as_of; got {lower.isoformat()} and {upper.isoformat()}")
+    window = None
+    if event_window is not None:
+        if not isinstance(event_window, (tuple, list)) or len(event_window) != 2:
+            raise ValueError(f"event_window must be a (start, end) pair; got {event_window!r}")
+        window = (_zoned("event_window start", event_window[0]), _zoned("event_window end", event_window[1]))
+        if not window[0] < window[1]:
+            raise ValueError(f"event_window's end must be after its start; got {window[0]!s} to {window[1]!s}")
+    return _Bounds(
+        as_of=upper,
+        recorded_after=lower,
+        event_window=window,
+        actors=_identities("actors", actors),
+        batch_ids=_identities("batch_ids", batch_ids),
+    )
+
+
 def _build_timeline(
-    entity_id: str, records: list[dict[str, Any]], names: list[str], wanted: set[str] | None
+    entity_id: str,
+    records: list[dict[str, Any]],
+    names: list[str],
+    wanted: set[str] | None,
+    bounds: _Bounds = _UNBOUNDED,
 ) -> Timeline:
     """One subject's ``Timeline`` from its rows as :func:`_read_history` returned them.
 
     The one builder :func:`timeline` and :func:`timelines` share (req-grid-history-timelines rule 11).
+    The bounds drop entries after the whole timeline is built, so a kept entry is the one the
+    unbounded timeline holds, and the counts stay those of the whole history
+    (req-grid-history-query rules 2 and 7).
     """
     expected, entity_type = records[0]["expected"], records[0]["entity_type"]
     recorded = [r for r in records if r["history_id"] is not None]
@@ -710,6 +802,13 @@ def _build_timeline(
 
     if wanted is not None:
         entries = [e for e in entries if e.version == 1 or e.change == CHANGE_RETIRED or wanted.intersection(e.changed)]
+    if bounds is not _UNBOUNDED:
+        entries = [e for e in entries if bounds.keeps(e)]
+
+    # Rules 5 and 6: present at as_of (or now) is decided by transaction time alone, from the last
+    # row recorded by then in history_id order.
+    known = [r for r in recorded if bounds.as_of is None or r["history_date"] <= bounds.as_of]
+    present = bool(known) and known[-1]["history_type"] != _HISTORY_DELETE and known[-1]["spine_deleted_at"] is None
     return Timeline(
         subject_id=entity_id,
         entity_type=entity_type,
@@ -717,28 +816,48 @@ def _build_timeline(
         expected_versions=expected,
         complete=len(recorded) == expected,
         entries=entries,
+        present=present,
     )
 
 
-def timeline(subject: Any, *, fields: Iterable[str] | None = None) -> Timeline:
+def timeline(
+    subject: Any,
+    *,
+    fields: Iterable[str] | None = None,
+    as_of: dt.datetime | None = None,
+    recorded_after: dt.datetime | None = None,
+    event_window: tuple[dt.datetime, dt.datetime] | None = None,
+    actors: Iterable[Any] | None = None,
+    batch_ids: Iterable[Any] | None = None,
+) -> Timeline:
     """One node's or edge's versions, in the order TAP wrote them (req-grid-history-timeline).
 
-    TAP-IMPLEMENTS: req-grid-history-timeline@ad6516cb1b21/aa13dd96a387 (derivation) — the single history-read path a
+    TAP-IMPLEMENTS: req-grid-history-timeline@6e121791a49a/d7ec36d662dd (derivation) — the single history-read path a
         module Search calls and a later Gryphon construct would wrap.
 
     Args:
         subject: A typed node instance, an ``Edge``, or an entity id (a UUID or its string).
         fields: Field names of the subject's type; when given, only the first version, the
             versions that changed one of them and the retirement are kept (rule 2).
+        as_of: Keep the versions recorded at or before this zoned instant; ``present`` says
+            whether the subject existed then (req-grid-history-query).
+        recorded_after: Keep the versions recorded after this zoned instant; with ``as_of``, the
+            window ``(recorded_after, as_of]``.
+        event_window: A ``(start, end)`` pair; keep the versions whose event time may fall in
+            ``[start, end)`` by the published overlap test.
+        actors: Keep the versions recorded by these user primary keys (``None`` in it: no user).
+        batch_ids: Keep the versions recorded in these batches (``None`` in it: no batch).
 
     Raises:
         PermissionDenied: the bound caller lacks ``grid.read_history`` or ``grid.read``,
             checked before any read (rule 7).
         HistoryNotTracked: the type declares ``TRACK_HISTORY = False`` (rule 3).
         LookupError: no entity row has this id, including a purged subject (rule 4).
-        ValueError: a name in ``fields`` is not a field of the type (rule 2).
+        ValueError: a name in ``fields`` is not a field of the type (rule 2), or a bound or
+            filter is malformed (req-grid-history-query rule 8).
     """
     _authorize_history_read()
+    bounds = _bounds(as_of, recorded_after, event_window, actors, batch_ids)
     model_cls, entity_id = _subject(subject)
     if not is_history_enabled(model_cls):
         raise HistoryNotTracked(model_cls)
@@ -748,7 +867,7 @@ def timeline(subject: Any, *, fields: Iterable[str] | None = None) -> Timeline:
     records = _read_history(model_cls, [entity_id], own).get(entity_id)
     if not records:
         raise LookupError(f"no entity with id {entity_id}")
-    return _build_timeline(entity_id, records, [f.name for f in own], wanted)
+    return _build_timeline(entity_id, records, [f.name for f in own], wanted, bounds)
 
 
 @dataclass(frozen=True)
@@ -764,6 +883,11 @@ class Timelines:
     untracked: list[str] = field(default_factory=list)
     # Each untracked subject's entity type slug, so :meth:`timeline` can name the type it raises for.
     _untracked_types: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
+
+    @property
+    def absent(self) -> list[str]:
+        """The subjects in ``timelines`` that did not exist at ``as_of`` (or now), in the order given."""
+        return [entity_id for entity_id, found in self.timelines.items() if not found.present]
 
     @property
     def incomplete(self) -> list[str]:
@@ -810,33 +934,46 @@ def _subject_ref(subject: Any) -> tuple[type | None, str]:
         raise ValueError(f"not a subject: {subject!r} is neither a node, an edge nor an entity id") from exc
 
 
-def timelines(subjects: Iterable[Any], *, fields: Iterable[str] | None = None) -> Timelines:
+def timelines(
+    subjects: Iterable[Any],
+    *,
+    fields: Iterable[str] | None = None,
+    as_of: dt.datetime | None = None,
+    recorded_after: dt.datetime | None = None,
+    event_window: tuple[dt.datetime, dt.datetime] | None = None,
+    actors: Iterable[Any] | None = None,
+    batch_ids: Iterable[Any] | None = None,
+) -> Timelines:
     """Many nodes' and edges' timelines, in one statement per history table (req-grid-history-timelines).
 
     The many-subject form of :func:`timeline` (req-grid-service-read-many): each ``Timeline``
     in the answer is the one :func:`timeline` returns for that subject, read by the same
     reader and built by the same builder. The subjects are not split and nothing is capped.
 
-    TAP-IMPLEMENTS: req-grid-history-timelines@441a42472135/be6e63a88307 (derivation) — the one many-subject
+    TAP-IMPLEMENTS: req-grid-history-timelines@8effde458b0b/d5c936b87c4c (derivation) — the one many-subject
         history read; every subject is answered from here.
-    TAP-IMPLEMENTS: req-grid-service-read-many@6176de57aa25/be6e63a88307 (derivation) — the first read built
+    TAP-IMPLEMENTS: req-grid-service-read-many@6176de57aa25/d5c936b87c4c (derivation) — the first read built
         to the many-subject convention.
 
     Args:
         subjects: A collection of typed node instances, ``Edge`` instances and entity ids (UUIDs
             or their strings), of any mix of types. A subject named twice is answered once.
         fields: As for :func:`timeline`; each name must be a field of every tracked subject's type.
+        as_of, recorded_after, event_window, actors, batch_ids: As for :func:`timeline`
+            (req-grid-history-query).
 
     Raises:
         PermissionDenied: the bound caller lacks ``grid.read_history`` or ``grid.read``,
             checked once, before any read (rule 3).
-        ValueError: ``subjects`` is a single subject, a member is not a subject, or a name in
-            ``fields`` is not a field of one subject's type (rule 4).
+        ValueError: ``subjects`` is a single subject, a member is not a subject, a name in
+            ``fields`` is not a field of one subject's type (rule 4), or a bound or filter is
+            malformed (req-grid-history-query rule 8).
     """
     from tap_grid.models import BaseModel
     from tap_grid.registry import get_model_class
 
     _authorize_history_read()
+    bounds = _bounds(as_of, recorded_after, event_window, actors, batch_ids)
     if isinstance(subjects, (str, bytes, uuid.UUID, BaseModel)):
         raise ValueError("subjects must be a collection of subjects, not a single subject")
     wanted_names = None if fields is None else list(fields)
@@ -872,7 +1009,7 @@ def timelines(subjects: Iterable[Any], *, fields: Iterable[str] | None = None) -
     for model_cls, entity_ids, own, wanted in plans:
         names = [f.name for f in own]
         for entity_id, records in _read_history(model_cls, entity_ids, own).items():
-            built[entity_id] = _build_timeline(entity_id, records, names, wanted)
+            built[entity_id] = _build_timeline(entity_id, records, names, wanted, bounds)
 
     answer = Timelines()
     for entity_id, model_cls in classes.items():
