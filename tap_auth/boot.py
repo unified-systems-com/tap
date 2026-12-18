@@ -589,11 +589,11 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
     # last-admin check with no admin path (AI review, PR# 2015 - tap).
     serving = serving_section(section)
     _sweep_stale_idp_grants(serving, echo=echo)
-    apply_saml_links(serving, echo=echo)
+    skipped = apply_saml_links(serving, echo=echo)
 
     _enforce_last_admin_invariant(
         allow_lockout=bool(section.get("allow_admin_lockout", False)),
-        declared_admin_path=_declares_admin_path(serving),
+        declared_admin_path=_declares_admin_path(serving, skipped_links=skipped),
         echo=echo,
     )
     echo("Auth phase: auth section applied (providers validated, last-admin invariant enforced).")
@@ -653,11 +653,14 @@ def _sweep_stale_idp_grants(section: dict[str, Any], *, echo: Echo) -> None:
             echo(f"  [auth] kept {role} for user {user.pk}: provider {provider_id} gone, role declared by config")
 
 
-def _declares_admin_path(section: dict[str, Any]) -> bool:
+def _declares_admin_path(section: dict[str, Any], *, skipped_links: frozenset[tuple[str, str]] = frozenset()) -> bool:
     """Whether the section declares a path to a human ``tap_admin`` on first login —
     a non-empty ``initial_admins``, any ``initial_grants`` entry granting ``tap_admin``, or
     a provider that auto-provisions and whose IdP ``group_roles`` maps a group to ``tap_admin``
-    (req-tap-auth-idp-groups). Any one satisfies the last-admin invariant (req-tap-auth-boot)."""
+    (req-tap-auth-idp-groups). Any one satisfies the last-admin invariant (req-tap-auth-boot).
+
+    ``skipped_links`` are the (provider id, subject) record links boot declined to apply because the subject was
+    unlinked (Q234b): they are no way in, so they never count (AI review, PR# 2017 - tap)."""
     # Email grants are applied on an email-verified sign-in; a saml sign-in never applies them. With every serving
     # provider saml and passwords and passkeys both off, nothing can apply them, so they are no admin path there
     # (AI review, PR# 2017 - tap): counting them would pass this check on an instance nobody can administer.
@@ -678,8 +681,13 @@ def _declares_admin_path(section: dict[str, Any]) -> bool:
         # A saml provider's record links are the record's own act: one granting tap_admin is a declared admin
         # (req-tap-auth-saml-identity-2, S2), so a record with only a SAML operator passes without initial_admins.
         if isinstance(provider, dict) and provider.get("type") == "saml":
-            links = provider.get("links") or []
-            if any(isinstance(link, dict) and _ADMIN_ROLE in (link.get("roles") or []) for link in links):
+            pid, links = str(provider.get("id")), provider.get("links") or []
+            if any(
+                isinstance(link, dict)
+                and _ADMIN_ROLE in (link.get("roles") or [])
+                and (pid, str(link.get("subject"))) not in skipped_links
+                for link in links
+            ):
                 return True
         # Only a provider that can CREATE the user on first login is a bootstrap path: with
         # auto_provision false it can promote an existing linked user, never the first admin.
@@ -691,7 +699,7 @@ def _declares_admin_path(section: dict[str, Any]) -> bool:
     return False
 
 
-def apply_saml_links(section: dict[str, Any], *, echo: Echo) -> None:
+def apply_saml_links(section: dict[str, Any], *, echo: Echo) -> frozenset[tuple[str, str]]:
     """Apply each ``saml`` provider's record ``links`` (req-tap-auth-saml-identity, S2) and warn of stale links.
 
     Each link names a subject, the person's email, the human-assignable roles to grant and why. The record is
@@ -701,6 +709,9 @@ def apply_saml_links(section: dict[str, Any], *, echo: Echo) -> None:
 
     Links of the provider made under another entity ID or subject attribute no longer match any login
     (req-tap-auth-saml-identity-6); boot counts them per provider in a warning, and the operator unlinks them.
+
+    Returns the (provider id, subject) links skipped because the subject was unlinked (Q234b), so the last-admin
+    check never counts them.
     """
     from django.contrib.auth import get_user_model
     from django.contrib.auth.models import Group
@@ -710,6 +721,7 @@ def apply_saml_links(section: dict[str, Any], *, echo: Echo) -> None:
     from tap_auth.roles import HUMAN_ASSIGNABLE_ROLES
 
     user_model = get_user_model()
+    skipped: set[tuple[str, str]] = set()
     for provider in section.get("providers") or []:
         if not isinstance(provider, dict) or provider.get("type") != "saml":
             continue
@@ -758,6 +770,7 @@ def apply_saml_links(section: dict[str, Any], *, echo: Echo) -> None:
                         f"  [auth] WARN saml provider {pid}: the record names an unlinked subject; not relinked "
                         "(relink with link_external_identity)"
                     )
+                    skipped.add((pid, subject))
                     continue
                 matches = list(user_model.objects.filter(email__iexact=email).order_by("pk")[:2])
                 if len(matches) > 1:
@@ -807,6 +820,7 @@ def apply_saml_links(section: dict[str, Any], *, echo: Echo) -> None:
                 link["reason"],
             )
             echo(f"  [auth] saml provider {pid}: record link -> user {user.pk} roles {roles}")
+    return frozenset(skipped)
 
 
 def _validate_initial_grants(section: dict[str, Any]) -> None:

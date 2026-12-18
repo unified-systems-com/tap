@@ -625,6 +625,27 @@ def test_a_saml_only_lockdown_does_not_count_email_grants_as_an_admin_path(idp: 
     assert _declares_admin_path(serving_section({**locked, "providers": [_entry(idp, links=admin_link)]}))
 
 
+@pytest.mark.spec("req-tap-auth-saml-identity-10")
+def test_a_skipped_record_link_is_no_admin_path(idp: SyntheticIdp) -> None:
+    """Boot declined to relink it (Q234b), so it is no way in (AI review, PR# 2017 - tap, round 4)."""
+    from tap_auth.boot import apply_auth_boot_section
+
+    link = [{"subject": "op-teleport", "email": "op@example.test", "roles": ["tap_admin"], "reason": "first operator"}]
+    locked = {
+        "description": "t",
+        "only_provider": "teleport",
+        "local_password_enabled": False,
+        "passkeys_enabled": False,
+        "providers": [_entry(idp, links=link)],
+    }
+    apply_auth_boot_section(locked, deploy=False, echo=lambda _: None)  # control: the link is the admin path
+    operator = get_user_model().objects.get(email="op@example.test")
+    ExternalIdentity.objects.filter(subject="op-teleport").update(status=ExternalIdentityStatus.DEACTIVATED)
+    operator.groups.remove(Group.objects.get(name="tap_admin"))
+    with pytest.raises(AuthBootError, match="tap_admin"):
+        apply_auth_boot_section(locked, deploy=False, echo=lambda _: None)
+
+
 @pytest.mark.spec("req-tap-auth-saml-lockdown-1")
 def test_unstated_doors_read_closed_under_only_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     """The settings readers fail closed even without boot's refusal (AI review, PR# 2017 - tap)."""
