@@ -113,7 +113,9 @@ def _fetch_and_parse(metadata_url: str, entity_id: str) -> IdpBlock:
             if response.status_code != 200:
                 raise SamlMetadataUnavailable(f"HTTP {response.status_code}")
             chunks: list[bytes] = []
-            for chunk in response.iter_content(chunk_size=None):
+            # requests' default chunk size, not chunk_size=None: with None, urllib3 reads a non-chunked body
+            # in one call, and the deadline below would only be checked after the whole body arrived.
+            for chunk in response.iter_content():
                 if time.monotonic() > deadline:
                     raise SamlMetadataUnavailable(
                         f"the fetch took longer than {METADATA_FETCH_TIMEOUT_SECONDS} seconds"
@@ -145,7 +147,24 @@ def parse_idp(document: bytes, entity_id: str) -> IdpBlock:
         cert = certs[0] if certs else ""
     if not cert:
         raise SamlMetadataUnavailable("the metadata carries no signing certificate")
+    if not _is_x509(cert):
+        raise SamlMetadataUnavailable("the metadata's signing certificate is not a valid X.509 certificate")
     return IdpBlock(entity_id=found, sso_url=sso_url, x509cert=cert)
+
+
+def _is_x509(cert: str) -> bool:
+    """Whether ``cert`` (metadata's base64 text) decodes strictly and loads as an X.509 certificate, so a
+    malformed one is refused here and never reaches the cache or the self-test's fingerprint."""
+    import base64
+    import binascii
+
+    from cryptography import x509
+
+    try:
+        x509.load_der_x509_certificate(base64.b64decode("".join(cert.split()), validate=True))
+    except binascii.Error, ValueError:
+        return False
+    return True
 
 
 def _reset_for_tests() -> None:

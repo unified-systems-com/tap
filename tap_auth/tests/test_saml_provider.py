@@ -89,6 +89,7 @@ class _Idp:
         self.document = _metadata(self.cert)
         self.status = 200
         self.chunks: int = 1
+        self.chunk_size_seen: int | None = 0
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def get(self, url: str, **kwargs: Any) -> Any:
@@ -105,7 +106,8 @@ class _Idp:
             def __exit__(self, *exc: object) -> None:
                 return None
 
-            def iter_content(self, chunk_size: int | None = None) -> Any:
+            def iter_content(self, chunk_size: int | None = 1) -> Any:  # requests' own default
+                idp.chunk_size_seen = chunk_size
                 size = -(-len(idp.document) // idp.chunks)
                 for start in range(0, len(idp.document), size):
                     yield idp.document[start : start + size]
@@ -256,6 +258,8 @@ def test_a_fetch_that_outruns_the_deadline_is_refused(idp: _Idp, monkeypatch: py
     monkeypatch.setattr(time, "monotonic", lambda: next(clock))
     with pytest.raises(saml_metadata.SamlMetadataUnavailable, match="longer than 10 seconds"):
         saml_metadata._fetch_and_parse(METADATA_URL, IDP_ENTITY)
+    # chunk_size=None would make urllib3 read a non-chunked body in one call, past the deadline check.
+    assert idp.chunk_size_seen is not None
 
 
 @pytest.mark.spec("req-tap-auth-saml-provider-6")
@@ -286,6 +290,12 @@ def test_a_fetch_that_outruns_the_deadline_is_refused(idp: _Idp, monkeypatch: py
             id="other-entity",
         ),
         pytest.param(lambda i: setattr(i, "document", _metadata("")), METADATA_URL, id="no-certificate"),
+        pytest.param(lambda i: setattr(i, "document", _metadata("not*base64")), METADATA_URL, id="cert-not-base64"),
+        pytest.param(
+            lambda i: setattr(i, "document", _metadata(base64.b64encode(b"not a certificate").decode())),
+            METADATA_URL,
+            id="cert-not-x509",
+        ),
     ],
 )
 def test_unacceptable_metadata_is_refused(idp: _Idp, setup: Any, url: str) -> None:
