@@ -44,6 +44,19 @@ ALLOWED_DIGEST_METHODS = frozenset(
     }
 )
 
+#: The only transforms and canonicalizations a signature may name: the ones SAML signatures use (enveloped
+#: signature, Exclusive and inclusive C14N, with or without comments). XSLT, XPath and the rest run code or
+#: queries inside signature verification and are refused before it (AI review, PR# 2017 - tap).
+ALLOWED_TRANSFORMS = frozenset(
+    {
+        "http://www.w3.org/2000/09/xmldsig#enveloped-signature",
+        "http://www.w3.org/2001/10/xml-exc-c14n#",
+        "http://www.w3.org/2001/10/xml-exc-c14n#WithComments",
+        "http://www.w3.org/TR/2001/REC-xml-c14n-20010315",
+        "http://www.w3.org/TR/2001/REC-xml-c14n-20010315#WithComments",
+    }
+)
+
 #: The refusal code a caller records and shows; one code for every algorithm refusal.
 REFUSAL_CODE = "signature_algorithm_refused"
 
@@ -75,7 +88,14 @@ def check_signature_algorithms(response_xml: bytes) -> None:
         references = signed_info.findall(f"{{{_DS}}}Reference")
         if not references or any(ref.find(f"{{{_DS}}}DigestMethod") is None for ref in references):
             raise SamlAlgorithmRefused(f"{REFUSAL_CODE}: a signature reference names no DigestMethod")
-        for kind, allowed in (("SignatureMethod", ALLOWED_SIGNATURE_METHODS), ("DigestMethod", ALLOWED_DIGEST_METHODS)):
+        if signature.find(f".//{{{_DS}}}RetrievalMethod") is not None:
+            raise SamlAlgorithmRefused(f"{REFUSAL_CODE}: a signature names a RetrievalMethod")
+        for kind, allowed in (
+            ("SignatureMethod", ALLOWED_SIGNATURE_METHODS),
+            ("DigestMethod", ALLOWED_DIGEST_METHODS),
+            ("Transform", ALLOWED_TRANSFORMS),
+            ("CanonicalizationMethod", ALLOWED_TRANSFORMS),
+        ):
             for element in signature.iter(f"{{{_DS}}}{kind}"):
                 algorithm = element.get("Algorithm")
                 if algorithm not in allowed:
@@ -87,6 +107,7 @@ def check_signature_algorithms(response_xml: bytes) -> None:
 KNOWN_IDENTIFIERS: Final = (
     ALLOWED_SIGNATURE_METHODS
     | ALLOWED_DIGEST_METHODS
+    | ALLOWED_TRANSFORMS
     | frozenset(
         {
             "http://www.w3.org/2000/09/xmldsig#rsa-sha1",

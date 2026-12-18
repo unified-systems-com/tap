@@ -101,9 +101,12 @@ def _instant(value: str | None) -> datetime.datetime | None:
     if not value:
         return None
     try:
-        return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+    # SAML instants are UTC with an explicit zone; one without is unreadable here, never compared with an
+    # aware clock (a TypeError would be a server error, not a refusal: AI review, PR# 2017 - tap).
+    return parsed if parsed.tzinfo is not None else None
 
 
 def checked_request_id(
@@ -124,11 +127,13 @@ def checked_request_id(
     assertion = root.find(f"{{{_SAML}}}Assertion")
     if assertion is None:
         raise SamlRefused("subject_confirmation_invalid")
-    audiences = [
-        (node.text or "").strip()
-        for node in assertion.findall(f"{{{_SAML}}}Conditions/{{{_SAML}}}AudienceRestriction/{{{_SAML}}}Audience")
-    ]
-    if sp_entity_id not in audiences:
+    # Each AudienceRestriction must name this SP: alternatives within one restriction, every restriction
+    # required (SAML core 2.5.1.4). Flattening them would accept an assertion one restriction excludes TAP from.
+    restrictions = assertion.findall(f"{{{_SAML}}}Conditions/{{{_SAML}}}AudienceRestriction")
+    if not restrictions or any(
+        sp_entity_id not in [(node.text or "").strip() for node in restriction.findall(f"{{{_SAML}}}Audience")]
+        for restriction in restrictions
+    ):
         raise SamlRefused("audience_missing")
     now = now or timezone.now()
     skew = datetime.timedelta(seconds=CLOCK_SKEW_SECONDS)
