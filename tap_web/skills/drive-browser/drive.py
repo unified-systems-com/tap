@@ -24,11 +24,17 @@ host and port by three in-browser layers:
    ``<-loopback>`` removes Chromium's implicit bypass of every loopback address. So an HTTP(S) or
    WebSocket request to another host, or to ``localhost`` on another port, fails to connect, including
    a redirect hop no handler sees. A browser cookie is not port-scoped, so this is the layer that keeps
-   the minted session from reaching another local service over HTTP.
+   the minted session from reaching another local service over HTTP. The proxy is given to Chromium as
+   its own ``--proxy-server`` / ``--proxy-bypass-list`` switches, not as Playwright's ``proxy`` launch
+   option: Playwright hands that option to its own request client too (the one behind ``route.fetch``),
+   whose bypass matcher compares host names only, so ``localhost:<port>`` never matched and every fetch
+   went to the dead proxy (tap#2052). Chromium receives the same two switches either way.
 2. **The route.** Every request Playwright's context routing sees is checked against the origin; an
    off-origin one is aborted, and a WebSocket off the origin is closed.
 3. **Redirects.** Requests on the origin are fetched with redirects off, and a redirect whose target
-   leaves the origin is answered with an abort, not followed.
+   leaves the origin is answered with an abort, not followed. That fetch is made by Playwright's request
+   client, outside Chromium and so outside layer 1; it is only ever made for a URL layer 2 has already
+   allowed, and never follows a redirect, so it reaches the origin and nothing else.
 
 **This is not OS-level egress control.** The three layers govern what Chromium sends through its
 proxy and what Playwright's routes see: HTTP(S) and WebSockets. Traffic that takes neither path is not
@@ -105,10 +111,20 @@ WEBRTC_PROXY_ONLY = (
 
 def launch_options(origin: tuple[str, str, int]) -> dict[str, Any]:
     """Chromium launch options: HTTP(S) and WebSockets go through a dead proxy except this exact
-    host:port, and WebRTC may use only that proxy. Not an OS-level egress boundary (module docstring)."""
+    host:port, and WebRTC may use only that proxy. Not an OS-level egress boundary (module docstring).
+
+    The proxy is Chromium's own switches, the two Playwright would write from a ``proxy`` launch option
+    (``crBrowser``/``chromium.ts`` in 1.65), and deliberately not that option: Playwright also applies a
+    launch ``proxy`` to the context's request client behind ``route.fetch``, whose bypass check
+    (``shouldBypassProxy``) compares host names only, so ``localhost:<port>`` never matches and the
+    guard's own fetch of an allowed request went to the dead proxy (tap#2052)."""
     return {
-        "args": ["--no-sandbox", *WEBRTC_PROXY_ONLY],
-        "proxy": {"server": _DEAD_PROXY_SERVER, "bypass": f"<-loopback>,{origin[1]}:{origin[2]}"},
+        "args": [
+            "--no-sandbox",
+            *WEBRTC_PROXY_ONLY,
+            f"--proxy-server={_DEAD_PROXY_SERVER}",
+            f"--proxy-bypass-list=<-loopback>;{origin[1]}:{origin[2]}",
+        ],
     }
 
 
@@ -173,6 +189,7 @@ def main() -> None:
         if urlsplit(url).scheme in _LOCAL_SCHEMES:
             route.continue_()
             return
+        # Playwright's request client, not Chromium: it goes direct, so only an allowed URL ever gets here.
         response = route.fetch(max_redirects=0)
         location = response.headers.get("location")
         if redirect_allowed(response.status, location, url, origin):
