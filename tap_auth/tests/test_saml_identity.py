@@ -707,6 +707,36 @@ def test_a_session_the_unlink_scan_missed_ends_on_its_next_request(idp: Syntheti
     assert _signed_in_as(client) is None
 
 
+@pytest.mark.spec("req-tap-auth-saml-session-4")
+@pytest.mark.parametrize("relink", ["command", "boot"])
+def test_a_relink_never_revives_a_session_the_unlink_missed(
+    idp: SyntheticIdp, ada: Any, admin: Any, relink: str
+) -> None:
+    """Unlink, then relink the same user before the missed session's next request (AI review, PR# 2016 - tap)."""
+    from django.core.management import call_command
+
+    _link(ada, "ada-teleport", idp)
+    client = https_client(HOST)
+    _sign_in(client, idp, {UID_OID: ["ada-teleport"]})
+    assert _signed_in_as(client) == ada
+    # The unlink's deactivation, its scan having missed this session; no request from it yet.
+    ExternalIdentity.objects.filter(subject="ada-teleport").update(status=ExternalIdentityStatus.DEACTIVATED)
+    if relink == "command":
+        call_command(
+            "link_external_identity",
+            provider="teleport",
+            subject="ada-teleport",
+            user_id=ada.pk,
+            as_user="root-admin",
+            reason="back",
+        )
+    else:
+        apply_saml_links(_record(idp, "ada-teleport", ada.email), echo=lambda _: None)
+    assert ExternalIdentity.objects.get(subject="ada-teleport").status == ExternalIdentityStatus.ACTIVE
+    client.get("/")
+    assert _signed_in_as(client) is None
+
+
 @pytest.mark.spec("req-tap-auth-saml-identity-6")
 def test_the_command_does_not_rebind_an_active_link_under_another_idp(idp: SyntheticIdp, ada: Any, admin: Any) -> None:
     """Unlink first, then link (AI review, PR# 2017 - tap)."""

@@ -763,6 +763,10 @@ def apply_saml_links(section: dict[str, Any], *, echo: Echo) -> None:
                         subject_attribute=attribute,
                     )
                 else:
+                    if existing.status != ExternalIdentityStatus.ACTIVE:
+                        from tap_auth.identity_links import end_sessions_bound_to
+
+                        end_sessions_bound_to(existing.pk)
                     existing.user = user
                     existing.status = ExternalIdentityStatus.ACTIVE
                     existing.idp_entity_id, existing.subject_attribute = entity, attribute
