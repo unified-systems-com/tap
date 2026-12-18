@@ -860,7 +860,8 @@ def test_a_vouching_issuer_matches_an_email_without_a_verified_flag(
     response = _post(_token(signing_key, sub="dana-sub", email="dana@example.test"))
     assert response.status_code == 200, response.content
     assert response.json()["user"] == "dana-tap"
-    assert not ExternalIdentity.objects.filter(subject="dana-sub").exists()
+    # The first match writes the link (req-tap-auth-idp-jwt-10), with or without a verified flag.
+    assert ExternalIdentity.objects.filter(subject="dana-sub", user=dana, status=ExternalIdentityStatus.ACTIVE).count() == 1
 
 
 @pytest.mark.spec("req-tap-auth-idp-jwt-11")
