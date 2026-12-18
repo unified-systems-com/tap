@@ -347,6 +347,46 @@ def test_a_record_link_to_a_subject_linked_elsewhere_fails_boot(
         apply_saml_links({"providers": [entry]}, echo=lambda _: None)
 
 
+def _record(idp: SyntheticIdp, subject: str, email: str) -> dict[str, Any]:
+    entry = _entry(idp, links=[{"subject": subject, "email": email, "roles": ["tap_admin"], "reason": "x"}])
+    return {"providers": [entry]}
+
+
+@pytest.mark.spec("req-tap-auth-saml-identity-2")
+def test_a_record_link_whose_email_is_not_unique_fails_boot(idp: SyntheticIdp, django_user_model: Any) -> None:
+    """Never the oldest of several (AI review, PR# 2016 - tap)."""
+    django_user_model.objects.create_user(username="a1", email="dup@example.test", password="x")
+    django_user_model.objects.create_user(username="a2", email="DUP@example.test", password="x")
+    with pytest.raises(AuthBootError, match="not unique"):
+        apply_saml_links(_record(idp, "dup-teleport", "dup@example.test"), echo=lambda _: None)
+    assert not ExternalIdentity.objects.filter(subject="dup-teleport").exists()
+
+
+@pytest.mark.spec("req-tap-auth-saml-identity-2")
+def test_a_record_email_matching_nobody_does_not_keep_the_linked_user(idp: SyntheticIdp, ada: Any) -> None:
+    """The record's roles never go to a user it does not name (AI review, PR# 2016 - tap)."""
+    _link(ada, "ada-teleport", idp)
+    with pytest.raises(AuthBootError, match="already linked"):
+        apply_saml_links(_record(idp, "ada-teleport", "someone-new@example.test"), echo=lambda _: None)
+    assert not ada.groups.filter(name="tap_admin").exists()
+
+
+@pytest.mark.spec("req-tap-auth-saml-identity-6")
+def test_a_record_link_does_not_rebind_an_active_link_under_another_idp(idp: SyntheticIdp, ada: Any) -> None:
+    """Not replaced: the operator unlinks it, then boot relinks it (AI review, PR# 2016 - tap)."""
+    old = "https://old-idp.example.test/metadata"
+    _link(ada, "ada-teleport", idp, entity=old)
+    with pytest.raises(AuthBootError, match="another IdP entity ID"):
+        apply_saml_links(_record(idp, "ada-teleport", ada.email), echo=lambda _: None)
+    assert ExternalIdentity.objects.get(subject="ada-teleport").idp_entity_id == old
+    ExternalIdentity.objects.filter(subject="ada-teleport").update(status=ExternalIdentityStatus.DEACTIVATED)
+    echoed: list[str] = []
+    apply_saml_links(_record(idp, "ada-teleport", ada.email), echo=echoed.append)
+    relinked = ExternalIdentity.objects.get(subject="ada-teleport")
+    assert (relinked.status, relinked.idp_entity_id) == (ExternalIdentityStatus.ACTIVE, idp.entity_id)
+    assert any("relinks a subject that was unlinked" in line for line in echoed)
+
+
 # --- session --------------------------------------------------------------------------------------------------
 
 
@@ -377,6 +417,20 @@ def test_logout_redirects_to_the_declared_url(idp: SyntheticIdp, ada: Any, setti
     out = client.post("/auth/logout/")
     assert out.status_code == 302 and out["Location"] == "/teleport-logout"
     assert _signed_in_as(client) is None
+
+
+@pytest.mark.spec("req-tap-auth-saml-session-2")
+@pytest.mark.parametrize("target", ["//evil.example/", "/\\evil.example/"])
+def test_a_protocol_relative_logout_url_is_not_followed(
+    idp: SyntheticIdp, ada: Any, settings: Any, target: str
+) -> None:
+    """The env override skips the schema's pattern, so the adapter refuses it too (AI review, PR# 2016 - tap)."""
+    _configure(settings, _entry(idp, logout_redirect_url=target))
+    _link(ada, "ada-teleport", idp)
+    client = https_client(HOST)
+    _sign_in(client, idp, {UID_OID: ["ada-teleport"]})
+    out = client.post("/auth/logout/")
+    assert out.status_code == 302 and out["Location"] != target
 
 
 # --- lockdown -------------------------------------------------------------------------------------------------
@@ -422,6 +476,10 @@ def test_other_doors_are_closed(idp: SyntheticIdp, settings: Any) -> None:
     client = https_client(HOST)
     assert client.post("/auth/passkey/login/options/").status_code == 404
     assert client.post("/auth/passkey/login/verify/").status_code == 404
+    # Enrollment's verify signs the person in: with passkeys off it is a closed door too (AI review, PR# 2016 - tap).
+    assert client.get("/auth/enroll/0123456789abcdef/").status_code == 404
+    assert client.post("/auth/enroll/0123456789abcdef/options/").status_code == 404
+    assert client.post("/auth/enroll/0123456789abcdef/verify/").status_code == 404
     page = client.get("/auth/passkey/login/")
     assert page.status_code == 200, "the wall's page serves: it carries the one SAML button (Q183b)"
     html = page.content.decode()
@@ -430,6 +488,8 @@ def test_other_doors_are_closed(idp: SyntheticIdp, settings: Any) -> None:
     settings.TAP_AUTH_ONLY_PROVIDER = None
     settings.TAP_PASSKEYS_ENABLED = True
     assert 'id="login-btn"' in client.get("/auth/passkey/login/").content.decode()
+    # Control: with passkeys on, the same enrollment requests reach the view (not the guard's 404).
+    assert client.post("/auth/enroll/0123456789abcdef/options/").status_code != 404
 
 
 def _forms(html: str) -> list[dict[str, Any]]:

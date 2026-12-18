@@ -38,8 +38,9 @@ _CHALLENGE_KIND = "auth"
 
 def _passkeys_enabled(view: Any) -> Any:
     """404 when the record turns passkey sign-in off (``auth.passkeys_enabled: false``,
-    req-tap-auth-saml-lockdown-2): the ceremony's options and verify endpoints do not exist. The page
-    itself still serves, without a passkey control, because it carries the SAML button (Q183b)."""
+    req-tap-auth-saml-lockdown-2): the ceremony's options and verify endpoints do not exist, nor do the
+    enrollment routes, whose verify signs the person in. The login page itself still serves, without a
+    passkey control, because it carries the SAML button (Q183b)."""
     import functools
 
     from django.http import Http404

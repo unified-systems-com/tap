@@ -444,6 +444,10 @@ def _principal(issuer: IdpJwtIssuer, claims: Mapping[str, Any]) -> IdpJwtVerdict
         user = _user_by_verified_email(issuer.email_match, claims)
         if user is None:
             return _fail(issuer, "unknown_principal", subject, "none")
+        if not holds_delegation(user):
+            # Checked before the join: only a call the match ADMITS writes the link (req-tap-auth-idp-jwt-10),
+            # so a refused caller reserves no subject-to-user mapping for later.
+            return _fail(issuer, "not_delegated", subject, "email")
         # The first match writes the link (owner rulings Q184d, Q216b); later calls take the link path. A row
         # written by a concurrent call first is read back, so the caller is never joined twice.
         from tap_auth.identity_links import LinkTarget, auto_join_by_email
