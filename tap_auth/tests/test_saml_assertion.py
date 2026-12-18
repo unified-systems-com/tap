@@ -84,6 +84,25 @@ def test_an_assertion_with_no_audience_is_refused(idp: SyntheticIdp) -> None:
 
 
 @pytest.mark.spec("req-tap-auth-saml-assertion-11")
+def test_every_audience_restriction_must_name_this_sp(idp: SyntheticIdp) -> None:
+    """Alternatives within one restriction, every restriction required (AI review, PR# 2017 - tap)."""
+    other = "<saml:AudienceRestriction><saml:Audience>https://other.example.test/sp</saml:Audience></saml:AudienceRestriction>"
+    both = f"<saml:AudienceRestriction><saml:Audience>{SP_ENTITY}</saml:Audience></saml:AudienceRestriction>"
+    base = _xml(idp).decode()
+    anchor = "</saml:AudienceRestriction>"
+    assert base.count(anchor) == 1
+    assert _refusal(base.replace(anchor, anchor + other).encode()) == "audience_missing"
+    assert _check(base.replace(anchor, anchor + both).encode()) == REQUEST
+
+
+@pytest.mark.spec("req-tap-auth-saml-assertion-11")
+def test_a_zoneless_confirmation_time_is_a_refusal_not_an_error(idp: SyntheticIdp) -> None:
+    """A naive timestamp never reaches an aware comparison (AI review, PR# 2017 - tap)."""
+    naive = instant(300).rstrip("Z")
+    assert _refusal(_xml(idp, confirmations=[_confirmation(NotOnOrAfter=naive)])) == "confirmation_expired"
+
+
+@pytest.mark.spec("req-tap-auth-saml-assertion-11")
 @pytest.mark.parametrize(
     "confirmation",
     [

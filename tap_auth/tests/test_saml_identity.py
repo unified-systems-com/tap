@@ -380,6 +380,33 @@ def test_a_record_email_matching_nobody_does_not_keep_the_linked_user(idp: Synth
     assert not ada.groups.filter(name="tap_admin").exists()
 
 
+@pytest.mark.spec("req-tap-auth-saml-identity-2")
+def test_a_record_link_to_an_inactive_user_fails_boot(idp: SyntheticIdp, ada: Any) -> None:
+    """An inactive user is no admin path and gets no grants (AI review, PR# 2015 - tap)."""
+    ada.is_active = False
+    ada.save(update_fields=["is_active"])
+    with pytest.raises(AuthBootError, match="inactive TAP user"):
+        apply_saml_links(_record(idp, "ada-teleport", ada.email), echo=lambda _: None)
+    assert not ada.groups.filter(name="tap_admin").exists()
+
+
+@pytest.mark.spec("req-tap-auth-saml-identity-2")
+def test_a_record_link_does_not_take_over_another_types_row(idp: SyntheticIdp, ada: Any) -> None:
+    """A reused provider id's leftover row of another type is refused, never converted (AI review, PR# 2016 - tap)."""
+    ExternalIdentity.objects.create(
+        provider_id="teleport",
+        provider_type="openid_connect",
+        subject="ada-teleport",
+        user=ada,
+        status=ExternalIdentityStatus.DEACTIVATED,
+    )
+    with pytest.raises(AuthBootError, match="'openid_connect' identity"):
+        apply_saml_links(_record(idp, "ada-teleport", ada.email), echo=lambda _: None)
+    row = ExternalIdentity.objects.get(subject="ada-teleport")
+    assert (row.provider_type, row.status) == ("openid_connect", ExternalIdentityStatus.DEACTIVATED)
+    assert not ada.groups.filter(name="tap_admin").exists()
+
+
 @pytest.mark.spec("req-tap-auth-saml-identity-6")
 def test_a_record_link_does_not_rebind_an_active_link_under_another_idp(idp: SyntheticIdp, ada: Any) -> None:
     """Not replaced: the operator unlinks it, then boot relinks it (AI review, PR# 2016 - tap)."""
@@ -665,6 +692,39 @@ def test_the_command_links_a_saml_subject_with_an_audit_record(
     client = https_client(HOST)
     assert _sign_in(client, idp, {UID_OID: ["ada-teleport"]}).status_code == 302
     assert _signed_in_as(client) == ada
+
+
+@pytest.mark.spec("req-tap-auth-saml-session-4")
+def test_a_session_the_unlink_scan_missed_ends_on_its_next_request(idp: SyntheticIdp, ada: Any) -> None:
+    """A sign-in that saved its session after the unlink's scan is still ended (AI review, PR# 2017 - tap)."""
+    _link(ada, "ada-teleport", idp)
+    client = https_client(HOST)
+    _sign_in(client, idp, {UID_OID: ["ada-teleport"]})
+    assert _signed_in_as(client) == ada
+    # The deactivation alone, as if the unlink's session scan had run before this session was saved.
+    ExternalIdentity.objects.filter(subject="ada-teleport").update(status=ExternalIdentityStatus.DEACTIVATED)
+    client.get("/")
+    assert _signed_in_as(client) is None
+
+
+@pytest.mark.spec("req-tap-auth-saml-identity-6")
+def test_the_command_does_not_rebind_an_active_link_under_another_idp(idp: SyntheticIdp, ada: Any, admin: Any) -> None:
+    """Unlink first, then link (AI review, PR# 2017 - tap)."""
+    from django.core.management import call_command
+    from django.core.management.base import CommandError
+
+    old = "https://old-idp.example.test/metadata"
+    _link(ada, "ada-teleport", idp, entity=old)
+    args = {
+        "provider": "teleport",
+        "subject": "ada-teleport",
+        "user_id": ada.pk,
+        "as_user": "root-admin",
+        "reason": "x",
+    }
+    with pytest.raises((CommandError, Exception), match="another IdP entity ID"):
+        call_command("link_external_identity", **args)
+    assert ExternalIdentity.objects.get(subject="ada-teleport").idp_entity_id == old
 
 
 @pytest.mark.spec("req-tap-auth-saml-session-2")
