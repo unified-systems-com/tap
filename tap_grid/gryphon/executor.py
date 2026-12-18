@@ -2218,11 +2218,13 @@ def _serialize_typed_nodes(
 
 
 def _node_label_to_related(label: str | None) -> str | None:
-    """Translate a gryphon node label (entity_type slug) to the Django reverse-relation name.
+    """Translate a gryphon node label (entity_type slug) to the Entity reverse-relation query name.
 
-    Uses the class-name lowercase convention (BaseModel's `related_name="%(class)s"`):
-    `finding` → `finding`, `exception` → `complianceexception`, etc.
-    Returns None if the label is not registered.
+    Read from the model's own `entity` field, never derived from the class name: BaseModel's
+    default `related_name="%(class)s"` gives `finding` → `finding`, but a model may set its own
+    related_name (one core model does, to avoid a clash with a plugin model of the same class
+    name), and a name built from the class would then join a relation that does not exist, or a
+    different app's model. Returns None if the label is not registered.
     """
     if not label:
         return None
@@ -2232,7 +2234,12 @@ def _node_label_to_related(label: str | None) -> str | None:
         model_cls = get_model_class(label)
     except KeyError:
         return None
-    return model_cls.__name__.lower()
+    from django.db.models import ForeignObject
+
+    link = model_cls._meta.get_field("entity")  # type: ignore[attr-defined]  # registry returns a plain `type`
+    if not isinstance(link, ForeignObject):
+        raise SearchExecutionError(f"Type `{label}` has no link to the Entity spine; its data lane cannot be joined.")
+    return str(link.related_query_name())
 
 
 # Entity-level (spine) field names — sourced from Entity.SPINE_FIELD_NAMES,
