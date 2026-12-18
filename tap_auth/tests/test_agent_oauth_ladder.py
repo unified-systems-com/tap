@@ -10,7 +10,9 @@ from tap_auth.boot import AuthBootError, agent_oauth_from_section, check_agent_o
 ENABLED = "TAP_BOOT_AUTH__AGENT_OAUTH__ENABLED"
 ACCESS = "TAP_BOOT_AUTH__AGENT_OAUTH__ACCESS_TOKEN_LIFETIME_SECONDS"
 REFRESH = "TAP_BOOT_AUTH__AGENT_OAUTH__REFRESH_TOKEN_LIFETIME_SECONDS"
-KEY = "TAP_BOOT_AUTH__AGENT_OAUTH__SIGNING_KEY_SECRET"
+KEY = "TAP_BOOT_AUTH__AGENT_OAUTH__SIGNING_KEY_REF"
+# The name before owner ruling Q215a (req-boot-variable-resolution-10).
+RETIRED_KEY = "TAP_BOOT_AUTH__AGENT_OAUTH__SIGNING_KEY_SECRET"
 
 RECORD = {
     "agent_oauth": {
@@ -18,14 +20,14 @@ RECORD = {
         "enabled": True,
         "access_token_lifetime_seconds": 3600,
         "refresh_token_lifetime_seconds": 2592000,
-        "signing_key_secret": "agent-oauth-dev",
+        "signing_key_ref": "agent-oauth-dev",
     }
 }
 
 
 @pytest.fixture(autouse=True)
 def _clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in (ENABLED, ACCESS, REFRESH, KEY):
+    for name in (ENABLED, ACCESS, REFRESH, KEY, RETIRED_KEY):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -53,12 +55,12 @@ def test_the_environment_wins_over_the_record_setting_by_setting(monkeypatch: py
     assert resolved.serving
     assert resolved.values["access_token_lifetime_seconds"] == 900
     assert resolved.values["refresh_token_lifetime_seconds"] == 2592000
-    assert resolved.values["signing_key_secret"] == "other-key"
+    assert resolved.values["signing_key_ref"] == "other-key"
     assert resolved.source == {
         "enabled": "profile",
         "access_token_lifetime_seconds": "env",
         "refresh_token_lifetime_seconds": "profile",
-        "signing_key_secret": "env",
+        "signing_key_ref": "env",
     }
 
 
@@ -79,7 +81,7 @@ def test_the_environment_can_turn_the_server_off_and_on(monkeypatch: pytest.Monk
 
 @pytest.mark.spec("req-tap-auth-oauth-lifetimes-1")
 @pytest.mark.parametrize(
-    "missing", ["access_token_lifetime_seconds", "refresh_token_lifetime_seconds", "signing_key_secret"]
+    "missing", ["access_token_lifetime_seconds", "refresh_token_lifetime_seconds", "signing_key_ref"]
 )
 def test_an_enabled_server_with_a_setting_no_layer_sets_stays_off_and_fails_boot(
     monkeypatch: pytest.MonkeyPatch, missing: str
@@ -132,7 +134,7 @@ def test_settings_get_the_effective_values_or_nothing(monkeypatch: pytest.Monkey
         "enabled": True,
         "access_token_lifetime_seconds": 900,
         "refresh_token_lifetime_seconds": 2592000,
-        "signing_key_secret": "agent-oauth-dev",
+        "signing_key_ref": "agent-oauth-dev",
     }
     monkeypatch.setenv(ACCESS, "soon")
     assert auth_boot.agent_oauth_for_settings("any") == {}
@@ -155,7 +157,7 @@ def test_the_boot_record_carries_each_effective_value_and_its_source(monkeypatch
         ("auth", "agent_oauth__enabled", True, "profile"),
         ("auth", "agent_oauth__access_token_lifetime_seconds", 3600, "profile"),
         ("auth", "agent_oauth__refresh_token_lifetime_seconds", 86400, "env"),
-        ("auth", "agent_oauth__signing_key_secret", "agent-oauth-dev", "profile"),
+        ("auth", "agent_oauth__signing_key_ref", "agent-oauth-dev", "profile"),
     ]
     seen.clear()
     _record_agent_oauth({}, rec)  # type: ignore[arg-type]
@@ -256,7 +258,7 @@ def test_a_key_name_the_record_gives_while_it_leaves_the_server_off_consumes_not
 
     from tap_boot.profile import BootProfileError, _auth_and_install_consumers, load_profile
 
-    disabled = {"agent_oauth": {"description": "off", "enabled": False, "signing_key_secret": "agent-oauth-dev"}}
+    disabled = {"agent_oauth": {"description": "off", "enabled": False, "signing_key_ref": "agent-oauth-dev"}}
     assert list(_auth_and_install_consumers({"auth": disabled})) == []
 
     source = json.loads((Path(settings.BASE_DIR) / "boot" / "core_dev_agent.boot.json").read_text())
@@ -299,7 +301,7 @@ def test_a_boot_that_cannot_load_its_record_still_records_the_refused_settings_s
     monkeypatch.setenv(KEY, "Not A Name")
     seen: list[tuple[str, str, object, str]] = []
     auth_boot.record_agent_oauth({}, lambda s, k, v, src: seen.append((s, k, v, src)))
-    assert seen == [("auth", "agent_oauth__signing_key_secret", auth_boot.UNUSABLE_VALUE, "env")]
+    assert seen == [("auth", "agent_oauth__signing_key_ref", auth_boot.UNUSABLE_VALUE, "env")]
 
 
 @pytest.mark.spec("req-boot-variable-resolution-9")
@@ -328,3 +330,83 @@ def test_a_record_that_leaves_the_server_off_boots_when_the_environment_alone_tu
     assert "auth:agent-oauth-dev" in {entry.ref for entry in profile.required_secrets}
     # And a record enabled by itself is still counted once.
     assert [ref for ref, _ in _auth_and_install_consumers({"auth": RECORD})] == ["auth:agent-oauth-dev"]
+
+
+# --------------------------------------------------------------------------- #
+# The renamed signing key field (req-boot-variable-resolution-10, owner ruling Q215a)
+# --------------------------------------------------------------------------- #
+
+_PLANTED_NAME = "planted-leak-canary"
+
+
+def _with_retired_field(enabled: bool) -> dict[str, object]:
+    block = {k: v for k, v in RECORD["agent_oauth"].items() if k != "signing_key_ref"}
+    return {"agent_oauth": {**block, "enabled": enabled, "signing_key_secret": _PLANTED_NAME}}
+
+
+@pytest.mark.spec("req-boot-variable-resolution-10")
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_record_with_the_former_field_name_is_refused_naming_the_new_one(enabled: bool) -> None:
+    section = _with_retired_field(enabled)
+    resolved = agent_oauth_from_section(section)
+    assert not resolved.serving
+    assert "signing_key_ref" not in resolved.values, "the former name is never read as the new one"
+    message = "; ".join(resolved.problems)
+    assert "auth.agent_oauth.signing_key_secret was renamed auth.agent_oauth.signing_key_ref" in message
+    assert _PLANTED_NAME not in message
+    with pytest.raises(AuthBootError, match="renamed auth.agent_oauth.signing_key_ref"):
+        check_agent_oauth(section, echo=lambda _line: None)
+
+
+@pytest.mark.spec("req-boot-variable-resolution-10")
+def test_the_former_field_is_refused_before_the_schema_reports_an_unexpected_property() -> None:
+    from tap_auth.boot import validate_auth_section
+
+    with pytest.raises(AuthBootError) as refused:
+        validate_auth_section(_with_retired_field(True))
+    message = str(refused.value)
+    assert "renamed auth.agent_oauth.signing_key_ref" in message
+    assert "unexpected" not in message.lower() and _PLANTED_NAME not in message
+
+
+@pytest.mark.spec("req-boot-variable-resolution-10")
+@pytest.mark.parametrize("enabled", ["true", "false"])
+def test_the_former_environment_name_is_refused_naming_the_new_one(
+    monkeypatch: pytest.MonkeyPatch, enabled: str
+) -> None:
+    monkeypatch.setenv(ENABLED, enabled)
+    monkeypatch.setenv(RETIRED_KEY, _PLANTED_NAME)
+    resolved = agent_oauth_from_section(RECORD)
+    message = "; ".join(resolved.problems)
+    assert f"{RETIRED_KEY} was renamed {KEY}" in message and _PLANTED_NAME not in message
+    assert resolved.values["signing_key_ref"] == "agent-oauth-dev", "the former variable never overrides the record"
+    with pytest.raises(AuthBootError, match=KEY):
+        check_agent_oauth(RECORD, echo=lambda _line: None)
+
+
+@pytest.mark.spec("req-boot-variable-resolution-10")
+def test_an_empty_former_environment_name_is_unset_as_everywhere_on_the_ladder(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(RETIRED_KEY, "  ")
+    assert auth_boot.retired_setting_problems(RECORD) == []
+    assert agent_oauth_from_section(RECORD).serving
+
+
+@pytest.mark.spec("req-boot-variable-resolution-10")
+def test_a_profile_with_the_former_field_is_told_to_rename_it_not_that_an_entry_is_stale(
+    tmp_path, settings, monkeypatch
+) -> None:
+    import json
+    from pathlib import Path
+
+    from tap_boot.profile import BootProfileError, load_profile
+
+    source = json.loads((Path(settings.BASE_DIR) / "boot" / "core_dev_agent.boot.json").read_text())
+    block = source["auth"]["agent_oauth"]
+    block["signing_key_secret"] = block.pop("signing_key_ref")
+    (tmp_path / "retired_name.boot.json").write_text(json.dumps(source))
+    monkeypatch.setattr("tap_boot.profile.boot_dir", lambda: tmp_path)
+    with pytest.raises(BootProfileError) as refused:
+        load_profile("retired_name")
+    message = str(refused.value)
+    assert "renamed auth.agent_oauth.signing_key_ref" in message
+    assert "req-boot-required-secrets-4" not in message

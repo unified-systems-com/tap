@@ -298,6 +298,23 @@ class ExternalIdentity(models.Model):
         default="",
         help_text="Most recent returned hosted-domain (Google 'hd') the access decision matched on.",
     )
+    idp_entity_id = models.TextField(
+        blank=True,
+        default="",
+        help_text=(
+            "saml: the IdP entity ID in force when this link was made. A login matches only a link whose "
+            "entity ID equals the provider's current one, so repointing a provider at another IdP carries no "
+            "link over (req-tap-auth-saml-identity-6). Empty for other provider types."
+        ),
+    )
+    subject_attribute = models.TextField(
+        blank=True,
+        default="",
+        help_text=(
+            "saml: the subject attribute name in force when this link was made; a login matches only a link "
+            "made under the provider's current one (req-tap-auth-saml-identity-6). Empty for other types."
+        ),
+    )
     first_seen = models.DateTimeField(
         auto_now_add=True,
         help_text="When this external identity was first provisioned.",
@@ -710,3 +727,27 @@ class Invitation(models.Model):
             raise ValidationError("add_credential invitation requires a target_user.")
         if self.action == InvitationAction.ENROLL_FIRST and self.target_user_id is not None:
             raise ValidationError("enroll_first invitation must not have a target_user.")
+
+
+class OutstandingSamlRequest(models.Model):
+    """One AuthnRequest TAP sent and has not yet seen answered (req-tap-auth-saml-assertion, S6).
+
+    Written when ``saml_login`` redirects a browser to the IdP; consumed by TAP's ``finish_acs`` with one
+    ``DELETE`` matching the request ID, the provider and a hash of this browser's session key, which succeeds
+    for exactly one caller. A session save cannot undo it, because it is not in the session. It records TAP's
+    own requests, not assertions the IdP sent (not the assertion-ID cache S6 ruled out), and keeps nothing
+    after a login. A row older than allauth's state lifetime (600 s) counts as absent and is swept.
+    """
+
+    request_id = models.TextField(unique=True, help_text="The AuthnRequest's ID, as sent to the IdP.")
+    provider_id = models.TextField(help_text="The saml provider that sent it; a completion on another is refused.")
+    session_key_hash = models.CharField(
+        max_length=64, help_text="SHA-256 hex of the browser session key that started it; never the key itself."
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True, help_text="When the request was sent.")
+
+    class Meta:
+        db_table = "tap_outstanding_saml_request"
+
+    def __str__(self) -> str:
+        return f"saml request {self.request_id} ({self.provider_id})"

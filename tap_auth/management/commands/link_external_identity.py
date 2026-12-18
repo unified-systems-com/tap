@@ -1,19 +1,20 @@
-"""`manage.py link_external_identity` — link an upstream identity to a TAP user, or remove the link.
+"""`manage.py link_external_identity` — link an upstream identity to a TAP user (owner ruling Q181c).
 
-How an operator states which upstream subject is which TAP user (spec-tap-auth-agent-oauth-v0,
-req-tap-auth-idp-jwt-4; owner ruling Q166b). A link always wins over the issuer's optional verified-email
-match (req-tap-auth-idp-jwt-9), and unlinking a subject stops it even when its token carries a matching
-email. Nothing is created automatically.
+One command for both kinds that sign people in only through an explicit link: an ``auth.idp_jwt`` issuer
+(``req-tap-auth-idp-jwt-4``) and a ``saml`` provider (``req-tap-auth-saml-identity-3``).
 
-    manage.py link_external_identity --issuer <auth.idp_jwt id> --subject <user claim value> --user <username>
-    manage.py link_external_identity --issuer <id> --subject <value> --unlink
+    manage.py link_external_identity --provider <id> --subject <value> --user-id <TAP user id> \
+        --as <admin username> --reason "<why>"
 
-- ``--issuer`` must be an issuer the boot record's ``auth.idp_jwt`` declares.
-- ``--user`` names an existing, active TAP user by username; the command never creates one.
-- A subject already linked to another user is refused; unlink it first. Relinking to the same user is a no-op.
-- ``--unlink`` deactivates the link, so the next call with that subject is refused (``unknown_principal``).
+- ``--provider`` names either an ``auth.idp_jwt`` issuer or a ``saml`` provider; an id that is both or
+  neither is refused.
+- ``--as`` is the administrator acting; they must hold ``auth.manage_users``. Every link writes an audit
+  record naming them and the reason.
+- ``--user-id`` names an existing, active TAP user; the command never creates one.
+- A subject already linked to another user is refused; unlink it first (``unlink_external_identity``).
 
-Output never prints the subject in full.
+v0.8.0's ``--issuer``, ``--user`` and ``--unlink`` were removed in v0.8.1 (docs/UPGRADING.md). Output
+never prints the subject.
 """
 
 from __future__ import annotations
@@ -22,69 +23,56 @@ from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError
 
+#: v0.8.0's flags, removed (Q181c): each names its replacement in the error.
+_REMOVED: dict[str, str] = {
+    "--issuer": "--provider",
+    "--user": "--user-id",
+    "--unlink": "manage.py unlink_external_identity",
+}
 
-def _redact(subject: str) -> str:
-    return subject[:2] + "…" if len(subject) > 2 else "…"
+
+def resolve_admin(username: str) -> Any:
+    """The active administrator acting, by username."""
+    from django.contrib.auth import get_user_model
+
+    admin = get_user_model().objects.filter(username=username, is_active=True).first()
+    if admin is None:
+        raise CommandError(f"--as {username!r} is not an active TAP user")
+    return admin
 
 
 class Command(BaseCommand):
-    help = "Link an upstream identity (an auth.idp_jwt issuer's subject) to an existing TAP user, or unlink it."
+    help = "Link an upstream identity (an auth.idp_jwt issuer's or a saml provider's subject) to a TAP user. Audited."
+
+    def run_from_argv(self, argv: list[str]) -> None:
+        for arg in argv[2:]:
+            flag = arg.split("=", 1)[0]
+            if flag in _REMOVED:
+                raise SystemExit(f"{flag} was removed in v0.8.1; use {_REMOVED[flag]} (see docs/UPGRADING.md)")
+        super().run_from_argv(argv)
 
     def add_arguments(self, parser: Any) -> None:
-        parser.add_argument("--issuer", required=True, help="The id of an auth.idp_jwt issuer in the boot record.")
-        parser.add_argument("--subject", required=True, help="The value of the issuer's user claim for this person.")
-        target = parser.add_mutually_exclusive_group(required=True)
-        target.add_argument("--user", help="The username of the existing, active TAP user this subject is.")
-        target.add_argument("--unlink", action="store_true", help="Deactivate this subject's link.")
+        parser.add_argument("--provider", required=True, help="An auth.idp_jwt issuer id or a saml provider id.")
+        parser.add_argument("--subject", required=True, help="The user claim's or subject attribute's value, exactly.")
+        parser.add_argument("--user-id", required=True, type=int, dest="user_id", help="The existing TAP user's id.")
+        parser.add_argument("--as", required=True, dest="as_user", metavar="USERNAME", help="The acting administrator.")
+        parser.add_argument("--reason", required=True, help="Why; written to the audit record.")
 
     def handle(self, *args: Any, **options: Any) -> None:
-        from django.contrib.auth import get_user_model
-        from django.db import transaction
+        from tap_auth.errors import AuthzError
+        from tap_auth.identity_links import LinkError, link_identity
 
-        from tap_auth.idp_jwt import PROVIDER_TYPE, issuers, link_provider_id
-        from tap_auth.models import ExternalIdentity, ExternalIdentityStatus
-
-        issuer_id: str = options["issuer"]
-        subject: str = options["subject"]
-        if not subject.strip() or subject != subject.strip():
-            raise CommandError("--subject must be the claim value exactly, with no surrounding spaces")
-        issuer = next((entry for entry in issuers() if entry.id == issuer_id), None)
-        if issuer is None:
-            raise CommandError(f"{issuer_id!r} is not an issuer this install's boot record declares in auth.idp_jwt")
-        # Links live under the id AND the issuer URL, so re-pointing an id at another issuer never carries
-        # the old issuer's links over (tap_auth.idp_jwt.link_provider_id).
-        provider_id = link_provider_id(issuer)
-        shown = f"{issuer_id}:{_redact(subject)}"
-
-        with transaction.atomic():
-            link = (
-                ExternalIdentity.objects.select_for_update()
-                .filter(provider_id=provider_id, subject=subject)
-                .select_related("user")
-                .first()
+        admin = resolve_admin(options["as_user"])
+        try:
+            link = link_identity(
+                admin,
+                provider_id=options["provider"],
+                subject=options["subject"],
+                user_id=options["user_id"],
+                reason=options["reason"],
             )
-            # Before any write: a row of another provider type is never this command's to change.
-            if link is not None and link.provider_type != PROVIDER_TYPE:
-                raise CommandError(f"{shown} belongs to a {link.provider_type!r} provider, not an idp_jwt issuer")
-            if options["unlink"]:
-                if link is None or link.status != ExternalIdentityStatus.ACTIVE:
-                    raise CommandError(f"{shown} is not linked")
-                link.status = ExternalIdentityStatus.DEACTIVATED
-                link.save(update_fields=["status", "last_seen"])
-                self.stdout.write(f"unlinked {shown} from {link.user.get_username()}")
-                return
-
-            user = get_user_model().objects.filter(username=options["user"]).first()
-            if user is None or not user.is_active:
-                raise CommandError(f"no active TAP user named {options['user']!r}; this command never creates one")
-            if link is not None and link.user_id != user.pk and link.status == ExternalIdentityStatus.ACTIVE:
-                raise CommandError(f"{shown} is linked to another user; unlink it first")
-            if link is None:
-                ExternalIdentity.objects.create(
-                    provider_id=provider_id, provider_type=PROVIDER_TYPE, subject=subject, user=user
-                )
-            else:
-                link.user = user
-                link.status = ExternalIdentityStatus.ACTIVE
-                link.save(update_fields=["user", "status", "last_seen"])
-        self.stdout.write(f"linked {shown} to {user.get_username()}")
+        except AuthzError as exc:
+            raise CommandError(f"Denied ({exc.reason}): {options['as_user']} lacks auth.manage_users.") from exc
+        except LinkError as exc:
+            raise CommandError(str(exc)) from exc
+        self.stdout.write(f"linked a {link.provider_type} subject under {options['provider']} to user {link.user_id}")

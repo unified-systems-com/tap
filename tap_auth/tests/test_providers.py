@@ -123,7 +123,7 @@ class TestRegistry:
 
     def test_unknown_raises(self):
         with pytest.raises(UnknownProviderType, match="unknown provider type"):
-            get_provider("saml")
+            get_provider("ldap")
 
     def test_provider_types(self):
         assert "openid_connect" in provider_types()
@@ -379,4 +379,4 @@ class TestAllauthWiring:
 
     def test_unknown_type_raises(self):
         with pytest.raises(UnknownProviderType):
-            build_socialaccount_providers([{"id": "p", "type": "saml", "display_name": "P"}])
+            build_socialaccount_providers([{"id": "p", "type": "ldap", "display_name": "P"}])

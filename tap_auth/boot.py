@@ -22,6 +22,7 @@ key (req-tap-auth-providers-3).
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -98,12 +99,16 @@ _KEY_PREFIX: Final = f"{AGENT_OAUTH_BLOCK}__"
 KEY_ENABLED: Final = "enabled"
 KEY_ACCESS_LIFETIME: Final = "access_token_lifetime_seconds"
 KEY_REFRESH_LIFETIME: Final = "refresh_token_lifetime_seconds"
-KEY_SIGNING_KEY: Final = "signing_key_secret"
+KEY_SIGNING_KEY: Final = "signing_key_ref"
 #: What the boot record holds in place of a value that was refused: the value itself is never written.
 UNUSABLE_VALUE: Final = "(unusable value, not recorded)"
 #: The four agent authorization server settings on the ladder (req-boot-variable-resolution).
 AGENT_OAUTH_KEYS: Final[tuple[str, ...]] = (KEY_ENABLED, KEY_ACCESS_LIFETIME, KEY_REFRESH_LIFETIME, KEY_SIGNING_KEY)
 _LIFETIME_KEYS: Final = (KEY_ACCESS_LIFETIME, KEY_REFRESH_LIFETIME)
+#: A setting's former name -> its name now. Refused wherever it appears, never read as the new one
+#: (req-boot-variable-resolution-10; owner ruling Q215a, 2026-12-17: scanners read a ``*_secret``
+#: field holding a string as a credential, though this one only names a secret).
+RETIRED_KEYS: Final[dict[str, str]] = {"signing_key_secret": KEY_SIGNING_KEY}
 
 _TRUE_WORDS: Final = ("true", "1", "yes", "on")
 _FALSE_WORDS: Final = ("false", "0", "no", "off")
@@ -176,12 +181,33 @@ def _value_problem(name: str, value: Any) -> str | None:
     return "not the name of a secret (lower case letters, digits, '-')"
 
 
+def retired_setting_problems(section: dict[str, Any] | None) -> list[str]:
+    """One refusal per former setting name still in use, by the record or the environment.
+
+    Each names the old place and the new one and never the value (req-boot-variable-resolution-10).
+    An empty environment value is unset, as everywhere on the ladder.
+    """
+    raw_block = (section or {}).get(AGENT_OAUTH_BLOCK)
+    block = raw_block if isinstance(raw_block, dict) else {}
+    problems: list[str] = []
+    for old, new in RETIRED_KEYS.items():
+        if old in block:
+            problems.append(
+                f"the record's auth.{AGENT_OAUTH_BLOCK}.{old} was renamed auth.{AGENT_OAUTH_BLOCK}.{new}; rename it in the record"
+            )
+        old_env = env_var_name(SECTION, agent_oauth_ladder_key(old))
+        if os.environ.get(old_env, "").strip():
+            new_env = env_var_name(SECTION, agent_oauth_ladder_key(new))
+            problems.append(f"{old_env} was renamed {new_env}; set that instead")
+    return problems
+
+
 def agent_oauth_from_section(section: dict[str, Any] | None) -> AgentOAuth:
     """Resolve ``auth.agent_oauth`` through the environment over the record, setting by setting.
 
     The environment names follow the one rule: ``TAP_BOOT_AUTH__AGENT_OAUTH__ENABLED``,
     ``…__ACCESS_TOKEN_LIFETIME_SECONDS``, ``…__REFRESH_TOKEN_LIFETIME_SECONDS`` and
-    ``…__SIGNING_KEY_SECRET``. The running server reads these, so no flag is accepted for them
+    ``…__SIGNING_KEY_REF``. The running server reads these, so no flag is accepted for them
     (req-boot-variable-resolution-6). The last rung is absent: nothing is defaulted, and a server
     that is on with a lifetime or the key unset by every layer is a problem, not a guess
     (req-tap-auth-oauth-lifetimes-1). Settings and the boot both call this, so they cannot disagree.
@@ -197,7 +223,8 @@ def agent_oauth_from_section(section: dict[str, Any] | None) -> AgentOAuth:
     values: dict[str, Any] = {}
     source: dict[str, str] = {}
     unusable: list[str] = []
-    problems: list[str] = []
+    # A former name is refused first, with the server on or off, so it is never mistaken for unset.
+    problems: list[str] = retired_setting_problems(section)
     for name in AGENT_OAUTH_KEYS:
         resolved = resolve_var(SECTION, agent_oauth_ladder_key(name), profile_section=flat, default=None)
         source[name] = resolved.source
@@ -261,6 +288,58 @@ def idp_jwt_for_settings(profile_id: str) -> list[dict[str, Any]]:
             continue
         kept.append({key: entry[key] for key in ISSUER_KEYS})
     return kept
+
+
+def lockdown_for_settings(profile_id: str) -> dict[str, Any]:
+    """``auth.only_provider`` and ``auth.passkeys_enabled`` for settings (req-tap-auth-saml-lockdown).
+
+    Tolerant like the other settings-time readers; ``manage.py boot`` refuses a record that names
+    ``only_provider`` without stating every other door (``check_lockdown``). ``passkeys_enabled`` unstated means
+    passkeys stay on, as before the field existed, and is allowed only when no ``only_provider`` is named.
+    """
+    section = read_auth_section(profile_id)
+    only = section.get("only_provider")
+    passkeys = section.get("passkeys_enabled")
+    named = only if isinstance(only, str) and only else None
+    # Under only_provider an unstated door is closed, never open: boot refuses such a record (check_lockdown), and
+    # this reader fails closed too should anything serve without that boot (AI review, PR# 2017 - tap).
+    return {
+        "only_provider": named,
+        "passkeys_enabled": passkeys if isinstance(passkeys, bool) else named is None,
+    }
+
+
+def providers_allowed_beside(providers: list[dict[str, Any]], only_provider: str | None) -> list[dict[str, Any]]:
+    """The providers that serve: all of them, or, under ``only_provider``, it and those stating ``also_allowed: true``.
+
+    A provider left out builds no allauth app, so its login, callback and SAML routes answer 404 and no page
+    offers it (req-tap-auth-saml-lockdown-2).
+    """
+    if not only_provider:
+        return providers
+    return [p for p in providers if p.get("id") == only_provider or p.get("also_allowed") is True]
+
+
+def serving_section(section: dict[str, Any]) -> dict[str, Any]:
+    """``section`` with only the providers that serve (:func:`providers_allowed_beside`), for the boot steps that
+    must not act on a provider without routes: record links and the last-admin path."""
+    providers = list(section.get("providers") or [])
+    return {**section, "providers": providers_allowed_beside(providers, section.get("only_provider"))}
+
+
+def check_lockdown(section: dict[str, Any]) -> None:
+    """Refuse an ``only_provider`` record that leaves any other door unstated (req-tap-auth-saml-lockdown-1, Q85c)."""
+    only = section.get("only_provider")
+    if not only:
+        return
+    providers = [p for p in section.get("providers") or [] if isinstance(p, dict)]
+    named = [p for p in providers if p.get("id") == only]
+    if not named or named[0].get("type") != "saml":
+        raise AuthBootError(f"auth.only_provider {only!r} must name a saml provider in auth.providers")
+    unstated = [key for key in ("local_password_enabled", "passkeys_enabled") if key not in section]
+    unstated += [f"providers[{p.get('id')}].also_allowed" for p in providers if p.get("id") != only and "also_allowed" not in p]
+    if unstated:
+        raise AuthBootError(f"auth.only_provider is {only!r}, so every other sign-in method must be stated: {unstated}")
 
 
 def agent_oauth_for_settings(profile_id: str) -> dict[str, Any]:
@@ -337,7 +416,10 @@ def merge_initial_grants(section: dict[str, Any]) -> dict[str, list[str]]:
 
 def local_password_enabled_from_profile(profile_id: str) -> bool:
     """Whether local password auth is enabled (default True when unset)."""
-    return bool(read_auth_section(profile_id).get("local_password_enabled", True))
+    section = read_auth_section(profile_id)
+    only = section.get("only_provider")
+    # Unstated under only_provider is closed, never open (boot refuses it; this reader fails closed regardless).
+    return bool(section.get("local_password_enabled", not (isinstance(only, str) and only)))
 
 
 def read_profile_kind(profile_id: str) -> str | None:
@@ -373,7 +455,13 @@ def read_profile_kind(profile_id: str) -> str | None:
 
 def validate_auth_section(section: dict[str, Any]) -> None:
     """Validate an auth section against the tap_auth schema fragment. Raises
-    AuthBootError on any violation (malformed config fails boot loudly)."""
+    AuthBootError on any violation (malformed config fails boot loudly).
+
+    A former setting name is refused before the schema runs, naming its new name, rather than as
+    an unexpected property (req-boot-variable-resolution-10)."""
+    retired = retired_setting_problems(section)
+    if retired:
+        raise AuthBootError("agent authorization server: " + "; ".join(retired))
     try:
         validate_json(section, _FRAGMENT_PATH, source="auth section")
     except JsonFileError as exc:
@@ -458,11 +546,20 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
     _validate_group_roles(section)
     check_agent_oauth(section, echo=echo)
     check_idp_jwt(section, echo=echo)
+    check_lockdown(section)
 
     providers = section.get("providers") or []
     for raw in providers:
         config = ProviderConfig.from_dict(raw)
         provider = get_provider(config.type)  # unknown type → UnknownProviderType (fails boot)
+        # Malformed static config fails boot whatever critical_for_boot says: that flag covers live availability
+        # only (req-tap-auth-providers-6; owner ruling Q237a, AI review PR# 2017 - tap).
+        malformed = [r.check for r in provider.validate_config(config) if not r.ok]
+        if malformed:
+            raise AuthBootError(
+                f"provider '{config.id}' config is malformed: {malformed}; this fails boot even when the provider "
+                "is not critical_for_boot."
+            )
         try:
             secrets = provider.resolve_secrets(config)
         except Exception as exc:  # noqa: BLE001 - resolution failure is a boot-fatal config error
@@ -486,11 +583,17 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
         if fails:
             logger.warning("[3b6d] non-critical provider %s self-test FAILED: %s", config.id, [r.check for r in fails])
 
-    _sweep_stale_idp_grants(section, echo=echo)
+    # Only providers that serve keep grants, link anyone or count as an admin's way in: under
+    # auth.only_provider an excluded provider has no routes, so its IdP-group grants are swept like a removed
+    # provider's, its links would grant roles nobody can sign in to use, and counting it would pass the
+    # last-admin check with no admin path (AI review, PR# 2015 - tap).
+    serving = serving_section(section)
+    _sweep_stale_idp_grants(serving, echo=echo)
+    skipped = apply_saml_links(serving, echo=echo)
 
     _enforce_last_admin_invariant(
         allow_lockout=bool(section.get("allow_admin_lockout", False)),
-        declared_admin_path=_declares_admin_path(section),
+        declared_admin_path=_declares_admin_path(serving, skipped_links=skipped),
         echo=echo,
     )
     echo("Auth phase: auth section applied (providers validated, last-admin invariant enforced).")
@@ -550,17 +653,42 @@ def _sweep_stale_idp_grants(section: dict[str, Any], *, echo: Echo) -> None:
             echo(f"  [auth] kept {role} for user {user.pk}: provider {provider_id} gone, role declared by config")
 
 
-def _declares_admin_path(section: dict[str, Any]) -> bool:
+def _declares_admin_path(section: dict[str, Any], *, skipped_links: frozenset[tuple[str, str]] = frozenset()) -> bool:
     """Whether the section declares a path to a human ``tap_admin`` on first login —
     a non-empty ``initial_admins``, any ``initial_grants`` entry granting ``tap_admin``, or
     a provider that auto-provisions and whose IdP ``group_roles`` maps a group to ``tap_admin``
-    (req-tap-auth-idp-groups). Any one satisfies the last-admin invariant (req-tap-auth-boot)."""
-    if section.get("initial_admins"):
-        return True
-    grants = section.get("initial_grants")
-    if isinstance(grants, dict) and any(isinstance(r, list) and _ADMIN_ROLE in r for r in grants.values()):
-        return True
+    (req-tap-auth-idp-groups). Any one satisfies the last-admin invariant (req-tap-auth-boot).
+
+    ``skipped_links`` are the (provider id, subject) record links boot declined to apply because the subject was
+    unlinked (Q234b): they are no way in, so they never count (AI review, PR# 2017 - tap)."""
+    # Email grants are applied on an email-verified sign-in; a saml sign-in never applies them. With every serving
+    # provider saml and passwords and passkeys both off, nothing can apply them, so they are no admin path there
+    # (AI review, PR# 2017 - tap): counting them would pass this check on an instance nobody can administer.
+    providers = [p for p in section.get("providers") or [] if isinstance(p, dict)]
+    saml_only = (
+        bool(providers)
+        and all(p.get("type") == "saml" for p in providers)
+        and section.get("local_password_enabled") is False
+        and section.get("passkeys_enabled") is False
+    )
+    if not saml_only:
+        if section.get("initial_admins"):
+            return True
+        grants = section.get("initial_grants")
+        if isinstance(grants, dict) and any(isinstance(r, list) and _ADMIN_ROLE in r for r in grants.values()):
+            return True
     for provider in section.get("providers") or []:
+        # A saml provider's record links are the record's own act: one granting tap_admin is a declared admin
+        # (req-tap-auth-saml-identity-2, S2), so a record with only a SAML operator passes without initial_admins.
+        if isinstance(provider, dict) and provider.get("type") == "saml":
+            pid, links = str(provider.get("id")), provider.get("links") or []
+            if any(
+                isinstance(link, dict)
+                and _ADMIN_ROLE in (link.get("roles") or [])
+                and (pid, str(link.get("subject"))) not in skipped_links
+                for link in links
+            ):
+                return True
         # Only a provider that can CREATE the user on first login is a bootstrap path: with
         # auto_provision false it can promote an existing linked user, never the first admin.
         if not isinstance(provider, dict) or provider.get("auto_provision", True) is False:
@@ -569,6 +697,130 @@ def _declares_admin_path(section: dict[str, Any]) -> bool:
         if isinstance(mapping, dict) and any(isinstance(r, list) and _ADMIN_ROLE in r for r in mapping.values()):
             return True
     return False
+
+
+def apply_saml_links(section: dict[str, Any], *, echo: Echo) -> frozenset[tuple[str, str]]:
+    """Apply each ``saml`` provider's record ``links`` (req-tap-auth-saml-identity, S2) and warn of stale links.
+
+    Each link names a subject, the person's email, the human-assignable roles to grant and why. The record is
+    the authority: the link is written bound to the provider's current IdP entity ID and subject attribute, to
+    the existing user with that email or to a new one, and the roles are granted. A subject already linked to a
+    different user fails boot. Every link written is logged as the record's act.
+
+    Links of the provider made under another entity ID or subject attribute no longer match any login
+    (req-tap-auth-saml-identity-6); boot counts them per provider in a warning, and the operator unlinks them.
+
+    Returns the (provider id, subject) links skipped because the subject was unlinked (Q234b), so the last-admin
+    check never counts them.
+    """
+    from django.contrib.auth import get_user_model
+    from django.contrib.auth.models import Group
+    from django.db import transaction
+
+    from tap_auth.models import ExternalIdentity, ExternalIdentityStatus, UserKind
+    from tap_auth.roles import HUMAN_ASSIGNABLE_ROLES
+
+    user_model = get_user_model()
+    skipped: set[tuple[str, str]] = set()
+    for provider in section.get("providers") or []:
+        if not isinstance(provider, dict) or provider.get("type") != "saml":
+            continue
+        pid = str(provider["id"])
+        entity, attribute = str(provider["idp_entity_id"]), str(provider["subject_attribute"])
+        stale = (
+            ExternalIdentity.objects.filter(provider_id=pid, provider_type="saml", status=ExternalIdentityStatus.ACTIVE)
+            .exclude(idp_entity_id=entity, subject_attribute=attribute)
+            .count()
+        )
+        if stale:
+            logger.warning(
+                "[7c45] saml provider %s: %d link(s) were made under another IdP entity ID or subject attribute and "
+                "no longer match any login; unlink and relink them",
+                pid,
+                stale,
+            )
+            echo(f"  [auth] WARN saml provider {pid}: {stale} stale link(s) (another IdP entity ID or subject attribute)")
+        for link in provider.get("links") or []:
+            subject, email = str(link["subject"]), str(link["email"]).strip().lower()
+            roles = list(link["roles"])
+            bad = sorted(r for r in roles if r not in HUMAN_ASSIGNABLE_ROLES)
+            if bad:
+                raise AuthBootError(f"saml provider {pid!r}: a link grants non-human-grantable or unknown role(s) {bad}")
+            with transaction.atomic():
+                existing = (
+                    ExternalIdentity.objects.select_for_update().filter(provider_id=pid, subject=subject).first()
+                )
+                if existing is not None and existing.provider_type != "saml":
+                    # A row left by another provider type under a reused id is not this provider's link: changing it
+                    # would grant roles the SAML login path never finds (AI review, PR# 2016 - tap), as link_identity
+                    # refuses too.
+                    raise AuthBootError(
+                        f"saml provider {pid!r}: a record link's subject already has a {existing.provider_type!r} "
+                        "identity under this provider id; unlink it first"
+                    )
+                if existing is not None and existing.status != ExternalIdentityStatus.ACTIVE:
+                    # Boot never undoes an operator's unlink (owner ruling Q234b): the record's link is skipped, its
+                    # roles are not granted, and only link_external_identity relinks the subject. Said loudly.
+                    logger.warning(
+                        "[996e] saml provider %s: the record names a subject that was unlinked; boot does not relink "
+                        "it (relink with link_external_identity)",
+                        pid,
+                    )
+                    echo(
+                        f"  [auth] WARN saml provider {pid}: the record names an unlinked subject; not relinked "
+                        "(relink with link_external_identity)"
+                    )
+                    skipped.add((pid, subject))
+                    continue
+                matches = list(user_model.objects.filter(email__iexact=email).order_by("pk")[:2])
+                if len(matches) > 1:
+                    # Never pick one of several (AI review, PR# 2016 - tap): the record names a person, not a row.
+                    raise AuthBootError(f"saml provider {pid!r}: a link's email is not unique in TAP; fix the users")
+                user = matches[0] if matches else None
+                if user is not None and not user.is_active:
+                    # An inactive user cannot sign in (saml-session-3), so it is no admin path and no grantee.
+                    raise AuthBootError(f"saml provider {pid!r}: a link names an inactive TAP user; reactivate or fix")
+                if existing is not None and (user is None or existing.user_id != user.pk):
+                    # With no user by that email, keeping the linked user would grant the record's roles to
+                    # someone the record does not name; creating one would leave the subject linked elsewhere.
+                    raise AuthBootError(
+                        f"saml provider {pid!r}: the record links a subject that is already linked to a different user"
+                    )
+                if existing is not None and (existing.idp_entity_id, existing.subject_attribute) != (entity, attribute):
+                    # A link under another IdP or attribute is not replaced (req-tap-auth-saml-identity-6): the
+                    # operator unlinks it, then relinks with link_external_identity (boot never relinks, Q234b).
+                    raise AuthBootError(
+                        f"saml provider {pid!r}: a record link's subject is linked under another IdP entity ID or "
+                        "subject attribute; unlink it, then relink with link_external_identity"
+                    )
+                if user is None:
+                    user = user_model.objects.create_user(username=email, email=email, user_kind=UserKind.HUMAN)
+                    user.set_unusable_password()
+                    user.save(update_fields=["password"])
+                if existing is None:
+                    ExternalIdentity.objects.create(
+                        provider_id=pid,
+                        provider_type="saml",
+                        subject=subject,
+                        user=user,
+                        email_snapshot=email,
+                        idp_entity_id=entity,
+                        subject_attribute=attribute,
+                    )
+                else:
+                    # Only an active link reaches here, already bound to this user, entity and attribute.
+                    existing.save(update_fields=["last_seen"])
+                for role in roles:
+                    user.groups.add(Group.objects.get(name=role))
+            logger.info(
+                "[7c46] saml provider %s: the record links a subject to user %s with roles %s (reason: %s)",
+                pid,
+                user.pk,
+                roles,
+                link["reason"],
+            )
+            echo(f"  [auth] saml provider {pid}: record link -> user {user.pk} roles {roles}")
+    return frozenset(skipped)
 
 
 def _validate_initial_grants(section: dict[str, Any]) -> None:

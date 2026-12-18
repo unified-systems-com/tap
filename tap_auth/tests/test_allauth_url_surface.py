@@ -38,6 +38,7 @@ from tap_auth.allauth_surface import (
     PROVIDER_EXTRA_SURFACE,
     SERVE,
     apply_surface,
+    contract_suffixes,
     tap_allauth_urlpatterns,
 )
 from tap_auth.models import ExternalIdentity
@@ -223,7 +224,9 @@ def test_provider_routes_are_exactly_login_and_callback_per_installed_provider()
     """
     from allauth.socialaccount import providers
 
-    expected = {f"{cls.id}_{suffix}" for cls in providers.registry.get_class_list() for suffix in ("login", "callback")}
+    expected = {
+        f"{cls.id}_{suffix}" for cls in providers.registry.get_class_list() for suffix in contract_suffixes(cls.id)
+    }
     # Routes beyond the contract are admitted only by an explicit, by-name ruling, never derived.
     installed = {cls.id for cls in providers.registry.get_class_list()}
     expected |= {name for name in PROVIDER_EXTRA_SURFACE if any(name.startswith(f"{pid}_") for pid in installed)}
@@ -250,10 +253,12 @@ def test_no_two_mounted_routes_share_a_name() -> None:
 
 @pytest.mark.spec("req-tap-auth-allauth-surface-6")
 def test_every_provider_route_beyond_the_contract_is_ruled_closed_and_refuses() -> None:
-    """allauth 65.23's OIDC logout routes are ruled CLOSED by name, and each mounted one answers 403."""
+    """Every provider route beyond the derived contract is ruled by name and mounted; each one ruled CLOSED
+    (allauth 65.23's OIDC logout routes, SAML's single logout) answers 403. The SAML ACS, finish and metadata
+    routes are ruled SERVE by name (req-tap-auth-saml-provider-4)."""
     from django.test import RequestFactory
 
-    assert PROVIDER_EXTRA_SURFACE and all(d.verdict == CLOSED for d in PROVIDER_EXTRA_SURFACE.values())
+    assert PROVIDER_EXTRA_SURFACE
     seen: set[str] = set()
 
     def walk(patterns: list[Any]) -> None:
@@ -262,8 +267,9 @@ def test_every_provider_route_beyond_the_contract_is_ruled_closed_and_refuses() 
                 walk(list(pattern.url_patterns))
             elif getattr(pattern, "name", None) in PROVIDER_EXTRA_SURFACE:
                 seen.add(pattern.name)
-                request = RequestFactory().post("/auth/oidc/x/logout/backchannel/")
-                assert pattern.callback(request).status_code == 403, pattern.name
+                if PROVIDER_EXTRA_SURFACE[pattern.name].verdict == CLOSED:
+                    request = RequestFactory().post("/auth/oidc/x/logout/backchannel/")
+                    assert pattern.callback(request).status_code == 403, pattern.name
 
     walk(tap_allauth_urlpatterns())
     assert seen == set(PROVIDER_EXTRA_SURFACE)
@@ -624,7 +630,9 @@ def test_installed_provider_login_and_callback_are_still_served() -> None:
 
     walk(tap_allauth_urlpatterns())
 
-    expected = {f"{cls.id}_{suffix}" for cls in providers.registry.get_class_list() for suffix in ("login", "callback")}
+    expected = {
+        f"{cls.id}_{suffix}" for cls in providers.registry.get_class_list() for suffix in contract_suffixes(cls.id)
+    }
     assert expected, "no provider installed — this test would be vacuous"
     for name in sorted(expected):
         assert name in served, f"{name} is no longer mounted"

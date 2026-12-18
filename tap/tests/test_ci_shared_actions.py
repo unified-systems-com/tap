@@ -223,6 +223,7 @@ def test_every_stack_lane_aligns_the_uid_through_the_one_action() -> None:
         ("api-fuzz.yml", "api-fuzz"),
         ("plugin-ci.yml", "boot-and-test"),
         ("product-health.yml", "boot-and-check"),
+        ("saml-e2e.yml", "saml-e2e"),
     }
     for path in sorted(WORKFLOWS.glob("*.yml")):
         for job in (_load(path).get("jobs") or {}).values():
@@ -283,6 +284,7 @@ def test_every_secrets_root_caller_states_its_mode() -> None:
         ("plugin-ci.yml", "boot-and-test", "clear"),
         ("plugin-ci.yml", "boot-and-test", "create"),
         ("plugin-ci.yml", "boot-and-test", "create"),
+        ("saml-e2e.yml", "saml-e2e", "create"),
     ]
 
 

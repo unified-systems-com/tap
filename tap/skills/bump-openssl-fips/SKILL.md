@@ -160,6 +160,11 @@ indistinguishable from one that cannot.
 Finally, confirm the DB image builds too — it runs the same script and is the half that was
 unverified until 2026-08-29 (tap#232).
 
+libxmlsec1 (Wolfi `xmlsec-openssl`, SAML signature checking) links the OpenSSL the web image
+pins, so a bump also re-runs the SAML dependency controls in the new image:
+`scripts/dc exec -T web uv run --no-sync pytest tap_auth/tests/test_saml_dependency.py -q -n0`
+(`req-tap-auth-saml-dependency`; the pinned exec this skill grants).
+
 ## Canon
 
 - `specs/spec-fips.md` — `req-fips-pin-currency` (this procedure), the crypto-BOM requirements
