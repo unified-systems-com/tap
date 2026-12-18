@@ -38,7 +38,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser: Any) -> None:
         parser.add_argument(
-            "--key", required=True, help="The secret key, as named by auth.agent_oauth.signing_key_secret."
+            "--key", required=True, help="The secret key, as named by auth.agent_oauth.signing_key_ref."
         )
 
     def handle(self, *args: Any, **options: Any) -> None:
