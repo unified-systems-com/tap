@@ -206,7 +206,7 @@ def test_an_enabled_agent_server_with_no_usable_key_fails_boot(settings, tmp_pat
             "enabled": True,
             "access_token_lifetime_seconds": 3600,
             "refresh_token_lifetime_seconds": 2592000,
-            "signing_key_secret": "agent-oauth-dev",
+            "signing_key_ref": "agent-oauth-dev",
         }
     }
     with pytest.raises(AuthBootError, match="mint_dev_oidc_signing_key"):

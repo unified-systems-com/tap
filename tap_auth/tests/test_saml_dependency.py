@@ -222,3 +222,72 @@ def test_tap_check_refuses_everything_outside_the_allow_list(document: bytes) ->
 )
 def test_tap_check_accepts_rsa_over_sha2(sig: str, digest: str) -> None:
     check_signature_algorithms(_with_signature(sig, digest))
+
+
+def _signature(inner: str) -> bytes:
+    return f'<r xmlns:ds="{saml_signing.DS}" xmlns:xenc="http://www.w3.org/2001/04/xmlenc#">{inner}</r>'.encode()
+
+
+_GOOD_SIGNED_INFO = (
+    f'<ds:SignatureMethod Algorithm="{saml_signing.RSA_SHA256}"/>'
+    f'<ds:Reference URI="#_a"><ds:DigestMethod Algorithm="{saml_signing.SHA256}"/></ds:Reference>'
+)
+
+
+@pytest.mark.spec("req-tap-auth-saml-dependency-7")
+@pytest.mark.parametrize(
+    "document",
+    [
+        pytest.param(
+            _signature(
+                f"<ds:Signature><ds:SignedInfo>{_GOOD_SIGNED_INFO}"
+                '<ds:Reference URI="#_b"/></ds:SignedInfo></ds:Signature>'
+            ),
+            id="second-reference-without-digest",
+        ),
+        pytest.param(
+            _signature(
+                f"<ds:Signature><ds:SignedInfo>{_GOOD_SIGNED_INFO}</ds:SignedInfo>"
+                f'<ds:KeyInfo><ds:DigestMethod Algorithm="{saml_signing.SHA1}"/></ds:KeyInfo></ds:Signature>'
+            ),
+            id="weak-digest-elsewhere-in-the-signature",
+        ),
+        pytest.param(
+            _signature(
+                f"<ds:Signature><ds:SignedInfo>{_GOOD_SIGNED_INFO}</ds:SignedInfo>"
+                f'<ds:Object><ds:SignatureMethod Algorithm="{saml_signing.RSA_SHA1}"/></ds:Object></ds:Signature>'
+            ),
+            id="weak-method-elsewhere-in-the-signature",
+        ),
+    ],
+)
+def test_tap_check_reads_every_method_inside_a_signature(document: bytes) -> None:
+    """Codex review, PR# 1985 - tap: not only the fixed SignedInfo paths, and every Reference."""
+    with pytest.raises(SamlAlgorithmRefused, match="signature_algorithm_refused"):
+        check_signature_algorithms(document)
+
+
+@pytest.mark.spec("req-tap-auth-saml-dependency-7")
+def test_a_digest_outside_any_signature_is_not_a_signature_algorithm() -> None:
+    """RSA-OAEP key transport in an encrypted assertion names its own digest, often SHA-1; it is
+    not a signature algorithm, so this check leaves it to the decryption step."""
+    check_signature_algorithms(
+        _signature(
+            f"<ds:Signature><ds:SignedInfo>{_GOOD_SIGNED_INFO}</ds:SignedInfo></ds:Signature>"
+            '<xenc:EncryptedKey><xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p">'
+            f'<ds:DigestMethod Algorithm="{saml_signing.SHA1}"/></xenc:EncryptionMethod></xenc:EncryptedKey>'
+        )
+    )
+
+
+@pytest.mark.spec("req-tap-auth-saml-dependency-7")
+def test_a_refusal_repeats_only_a_w3c_identifier() -> None:
+    """Codex and Grok review, PR# 1985 - tap: the `Algorithm` value is untrusted input."""
+    with pytest.raises(SamlAlgorithmRefused) as refused:
+        check_signature_algorithms(_with_signature(saml_signing.RSA_SHA1, saml_signing.SHA256))
+    assert saml_signing.RSA_SHA1 in str(refused.value)
+    planted = "x<script>_LEAK_CANARY</script>"
+    with pytest.raises(SamlAlgorithmRefused) as refused:
+        check_signature_algorithms(_with_signature(planted.replace("<", "&lt;"), saml_signing.SHA256))
+    assert "_LEAK_CANARY" not in str(refused.value)
+    assert "not a W3C algorithm identifier" in str(refused.value)

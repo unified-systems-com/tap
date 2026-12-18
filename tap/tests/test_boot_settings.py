@@ -49,7 +49,7 @@ def test_set_accepts_a_setting_the_command_reads() -> None:
         ("web.branding.glyph.plugin=acme", "TAP_BOOT_WEB__BRANDING__GLYPH_PLUGIN"),
         ("web.branding.glyph.path=a.svg", "TAP_BOOT_WEB__BRANDING__GLYPH_PATH"),
         ("auth.agent_oauth.enabled=true", "TAP_BOOT_AUTH__AGENT_OAUTH__ENABLED"),
-        ("auth.agent_oauth__signing_key_secret=k", "TAP_BOOT_AUTH__AGENT_OAUTH__SIGNING_KEY_SECRET"),
+        ("auth.agent_oauth__signing_key_ref=k", "TAP_BOOT_AUTH__AGENT_OAUTH__SIGNING_KEY_REF"),
     ],
 )
 def test_a_flag_for_a_setting_the_running_server_reads_is_refused_and_names_the_variable(pair: str, env: str) -> None:
