@@ -22,6 +22,7 @@ key (req-tap-auth-providers-3).
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -98,12 +99,16 @@ _KEY_PREFIX: Final = f"{AGENT_OAUTH_BLOCK}__"
 KEY_ENABLED: Final = "enabled"
 KEY_ACCESS_LIFETIME: Final = "access_token_lifetime_seconds"
 KEY_REFRESH_LIFETIME: Final = "refresh_token_lifetime_seconds"
-KEY_SIGNING_KEY: Final = "signing_key_secret"
+KEY_SIGNING_KEY: Final = "signing_key_ref"
 #: What the boot record holds in place of a value that was refused: the value itself is never written.
 UNUSABLE_VALUE: Final = "(unusable value, not recorded)"
 #: The four agent authorization server settings on the ladder (req-boot-variable-resolution).
 AGENT_OAUTH_KEYS: Final[tuple[str, ...]] = (KEY_ENABLED, KEY_ACCESS_LIFETIME, KEY_REFRESH_LIFETIME, KEY_SIGNING_KEY)
 _LIFETIME_KEYS: Final = (KEY_ACCESS_LIFETIME, KEY_REFRESH_LIFETIME)
+#: A setting's former name -> its name now. Refused wherever it appears, never read as the new one
+#: (req-boot-variable-resolution-10; owner ruling Q215a, 2026-12-17: scanners read a ``*_secret``
+#: field holding a string as a credential, though this one only names a secret).
+RETIRED_KEYS: Final[dict[str, str]] = {"signing_key_secret": KEY_SIGNING_KEY}
 
 _TRUE_WORDS: Final = ("true", "1", "yes", "on")
 _FALSE_WORDS: Final = ("false", "0", "no", "off")
@@ -176,12 +181,33 @@ def _value_problem(name: str, value: Any) -> str | None:
     return "not the name of a secret (lower case letters, digits, '-')"
 
 
+def retired_setting_problems(section: dict[str, Any] | None) -> list[str]:
+    """One refusal per former setting name still in use, by the record or the environment.
+
+    Each names the old place and the new one and never the value (req-boot-variable-resolution-10).
+    An empty environment value is unset, as everywhere on the ladder.
+    """
+    raw_block = (section or {}).get(AGENT_OAUTH_BLOCK)
+    block = raw_block if isinstance(raw_block, dict) else {}
+    problems: list[str] = []
+    for old, new in RETIRED_KEYS.items():
+        if old in block:
+            problems.append(
+                f"the record's auth.{AGENT_OAUTH_BLOCK}.{old} was renamed auth.{AGENT_OAUTH_BLOCK}.{new}; rename it in the record"
+            )
+        old_env = env_var_name(SECTION, agent_oauth_ladder_key(old))
+        if os.environ.get(old_env, "").strip():
+            new_env = env_var_name(SECTION, agent_oauth_ladder_key(new))
+            problems.append(f"{old_env} was renamed {new_env}; set that instead")
+    return problems
+
+
 def agent_oauth_from_section(section: dict[str, Any] | None) -> AgentOAuth:
     """Resolve ``auth.agent_oauth`` through the environment over the record, setting by setting.
 
     The environment names follow the one rule: ``TAP_BOOT_AUTH__AGENT_OAUTH__ENABLED``,
     ``…__ACCESS_TOKEN_LIFETIME_SECONDS``, ``…__REFRESH_TOKEN_LIFETIME_SECONDS`` and
-    ``…__SIGNING_KEY_SECRET``. The running server reads these, so no flag is accepted for them
+    ``…__SIGNING_KEY_REF``. The running server reads these, so no flag is accepted for them
     (req-boot-variable-resolution-6). The last rung is absent: nothing is defaulted, and a server
     that is on with a lifetime or the key unset by every layer is a problem, not a guess
     (req-tap-auth-oauth-lifetimes-1). Settings and the boot both call this, so they cannot disagree.
@@ -197,7 +223,8 @@ def agent_oauth_from_section(section: dict[str, Any] | None) -> AgentOAuth:
     values: dict[str, Any] = {}
     source: dict[str, str] = {}
     unusable: list[str] = []
-    problems: list[str] = []
+    # A former name is refused first, with the server on or off, so it is never mistaken for unset.
+    problems: list[str] = retired_setting_problems(section)
     for name in AGENT_OAUTH_KEYS:
         resolved = resolve_var(SECTION, agent_oauth_ladder_key(name), profile_section=flat, default=None)
         source[name] = resolved.source
@@ -415,7 +442,13 @@ def read_profile_kind(profile_id: str) -> str | None:
 
 def validate_auth_section(section: dict[str, Any]) -> None:
     """Validate an auth section against the tap_auth schema fragment. Raises
-    AuthBootError on any violation (malformed config fails boot loudly)."""
+    AuthBootError on any violation (malformed config fails boot loudly).
+
+    A former setting name is refused before the schema runs, naming its new name, rather than as
+    an unexpected property (req-boot-variable-resolution-10)."""
+    retired = retired_setting_problems(section)
+    if retired:
+        raise AuthBootError("agent authorization server: " + "; ".join(retired))
     try:
         validate_json(section, _FRAGMENT_PATH, source="auth section")
     except JsonFileError as exc:

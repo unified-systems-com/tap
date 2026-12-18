@@ -472,7 +472,7 @@ allauth defaults access tokens to an hour, refresh tokens to never expiring, aut
 #### Implementation
 
 - **Access token lifetime and refresh token lifetime** are required settings with no TAP default; the server refuses to enable while either is unset, naming it.
-- **Where they are set.** Both lifetimes, `enabled` and the signing key's name ride the boot ladder: the environment (`TAP_BOOT_AUTH__AGENT_OAUTH__<NAME>`) over the record's `auth.agent_oauth`, each recorded with its source ([`req-boot-variable-resolution-9`](../../specs/spec-tap-boot-v0.md#boot-variable-resolution)). Unset by every layer is still unset: no layer supplies a default.
+- **Where they are set.** Both lifetimes, `enabled` and the signing key's name (`signing_key_ref`; renamed from `signing_key_secret`, owner ruling Q215a, 2026-12-17, [`req-boot-variable-resolution-10`](../../specs/spec-tap-boot-v0.md#boot-variable-resolution)) ride the boot ladder: the environment (`TAP_BOOT_AUTH__AGENT_OAUTH__<NAME>`) over the record's `auth.agent_oauth`, each recorded with its source ([`req-boot-variable-resolution-9`](../../specs/spec-tap-boot-v0.md#boot-variable-resolution)). Unset by every layer is still unset: no layer supplies a default.
 - **The values** are brought to the owner with their trade-off stated: a shorter access lifetime narrows a leaked token's window at the cost of more refreshes; a refresh lifetime decides how often a user logs in again.
 
 #### Acceptance Criteria

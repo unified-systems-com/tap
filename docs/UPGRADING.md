@@ -67,6 +67,26 @@ issue [tap#2002](https://github.com/unified-systems-com/tap/issues/2002)
 (`req-tap-serving-session-cleanup-9` and `req-tap-serving-cache-capacity-1` in
 [spec-tap-serving.md](../specs/spec-tap-serving.md)).
 
+### 2. Rename `auth.agent_oauth.signing_key_secret` to `signing_key_ref` in the boot record
+
+**What to do.** If your boot record has an `auth.agent_oauth` block, rename its
+`signing_key_secret` field to `signing_key_ref` and keep the value as it is. If you set
+`TAP_BOOT_AUTH__AGENT_OAUTH__SIGNING_KEY_SECRET` (to anything but blank), rename that variable to
+`TAP_BOOT_AUTH__AGENT_OAUTH__SIGNING_KEY_REF`. The secret itself (for example `auth:agent-oauth`)
+keeps its key and its file name.
+
+**Why.** Code scanners treat any `*_secret` field holding a string as a hard-coded credential. They
+flagged records whose field only names a secret (George, Q215). There is no alias: a record or
+environment that still uses the old name is refused, with the server on or off. Boot stops with
+`the record's auth.agent_oauth.signing_key_secret was renamed auth.agent_oauth.signing_key_ref`, or
+the same message for the variable. The web server leaves the agent authorization server off.
+
+**How to check.** `scripts/dc exec -T web uv run --no-sync python manage.py boot --check` passes, and
+`git grep -n signing_key_secret -- boot/` (or a search of your own record) finds nothing.
+
+**Introduced for** issue [tap#2030](https://github.com/unified-systems-com/tap/issues/2030)
+(`req-boot-variable-resolution-10` in [spec-tap-boot-v0.md](../specs/spec-tap-boot-v0.md)).
+
 
 ### 2. `link_external_identity` takes `--provider`, `--user-id`, `--as` and `--reason`; the v0.8.0 flags are gone
 
