@@ -569,11 +569,12 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
         if fails:
             logger.warning("[3b6d] non-critical provider %s self-test FAILED: %s", config.id, [r.check for r in fails])
 
-    _sweep_stale_idp_grants(section, echo=echo)
-    # Only providers that serve link anyone or count as an admin's way in: under auth.only_provider an
-    # excluded provider has no routes, so its links would grant roles nobody can sign in to use, and counting
-    # it would pass the last-admin check with no admin path (AI review, PR# 2015 - tap).
+    # Only providers that serve keep grants, link anyone or count as an admin's way in: under
+    # auth.only_provider an excluded provider has no routes, so its IdP-group grants are swept like a removed
+    # provider's, its links would grant roles nobody can sign in to use, and counting it would pass the
+    # last-admin check with no admin path (AI review, PR# 2015 - tap).
     serving = serving_section(section)
+    _sweep_stale_idp_grants(serving, echo=echo)
     apply_saml_links(serving, echo=echo)
 
     _enforce_last_admin_invariant(
@@ -712,11 +713,22 @@ def apply_saml_links(section: dict[str, Any], *, echo: Echo) -> None:
                 existing = (
                     ExternalIdentity.objects.select_for_update().filter(provider_id=pid, subject=subject).first()
                 )
+                if existing is not None and existing.provider_type != "saml":
+                    # A row left by another provider type under a reused id is not this provider's link: changing it
+                    # would grant roles the SAML login path never finds (AI review, PR# 2016 - tap), as link_identity
+                    # refuses too.
+                    raise AuthBootError(
+                        f"saml provider {pid!r}: a record link's subject already has a {existing.provider_type!r} "
+                        "identity under this provider id; unlink it first"
+                    )
                 matches = list(user_model.objects.filter(email__iexact=email).order_by("pk")[:2])
                 if len(matches) > 1:
                     # Never pick one of several (AI review, PR# 2016 - tap): the record names a person, not a row.
                     raise AuthBootError(f"saml provider {pid!r}: a link's email is not unique in TAP; fix the users")
                 user = matches[0] if matches else None
+                if user is not None and not user.is_active:
+                    # An inactive user cannot sign in (saml-session-3), so it is no admin path and no grantee.
+                    raise AuthBootError(f"saml provider {pid!r}: a link names an inactive TAP user; reactivate or fix")
                 if existing is not None and (user is None or existing.user_id != user.pk):
                     # With no user by that email, keeping the linked user would grant the record's roles to
                     # someone the record does not name; creating one would leave the subject linked elsewhere.

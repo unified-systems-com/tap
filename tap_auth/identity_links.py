@@ -140,6 +140,14 @@ def link_identity(actor: Any, *, provider_id: str, subject: str, user_id: int, r
             raise LinkError(f"this subject belongs to a {link.provider_type!r} provider, not {target.kind!r}")
         if link is not None and link.user_id != user.pk and link.status == ExternalIdentityStatus.ACTIVE:
             raise LinkError("this subject is linked to another user; unlink it first")
+        if (
+            link is not None
+            and link.status == ExternalIdentityStatus.ACTIVE
+            and (link.idp_entity_id, link.subject_attribute) != (target.idp_entity_id, target.subject_attribute)
+        ):
+            # A link under another IdP or attribute is not replaced in place (req-tap-auth-saml-identity-6): the
+            # unlink is the revocation event, then this command relinks (AI review, PR# 2017 - tap).
+            raise LinkError("this subject is linked under another IdP entity ID or subject attribute; unlink it first")
         if link is None:
             link = ExternalIdentity.objects.create(
                 provider_id=target.link_provider_id,

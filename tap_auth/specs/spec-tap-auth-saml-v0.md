@@ -370,7 +370,7 @@ Status: `Proposed`
 
 - **TAP keeps its own session** (Q134a: "keep tap's"). A SAML sign-in gets the same session as any other sign-in. TAP sets no SAML-specific lifetime and does not read the assertion's `SessionNotOnOrAfter`. When TAP's session ends, the login wall sends the person back to the IdP, which under one sign-in (Q134b) signs them straight back in if their IdP session is still live.
 - **Logout.** A `saml` entry may declare `logout_redirect_url`. TAP's logout ends the TAP session, then redirects there. For Teleport that is `/teleport-logout` on TAP's public address, which ends the Teleport application session (**read**). There is no SAML single logout in v0.
-- **Invalidation.** `auth_sessions` (`req-tap-auth-sessions`) works unchanged. Unlinking an identity ends its sessions.
+- **Invalidation.** `auth_sessions` (`req-tap-auth-sessions`) works unchanged. Unlinking an identity ends its sessions. A session from a SAML sign-in also carries its link and is checked against it on every request, so a sign-in in flight when the unlink runs, which saves its session after the unlink's scan, still ends on its next request.
 - **Inactive users.** A TAP user with `is_active` false cannot sign in through SAML, whatever the IdP says (carried from `req-grid-usersaml-provision-5`).
 
 #### Acceptance Criteria
@@ -380,6 +380,7 @@ Status: `Proposed`
 | req-tap-auth-saml-session-1 | TAP Session Length | Implemented | A session signed in through `saml` has the same lifetime settings as any other TAP session. | Q134a |
 | req-tap-auth-saml-session-2 | Logout Redirect | Implemented | With `logout_redirect_url` declared, TAP logout ends the TAP session and redirects there. | |
 | req-tap-auth-saml-session-3 | Inactive Refused | Implemented | A linked subject whose TAP user is inactive is refused. | |
+| req-tap-auth-saml-session-4 | Unlink Ends Late Sessions | Implemented | A session signed in through a `saml` link whose link is deactivated after the session was saved, including one the unlink's session scan missed, is signed out on its next request. | AI review, PR# 2017 - tap |
 
 ---
 

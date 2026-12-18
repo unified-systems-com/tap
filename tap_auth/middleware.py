@@ -171,6 +171,38 @@ def insufficient_scope_challenge(capability: str) -> str:
 ADMIN_PREFIX = "/admin/"
 
 
+class SamlLinkSessionMiddleware:
+    """End a session from a SAML sign-in once its link is no longer active (req-tap-auth-saml-session-4).
+
+    ``unlink_external_identity`` deletes the sessions it finds, but a sign-in that passed the link check just
+    before the unlink can save its session after that scan. So the link is checked on every request of a
+    session that carries one: one primary-key lookup, only for SAML sessions. The user id comes from the
+    session itself, so ``request.user`` is not evaluated here.
+    """
+
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponse:
+        from django.contrib.auth import SESSION_KEY, logout
+
+        from tap_auth.adapter import SAML_LINK_SESSION_KEY
+        from tap_auth.models import ExternalIdentity, ExternalIdentityStatus
+
+        session = getattr(request, "session", None)
+        if session is None:
+            return self.get_response(request)
+        link_pk = session.get(SAML_LINK_SESSION_KEY)
+        if link_pk is not None:
+            live = ExternalIdentity.objects.filter(
+                pk=link_pk, status=ExternalIdentityStatus.ACTIVE, user_id=session.get(SESSION_KEY)
+            ).exists()
+            if not live:
+                logger.warning("[3441] SAML session ended: its identity link is no longer active")
+                logout(request)
+        return self.get_response(request)
+
+
 class TapLoginRequiredMiddleware(LoginRequiredMiddleware):
     """Default-deny login wall (req-tap-auth-service-boundary).
 
