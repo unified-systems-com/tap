@@ -15,12 +15,12 @@ independently, in both FIPS modes. Each layer is tested with the other off.
 
 The parse uses python3-saml's own hardened parser (DTDs and entities forbidden), the same one
 it validates with. A refusal names the method kind, and the refused `Algorithm` only when it is
-a W3C identifier (public protocol text); any other value is untrusted input and is not echoed.
+one of the identifiers TAP knows (public protocol text); any other value is untrusted input and is not echoed.
 """
 
 from __future__ import annotations
 
-import re
+from typing import Final
 
 from onelogin.saml2.xmlparser import fromstring
 
@@ -82,14 +82,28 @@ def check_signature_algorithms(response_xml: bytes) -> None:
                     raise SamlAlgorithmRefused(f"{REFUSAL_CODE}: {kind} {_shown(algorithm)} is not allowed")
 
 
-#: A W3C algorithm identifier, the only kind of `Algorithm` value a refusal repeats.
-_W3C_IDENTIFIER = re.compile(r"https?://www\.w3\.org/[A-Za-z0-9/._#-]+")
+#: The identifiers a refusal may repeat: the allow-lists and the common weak methods it refuses. Any other
+#: `Algorithm` value is untrusted input and is never echoed.
+KNOWN_IDENTIFIERS: Final = (
+    ALLOWED_SIGNATURE_METHODS
+    | ALLOWED_DIGEST_METHODS
+    | frozenset(
+        {
+            "http://www.w3.org/2000/09/xmldsig#rsa-sha1",
+            "http://www.w3.org/2000/09/xmldsig#dsa-sha1",
+            "http://www.w3.org/2000/09/xmldsig#hmac-sha1",
+            "http://www.w3.org/2000/09/xmldsig#sha1",
+            "http://www.w3.org/2001/04/xmldsig-more#rsa-md5",
+            "http://www.w3.org/2001/04/xmldsig-more#md5",
+        }
+    )
+)
 
 
 def _shown(algorithm: str | None) -> str:
-    """The refused value as a refusal may print it: a W3C identifier verbatim, else a placeholder."""
+    """The refused value as a refusal may print it: a known identifier verbatim, else a placeholder."""
     if algorithm is None:
         return "(no Algorithm)"
-    if _W3C_IDENTIFIER.fullmatch(algorithm):
+    if algorithm in KNOWN_IDENTIFIERS:
         return repr(algorithm)
-    return "(a value that is not a W3C algorithm identifier)"
+    return "(an identifier TAP does not recognise)"

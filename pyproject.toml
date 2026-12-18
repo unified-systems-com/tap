@@ -86,7 +86,8 @@ dependencies = [
     # tap_auth/specs/spec-tap-auth-agent-oauth-v0.md (req-tap-auth-oauth-phase-order).
     # [saml] (tap_auth/specs/spec-tap-auth-saml-v0.md, req-tap-auth-saml-dependency) adds
     # python3-saml, xmlsec, lxml and isodate for the generic `saml` provider type. Installed in
-    # every image, imported only where a boot record names a `saml` provider (owner ruling S1).
+    # every image, imported by serving processes only where a boot record names a `saml` provider (owner ruling S1);
+    # the FIPS boot gate (tap/fips.py) imports xmlsec on every FIPS boot to count OpenSSL cores.
     # xmlsec and lxml build from source against the system OpenSSL/libxml2: see
     # no-binary-package below.
     "django-allauth[socialaccount,saml]>=65.23.1,<65.24",
