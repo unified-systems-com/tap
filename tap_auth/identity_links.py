@@ -158,6 +158,8 @@ def link_identity(actor: Any, *, provider_id: str, subject: str, user_id: int, r
                 subject_attribute=target.subject_attribute,
             )
         else:
+            if link.status != ExternalIdentityStatus.ACTIVE:
+                end_sessions_bound_to(link.pk)
             link.user = user
             link.status = ExternalIdentityStatus.ACTIVE
             link.idp_entity_id, link.subject_attribute = target.idp_entity_id, target.subject_attribute
@@ -171,6 +173,27 @@ def link_identity(actor: Any, *, provider_id: str, subject: str, user_id: int, r
         reason,
     )
     return link
+
+
+def end_sessions_bound_to(link_pk: int) -> int:
+    """Delete every session that signed in through link ``link_pk`` (req-tap-auth-saml-session-4).
+
+    Called before a deactivated link is made active again. A sign-in in flight during the unlink can save its
+    session after the unlink's own scan; the middleware ends it on its next request while the link is off, but
+    a relink first would make it valid again (AI review, PR# 2016 - tap). By the time of any relink that session
+    is saved, so this scan ends it. Returns how many it ended.
+    """
+    from django.contrib.sessions.models import Session
+    from django.utils import timezone
+
+    from tap_auth.adapter import SAML_LINK_SESSION_KEY
+
+    ended = 0
+    for session in Session.objects.filter(expire_date__gte=timezone.now()):
+        if session.get_decoded().get(SAML_LINK_SESSION_KEY) == link_pk:
+            session.delete()
+            ended += 1
+    return ended
 
 
 def unlink_identity(actor: Any, *, provider_id: str, subject: str, reason: str) -> int:

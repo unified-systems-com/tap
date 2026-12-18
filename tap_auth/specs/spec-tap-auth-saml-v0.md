@@ -381,7 +381,7 @@ Status: `Proposed`
 | req-tap-auth-saml-session-1 | TAP Session Length | Implemented | A session signed in through `saml` has the same lifetime settings as any other TAP session. | Q134a |
 | req-tap-auth-saml-session-2 | Logout Redirect | Implemented | With `logout_redirect_url` declared, TAP logout ends the TAP session and redirects there. | |
 | req-tap-auth-saml-session-3 | Inactive Refused | Implemented | A linked subject whose TAP user is inactive is refused. | |
-| req-tap-auth-saml-session-4 | Unlink Ends Late Sessions | Implemented | A session signed in through a `saml` link whose link is deactivated after the session was saved, including one the unlink's session scan missed, is signed out on its next request. | AI review, PR# 2017 - tap |
+| req-tap-auth-saml-session-4 | Unlink Ends Late Sessions | Implemented | A session signed in through a `saml` link whose link is deactivated after the session was saved, including one the unlink's session scan missed, is signed out on its next request, and a relink of that link (command or boot) first ends every session bound to it, so a missed session never becomes valid again. | AI review, PR# 2017 - tap; relink, PR# 2016 - tap |
 
 ---
 
