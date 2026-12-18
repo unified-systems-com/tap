@@ -792,30 +792,88 @@ def test_the_command_links_a_saml_subject_with_an_audit_record(
     assert _signed_in_as(client) == ada
 
 
+def _unlink_ada() -> None:
+    from django.core.management import call_command
+
+    call_command(
+        "unlink_external_identity", provider="teleport", subject="ada-teleport", as_user="root-admin", reason="left"
+    )
+
+
 @pytest.mark.spec("req-tap-auth-saml-session-4")
-def test_a_session_the_unlink_scan_missed_ends_on_its_next_request(idp: SyntheticIdp, ada: Any) -> None:
-    """A sign-in that saved its session after the unlink's scan is still ended (AI review, PR# 2017 - tap)."""
+def test_a_first_sign_in_racing_the_unlink_never_keeps_its_session(
+    idp: SyntheticIdp, ada: Any, admin: Any, monkeypatch: Any
+) -> None:
+    """The unlink commits after the sign-in passed its link check, just before allauth's SocialLogin.save().
+
+    That save is a full ``user.save()`` of an instance read before the rotation. The save guard keeps it from
+    writing the old salt back, so the session this sign-in saves fails its next request (tap#2049).
+    """
+    from allauth.socialaccount.models import SocialLogin
+
     _link(ada, "ada-teleport", idp)
+    real_save = SocialLogin.save
+
+    def save_after_an_unlink(self: Any, request: Any, connect: bool = False) -> None:
+        _unlink_ada()
+        real_save(self, request, connect=connect)
+
+    monkeypatch.setattr(SocialLogin, "save", save_after_an_unlink)
     client = https_client(HOST)
     _sign_in(client, idp, {UID_OID: ["ada-teleport"]})
-    assert _signed_in_as(client) == ada
-    # The deactivation alone, as if the unlink's session scan had run before this session was saved.
-    ExternalIdentity.objects.filter(subject="ada-teleport").update(status=ExternalIdentityStatus.DEACTIVATED)
+    assert SocialAccount.objects.filter(uid="ada-teleport").exists(), "the first-sign-in save must have run"
+    rotated = get_user_model().objects.get(pk=ada.pk).session_auth_salt
+    assert rotated, "the unlink rotated the salt and the sign-in's full save did not write it back"
     client.get("/")
     assert _signed_in_as(client) is None
 
 
 @pytest.mark.spec("req-tap-auth-saml-session-4")
-def test_a_relink_never_revives_a_session_the_unlink_missed(idp: SyntheticIdp, ada: Any, admin: Any) -> None:
-    """Unlink, then relink the same user before the missed session's next request (AI review, PR# 2016 - tap)."""
+def test_a_full_save_of_a_stale_user_keeps_the_rotated_salt(ada: Any) -> None:
+    from tap_auth.models import rotate_session_auth_salt
+
+    stale = get_user_model().objects.get(pk=ada.pk)
+    rotate_session_auth_salt(ada.pk)
+    rotated = get_user_model().objects.get(pk=ada.pk).session_auth_salt
+    stale.first_name = "Ada"
+    stale.save()
+    fresh = get_user_model().objects.get(pk=ada.pk)
+    assert (fresh.first_name, fresh.session_auth_salt) == ("Ada", rotated)
+    # Only an update_fields that names the salt writes it.
+    stale.save(update_fields=["session_auth_salt"])
+    assert get_user_model().objects.get(pk=ada.pk).session_auth_salt == ""
+
+
+@pytest.mark.spec("req-tap-auth-saml-session-4")
+def test_an_empty_salt_keeps_djangos_own_session_hash(ada: Any) -> None:
+    """The upgrade signs nobody out: until a rotation, the hash is Django's own."""
+    from django.utils.crypto import salted_hmac
+
+    from tap_auth.models import rotate_session_auth_salt
+
+    assert ada.session_auth_salt == ""
+    # Django's AbstractBaseUser._get_session_auth_hash, written out, so the check does not call the code it checks.
+    django_hash = salted_hmac(
+        "django.contrib.auth.models.AbstractBaseUser.get_session_auth_hash", ada.password, algorithm="sha256"
+    ).hexdigest()
+    assert ada.get_session_auth_hash() == django_hash
+    rotate_session_auth_salt(ada.pk)
+    assert get_user_model().objects.get(pk=ada.pk).get_session_auth_hash() != django_hash
+
+
+@pytest.mark.spec("req-tap-auth-saml-session-4")
+def test_unlinking_ends_every_session_of_the_user_and_a_relink_revives_none(
+    idp: SyntheticIdp, ada: Any, admin: Any
+) -> None:
+    """Per-user scope: a session from another sign-in method ends too (tap#2049)."""
     from django.core.management import call_command
 
     _link(ada, "ada-teleport", idp)
-    client = https_client(HOST)
-    _sign_in(client, idp, {UID_OID: ["ada-teleport"]})
-    assert _signed_in_as(client) == ada
-    # The unlink's deactivation, its scan having missed this session; no request from it yet.
-    ExternalIdentity.objects.filter(subject="ada-teleport").update(status=ExternalIdentityStatus.DEACTIVATED)
+    saml_client = https_client(HOST)
+    _sign_in(saml_client, idp, {UID_OID: ["ada-teleport"]})
+    other_client = https_client(HOST)
+    other_client.force_login(get_user_model().objects.get(pk=ada.pk))
+    _unlink_ada()
     call_command(
         "link_external_identity",
         provider="teleport",
@@ -825,8 +883,41 @@ def test_a_relink_never_revives_a_session_the_unlink_missed(idp: SyntheticIdp, a
         reason="back",
     )
     assert ExternalIdentity.objects.get(subject="ada-teleport").status == ExternalIdentityStatus.ACTIVE
-    client.get("/")
-    assert _signed_in_as(client) is None
+    for client in (saml_client, other_client):
+        client.get("/")
+        assert _signed_in_as(client) is None
+    # A fresh sign-in after the relink works.
+    fresh = https_client(HOST)
+    _sign_in(fresh, idp, {UID_OID: ["ada-teleport"]})
+    fresh.get("/")
+    assert _signed_in_as(fresh) == ada
+
+
+@pytest.mark.spec("req-tap-auth-saml-session-4")
+def test_the_upgrade_ends_only_sessions_the_removed_middleware_would_have(idp: SyntheticIdp, ada: Any) -> None:
+    """Migration 0006's one-time step: a session bound to a link that is no longer active for its user ends."""
+    import importlib
+
+    from django.apps import apps
+    from django.contrib.sessions.backends.db import SessionStore
+    from django.contrib.sessions.models import Session
+
+    migration = importlib.import_module("tap_auth.migrations.0006_user_session_auth_salt")
+    step = migration.end_sessions_of_unlinked_saml_links
+    live = _link(ada, "ada-teleport", idp)
+    dead = _link(ada, "ada-old", idp)
+    ExternalIdentity.objects.filter(pk=dead.pk).update(status=ExternalIdentityStatus.DEACTIVATED)
+    keys = {}
+    for name, extra in (("live", {"tap_saml_link": live.pk}), ("dead", {"tap_saml_link": dead.pk}), ("plain", {})):
+        store = SessionStore()
+        store.update({"_auth_user_id": str(ada.pk), **extra})
+        store.create()
+        keys[name] = store.session_key
+    step(apps, None)
+    assert set(Session.objects.filter(session_key__in=keys.values()).values_list("session_key", flat=True)) == {
+        keys["live"],
+        keys["plain"],
+    }
 
 
 @pytest.mark.spec("req-tap-auth-saml-identity-6")
@@ -860,6 +951,7 @@ def test_unlinking_a_saml_subject_ends_its_sessions(idp: SyntheticIdp, ada: Any,
     call_command(
         "unlink_external_identity", provider="teleport", subject="ada-teleport", as_user="root-admin", reason="left"
     )
+    client.get("/")
     assert _signed_in_as(client) is None
     assert ExternalIdentity.objects.get(subject="ada-teleport").status == ExternalIdentityStatus.DEACTIVATED
     assert _sign_in(https_client(HOST), idp, {UID_OID: ["ada-teleport"]}).status_code == 403

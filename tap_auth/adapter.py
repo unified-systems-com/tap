@@ -63,8 +63,6 @@ logger = logging.getLogger(__name__)
 
 #: The session key naming the ``saml`` provider a session signed in through (req-tap-auth-saml-session-2).
 SAML_PROVIDER_SESSION_KEY = "tap_saml_provider"
-#: The ExternalIdentity row a SAML sign-in came through; checked on every request (req-tap-auth-saml-session-4).
-SAML_LINK_SESSION_KEY = "tap_saml_link"
 
 
 def user_display(user: Any) -> str:
@@ -316,11 +314,12 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
             sociallogin.user = user
         link.last_login = timezone.now()
         link.save(update_fields=["last_login", "last_seen"])
+        # The user this sign-in logs in was read no later than the link check above (allauth's own lookup, or the
+        # same query as the link), so its session auth hash comes from a salt no newer than the link status it
+        # passed. An unlink committing after that check rotated the salt, and this session fails its next request
+        # (req-tap-auth-saml-session-4); the save guard on User keeps SocialLogin.save() from writing it back.
         # Which provider this session came from, for the logout redirect (req-tap-auth-saml-session-2).
         request.session[SAML_PROVIDER_SESSION_KEY] = provider_id
-        # The session is bound to this link: an unlink ends it on the next request, even when the unlink's session
-        # scan ran before this sign-in saved its session (req-tap-auth-saml-session-4).
-        request.session[SAML_LINK_SESSION_KEY] = link.pk
 
     @staticmethod
     def _saml_email_join(config: Any, claims: dict[str, Any], subject: str) -> Any | None:

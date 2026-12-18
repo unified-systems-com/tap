@@ -4,8 +4,8 @@
 
 The mirror of ``link_external_identity``: the same ``--provider`` (an ``auth.idp_jwt`` issuer or a ``saml``
 provider), ``auth.manage_users`` required of ``--as``, and an audit record. The next call or sign-in with
-that subject is refused. For a ``saml`` provider it also ends that user's sessions that signed in through
-it; an ``idp_jwt`` caller has no session to end.
+that subject is refused, and every session of its TAP user ends on its next request, whichever way it
+signed in (the user's session auth salt is rotated, req-tap-auth-saml-session-4).
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 
 class Command(BaseCommand):
-    help = "Remove an upstream identity's link to a TAP user; for saml, end its sessions. Audited."
+    help = "Remove an upstream identity's link to a TAP user and end that user's sessions. Audited."
 
     def add_arguments(self, parser: Any) -> None:
         parser.add_argument("--provider", required=True, help="An auth.idp_jwt issuer id or a saml provider id.")
@@ -31,11 +31,13 @@ class Command(BaseCommand):
 
         admin = resolve_admin(options["as_user"])
         try:
-            ended = unlink_identity(
+            unlink_identity(
                 admin, provider_id=options["provider"], subject=options["subject"], reason=options["reason"]
             )
         except AuthzError as exc:
             raise CommandError(f"Denied ({exc.reason}): {options['as_user']} lacks auth.manage_users.") from exc
         except LinkError as exc:
             raise CommandError(str(exc)) from exc
-        self.stdout.write(f"unlinked a subject under {options['provider']}; {ended} session(s) ended")
+        self.stdout.write(
+            f"unlinked a subject under {options['provider']}; every session of its TAP user ends on its next request"
+        )
