@@ -836,3 +836,99 @@ def test_settings_reader_drops_an_ill_typed_issuer(monkeypatch: pytest.MonkeyPat
 def test_an_explicit_null_key_ops_is_a_restriction_not_an_omission() -> None:
     jwk = {**json.loads(RSAAlgorithm.to_jwk(_rsa().public_key())), "kid": KID, "key_ops": None}
     assert idp_jwt._rsa_signing_key(jwk) is None
+
+
+# --- the issuer vouches for the email (owner ruling Q178a) ------------------------------------------------------
+
+VOUCHED_MATCH: dict[str, Any] = {
+    "email_claim": "email",
+    "issuer_vouches_for_email": True,
+    "allowed_domains": ["example.test"],
+    "allowed_emails": [],
+}
+
+
+@pytest.fixture
+def vouching_issuer(settings: Any) -> None:
+    settings.TAP_IDP_JWT_ISSUERS = [{**ISSUER_ENTRY, "email_match": dict(VOUCHED_MATCH)}]
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-11")
+def test_a_vouching_issuer_matches_an_email_without_a_verified_flag(
+    jwks: _Jwks, signing_key: Any, vouching_issuer: None, dana: Any
+) -> None:
+    response = _post(_token(signing_key, sub="dana-sub", email="dana@example.test"))
+    assert response.status_code == 200, response.content
+    assert response.json()["user"] == "dana-tap"
+    # The first match writes the link (req-tap-auth-idp-jwt-10), with or without a verified flag.
+    assert ExternalIdentity.objects.filter(subject="dana-sub", user=dana, status=ExternalIdentityStatus.ACTIVE).count() == 1
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-11")
+@pytest.mark.parametrize(
+    "email",
+    [
+        pytest.param("dana@elsewhere.test", id="domain-not-allowed"),
+        pytest.param(None, id="no-email"),
+    ],
+)
+def test_a_vouching_issuer_keeps_every_other_email_rule(
+    jwks: _Jwks,
+    signing_key: Any,
+    vouching_issuer: None,
+    dana: Any,
+    django_user_model: Any,
+    settings: Any,
+    caplog: Any,
+    email: str | None,
+) -> None:
+    # An eligible user really holds the out-of-domain address, so a 401 is the allow-list refusing,
+    # not a missing user (PR #2009 review, round 2).
+    outsider = django_user_model.objects.create_user(username="erin-tap", email="dana@elsewhere.test", password="x")
+    outsider.groups.add(Group.objects.get(name="tap_agent_reader"))
+    response = _post(_token(signing_key, sub="d", email=email))
+    assert response.status_code == 401, response.content
+    assert _audits(caplog)[-1]["reason"] == "unknown_principal"
+    assert not ExternalIdentity.objects.filter(subject="d").exists()
+    if email is not None:
+        # Control: the same token matches once the allow-list takes the domain.
+        settings.TAP_IDP_JWT_ISSUERS = [
+            {**ISSUER_ENTRY, "email_match": {**VOUCHED_MATCH, "allowed_domains": ["example.test", "elsewhere.test"]}}
+        ]
+        allowed = _post(_token(signing_key, sub="d", email=email))
+        assert allowed.status_code == 200, allowed.content
+        assert allowed.json()["user"] == "erin-tap"
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-11")
+def test_a_vouching_issuer_refuses_a_shared_email(
+    jwks: _Jwks, signing_key: Any, vouching_issuer: None, dana: Any, django_user_model: Any
+) -> None:
+    django_user_model.objects.create_user(username="dana-two", email="dana@example.test", password="x")
+    assert _post(_token(signing_key, sub="d", email="dana@example.test")).status_code == 401
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-11")
+def test_with_a_vouching_issuer_a_link_still_wins_and_a_deactivated_link_still_stops(
+    jwks: _Jwks, signing_key: Any, vouching_issuer: None, alice: Any, dana: Any
+) -> None:
+    token = _token(signing_key, email="dana@example.test")
+    assert _post(token).json()["user"] == "alice-tap"
+    ExternalIdentity.objects.filter(user=alice).update(status=ExternalIdentityStatus.DEACTIVATED)
+    assert _post(token).status_code == 401
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-11")
+@pytest.mark.parametrize(
+    "email_match",
+    [
+        pytest.param({**VOUCHED_MATCH, "email_verified_claim": "email_verified"}, id="both"),
+        pytest.param({k: v for k, v in VOUCHED_MATCH.items() if k != "issuer_vouches_for_email"}, id="neither"),
+        pytest.param({**VOUCHED_MATCH, "issuer_vouches_for_email": False}, id="vouch-false"),
+        pytest.param({**VOUCHED_MATCH, "issuer_vouches_for_email": "true"}, id="vouch-string"),
+    ],
+)
+def test_exactly_one_way_of_verifying_the_email_is_stated(email_match: dict[str, Any]) -> None:
+    with pytest.raises(AuthBootError):
+        validate_auth_section(_section({**ISSUER_ENTRY, "email_match": email_match}))
+    validate_auth_section(_section({**ISSUER_ENTRY, "email_match": dict(VOUCHED_MATCH)}))

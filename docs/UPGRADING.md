@@ -140,6 +140,42 @@ record, and `link_external_identity`'s unlink counterpart finds that subject as 
 **Introduced by** the SAML identity PR, [tap#1982](https://github.com/unified-systems-com/tap/issues/1982)
 (`req-tap-auth-idp-jwt-10`).
 
+### 5. Optional: an `idp_jwt` issuer may vouch for the email itself (`issuer_vouches_for_email`)
+
+**What to do.** Nothing, unless an `auth.idp_jwt` issuer matches users by email
+([v0.8.0 entry 5](#5-optional-accept-an-upstream-identity-providers-signed-token-on-the-mcp-route-authidp_jwt)),
+its tokens carry no verified-flag claim, **and you know the issuer only ever puts an email it has
+itself verified in that claim** (its documentation says so, or you control what it emits). A missing
+flag alone is not a reason: with vouching on, TAP treats the signed email as proof the caller owns
+it, and an unverified address would let someone match an existing user within your allow-lists. For
+such an issuer, replace `email_verified_claim` with `"issuer_vouches_for_email": true`:
+
+```json
+"email_match": {
+  "email_claim": "email",
+  "issuer_vouches_for_email": true,
+  "allowed_domains": ["example.com"],
+  "allowed_emails": []
+}
+```
+
+State exactly one of `email_verified_claim` and `issuer_vouches_for_email`. Only `true` is
+accepted, and it is never assumed from a missing `email_verified_claim` (owner ruling Q178a). Every
+other rule is unchanged: the allowed domains and emails, the first match writes a link (entry 4), an email two active users share matches
+neither, a link always wins, and a deactivated link still refuses the person. Every MCP user still
+needs `tap_agent_reader`.
+
+**Why.** Some issuers put only an email they have verified in the token and send no flag saying so.
+Without this option, such an issuer could match no one by email.
+
+**How to check.** `manage.py boot` refuses an `email_match` that states both, neither, or `false`.
+A token whose email names one active user in an allowed domain then runs as that user, with no
+verified-flag claim in it.
+
+**Introduced by** [tap#2007](https://github.com/unified-systems-com/tap/issues/2007)
+(`req-tap-auth-idp-jwt-11` in
+[spec-tap-auth-agent-oauth-v0.md](../tap_auth/specs/spec-tap-auth-agent-oauth-v0.md)).
+
 ## v0.8.0
 
 Released by [tap#1875](https://github.com/unified-systems-com/tap/pull/1875).
@@ -373,20 +409,21 @@ scripts/dc exec web uv run --no-sync python manage.py link_external_identity \
 From v0.8.1 this command takes different flags; see
 [Unreleased entry 3](#3-link_external_identity-takes---provider---user-id---as-and---reason-the-v080-flags-are-gone).
 
-Each linked user also needs `ai.delegate` (the `tap_agent_reader` role carries it). To match by email
+Every MCP user, linked or matched by email, needs the `tap_agent_reader` role: it carries `ai.delegate`,
+which every agent call requires (owner ruling Q178b). To match by email
 instead of linking each person, set `email_match` to an object stating all four of its fields:
 `email_claim`, `email_verified_claim`, a non-empty `allowed_domains`, and `allowed_emails`
 (`[]` means no per-address restriction within those domains). An entry missing any of them is
-refused at boot (`req-tap-auth-idp-jwt-9` in the spec). An installed MCP plugin accepts these
-tokens only from the release whose `requires_tap` names this one.
+refused at boot (`req-tap-auth-idp-jwt-8` in the spec). An installed MCP plugin accepts these tokens
+from mcp-tap v0.1.3, the first release whose `requires_tap` names this one.
 
 **Why.** Teleport authenticates the user and forwards a token its cluster signed. Before this release
 TAP read every bearer value as an OAuth token it had issued itself, and refused Teleport's as
 `revoked`. Nothing changes for an install that declares no `auth.idp_jwt`.
 
 **How to check.** `manage.py boot` prints `[auth] idp_jwt issuer <id>: trusted for ...` and refuses a
-record with a missing field, a write scope, or a repeated id. A call with an unlinked subject is
-refused `401`, with one `tap_auth.auth_failed` log record of kind `idp_jwt` and reason
+record with a missing field, a write scope, or a repeated id. With `email_match: null`, as in the example,
+a call with an unlinked subject is refused `401`, with one `tap_auth.auth_failed` log record of kind `idp_jwt` and reason
 `unknown_principal`. A linked user's `tsh mcp connect` then completes an MCP `initialize`.
 
 **Introduced by** [tap#1991](https://github.com/unified-systems-com/tap/pull/1991)

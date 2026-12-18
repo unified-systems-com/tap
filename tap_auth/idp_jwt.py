@@ -85,21 +85,27 @@ ISSUER_KEYS: Final[tuple[str, ...]] = (
     "email_match",
 )
 
-#: The fields an issuer's ``email_match`` states when it is not ``null`` (the boot schema requires them all).
-EMAIL_MATCH_KEYS: Final[tuple[str, ...]] = ("email_claim", "email_verified_claim", "allowed_domains", "allowed_emails")
+#: The fields every non-null ``email_match`` states. Besides these it states exactly one of
+#: ``email_verified_claim`` and ``issuer_vouches_for_email`` (the boot schema enforces it; owner ruling Q178a).
+EMAIL_MATCH_KEYS: Final[tuple[str, ...]] = ("email_claim", "allowed_domains", "allowed_emails")
 
 
 @dataclass(frozen=True)
 class EmailMatch:
     """How an issuer's token may name an existing TAP user by email (owner ruling Q166b).
 
-    The claim names are stated, never guessed. A token whose verified-flag claim is absent or not true gets no
-    email match. The email's domain must be in ``allowed_domains`` and, when ``allowed_emails`` is non-empty,
-    the email must be on it: the social adapter's own gate (``openid_connect.evaluate_access``).
+    The claim names are stated, never guessed. How the email counts as verified is stated too, one way or the
+    other (owner ruling Q178a, never inferred from absence, Q85c): either ``email_verified_claim`` names the
+    claim the issuer sets true, and a token without it true gets no email match; or the record states
+    ``issuer_vouches_for_email: true``, that this issuer only ever puts an email it has itself verified in
+    ``email_claim``, and no flag is read. The email's domain must be in ``allowed_domains`` and, when
+    ``allowed_emails`` is non-empty, the email must be on it: the social adapter's own gate
+    (``openid_connect.evaluate_access``).
     """
 
     email_claim: str
-    email_verified_claim: str
+    email_verified_claim: str | None
+    issuer_vouches_for_email: bool
     allowed_domains: frozenset[str]
     allowed_emails: frozenset[str]
 
@@ -172,7 +178,8 @@ def _email_match(raw: Mapping[str, Any] | None) -> EmailMatch | None:
         return None
     return EmailMatch(
         email_claim=raw["email_claim"],
-        email_verified_claim=raw["email_verified_claim"],
+        email_verified_claim=raw.get("email_verified_claim"),
+        issuer_vouches_for_email=raw.get("issuer_vouches_for_email") is True,
         allowed_domains=frozenset(str(d).strip().lower() for d in raw["allowed_domains"]),
         allowed_emails=frozenset(str(e).strip().lower() for e in raw["allowed_emails"]),
     )
@@ -492,15 +499,21 @@ def _verified(value: Any) -> bool:
 
 
 def _user_by_verified_email(match: EmailMatch | None, claims: Mapping[str, Any]) -> Any | None:
-    """The one existing active user whose email the token asserts AND marks verified, inside the allow-lists.
+    """The one existing active user whose email the token asserts as verified, inside the allow-lists.
 
-    ``None`` when the issuer states no email match, the claim is absent, the verified flag is absent or not
-    true, the domain or address is outside the allow-lists, or not exactly one active user has the email
+    Verified means the stated ``email_verified_claim`` is true, or the issuer vouches for the claim
+    (``issuer_vouches_for_email``, owner ruling Q178a). ``None`` when the issuer states no email match, the
+    claim is absent, the email is not verified in one of those two ways, the domain or address is outside
+    the allow-lists, or not exactly one active user has the email
     (email is not unique in TAP, so two matches are refused rather than one picked). Nothing is created.
     """
     from tap_auth.identity_links import user_for_email
 
-    if match is None or not _verified(claims.get(match.email_verified_claim)):
+    if match is None:
+        return None
+    if not match.issuer_vouches_for_email and (
+        match.email_verified_claim is None or not _verified(claims.get(match.email_verified_claim))
+    ):
         return None
     return user_for_email(
         claims.get(match.email_claim), allowed_domains=match.allowed_domains, allowed_emails=match.allowed_emails
