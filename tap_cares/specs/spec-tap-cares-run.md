@@ -8,7 +8,7 @@ The convention is deliberately thin. It records what happened and closes what wa
 
 Plugins declare their **own** run node types. There is no single generic run model, because a run's information (what it scanned, how many of which kind it found, which algorithm it ran) is house-specific. What is shared is the shape: a model mixin and a helper that live in `tap_cares`. They do not live under the `tap_plugin` namespace, which is the namespace the boot conformance gate checks as plugin code (`req-tap-plugin-arch-identity` in `tap_plugins/specs/spec-tap-plugin-architecture.md`).
 
-The tap-best-practices skill carries the short form of this rule ("Runs: a run node, plus a `run_id` field on what the run mints"). This spec is the canon behind it.
+The tap-best-practices skill carries the short form of this rule ("Runs: a run node, plus a `tap_run_id` on what the run mints"). This spec is the canon behind it.
 
 ## Goals
 
@@ -28,7 +28,7 @@ The tap-best-practices skill carries the short form of this rule ("Runs: a run n
 | req-tap-cares-run-node | [Plugin-Declared Run Nodes](#plugin-declared-run-nodes) | Proposed | Each plugin declares its own run node types on the core mixin; minimal shared fields; trigger, actor and code identity reached through the owner job |
 | req-tap-cares-run-results-written | [Results Written](#results-written) | In Development | `results_written` counts the rows a run's committed batches created, updated or removed, raised inside each batch's own transaction on every import path; the default recorded effect reads it (owner ruling 2026-12-05, Q78a, Q78b, Q79) |
 | req-tap-cares-run-lifecycle | [Lifecycle And States](#lifecycle-and-states) | Proposed | Open (UUIDv7) → any number of GRIFT batches → close; `running`, `complete`, `failed`, `abandoned`; terminal is sticky |
-| req-tap-cares-run-id | [The `run_id` Stamp](#the-run_id-stamp) | Proposed | Nodes a run creates carry `run_id` in their `NATURAL_KEY`; plain indexed UUID, not a foreign key, dimension or edge; re-observed persistent nodes never carry it |
+| req-tap-cares-run-id | [The Run Stamp](#the-run-stamp) | Proposed | Nodes a run creates carry `tap_run_id` in their `NATURAL_KEY`, supplied by the core `RunMinted` mixin whose inheritance is the declaration (never a field name); plain indexed UUID, not a foreign key, dimension or edge; re-observed persistent nodes never carry it (owner rulings 2026-12-18, Q231a, Q238) |
 | req-tap-cares-run-partial | [Partial Runs Are Visible](#partial-runs-are-visible) | Proposed | No write-ahead log, staging or core completeness gate; reader policy is the plugin's; `latest_complete_runs` offered, not mandated |
 | req-tap-cares-run-helper | [The `open_run` Helper](#the-open_run-helper) | Implemented | The one opener of every run, owner jobs included; its handle mints, opens, stamps, counts, classifies and conditionally closes, and registers the type for mop-up |
 | req-tap-cares-run-graceful-close | [Close In `finally`, Best-Effort](#close-in-finally-best-effort) | Proposed | The run closes itself on the way out when it can; the steady_queue limitation is named; the reaper is the guarantee |
@@ -124,7 +124,7 @@ Status: `Proposed`
 A run has three steps:
 
 1. **Open.** Mint the run node with a UUIDv7 entity id, `status = running`, `started_at = now`, and its `owner_job_id`.
-2. **Write.** Perform any number of GRIFT batches. Each node the run creates carries its `run_id` (`req-tap-cares-run-id`).
+2. **Write.** Perform any number of GRIFT batches. Each node the run creates carries its `tap_run_id` (`req-tap-cares-run-id`).
 3. **Close.** Update the run node to a terminal state with `finished_at`, `closed_by`, its counts, and on failure its `failure_kind` and `failure`.
 
 The states are `running`, `complete`, `failed` and `abandoned`. A fifth, `cancelled`, for a run someone asked to stop, is specified in `spec-tap-cares-run-cancel.md` together with the request fields it adds to the mixin; the criteria below keep their text until that is built (`-lifecycle-5`). `complete` means the run's own code finished without error. `failed` means the run's own code reported or raised a failure. `abandoned` means the run was closed from outside because its own code could no longer close it, or overran a deadline (`req-tap-cares-run-mopup`).
@@ -143,27 +143,84 @@ Open and close are written under whatever batch scope is bound when they run; fo
 | req-tap-cares-run-lifecycle-4 | Results In Their Own Batches | Proposed | The open and close ride the bound lifecycle scope; each GRIFT batch of results is a separate batch. | |
 | req-tap-cares-run-lifecycle-5 | A Fifth State When Cancellation Is Built | Proposed | When `req-tap-cares-cancel-status` is built, `status` takes exactly `running`, `complete`, `failed`, `abandoned` and `cancelled`, the conditional close and sticky terminal rule apply to `cancelled` unchanged, and `-lifecycle-2` is amended in that change. | Stated as its own criterion so the built criterion keeps its text until then. |
 
-## The `run_id` Stamp
+## The Run Stamp
 ----
 RID: `req-tap-cares-run-id`
 
 Status: `Proposed`
 
-Every node a run **creates** carries a `run_id` field: the run node's entity id, a plain indexed UUID column, written once, and part of that node type's `NATURAL_KEY`. Results are found by `run_id`, never by walking edges.
+Every node a run **creates** carries `tap_run_id`: the run node's entity id, a plain indexed UUID column, written once, and part of that node type's `NATURAL_KEY`. Results are found by `tap_run_id`, never by walking edges.
 
 - It is **not a foreign key**: there are none between typed node tables (`tap_grid/specs/spec-grid-service-delete.md`, "Cascade First"), and like core's batch pointers it is a plain id (`req-grid-entity-batch-pointers`).
 - It is **not a dimension**: dimensions gather diverse types from different plugins into one bucket, and a run's output sits in one or a few house tables.
 - There are **no edges from a run to its results**: thousands of edges to one run node make a super-node.
 
-**Persistent nodes never carry `run_id`.** A node that many runs re-observe (an asset, a host, a control) is not minted by any one run. Stamping it would either hide earlier runs in history or write a history row every run. Core's `last_observed_batch_id` already says which batch last saw it (`req-grid-history-reobservation`), and "every run that saw X" comes from the per-run nodes keyed on (X, run).
+**Persistent nodes never carry `tap_run_id`.** A node that many runs re-observe (an asset, a host, a control) is not minted by any one run. Stamping it would either hide earlier runs in history or write a history row every run. Core's `last_observed_batch_id` already says which batch last saw it (`req-grid-history-reobservation`), and "every run that saw X" comes from the per-run nodes keyed on (X, run). A run's whole footprint, the persistent rows it created, changed or removed as well as what it minted, is traced through its `PRODUCED_BATCH` edges (`req-tap-cares-run-report-pointers`) and the `batch_id` on each history row, not through this stamp.
+
+#### The Declaration: The `RunMinted` Mixin
+
+A node type is run-minted because its model **says so**, never because one of its fields happens to have a particular name (owner ruling 2026-12-18, Q231a). The declaration is inheriting `tap_cares.runs.RunMinted`, an abstract core mixin beside `RunMixin`, on a `BaseModel` node type (owner ruling 2026-12-18, Q238a):
+
+```python
+class ScanFinding(RunMinted, BaseModel):
+    ENTITY_TYPE: ClassVar[str] = "example__scan_finding"
+    NATURAL_KEY: ClassVar[tuple[str, ...]] = ("tap_run_id", "finding_ref")
+    finding_ref = models.CharField(max_length=255)
+```
+
+- **The mixin supplies the field.** `RunMinted` contributes `tap_run_id`, a non-null `UUIDField` with a database index, together with whatever service-schema entry core needs to write it. The plugin declares nothing about TAP's run field except where it sits in its own `NATURAL_KEY`. A plugin never declares a field named `tap_run_id` itself: the `tap_` prefix is core's (`req-grid-node-reserved-prefix` in `tap_grid/specs/spec-grid-node.md`).
+- **The plugin lists it in `NATURAL_KEY`.** The key's order and its other fields are the plugin's. Leaving `tap_run_id` out is refused at boot, not filled in, so a type's natural key always reads as what it is.
+- **Inheriting the mixin is the whole declaration.** Core decides "is this type run-minted?" by `issubclass(model, RunMinted)` and by nothing else. A field named `run_id`, or any other name, on a type that does not inherit `RunMinted` means only what its plugin says it means: core does not stamp it, refuse it, count it or read it.
+- **The field is the mixin's, unchanged.** Django lets a subclass override, or remove with `= None`, a field it inherits from an abstract model. So the boot check compares the concrete model's `tap_run_id` with the mixin's definition (the field class and its `deconstruct()` arguments) and refuses a type where it was overridden or removed.
+- **Node types only, and never a run node.** An `Edge` subclass that inherits `RunMinted` is refused at boot, because the stamp is written on submitted nodes. A run node type (`RunMixin`) is `KEYLESS` (`req-tap-cares-run-node`), so it has no natural key to list `tap_run_id` in, and a type that inherits both mixins is refused.
+
+**Why `tap_run_id` and not `run_id`.** The plugins already use `run_id` for several different things (see *Rollout* below): a vendor's workflow run number, an id a collector makes up for its own scan, a job id kept as text. Those are their own vocabulary and they keep it. A core-owned name under a core-reserved prefix leaves `run_id` to them and makes TAP's stamp impossible to mistake for theirs. `tap__run_id`, with the double underscore of a qualified type slug, is not available: Django refuses `__` in a field name (system check `fields.E002`) because `__` separates lookups in its query syntax. *Prior Art: Platform-Owned Fields* below says why the prefix is `tap_` and not a leading `_`.
+
+#### What Core Reads It For
+
+`tap_run_id` and the `RunMinted` marker are read in exactly these places, and each one reads the marker, never a field name:
+
+1. **The stamp.** A run handle's `submit_grift` (`req-tap-cares-run-helper`) and an action context's `ctx.submit_grift` (`req-tap-cares-action-writes`) fill `tap_run_id` with the run's id on every submitted node whose type inherits `RunMinted`, and refuse the whole submission when such a node names another run's id. A node of any other type passes through unchanged, whatever fields it has.
+2. **`cares.run.inspect`** (`req-tap-ai-run-inspect` in `tap_ai/specs/spec-tap-ai-v0.md`). The run-minted types are the registered types that inherit `RunMinted`, and a run's minted nodes are those whose `tap_run_id` equals the run's id. A plugin's own `run_id`, of whatever type, is never compared with a run's id.
+3. **Plugin validation.** `validate_plugin`'s auto-payload (`req-tap-plugin-validate-runs`) generates a UUID for `tap_run_id` on a `RunMinted` type, because the mixin's field is a required UUID.
+
+No core read path filters rows by it (`req-tap-cares-run-partial-2`), and `latest_complete_runs` does not read it.
+
+**Built criteria amended when this is built.** `req-tap-cares-run-helper` (its item 4, `-helper-1` and `-helper-3`), `req-tap-ai-run-inspect` (its "Which types are run-minted" decision and `-run-inspect-2`) and the auto-payload line of `req-tap-plugin-validate-runs` are Implemented and describe today's code, which decides by a field named `run_id`. Their text is amended to the marker and to `tap_run_id` in the same change that builds `-run-id-4` through `-run-id-8`, so a built criterion keeps describing the code that exists until then (the pattern of `-lifecycle-5`). The `build-action` and `add-model` skills, which tell an author how to declare a run-minted type today, change in that same build.
+
+#### Rollout
+
+Owner ruling 2026-12-18 (Q238c):
+
+1. **Core lands first,** in the first release after 0.8.1, in one change: `RunMinted`; the reserved prefix and its boot check (`req-grid-node-reserved-prefix`); the stamp, `cares.run.inspect` and the plugin validator moved to the marker; and the in-tree `validation_sample` run-minted types (`sample_greeting`, `sample_reception`) moved onto the mixin. The name rule (`tap_cares.run_lifecycle._mints`, which asks `_meta.get_field("run_id")`, and `RUN_ID_FIELD` in `tap_cares/services/run_inspect.py`) is removed in that change, not kept beside the marker.
+2. **The plugins move in one fleet bump** after that release, through the plugin housekeeping epic (Issue# 1760 - tap). Each plugin type that holds a TAP run id adopts `RunMinted` and drops its own field. Each plugin `run_id` that means something else keeps its name and its meaning.
+3. **Grids are reloaded, not data-migrated.** There are no field deployments, so no migration carries a `run_id` value into `tap_run_id`.
+
+The fleet as surveyed for Issue# 2043 - tap, the defect that motivates this change:
+
+| Plugin model | Its `run_id` today | After the bump |
+| --- | --- | --- |
+| fedramp_20x_vdr `vdr_report` | UUID, indexed: the TAP run that produced the report | Inherits `RunMinted`; `tap_run_id` replaces `run_id` in its fields and its natural key |
+| github_core `github_actions_run`, `actions_artifact` | Big integer: GitHub's workflow run number | Unchanged. Not run-minted, and no longer mistaken for it |
+| github_core `collection_scope` | Text, 36 characters, may be blank: the collection run | The plugin decides. If the type is a TAP run's result it inherits `RunMinted`; otherwise it keeps its field |
+| anchore and qualys `scan_run` | Text, 64 characters: an id the collector makes up | The plugin decides. A type that is a TAP run's result inherits `RunMinted`; a type that is itself a run carries `RunMixin` and no stamp; otherwise the field is the plugin's, and core no longer reads it |
+| tenable `scan_run` | Text, 64 characters: the job id as text | The plugin decides, as for anchore and qualys. A TAP run id is not kept as text: it is `tap_run_id` on a `RunMinted` type, or `owner_job_id` on a run node |
+
+Today the name rule treats every row of this table as TAP run output. On an install with github_core, `cares.run.inspect` fails for every job, with a type mismatch between `n.data.run_id` (an integer) and the run's id (Issue# 2043 - tap). The marker ends that class of failure, not just this instance of it.
 
 ### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-run-id-1 | In The Natural Key | Proposed | A node type the run mints declares `run_id` as an indexed UUID field included in its `NATURAL_KEY`; the same observation in two runs yields two nodes. | |
+| req-tap-cares-run-id-1 | In The Natural Key | Proposed | A node type the run mints declares `run_id` as an indexed UUID field included in its `NATURAL_KEY`; the same observation in two runs yields two nodes. | Superseded by `-run-id-4` and `-run-id-5` (owner ruling 2026-12-18, Q238a); amended to name `tap_run_id` and the mixin when they are built. |
 | req-tap-cares-run-id-2 | No Run-To-Result Edges | Proposed | The convention declares no edge type from a run node to the nodes it minted, and the helper writes none. | |
-| req-tap-cares-run-id-3 | Persistent Nodes Untouched | Proposed | A node type without a `run_id` field is written by the helper unchanged; a re-observed node gains no `run_id` and its observation is recorded by `last_observed_batch_id`. | |
+| req-tap-cares-run-id-3 | Persistent Nodes Untouched | Proposed | A node type without a `run_id` field is written by the helper unchanged; a re-observed node gains no `run_id` and its observation is recorded by `last_observed_batch_id`. | Superseded by `-run-id-6`; amended to "a node type that does not inherit `RunMinted`" when it is built. |
+| req-tap-cares-run-id-4 | The Mixin Supplies The Field | Proposed | `tap_cares.runs.RunMinted` is an abstract model that contributes `tap_run_id`, a non-null `UUIDField` with `db_index=True`. A `BaseModel` node type that inherits it has that field, unchanged, and declares no field named `tap_run_id` of its own; the same observation in two runs yields two nodes. | Owner ruling 2026-12-18, Q238a. |
+| req-tap-cares-run-id-5 | Keyed And Unchanged, Or Refused At Boot | Proposed | Boot refuses, naming the model: a `RunMinted` type whose `NATURAL_KEY` does not list `tap_run_id`; one whose `tap_run_id` was overridden or removed (its field class or `deconstruct()` arguments differ from the mixin's); an `Edge` subclass that inherits `RunMinted`; and a type that inherits both `RunMinted` and `RunMixin`. `validate_plugin` reports the same problems for a plugin's types. | Fails loudly at boot, like `tap_grid.E007` (`req-grid-history-fields-2`). |
+| req-tap-cares-run-id-6 | The Marker, Never The Name | Proposed | Everywhere core asks whether a type is run-minted (the stamp, `cares.run.inspect`, the plugin validator), the answer is `issubclass(model, RunMinted)`, and no core code tests for a field named `run_id` or `tap_run_id` to decide it. A test registers node types that carry their own `run_id` in each surveyed shape (big integer, text, blank-able text, UUID) and do not inherit the mixin: the helper writes each unchanged, a value that differs from the run's id is not refused, and `cares.run.inspect` for any run neither returns them nor fails. | Owner ruling 2026-12-18, Q231a. Pins the failure of Issue# 2043 - tap. |
+| req-tap-cares-run-id-7 | Stamp And Refusal By The Marker | Proposed | A run handle's `submit_grift` and an action context's `ctx.submit_grift` fill `tap_run_id` with the run's id on each node of a `RunMinted` type that leaves it empty, and refuse the whole submission, writing nothing, when such a node names another run's id. | Replaces the text of `-helper-3` when built. |
+| req-tap-cares-run-id-8 | Inspect Reads The Marker | Proposed | `cares.run.inspect` treats as run-minted exactly the registered types that inherit `RunMinted`, and returns for each run the nodes of those types whose `tap_run_id` is the run's id. | Replaces the "Which types are run-minted" decision and the text of `-run-inspect-2` in `tap_ai/specs/spec-tap-ai-v0.md` when built. |
+| req-tap-cares-run-id-9 | The Fleet Moves In One Bump | Proposed | After the core release, every fleet plugin type that holds a TAP run id inherits `RunMinted` and declares no run field of its own, and every plugin `run_id` that means something else keeps its name. Grids are reloaded; no migration carries a `run_id` value into `tap_run_id`. | Owner ruling 2026-12-18, Q238c, through Issue# 1760 - tap. Each plugin's own spec states its side. |
 
 ## Partial Runs Are Visible
 ----
@@ -185,7 +242,7 @@ What a reader treats as "current" is each plugin's decision, stated in that plug
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-run-partial-1 | Visible On Commit | Proposed | A node written by a run's first batch is readable through Search while the run is still `running`, and remains readable after the run is closed `abandoned`. | |
-| req-tap-cares-run-partial-2 | No Core Filtering | Proposed | No core read path filters rows by the status of the run named in their `run_id`. | |
+| req-tap-cares-run-partial-2 | No Core Filtering | Proposed | No core read path filters rows by the status of the run named in their `tap_run_id`. | |
 | req-tap-cares-run-partial-3 | Reader Helper | Proposed | `latest_complete_runs` returns the most recent run per partition value with `status = complete` and `conclusion = complete`, and ignores `running`, `failed` and `abandoned` runs and runs that concluded `partial`. | Optional for plugins. Conclusion clause added with `req-tap-cares-run-conclusion`. |
 
 ## The `open_run` Helper
@@ -705,3 +762,35 @@ For the run report (`req-tap-cares-run-report` through `req-tap-cares-run-report
 - **Airbyte** requires every stream to send a terminal status and treats a stream that sent none as failed, after users kept seeing successful syncs with streams missing; its trace messages carry a `failure_type`. That is the per-scope terminal status and "silence is failure". Its move away from the opaque `LEGACY` state, inherited from Singer's free-form state blob, is why the report has a pinned schema rather than open JSON.
 - **OpenLineage facets** are namespaced, each with its own immutable schema URL, open content and a `_producer`. Extension blocks follow them, minus the producer, which a TAP report reaches through its run node.
 - **Temporal and AWS Step Functions** keep an append-only event history instead of a document, and pay for it with hard caps (Step Functions fails an execution at 25,000 events) and with every reader replaying events. That is why the report is a document written once at close, not an event stream.
+
+### Prior Art: Platform-Owned Fields
+
+For the run stamp (`req-tap-cares-run-id`) and the reserved prefix (`req-grid-node-reserved-prefix`), owner rulings 2026-12-18, Q231a and Q238. Read from each project's own documentation on 2026-12-18; no code copied. The question asked of each: what does the platform put into the user's namespace, how does it mark it, and what happens when a user's own name collides with it.
+
+| System | What it reserves | On a clash | Marker |
+| --- | --- | --- | --- |
+| Airbyte destinations | Metadata columns `_airbyte_raw_id`, `_airbyte_extracted_at`, `_airbyte_loaded_at`, `_airbyte_generation_id`, `_airbyte_meta` on every destination table ([metadata fields](https://docs.airbyte.com/platform/understanding-airbyte/airbyte-metadata-fields)) | Not documented | Leading `_` plus the platform's name |
+| Fivetran | System columns `_fivetran_synced`, `_fivetran_deleted`, `_fivetran_id`, `_fivetran_index`, and history-mode `_fivetran_active`, `_fivetran_start`, `_fivetran_end` ([system columns](https://fivetran.com/docs/core-concepts/system-columns-and-tables)) | Not documented | Leading `_` plus the platform's name |
+| Stitch (Singer) | `_sdc_*` columns: `_sdc_extracted_at`, `_sdc_batched_at`, `_sdc_sequence`, `_sdc_table_version` and others, one generated key spelled `__sdc_primary_key` ([system tables and columns](https://www.stitchdata.com/docs/replication/loading/system-tables-columns)) | Not documented; the page warns only that "removing or blocking access to system columns will cause replication issues" | Leading `_` plus a short platform code |
+| dbt snapshots | `dbt_valid_from`, `dbt_valid_to`, `dbt_scd_id`, `dbt_updated_at`, `dbt_is_deleted` ([snapshots](https://docs.getdbt.com/docs/build/snapshots)) | Not documented; since dbt 1.9 every name can be changed with `snapshot_meta_column_names` ([config](https://docs.getdbt.com/reference/resource-configs/snapshot_meta_column_names)) | Platform-name prefix, no leading `_` |
+| django-simple-history | `history_id`, `history_date`, `history_type`, `history_user`, `instance`, `next_record`, `prev_record`, `revert_url` and others on every historical model ([common issues](https://django-simple-history.readthedocs.io/en/latest/common_issues.html)) | **Silently dropped**: a clashing field "will not be on the historical model" | Mostly a `history_` prefix; several bare names |
+| Django models | `pk` (`fields.E003`); no `__` in a name (`fields.E002`), no trailing `_` (`fields.E001`), not `check` ([system checks](https://docs.djangoproject.com/en/5.2/ref/checks/), [field name restrictions](https://docs.djangoproject.com/en/5.2/topics/db/models/)) | **Refused** by a system check, or `FieldError` when a field hides one inherited from a concrete parent. A field inherited from an *abstract* parent may be overridden or removed | None; a fixed list |
+| Rails Active Record | `id`, `created_at`, `updated_at`, `lock_version`, `type` and others are "reserved by Active Record"; `type` drives single-table inheritance ([basics](https://guides.rubyonrails.org/active_record_basics.html)) | Guidance for columns; `DangerousAttributeError` is **raised** for an attribute whose name Active Record already defines as a method ([API](https://api.rubyonrails.org/classes/ActiveRecord/DangerousAttributeError.html)) | None; a fixed list |
+| Kubernetes labels and annotations | The `kubernetes.io/` and `k8s.io/` key prefixes, "reserved for Kubernetes core components"; an unprefixed key is "presumed to be private to the user", and automation that labels user objects "must specify a prefix" ([labels](https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/)) | Convention in general; the `NodeRestriction` admission plugin **refuses** a kubelet's writes to `node-restriction.kubernetes.io/` and `node-role.kubernetes.io/` labels and generally disallows its others under the reserved prefixes ([admission controllers](https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/)) | Owner's DNS name and `/` |
+| OpenTelemetry semantic conventions | Attribute names starting `otel.` are "reserved to be defined by OpenTelemetry specification"; custom names should carry a reverse-domain or application prefix and avoid existing convention namespaces ([naming](https://opentelemetry.io/docs/specs/semconv/general/naming/)) | `MUST` for the reservation; registry ownership is enforced only inside the conventions repository; user guidance is advisory | Owner's name and `.` |
+
+What we take from it:
+
+- **Every system that adds fields to a user's record marks them with its own name.** The ELT loaders and dbt prefix with the platform's name, Kubernetes and OpenTelemetry with the owner's domain or name. Bare reserved words (Django's `pk`, Rails' `type`, simple-history's `instance`) are where users get hurt, and TAP already has a guard for one of them (`req-grid-history-fields`, after a field named `instance` was lost from history). A named prefix is the established shape; `tap_` follows it.
+- **None of the column-adding platforms we read documents what happens on a clash.** The ones that do define it either refuse (Django's checks, Rails, Kubernetes' admission plugin) or drop silently (simple-history). TAP refuses, at boot, by the rule "explicit over silent": a plugin field that collides with a core field is a defect to fix, not data to lose.
+- **Reserve a prefix, not a list.** Lists drift (simple-history's grew; Rails' is in prose). Kubernetes and OpenTelemetry reserve a namespace, so the platform can add a field later without breaking anyone who followed the rule. `req-grid-node-reserved-prefix` reserves `tap_` so that the next core-supplied field needs no fleet audit.
+- **Membership in a mixin, not a name, says what a field means.** dbt lets every meta column be renamed, which only works because dbt knows its columns by configuration, not by spelling. TAP knows a run-minted type by its `RunMinted` inheritance and reads `tap_run_id` because the mixin put it there.
+
+**Leading `_` or `tap_`.** The warehouse loaders use a leading underscore because their columns share a SQL table with arbitrary source columns, where `_` sorts system columns together and rarely collides with a source name. TAP's fields are Python attributes on Django models first, and there the leading underscore costs more than it buys:
+
+- Django forbids `__` (`fields.E002`) and a trailing `_` (`fields.E001`), but allows a leading `_`, so `_tap_run_id` and `_run_id` are possible names. `tap__run_id` is not.
+- In Python a leading `_` means private. Ruff's `SLF001` (`private-member-access`, [rule](https://docs.astral.sh/ruff/rules/private-member-access/)) flags `node._tap_run_id` from outside the class as "a misuse of the class", yet the stamp is a public, queried key that plugins, Gryphon queries and agents read.
+- Django already uses the leading-underscore space for its own instance machinery (`_state`, `_meta`, `_is_pk_set()`, [model instances](https://docs.djangoproject.com/en/5.2/ref/models/instances/)), so a TAP field there would share a namespace with the framework rather than own one.
+- `tap_` matches the names TAP already owns: its `tap_*` apps and the `tap.` dimension namespace (the grid-owned `tap.time` dimension, add-model skill).
+
+So the stamp is `tap_run_id`, and the prefix TAP reserves is `tap_`.

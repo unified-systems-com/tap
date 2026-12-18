@@ -163,7 +163,7 @@ RID: `req-tap-cares-workflow-parent`
 
 Status: `Proposed`
 
-Each run model gains `parent_run_id`: a nullable plain UUID, indexed, with no foreign key, the same convention as `run_id` on run-minted nodes. A top-level run has it null. A step run also stores `step_name`, the name given to `ctx.start_run`, beside it. The run tree is a search over `parent_run_id`, and `(parent_run_id, step_name)` identifies a step within its parent.
+Each run model gains `parent_run_id`: a nullable plain UUID, indexed, with no foreign key, the same convention as `tap_run_id` on run-minted nodes. A top-level run has it null. A step run also stores `step_name`, the name given to `ctx.start_run`, beside it. The run tree is a search over `parent_run_id`, and `(parent_run_id, step_name)` identifies a step within its parent.
 
 ## First Creator Checklist
 
