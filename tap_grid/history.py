@@ -710,7 +710,7 @@ class _Bounds:
     def keeps(self, entry: HistoryEntry) -> bool:
         """Whether ``entry`` passes every bound and filter given (rules 1 to 3).
 
-        TAP-IMPLEMENTS: req-grid-history-query@515014c51048/a29127499f89 (derivation) — the one place a history entry
+        TAP-IMPLEMENTS: req-grid-history-query@22fb3d8964fc/a29127499f89 (derivation) — the one place a history entry
             is kept or dropped by time, event time, actor or batch.
         """
         if self.as_of is not None and entry.recorded_at > self.as_of:
