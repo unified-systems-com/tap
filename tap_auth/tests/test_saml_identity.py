@@ -62,7 +62,15 @@ def serve_idp(settings: Any, monkeypatch: pytest.MonkeyPatch) -> SyntheticIdp:
         class _Response:
             status_code = 200
             is_redirect = False
-            content = synthetic.metadata()
+
+            def __enter__(self) -> Any:
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                return None
+
+            def iter_content(self, chunk_size: int | None = 1) -> Any:  # streamed since PR# 2014 - tap
+                yield synthetic.metadata()
 
         return _Response()
 
