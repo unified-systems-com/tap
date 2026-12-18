@@ -79,6 +79,9 @@ mkdir -p "$DIR/import"
 sed -e "s/__ADA_PASSWORD__/$SAML_E2E_ADA_PASSWORD/" -e "s/__EVE_PASSWORD__/$SAML_E2E_EVE_PASSWORD/" \
   tap_auth/tests/e2e_saml/realm.template.json > "$DIR/import/realm.json"
 chmod -R a+rX "$DIR"
+# The containers read only the certificates, Keycloak's key and the realm; no container mounts the CA key, so it
+# stays private to this user (AI review, PR# 2017 - tap), including on the SAML_E2E_KEEP=1 path.
+chmod 0600 "$DIR/ca.key"
 
 # --- the IdP first: TAP fetches its metadata at boot ---------------------------------------------------------
 echo "saml-e2e: starting Keycloak"
