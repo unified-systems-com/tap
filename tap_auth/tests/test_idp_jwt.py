@@ -566,6 +566,22 @@ def test_the_first_email_match_writes_the_link_and_later_calls_use_it(
 
 
 @pytest.mark.spec("req-tap-auth-idp-jwt-10")
+def test_a_refused_email_match_writes_no_link(
+    jwks: _Jwks, signing_key: Any, email_issuer: None, dana: Any, caplog: Any
+) -> None:
+    """A match refused as not_delegated writes no link (AI review, PR# 2016 - tap); a later admitted call does."""
+    groups = list(dana.groups.all())
+    dana.groups.clear()
+    token = _token(signing_key, sub="dana-sub", email="dana@example.test", email_verified=True)
+    assert _post(token).status_code == 401
+    assert _audits(caplog)[-1]["reason"] == "not_delegated"
+    assert not ExternalIdentity.objects.filter(subject="dana-sub").exists()
+    dana.groups.add(*groups)
+    assert _post(token).status_code == 200
+    assert ExternalIdentity.objects.filter(subject="dana-sub").count() == 1
+
+
+@pytest.mark.spec("req-tap-auth-idp-jwt-10")
 def test_an_unlinked_caller_is_never_re_joined_by_email(
     jwks: _Jwks, signing_key: Any, email_issuer: None, dana: Any, caplog: Any
 ) -> None:

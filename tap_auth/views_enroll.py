@@ -36,6 +36,7 @@ from tap_auth import invitations
 from tap_auth.http import read_json
 from tap_auth.models import InvitationAction, WebAuthnCredential, WebAuthnUserHandle
 from tap_auth.passkey import ceremony, challenge
+from tap_auth.views_login import _passkeys_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,7 @@ def _harden(response: HttpResponse) -> HttpResponse:
     return response
 
 
+@_passkeys_enabled
 @require_GET
 @ensure_csrf_cookie
 def enroll_page(request: HttpRequest, public_id: str) -> HttpResponse:
@@ -67,6 +69,7 @@ def enroll_page(request: HttpRequest, public_id: str) -> HttpResponse:
     return _harden(response)
 
 
+@_passkeys_enabled
 @require_POST
 def enroll_options(request: HttpRequest, public_id: str) -> HttpResponse:
     """Return WebAuthn registration options for a valid (secret-gated) invitation.
@@ -122,6 +125,7 @@ def enroll_options(request: HttpRequest, public_id: str) -> HttpResponse:
     return _harden(HttpResponse(options_json, content_type="application/json"))
 
 
+@_passkeys_enabled
 @require_POST
 def enroll_verify(request: HttpRequest, public_id: str) -> HttpResponse:
     """Redeem the invitation: verify the attestation, create/bind the user, log in.

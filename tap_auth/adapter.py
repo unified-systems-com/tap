@@ -744,7 +744,9 @@ class TapAccountAdapter(DefaultAccountAdapter):
         if provider_id:
             config = get_provider_config(provider_id)
             target = config.config.get("logout_redirect_url") if config is not None else None
-            if isinstance(target, str) and target.startswith("/"):
+            # A path on this site only: "//host" and "/\\host" are protocol-relative elsewhere. The schema refuses
+            # them, but TAP_AUTH_PROVIDERS from the environment skips the schema (AI review, PR# 2016 - tap).
+            if isinstance(target, str) and target.startswith("/") and target[1:2] not in ("/", "\\"):
                 return target
         return str(super().get_logout_redirect_url(request))
 
