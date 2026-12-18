@@ -237,6 +237,25 @@ COPY pyproject.toml uv.lock* ./
 # clean layer whenever the lock changes.
 FROM base AS deps-warm
 RUN uv sync --frozen --all-packages
+# Bridge for tap#1985 (owner ruling Q225a): pre-build the SAML bindings' wheels into this cache
+# one image ahead of the lockfile that names them. They build --no-binary against the system
+# libxml2/xmlsec above; from source they take ~135 s with no output, which the lean-boot gate
+# reads as a hang, while a seeded `uv sync` takes ~1 s. Versions and sdist hashes are copied
+# from tap#1985's uv.lock. tap#1985 removes this step: once the lock names them, the sync
+# above builds the same wheels, so main never carries these pins twice.
+# Run from /tmp with --no-config: the project's pyproject constraints are not hash-pinned. Its
+# build-constraint-dependencies floor (wheel>=0.46.2, pyproject.toml) is restated so these builds
+# see the same build-tool floor `uv sync` applies.
+RUN cd /tmp && uv venv -q --no-config /tmp/saml-prebuild \
+ && printf '%s\n' \
+      'lxml==6.2.1 --hash=sha256:6cb01e7459e7a99d0e446ef323ec4e2c50549407d606756d1ed5f3e0dc82b8c6' \
+      'xmlsec==1.3.18 --hash=sha256:84e29528b98b623ca3cf0495e46a6973513c0e7a525d23ae642277d6f29890cb' \
+      > /tmp/saml-prebuild.txt \
+ && printf '%s\n' 'wheel>=0.46.2' > /tmp/saml-build-constraints.txt \
+ && uv pip install -q --no-config --python /tmp/saml-prebuild --require-hashes \
+      --build-constraint /tmp/saml-build-constraints.txt \
+      --no-binary lxml --no-binary xmlsec -r /tmp/saml-prebuild.txt \
+ && rm -rf /tmp/saml-prebuild /tmp/saml-prebuild.txt /tmp/saml-build-constraints.txt
 # Hash manifest of the freshly-built cache, generated INSIDE this attested build
 # (req-cicd-supply-chain-provenance-2). Relative paths; written OUTSIDE the tree so
 # it never lists itself. COPY'd after the sync RUN so lock-keyed layer caching of
