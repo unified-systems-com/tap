@@ -51,12 +51,12 @@ _SHA256: Final = "http://www.w3.org/2001/04/xmlenc#sha256"
 
 def _origin_parts(url: str) -> tuple[str, str, int] | None:
     """``(scheme, host, port)`` with the default port explicit, or ``None`` for a URL with userinfo or no host."""
-    parts = urlsplit(url)
-    if not parts.scheme or not parts.hostname or "@" in parts.netloc:
-        return None
     try:
+        parts = urlsplit(url)
         port = parts.port
-    except ValueError:
+    except ValueError:  # an unparseable host (e.g. an unclosed IPv6 bracket) or port is no origin at all
+        return None
+    if not parts.scheme or not parts.hostname or "@" in parts.netloc:
         return None
     default = {"https": 443, "http": 80}.get(parts.scheme)
     return parts.scheme, parts.hostname.lower(), port if port is not None else (default or 0)
