@@ -561,6 +561,38 @@ def test_the_gate_passes_an_excluded_providers_acs_through_unparsed(
     assert saml_gate.SamlGateMiddleware(lambda r: HttpResponse(status=404))(request).status_code == 404
 
 
+@pytest.mark.spec("req-tap-auth-saml-lockdown-1")
+def test_a_saml_only_lockdown_does_not_count_email_grants_as_an_admin_path(idp: SyntheticIdp) -> None:
+    """No serving method applies them there (AI review, PR# 2017 - tap); elsewhere they still count."""
+    from tap_auth.boot import _declares_admin_path
+
+    locked = {
+        "description": "t",
+        "only_provider": "teleport",
+        "local_password_enabled": False,
+        "passkeys_enabled": False,
+        "initial_admins": ["op@example.test"],
+        "providers": [_entry(idp)],
+    }
+    assert not _declares_admin_path(serving_section(locked))
+    assert _declares_admin_path(serving_section({**locked, "local_password_enabled": True}))
+    admin_link = [{"subject": "op", "email": "op@example.test", "roles": ["tap_admin"], "reason": "x"}]
+    assert _declares_admin_path(serving_section({**locked, "providers": [_entry(idp, links=admin_link)]}))
+
+
+@pytest.mark.spec("req-tap-auth-saml-lockdown-1")
+def test_unstated_doors_read_closed_under_only_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The settings readers fail closed even without boot's refusal (AI review, PR# 2017 - tap)."""
+    from tap_auth import boot
+
+    monkeypatch.setattr(boot, "read_auth_section", lambda _p: {"only_provider": "teleport"})
+    assert boot.lockdown_for_settings("x")["passkeys_enabled"] is False
+    assert boot.local_password_enabled_from_profile("x") is False
+    monkeypatch.setattr(boot, "read_auth_section", lambda _p: {})
+    assert boot.lockdown_for_settings("x")["passkeys_enabled"] is True
+    assert boot.local_password_enabled_from_profile("x") is True
+
+
 def _forms(html: str) -> list[dict[str, Any]]:
     """Each POST form on the page: its action and its hidden inputs."""
     from html.parser import HTMLParser

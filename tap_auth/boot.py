@@ -300,9 +300,12 @@ def lockdown_for_settings(profile_id: str) -> dict[str, Any]:
     section = read_auth_section(profile_id)
     only = section.get("only_provider")
     passkeys = section.get("passkeys_enabled")
+    named = only if isinstance(only, str) and only else None
+    # Under only_provider an unstated door is closed, never open: boot refuses such a record (check_lockdown), and
+    # this reader fails closed too should anything serve without that boot (AI review, PR# 2017 - tap).
     return {
-        "only_provider": only if isinstance(only, str) and only else None,
-        "passkeys_enabled": passkeys if isinstance(passkeys, bool) else True,
+        "only_provider": named,
+        "passkeys_enabled": passkeys if isinstance(passkeys, bool) else named is None,
     }
 
 
@@ -413,7 +416,10 @@ def merge_initial_grants(section: dict[str, Any]) -> dict[str, list[str]]:
 
 def local_password_enabled_from_profile(profile_id: str) -> bool:
     """Whether local password auth is enabled (default True when unset)."""
-    return bool(read_auth_section(profile_id).get("local_password_enabled", True))
+    section = read_auth_section(profile_id)
+    only = section.get("only_provider")
+    # Unstated under only_provider is closed, never open (boot refuses it; this reader fails closed regardless).
+    return bool(section.get("local_password_enabled", not (isinstance(only, str) and only)))
 
 
 def read_profile_kind(profile_id: str) -> str | None:
@@ -644,11 +650,22 @@ def _declares_admin_path(section: dict[str, Any]) -> bool:
     a non-empty ``initial_admins``, any ``initial_grants`` entry granting ``tap_admin``, or
     a provider that auto-provisions and whose IdP ``group_roles`` maps a group to ``tap_admin``
     (req-tap-auth-idp-groups). Any one satisfies the last-admin invariant (req-tap-auth-boot)."""
-    if section.get("initial_admins"):
-        return True
-    grants = section.get("initial_grants")
-    if isinstance(grants, dict) and any(isinstance(r, list) and _ADMIN_ROLE in r for r in grants.values()):
-        return True
+    # Email grants are applied on an email-verified sign-in; a saml sign-in never applies them. With every serving
+    # provider saml and passwords and passkeys both off, nothing can apply them, so they are no admin path there
+    # (AI review, PR# 2017 - tap): counting them would pass this check on an instance nobody can administer.
+    providers = [p for p in section.get("providers") or [] if isinstance(p, dict)]
+    saml_only = (
+        bool(providers)
+        and all(p.get("type") == "saml" for p in providers)
+        and section.get("local_password_enabled") is False
+        and section.get("passkeys_enabled") is False
+    )
+    if not saml_only:
+        if section.get("initial_admins"):
+            return True
+        grants = section.get("initial_grants")
+        if isinstance(grants, dict) and any(isinstance(r, list) and _ADMIN_ROLE in r for r in grants.values()):
+            return True
     for provider in section.get("providers") or []:
         # A saml provider's record links are the record's own act: one granting tap_admin is a declared admin
         # (req-tap-auth-saml-identity-2, S2), so a record with only a SAML operator passes without initial_admins.

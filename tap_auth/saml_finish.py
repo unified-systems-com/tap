@@ -71,7 +71,9 @@ class TapFinishACSView(FinishACSView):
         if errors:
             error_reason = auth.get_last_error_reason() or error_reason
             # The reason names the failed check; python3-saml's reasons carry no attribute values.
-            logger.error("[5a81] SAML response refused: %s: %s", ", ".join(errors), error_reason)
+            # python3-saml's reason can quote values from the untrusted Response; %r keeps control characters and
+            # line breaks out of the log (AI review, PR# 2017 - tap).
+            logger.error("[5a81] SAML response refused: %s: %r", ", ".join(errors), error_reason)
             return cast(
                 HttpResponse,
                 render_authentication_error(
