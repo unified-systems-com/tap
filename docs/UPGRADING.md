@@ -24,7 +24,13 @@ Compose file (the AWS box, from
 [tap-deploy-aws](https://github.com/unified-systems-com/tap-deploy-aws)) runs the same steps in its
 own declaration and with `docker compose`.
 
-## Unreleased (next: v0.8.1)
+## Unreleased (next: v0.9.0)
+
+This release is v0.9.0, not v0.8.1, because entry 2 is a breaking change: the boot record field
+`auth.agent_oauth.signing_key_secret` is renamed `signing_key_ref`, with no alias, so a record that
+still uses the old name, or a non-blank `TAP_BOOT_AUTH__AGENT_OAUTH__SIGNING_KEY_SECRET`, stops boot
+(owner ruling Q215a). Do entry 2 before you upgrade if your record has an `auth.agent_oauth` block or
+your environment sets that variable.
 
 ### 1. tap-db adds a third pg_cron job, for the cache: re-run the setup file on an existing volume
 
@@ -94,7 +100,7 @@ the same message for the variable. The web server leaves the agent authorization
 change it. One command now links both kinds of upstream identity, an `auth.idp_jwt` issuer and a
 `saml` provider, and every link is attributed to an administrator and audited (owner ruling Q181c):
 
-| v0.8.0 | v0.8.1 |
+| v0.8.0 | v0.9.0 |
 | --- | --- |
 | `--issuer <id>` | `--provider <id>` (an `auth.idp_jwt` issuer or a `saml` provider) |
 | `--user <username>` | `--user-id <TAP user id>` |
@@ -406,7 +412,7 @@ scripts/dc exec web uv run --no-sync python manage.py link_external_identity \
   --issuer teleport --subject <user_claim value> --user <TAP username>
 ```
 
-From v0.8.1 this command takes different flags; see
+From v0.9.0 this command takes different flags; see
 [Unreleased entry 3](#3-link_external_identity-takes---provider---user-id---as-and---reason-the-v080-flags-are-gone).
 
 Every MCP user, linked or matched by email, needs the `tap_agent_reader` role: it carries `ai.delegate`,
