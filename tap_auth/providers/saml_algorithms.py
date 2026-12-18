@@ -1,8 +1,11 @@
 """TAP's own signature-algorithm check for a SAML Response (req-tap-auth-saml-dependency-7).
 
 Runs on the decoded Response before python3-saml sees it. Every `ds:SignatureMethod` and
-`ds:DigestMethod` in the document must name an RSA signature or a digest over SHA-256, SHA-384 or
-SHA-512; anything else, a missing `Algorithm`, or a signature with neither element, is refused.
+`ds:DigestMethod` inside any `ds:Signature`, at any depth, must name an RSA signature or a digest
+over SHA-256, SHA-384 or SHA-512; anything else or a missing `Algorithm` is refused, and so is a
+signature whose `SignedInfo` names no `SignatureMethod` or has a `Reference` without its own
+`DigestMethod`. Elements outside a signature are not this check's: RSA-OAEP key transport in an
+encrypted assertion carries its own `ds:DigestMethod`, which is not a signature algorithm.
 
 Why a second layer (owner ruling Q159a, 2026-12-15): the FIPS provider refuses SHA-1 *signing*
 but still *verifies* an RSA-SHA1 signature, because FIPS 140-3 allows SHA-1 for verifying legacy
@@ -11,10 +14,13 @@ assertion out. python3-saml's `reject_deprecated_algorithm` does, and this check
 independently, in both FIPS modes. Each layer is tested with the other off.
 
 The parse uses python3-saml's own hardened parser (DTDs and entities forbidden), the same one
-it validates with. Errors name the algorithm URI (public protocol text), never a document value.
+it validates with. A refusal names the method kind, and the refused `Algorithm` only when it is
+a W3C identifier (public protocol text); any other value is untrusted input and is not echoed.
 """
 
 from __future__ import annotations
+
+import re
 
 from onelogin.saml2.xmlparser import fromstring
 
@@ -63,14 +69,27 @@ def check_signature_algorithms(response_xml: bytes) -> None:
             f"{REFUSAL_CODE}: the Response is not well-formed XML ({type(exc).__name__})"
         ) from None
     for signature in root.iter(f"{{{_DS}}}Signature"):
-        methods = signature.findall(f"{{{_DS}}}SignedInfo/{{{_DS}}}SignatureMethod")
-        digests = signature.findall(f"{{{_DS}}}SignedInfo/{{{_DS}}}Reference/{{{_DS}}}DigestMethod")
-        if not methods or not digests:
-            raise SamlAlgorithmRefused(f"{REFUSAL_CODE}: a signature names no SignatureMethod or no DigestMethod")
-        for element, allowed, kind in (
-            *((m, ALLOWED_SIGNATURE_METHODS, "SignatureMethod") for m in methods),
-            *((d, ALLOWED_DIGEST_METHODS, "DigestMethod") for d in digests),
-        ):
-            algorithm = element.get("Algorithm")
-            if algorithm not in allowed:
-                raise SamlAlgorithmRefused(f"{REFUSAL_CODE}: {kind} {algorithm!r} is not allowed")
+        signed_info = signature.find(f"{{{_DS}}}SignedInfo")
+        if signed_info is None or signed_info.find(f"{{{_DS}}}SignatureMethod") is None:
+            raise SamlAlgorithmRefused(f"{REFUSAL_CODE}: a signature names no SignatureMethod")
+        references = signed_info.findall(f"{{{_DS}}}Reference")
+        if not references or any(ref.find(f"{{{_DS}}}DigestMethod") is None for ref in references):
+            raise SamlAlgorithmRefused(f"{REFUSAL_CODE}: a signature reference names no DigestMethod")
+        for kind, allowed in (("SignatureMethod", ALLOWED_SIGNATURE_METHODS), ("DigestMethod", ALLOWED_DIGEST_METHODS)):
+            for element in signature.iter(f"{{{_DS}}}{kind}"):
+                algorithm = element.get("Algorithm")
+                if algorithm not in allowed:
+                    raise SamlAlgorithmRefused(f"{REFUSAL_CODE}: {kind} {_shown(algorithm)} is not allowed")
+
+
+#: A W3C algorithm identifier, the only kind of `Algorithm` value a refusal repeats.
+_W3C_IDENTIFIER = re.compile(r"https?://www\.w3\.org/[A-Za-z0-9/._#-]+")
+
+
+def _shown(algorithm: str | None) -> str:
+    """The refused value as a refusal may print it: a W3C identifier verbatim, else a placeholder."""
+    if algorithm is None:
+        return "(no Algorithm)"
+    if _W3C_IDENTIFIER.fullmatch(algorithm):
+        return repr(algorithm)
+    return "(a value that is not a W3C algorithm identifier)"
