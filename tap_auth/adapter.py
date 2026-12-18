@@ -63,6 +63,8 @@ logger = logging.getLogger(__name__)
 
 #: The session key naming the ``saml`` provider a session signed in through (req-tap-auth-saml-session-2).
 SAML_PROVIDER_SESSION_KEY = "tap_saml_provider"
+#: The ExternalIdentity row a SAML sign-in came through; checked on every request (req-tap-auth-saml-session-4).
+SAML_LINK_SESSION_KEY = "tap_saml_link"
 
 
 def user_display(user: Any) -> str:
@@ -316,6 +318,9 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
         link.save(update_fields=["last_login", "last_seen"])
         # Which provider this session came from, for the logout redirect (req-tap-auth-saml-session-2).
         request.session[SAML_PROVIDER_SESSION_KEY] = provider_id
+        # The session is bound to this link: an unlink ends it on the next request, even when the unlink's session
+        # scan ran before this sign-in saved its session (req-tap-auth-saml-session-4).
+        request.session[SAML_LINK_SESSION_KEY] = link.pk
 
     @staticmethod
     def _saml_email_join(config: Any, claims: dict[str, Any], subject: str) -> Any | None:

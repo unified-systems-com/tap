@@ -558,6 +558,9 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # A session from a SAML sign-in lives only while its identity link is active (req-tap-auth-saml-session-4):
+    # an unlink ends it on the next request even if the sign-in saved its session after the unlink's scan.
+    "tap_auth.middleware.SamlLinkSessionMiddleware",
     # Explicit credentials (OAuth bearer, signed request) on a serving /api mount, resolved before
     # anything evaluates the lazy session user: a success replaces it and switches CSRF off for the
     # request; a failure is answered and audited here (tap_auth, contract #2 on tap#1766). It does
