@@ -96,7 +96,8 @@ only). Rules with a candidate are the backlog for guard rails.
   **The plugin does not declare the run field.** Its type inherits core's `RunMinted` mixin, which supplies
   `tap_run_id`, and that inheritance is the only thing that makes a type run-minted. Core never infers it from
   a field's name, so a plugin's own `run_id` (a vendor's run number, a scan id) stays the plugin's vocabulary,
-  and a `tap_` field a plugin declares itself is refused at boot. *owner rulings 2026-12-18, Q231a and Q238;
+  and a plugin never declares a `tap_` field itself: boot refuses any `tap_` field that is not a core mixin's
+  field exactly as the mixin defined it. *owner rulings 2026-12-18, Q231a and Q238;
   `req-tap-cares-run-id`, `req-grid-node-reserved-prefix`.* Until the first core release after 0.8.1 builds the
   mixin, the helper still reads a field named `run_id`, and existing types move to the mixin in one fleet bump
   (Issue# 1760 - tap). Candidate: flag an edge type whose source is a run node and whose targets are minted per
