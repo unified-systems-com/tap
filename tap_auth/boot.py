@@ -701,13 +701,30 @@ def apply_saml_links(section: dict[str, Any], *, echo: Echo) -> None:
                 existing = (
                     ExternalIdentity.objects.select_for_update().filter(provider_id=pid, subject=subject).first()
                 )
-                user = user_model.objects.filter(email__iexact=email).order_by("pk").first()
-                if existing is not None and user is not None and existing.user_id != user.pk:
+                matches = list(user_model.objects.filter(email__iexact=email).order_by("pk")[:2])
+                if len(matches) > 1:
+                    # Never pick one of several (AI review, PR# 2016 - tap): the record names a person, not a row.
+                    raise AuthBootError(f"saml provider {pid!r}: a link's email is not unique in TAP; fix the users")
+                user = matches[0] if matches else None
+                if existing is not None and (user is None or existing.user_id != user.pk):
+                    # With no user by that email, keeping the linked user would grant the record's roles to
+                    # someone the record does not name; creating one would leave the subject linked elsewhere.
                     raise AuthBootError(
                         f"saml provider {pid!r}: the record links a subject that is already linked to a different user"
                     )
-                if user is None:
-                    user = existing.user if existing is not None else None
+                if existing is not None and (existing.idp_entity_id, existing.subject_attribute) != (entity, attribute):
+                    if existing.status == ExternalIdentityStatus.ACTIVE:
+                        # A link under another IdP or attribute is not replaced (req-tap-auth-saml-identity-6): the
+                        # operator clears it with unlink_external_identity, and the next boot relinks it.
+                        raise AuthBootError(
+                            f"saml provider {pid!r}: a record link's subject is linked under another IdP entity ID or "
+                            "subject attribute; unlink it with unlink_external_identity, then boot relinks it"
+                        )
+                if existing is not None and existing.status != ExternalIdentityStatus.ACTIVE:
+                    # The record's links relink an unlinked subject (identity section: unlink, then relink through
+                    # the command or the record). Said loudly, so an unlink the record undoes is never silent.
+                    logger.warning("[7c46] saml provider %s: the record relinks a subject that was unlinked", pid)
+                    echo(f"  [auth] WARN saml provider {pid}: the record relinks a subject that was unlinked")
                 if user is None:
                     user = user_model.objects.create_user(username=email, email=email, user_kind=UserKind.HUMAN)
                     user.set_unusable_password()

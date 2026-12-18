@@ -664,7 +664,7 @@
       }
     },
     "only_provider": {
-      "description": "The id of the one saml provider people sign in through (req-tap-auth-saml-lockdown). When named, local_password_enabled, passkeys_enabled and every other provider's also_allowed must be stated (boot refuses otherwise, Q85c); the login wall sends a signed-out person straight to that provider's sign-in, and it starts on a GET.",
+      "description": "The id of the one saml provider people sign in through (req-tap-auth-saml-lockdown). When named, local_password_enabled, passkeys_enabled and every other provider's also_allowed must be stated (boot refuses otherwise, Q85c); the login wall sends a signed-out person to TAP's login page, which shows that provider's one sign-in button; the sign-in starts on a POST from that page, never a GET (req-tap-auth-saml-lockdown-3, -5).",
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]*$"
     },
