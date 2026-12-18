@@ -68,7 +68,10 @@ _cache: dict[tuple[str, str], _Cached] = {}
 
 
 def _https(url: str) -> bool:
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:  # an unparseable URL (e.g. an unclosed IPv6 bracket) is not an https URL
+        return False
     return parts.scheme == "https" and bool(parts.hostname)
 
 
@@ -95,8 +98,9 @@ def _fetch_and_parse(metadata_url: str, entity_id: str) -> IdpBlock:
 
     if not _https(metadata_url):
         raise SamlMetadataUnavailable("the metadata URL is not https")
-    # The timeout bounds each connect and each read; the deadline bounds the whole fetch, so an IdP that
-    # trickles bytes cannot hold a sign-in past it (req-tap-auth-saml-provider-6).
+    # The timeout bounds each connect and each read; the deadline stops reading once 10 s have passed since
+    # the fetch started, so an IdP that trickles bytes cannot stretch it read by read. A read already
+    # waiting still ends at its own timeout (req-tap-auth-saml-provider-6).
     deadline = time.monotonic() + METADATA_FETCH_TIMEOUT_SECONDS
     try:
         with requests.get(

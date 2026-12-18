@@ -276,6 +276,11 @@ def test_a_fetch_that_outruns_the_deadline_is_refused(idp: _Idp, monkeypatch: py
             id="http-sso",
         ),
         pytest.param(
+            lambda i: setattr(i, "document", _metadata(i.cert, sso="https://[idp.example.test/sso")),
+            METADATA_URL,
+            id="unparseable-sso",
+        ),
+        pytest.param(
             lambda i: setattr(i, "document", _metadata(i.cert, entity="https://other/")),
             METADATA_URL,
             id="other-entity",
