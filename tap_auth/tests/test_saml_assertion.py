@@ -347,6 +347,32 @@ def test_no_raw_response_or_attribute_value_outlives_the_finish(idp: SyntheticId
     assert marker not in caplog.text
 
 
+@pytest.mark.spec("req-tap-auth-saml-assertion-7")
+def test_a_metadata_failure_at_finish_leaves_no_raw_response(
+    idp: SyntheticIdp, ada: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ACS session is deleted before the provider lookup, which can fail (AI review, PR# 2017 - tap)."""
+    from tap_auth import saml_finish
+    from tap_auth.saml_metadata import SamlMetadataUnavailable
+
+    _link(ada, "ada", idp)
+    client = https_client(HOST)
+    request_id, relay = _start(client)
+    posted = client.post(
+        "/auth/saml/teleport/acs/",
+        {"SAMLResponse": _signed(idp, request_id, attributes={UID_OID: ["ada"]}), "RelayState": relay},
+    )
+    assert posted.status_code == 302 and "/acs/finish/" in posted["Location"]
+
+    def unavailable(*args: Any, **kwargs: Any) -> Any:
+        raise SamlMetadataUnavailable("HTTP 500")
+
+    monkeypatch.setattr(saml_finish.TapFinishACSView, "get_provider", unavailable)
+    assert client.get(posted["Location"]).status_code == 503
+    for session in Session.objects.all():
+        assert "SAMLResponse" not in str(session.get_decoded())
+
+
 # --- the copy of allauth's finish step stays reviewed -----------------------------------------------------------
 
 #: SHA-256 of allauth's ``FinishACSView.dispatch`` source that ``tap_auth.saml_finish`` copies. An allauth

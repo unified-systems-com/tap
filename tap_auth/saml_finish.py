@@ -44,13 +44,15 @@ class TapFinishACSView(FinishACSView):
         from tap_auth.providers.saml import acs_url
         from tap_auth.saml_assertion import SamlRefused, checked_request_id, consume_request
 
-        provider = self.get_provider(organization_slug)
         acs_session = LoginSession(request, "saml_acs_session", "saml-acs-session")
         acs_request = None
         acs_request_data = acs_session.store.get("request")
         if acs_request_data:
             acs_request = httpkit.deserialize_request(acs_request_data, HttpRequest())
-        acs_session.delete()  # the raw Response leaves the session before any check (assertion-7)
+        # The raw Response leaves the session before anything else, the provider lookup included: that lookup
+        # can fetch IdP metadata and fail, and a failure must not leave the Response stored (assertion-7).
+        acs_session.delete()
+        provider = self.get_provider(organization_slug)
         if not acs_request:
             logger.error("[5a80] SAML finish: the ACS session is missing (provider=%r)", provider.app.provider_id)
             return cast(HttpResponse, render_authentication_error(request, provider))

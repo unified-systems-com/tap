@@ -116,7 +116,11 @@ def checked_request_id(
     """
     from onelogin.saml2.xmlparser import fromstring
 
-    root = fromstring(response_xml if isinstance(response_xml, bytes) else response_xml.encode(), forbid_dtd=True)
+    root = fromstring(
+        response_xml if isinstance(response_xml, bytes) else response_xml.encode(),
+        forbid_dtd=True,
+        forbid_entities=True,
+    )
     assertion = root.find(f"{{{_SAML}}}Assertion")
     if assertion is None:
         raise SamlRefused("subject_confirmation_invalid")
