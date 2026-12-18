@@ -916,6 +916,7 @@ def test_the_schema_carries_the_facts_at_a_higher_version(pd: Any) -> None:
             "required_by": [],
             "observed_imports": [],
             "undeclared_imports": [],
+            "observed_imports_source": {"source": "live_scan", "reason": "manifest_missing", "detail": ""},
             "declared_detail": [],
         },
         "data_directory": _report.plugin_section("alpha", declaration),

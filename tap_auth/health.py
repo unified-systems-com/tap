@@ -96,7 +96,7 @@ def probe_agent_oauth_signing_key() -> ProbeResult:
     """Whether the agent authorization server, when enabled, can load its signing key (owner ruling Q11a).
 
     The server is off unless the boot profile enables it, and then it needs the install secret its
-    ``auth.agent_oauth.signing_key_secret`` names. A missing or unusable key would otherwise surface only
+    ``auth.agent_oauth.signing_key_ref`` names. A missing or unusable key would otherwise surface only
     as a 500 on the first token or discovery request, so the probe names it, with the fix. The message
     names the secret and the problem, never key material.
     """

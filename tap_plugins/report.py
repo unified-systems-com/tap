@@ -29,12 +29,13 @@ from tap import plugin_deps
 from tap.jsonfiles import validate_json
 from tap.plugin_identity import dist_name_for_slug, installed_plugin_dist_name
 from tap.preboot import direct_url_vcs_rev
+from tap_plugins import scan_manifest
 from tap_plugins.datadir import _report as datadir_report
 
 logger = logging.getLogger(__name__)
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "plugin-report.schema.json"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def _provenance(dist_name: str) -> dict[str, Any]:
@@ -125,13 +126,23 @@ def build_report() -> dict[str, Any]:
 
     configs = _plugin_configs()
 
-    # First pass: identity + declared deps (needed to invert into required_by).
+    # First pass: identity, provenance and declared deps (needed to invert into required_by), and
+    # the observed imports — read from the plugin's scan manifest when it describes the installed
+    # release, else scanned live, labelled either way (req-tap-plugin-arch-scan-manifest-4).
     declared_by_slug: dict[str, list[plugin_deps.DeclaredDep]] = {}
-    observed_by_slug: dict[str, set[str]] = {}
+    observed_by_slug: dict[str, scan_manifest.ObservedImports] = {}
+    distribution_by_slug: dict[str, str] = {}
+    provenance_by_slug: dict[str, dict[str, Any]] = {}
     for ac in configs:
         pkg_dir = Path(ac.path)
+        distribution = installed_plugin_dist_name(ac.label) or dist_name_for_slug(ac.label)
+        prov = _provenance(distribution)
+        distribution_by_slug[ac.label] = distribution
+        provenance_by_slug[ac.label] = prov
         declared_by_slug[ac.label] = plugin_deps.read_declared_depends_on(pkg_dir)
-        observed_by_slug[ac.label] = plugin_deps.scan_observed_imports(pkg_dir, ac.label)
+        observed_by_slug[ac.label] = scan_manifest.resolve_observed_imports(
+            pkg_dir, ac.label, installed_version=prov["version"], mode=prov["mode"]
+        )
 
     # Invert declared edges → required_by (who depends on X).
     required_by: dict[str, list[str]] = {slug: [] for slug in declared_by_slug}
@@ -159,11 +170,12 @@ def build_report() -> dict[str, Any]:
     for ac in configs:
         slug = ac.label
         manifest = getattr(ac, "_manifest", None)
-        distribution = installed_plugin_dist_name(slug) or dist_name_for_slug(slug)
-        prov = _provenance(distribution)
+        distribution = distribution_by_slug[slug]
+        prov = provenance_by_slug[slug]
 
         declared = declared_by_slug[slug]
-        observed = observed_by_slug[slug]
+        observed_imports = observed_by_slug[slug]
+        observed = set(observed_imports.slugs)
         declared_slugs = {d.slug for d in declared}
         depends_on = sorted(declared_slugs)
         undeclared = sorted(observed - declared_slugs)
@@ -221,6 +233,7 @@ def build_report() -> dict[str, Any]:
                     "required_by": sorted(required_by.get(slug, [])),
                     "observed_imports": sorted(observed),
                     "undeclared_imports": undeclared,
+                    "observed_imports_source": observed_imports.label(),
                     "declared_detail": [
                         {
                             "slug": d.slug,

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tap.dev/schemas/tap.plugins.scan-manifest.schema.json",
+  "title": "TAP Plugin Scan Manifest",
+  "description": "The facts TAP would otherwise learn by scanning a plugin's source, written once per release and committed in the plugin package at `tap_plugin/<slug>/<slug>.scan-manifest.json` (tap_plugins/specs/spec-tap-plugin-architecture.md, req-tap-plugin-arch-scan-manifest). Written by `manage.py plugin_scan_manifest`; held equal to a fresh scan by validate_plugin's `scan-manifest` check in the plugin's CI; read by the plugin report (`tap_plugins.report.build_report()`) in place of a live scan when the installed distribution's version equals `plugin_version` and the install is a package, not a checkout. Consumers: the plugin report and anyone reading what a plugin imports without parsing its code.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "slug", "plugin_version", "observed_imports"],
+  "properties": {
+    "schema_version": {
+      "description": "Format version of this file. 1 is the first. A reader at another version does not use the file: the report scans live and labels the fact `manifest_invalid`.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "slug": {
+      "description": "The plugin slug the file describes; equals the `slug` in the package's tap-plugin.toml.",
+      "type": "string",
+      "minLength": 1
+    },
+    "plugin_version": {
+      "description": "The release this file describes; equals `plugin_version` in tap-plugin.toml, which the release tooling bumps together with this field. The report uses the file only when the installed distribution's version equals this one.",
+      "type": "string",
+      "minLength": 1
+    },
+    "observed_imports": {
+      "description": "Sorted, distinct slugs of OTHER plugins the package's runtime code imports as `tap_plugin.<slug>` (absolute imports; test files excluded, req-tap-plugin-arch-dependencies-6). The plugin's own slug is never listed.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    }
+  }
+}
