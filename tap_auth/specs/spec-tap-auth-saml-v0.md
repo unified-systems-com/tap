@@ -211,7 +211,7 @@ Status: `Proposed`
   - `idp_jwt` (an `auth.idp_jwt` issuer, which is not an allauth provider): subject from `user_claim`; bound to the issuer URL and user claim (`link_provider_id`); auto-join through its `email_match`, on the same rule (`req-tap-auth-idp-jwt-10`, Q184d).
   - `openid_connect` and `github_oauth`: their behaviour today (Q184a, below). No email auto-join; sign-up only through `auto_provision`.
   - allauth's own email login stays off: `SOCIALACCOUNT_EMAIL_AUTHENTICATION` is pinned `False`, so no provider joins by email outside this rule.
-- **No sign-up.** `evaluate_access` refuses an assertion whose subject is not linked to a TAP user, with the reason `identity_not_linked`, before allauth's signup step. So the still-served `socialaccount_signup` form is never reached from a `saml` provider. The log carries the provider id and a hashed subject. The page says an administrator must link the person.
+- **No sign-up.** The adapter's `pre_social_login` refuses an assertion whose subject is not linked to a TAP user, with the reason `identity_not_linked`, before allauth's signup step, unless the provider's `email_match` joins it to one existing user (-7). No user is ever created. So the still-served `socialaccount_signup` form is never reached from a `saml` provider. The log carries the provider id and a hashed subject. The page says an administrator must link the person.
 - **The record links its first operator** (S2, ruled: "recond also link the first operator, this should be able to come up from boot ready to go").
   - A `saml` entry may carry `links: [{subject, email, roles, reason}]`.
   - At boot each link ensures a TAP user exists for that subject, writes the `ExternalIdentity` row, and grants the listed roles. It is recorded as the record's act (tap#1903's principle).
@@ -233,7 +233,7 @@ Status: `Proposed`
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-auth-saml-identity-1 | No Sign-Up | Implemented | A valid assertion for an unlinked subject creates no user, never reaches the signup form, and is refused with `identity_not_linked`. | Q85c |
+| req-tap-auth-saml-identity-1 | No Sign-Up | Implemented | A valid assertion for an unlinked subject creates no user and never reaches the signup form. With `email_match` null it is refused with `identity_not_linked`; with `email_match` stated it either joins the one matching existing user (-7) or is refused. | Q85c. Amended 2026-12-18 (PR# 2015 review): agrees with -7 (Q216a). |
 | req-tap-auth-saml-identity-2 | Ready From Boot | Implemented | A record whose `saml` entry links one subject with `tap_admin` boots with no `initial_admins`, and that subject's first assertion signs in as an administrator. | S2 |
 | req-tap-auth-saml-identity-3 | Explicit Link | Implemented | After `link_external_identity`, the same assertion signs in as the linked user; the link carries an audit record naming the administrator and the reason. | |
 | req-tap-auth-saml-identity-4 | No Email Linking Unless Stated | Implemented | With `email_match` `null`, an assertion for a new subject whose email matches an existing user is refused, not linked. | `req-tap-auth-external-identity`; amended by Q216a |

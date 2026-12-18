@@ -36,6 +36,18 @@ logger = logging.getLogger(__name__)
 _SAML_PATH: Final = re.compile(r"^/auth/saml/(?P<provider>[^/]+)/(?P<route>[a-z/]*)$")
 
 
+def _serves(provider_id: str) -> bool:
+    """Whether ``provider_id`` is a ``saml`` provider that serves here. Settings keep only serving providers
+    (``providers_allowed_beside``), so one turned off under ``auth.only_provider`` falls through to the 404
+    its unmounted routes give (req-tap-auth-saml-lockdown-2), unparsed."""
+    from django.conf import settings
+
+    return any(
+        isinstance(p, dict) and p.get("type") == "saml" and p.get("id") == provider_id
+        for p in getattr(settings, "TAP_AUTH_PROVIDERS", None) or []
+    )
+
+
 def _request_origin_ok(request: HttpRequest) -> bool:
     """The request's scheme (after ``req-tap-serving-proxy-1``) and ``Host``, parsed, equal the canonical origin's."""
     from tap_auth.providers.saml import on_canonical_origin
@@ -55,7 +67,7 @@ class SamlGateMiddleware:
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
         match = _SAML_PATH.match(request.path_info)
-        if match is None or not apps.is_installed(SAML_APP):
+        if match is None or not apps.is_installed(SAML_APP) or not _serves(match["provider"]):
             # No saml provider on this instance: its app is not installed and its routes do not mount, so
             # the gate parses nothing and the request falls through to the ordinary 404.
             return self.get_response(request)
