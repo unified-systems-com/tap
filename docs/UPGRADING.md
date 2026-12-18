@@ -28,8 +28,9 @@ own declaration and with `docker compose`.
 
 This release is v0.9.0, not v0.8.1, because entry 2 is a breaking change: the boot record field
 `auth.agent_oauth.signing_key_secret` is renamed `signing_key_ref`, with no alias, so a record that
-still uses the old name stops boot (owner ruling Q215a). Do entry 2 before you upgrade if your record
-has an `auth.agent_oauth` block.
+still uses the old name, or a non-blank `TAP_BOOT_AUTH__AGENT_OAUTH__SIGNING_KEY_SECRET`, stops boot
+(owner ruling Q215a). Do entry 2 before you upgrade if your record has an `auth.agent_oauth` block or
+your environment sets that variable.
 
 ### 1. tap-db adds a third pg_cron job, for the cache: re-run the setup file on an existing volume
 
