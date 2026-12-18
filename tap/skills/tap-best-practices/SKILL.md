@@ -79,10 +79,12 @@ only). Rules with a candidate are the backlog for guard rails.
 - **Key identity on stable columns and record null for unobserved.** AGENTS.md items 4 and 5. Guard: the
   `NATURAL_KEY`-or-`KEYLESS` requirement. Audit: catalogue entries 10 and 11.
 - **Runs: a run node, plus a run stamp on what the run mints.** *Which stamp depends on the core you build
-  against.* Up to and including core 0.8.1, a run-minted type declares its own `run_id` field (an indexed UUID in
-  its `NATURAL_KEY`), and the helper finds it by that name; follow the `add-model` and `build-action` skills.
-  From the first core release after 0.8.1, it inherits core's `RunMinted` mixin instead, which supplies
-  `tap_run_id`; the rest of this bullet describes that form. A run (a scanner pass, an evaluation run)
+  against.* Before the release that first ships `RunMinted`, a run-minted type declares its own `run_id` field (an
+  indexed UUID in its `NATURAL_KEY`), and the helper finds it by that name; follow the `add-model` and
+  `build-action` skills. From the release that first ships `RunMinted` (its rollout is stated once, in
+  `req-tap-cares-run-id`), it inherits that mixin instead, which supplies `tap_run_id`, and the plugin's minimum
+  TAP version must include that release; the rest of this bullet describes that form. Field naming follows the
+  naming-convention section of `tap_grid/specs/spec-grid-node.md` (`req-grid-node-naming`). A run (a scanner pass, an evaluation run)
   is its own node holding the run's information, with no edges to its results. Every node the run *mints*
   carries `tap_run_id`: the run node's entity id, a plain indexed UUID field, written once and part of the
   `NATURAL_KEY`. It is not a foreign key, because there are none between typed node tables
@@ -103,7 +105,7 @@ only). Rules with a candidate are the backlog for guard rails.
   and a plugin never declares a `tap_` field itself: boot refuses any `tap_` field that is not a core mixin's
   field exactly as the mixin defined it. *owner rulings 2026-12-18, Q231a and Q238;
   `req-tap-cares-run-id`, `req-grid-node-reserved-prefix`.* Existing types move to the mixin in one fleet bump
-  after that release (Issue# 1760 - tap). Candidate: flag an edge type whose source is a run node and whose targets are minted per
+  whose plugin releases ship the same day as that release (Issue# 1760 - tap). Candidate: flag an edge type whose source is a run node and whose targets are minted per
   run, and a `tap_run_id` written to a node that a later batch re-observes.
 
 ### Dimensions and tags

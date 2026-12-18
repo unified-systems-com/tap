@@ -22,7 +22,8 @@ Nodes are the typed participants of the grid. Each node type is a concrete `Base
 | req-grid-node-service | [Node Service Layer](#node-service-layer) | Deprecated | Retired (Issue# 957 - tap): `create_entity()`, `update_entity()` and `delete_entity()` wrote the spine outside the write pipeline and were removed; node writes go through `create_node`, `patch_node`, `replace_node` and `delete_node` |
 | req-grid-node-constraints | [Node Constraint Declaration](#node-constraint-declaration) | Implemented | `OUTBOUND_EDGES` / `INBOUND_EDGES` declared on node types; registered at class-definition time |
 | req-grid-node-observation | [Field Observation Semantics](#field-observation-semantics) | Approved for Development | `null` = unobserved, concrete-empty = observed-empty, declared per-field via `x-tap-absence`; FLIP distinguishes known vs unknown unknown. Phase 2 (Codd's not-applicable, via extended FLIP) reserved |
-| req-grid-node-reserved-prefix | [Reserved Field Prefix `tap_`](#reserved-field-prefix-tap_) | Proposed | A field name starting `tap_` on a grid model is core's: allowed only as a field a core mixin supplies, unchanged; any other is refused at boot (`tap_grid.E008`) and by `validate_plugin` (owner ruling 2026-12-18, Q238b) |
+| req-grid-node-reserved-prefix | [Reserved Field Prefix `tap_`](#reserved-field-prefix-tap_) | Proposed | Both directions: a `tap_` field on a grid model is allowed only as a field a core mixin supplies, unchanged, and a new field core contributes to plugin-extensible models must be `tap_`-prefixed; one checker, at boot (`tap_grid.E008`) and in `validate_plugin` (owner ruling 2026-12-18, Q238b; owner's spec review item 4) |
+| req-grid-node-naming | [Naming Conventions For Grid Models](#naming-conventions-for-grid-models) | Proposed | One table for class, type and table, reverse relation, plugin data, new and existing shared fields, queries and display; no blanket rename |
 
 
 ## Explanation
@@ -427,6 +428,12 @@ Status: `Proposed`
 
 A field whose name starts with `tap_` on a grid model (a concrete `BaseModel` subclass: a node type or an edge type, core's or a plugin's) is a field **core supplies**. A model may carry one only because it inherits the core mixin that supplies it, and only as that mixin defined it. Any other `tap_` field is refused, so a clash between a plugin's vocabulary and a core field fails loudly at boot instead of being resolved silently in either direction (owner ruling 2026-12-18, Q238b).
 
+**The rule works in both directions** (owner's spec review, 2026-12-18, item 4):
+
+> New public fields that core contributes to plugin-extensible grid models must use the reserved `tap_` prefix. Core must declare the field and its supplying base or mixin. A model opts into behavior through a declared contract; a field's spelling, type or presence in a natural key never opts the model in. Existing unprefixed fields remain owned by their declaring base or mixin, scoped to its inheritors.
+
+A *shared contribution* is a field that a core abstract base or mixin gives to models a plugin may declare. Examples are `BaseModel` (including any field it gains in future), `RunMixin`, `RunMinted`, and any core mixin added later. The ordinary fields of a concrete core model, such as `Edge`, `Dimension`, `Search` or `Batch`, are local to that model and outside this rule. The naming convention as a whole is `req-grid-node-naming` below.
+
 #### Rationale
 
 Core adds fields to plugin-declared models through mixins: today `RunMixin`'s fields on a run node, and from `req-tap-cares-run-id` the `tap_run_id` that `RunMinted` supplies to every run-minted type. When core's name and a plugin's name are the same word, two things go wrong. Core may read the plugin's field as its own: it inferred "run-minted" from any field named `run_id`, and on an install where a plugin's `run_id` was GitHub's integer run number, `cares.run.inspect` failed for every job (Issue# 2043 - tap). Or the plugin's field may be lost: django-simple-history overwrites a field that shares a name with one of its own and says nothing (`req-grid-history-fields`).
@@ -438,7 +445,8 @@ Reserving a prefix rather than listing names means core can add the next field w
 - **What is reserved.** A field is in the reserved space when its `name`, its `attname` (a foreign key's `_id` column) or its `db_column` starts with `tap_`, compared case-insensitively. Column names are included because the clash this guards against is in the table as well as on the class.
 - **What is allowed.** A core app declares each `tap_` field it supplies, naming the abstract mixin that supplies it (for example, `tap_cares` declares `tap_run_id` as supplied by `RunMinted`). The declaration is made by core apps only; one made from a plugin module (the `tap_plugin` namespace, `req-tap-plugin-arch-identity`) is refused. A `tap_` field on a grid model is allowed when it is declared, the model inherits the declaring mixin, and the concrete field is unchanged from the mixin's definition (the same field class and `deconstruct()` arguments). Django lets a subclass override, or remove with `= None`, a field it inherits from an abstract parent, so "inherits the mixin" alone would not prove the field is core's.
 - **Everything else is refused.** A plugin field named `tap_run_id` on a type without `RunMinted`, a field that redefines a supplied field, and an undeclared `tap_` name such as `tap_version` are each a problem, reported with the model, the field and the remedy (rename the field, or inherit the mixin that supplies it).
-- **Where it is enforced.** Fields do not exist yet when `BaseModel.__init_subclass__` runs (it runs inside `ModelBase.__new__`, before fields are contributed), so the check runs once every model is loaded, over every registered entity type. It is the system check `tap_grid.E008`, an Error, the same mechanism as `tap_grid.E007` (`req-grid-history-fields-2`): boot runs `migrate` or `migrate_from_models` without `--skip-checks`, so a problem aborts the boot. `validate_plugin` reports the same problems for a plugin's own types before it is installed.
+- **The other direction: a new shared contribution must be prefixed.** Each core abstract base or mixin that plugin models inherit declares the fields it contributes. A contributed field whose name does not start with `tap_` is allowed only if it is in the committed inventory of existing unprefixed shared fields. Each such field is listed with the base or mixin that owns it, for example `BaseModel`'s `entity`, `flip_map`, `spine_deleted_at` and `spine_dimensions`, and `RunMixin`'s lifecycle fields. The inventory can only shrink. A new unprefixed shared contribution is a problem naming the base or mixin and the field. Existing fields keep their names: there is no blanket rename.
+- **Where it is enforced.** Both directions are checked by one checker, which runs on the built models: once every model is loaded, over every registered entity type and every core base and mixin it inherits. Fields do not exist yet when `BaseModel.__init_subclass__` runs (it runs inside `ModelBase.__new__`, before fields are contributed), so the check cannot run earlier. Boot runs the checker as the system check `tap_grid.E008`, an Error, the same mechanism as `tap_grid.E007` (`req-grid-history-fields-2`). Boot runs `migrate` or `migrate_from_models` without `--skip-checks`, so a problem aborts the boot. `validate_plugin` calls the same checker for a plugin's own types before the plugin is installed. Django's own field checks and the history collision check (`req-grid-history-fields`) stay as they are.
 - **What it does not cover.** Non-grid Django models (`tap_auth`'s user model carries `tap_builtin_key`) are core's own tables and are outside this rule. Dimension keys have their own grid-owned namespace (`tap.`, for example `tap.time`), which this rule does not change.
 
 #### Acceptance Criteria
@@ -451,7 +459,38 @@ Reserving a prefix rather than listing names means core can add the next field w
 | req-grid-node-reserved-prefix-4 | Boot Refuses | Proposed | The system check `tap_grid.E008` is an Error for each problem, so `manage.py check`, and the `migrate` or `migrate_from_models` that boot runs, fail. With the models core and the default plugin set install, it reports none. | Same mechanism as `req-grid-history-fields-2`. |
 | req-grid-node-reserved-prefix-5 | Validator Refuses | Proposed | `validate_plugin` (loads level) fails a `reserved-prefix` check for a plugin whose node or edge type has a problem, naming it, and passes with an info line otherwise. | |
 | req-grid-node-reserved-prefix-6 | Documented For Authors | Proposed | The add-model skill's field gotchas say that `tap_` names are core's, that a run-minted type inherits `RunMinted` instead of declaring a run field, and point at the checks. | |
-| req-grid-node-reserved-prefix-7 | Lands With The Run Stamp | Proposed | The check ships in the same release as `RunMinted` (`req-tap-cares-run-id`), the first after 0.8.1. Before that release a fleet scan reports every plugin field the check would refuse, and each is renamed in a plugin release that lands before the core release; the core release does not ship while the scan reports one. | Owner ruling 2026-12-18, Q238c. The upgrade sequence is stated in `req-tap-cares-run-id`, *Rollout*. |
+| req-grid-node-reserved-prefix-7 | Lands With The Run Stamp | Proposed | The check ships in the release that first ships `RunMinted` (`req-tap-cares-run-id`, whose *Rollout* is the one statement of which release that is). Before that release a fleet scan reports every plugin field the check would refuse, and each is renamed in a plugin release that lands before the core release; the core release does not ship while the scan reports one. | Owner ruling 2026-12-18, Q238c. |
+| req-grid-node-reserved-prefix-8 | New Shared Fields Are Prefixed | Proposed | A field contributed by a core abstract base or mixin to plugin-extensible grid models either starts with `tap_` and is declared with its supplying base or mixin, or is listed in the committed inventory of existing unprefixed shared fields under the base or mixin that owns it. A negative test adds a new unprefixed field to a core mixin and the checker reports it, naming the mixin and the field. The ordinary fields of a concrete core model are not checked. | Owner's spec review, 2026-12-18, item 4. |
+| req-grid-node-reserved-prefix-9 | One Checker, Both Directions | Proposed | `tap_grid.E008` and `validate_plugin`'s `reserved-prefix` check call one checker over the built models, and report the same problems for the same models in both directions. The name, `attname` and `db_column` checks stay case-insensitive. | Owner's spec review, 2026-12-18, item 4. |
+| req-grid-node-reserved-prefix-10 | A Contract Opts In, Never A Field | Proposed | No core behavior is selected by a field's spelling, its type, or its presence in a natural key; each behavior is selected by a declared contract (a base, a mixin, a declared attribute). A test registers a type with a field named like a contributed field (for example `run_id`, or a UUID field in its natural key) that does not inherit the contract, and core treats it as the plugin's own field. | Owner's spec review, 2026-12-18, item 4; Q231a. |
+| req-grid-node-reserved-prefix-11 | Reserved In Name, Attname And Column | Proposed | The checker examines each concrete field's `name`, `attname` and `db_column`, compared case-insensitively. A plugin foreign key named `tap` (attname `tap_id`) and a plugin field with `db_column="TAP_x"` are each reported. | Kept from the first direction; restated so the shared checker keeps it. |
+
+### Naming Conventions For Grid Models
+----
+RID: `req-grid-node-naming`
+
+Status: `Proposed`
+
+This is the single place that says how each kind of name on a grid model is formed. The authoring guides (the add-model skill, tap-best-practices) and plugin validation messages refer to this section rather than restating it. It records what exists and what new work follows. It does not rename existing fields (owner's spec review, 2026-12-18, item 5).
+
+| Name | Form | Owner and scope | Example |
+| --- | --- | --- | --- |
+| Python class | CamelCase noun, the model's own | The declaring app | `VdrReport` |
+| Graph type and table | Core types unqualified; a plugin node type and its table `<slug>__<name>`; a plugin edge type `<NAME>__<slug>` (`req-tap-plugin-type-node-prefix`, `req-tap-plugin-type-edge-suffix`) | The declaring app; slugs are unique | `fedramp_20x_vdr__vdr_report` |
+| Reverse relation on `Entity` | Today `BaseModel.entity` uses `related_name="%(class)s"`, so two apps' classes with one name collide | Core | `entity.vdrreport` |
+| Plugin data fields | The plugin's own vocabulary, any name not starting `tap_`; a vendor's own name is kept, `run_id` included | The declaring plugin, its type only | `run_id` (a vendor's run number) |
+| New shared fields | `tap_*`, declared with the core base or mixin that supplies it (`req-grid-node-reserved-prefix`) | Core; every inheritor of the supplying base or mixin | `tap_run_id` (`RunMinted`) |
+| Existing shared fields | Unprefixed, unchanged; listed in the committed inventory under the base or mixin that owns them | Core; that base's or mixin's inheritors only | `entity`, `flip_map` (`BaseModel`); `status`, `owner_job_id` (`RunMixin`) |
+| Queries and display | Gryphon reads a field by its field name (`n.data.<field>`); a node's label is `get_display_name()` (`req-grid-node-display`) | Whoever owns the field | `n.data.tap_run_id` |
+
+The reverse-relation row records today's behaviour only. Its collisions, and Gryphon computing a typed join's accessor from the class name, are being fixed under Issue# 1892 - tap and Issue# 1946 - tap, outside this requirement.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-grid-node-naming-1 | One Table, Referred To | Proposed | The add-model skill and the tap-best-practices skill point at this section for field and type naming, and `validate_plugin`'s `reserved-prefix` problems name it in their remedy. | |
+| req-grid-node-naming-2 | No Blanket Rename | Proposed | Existing shared fields keep their names. A change that renames one is a model version change of every inheriting type (`req-grid-entity-model-version`), made deliberately on its own. | |
 
 ## Status Vocabulary
 
