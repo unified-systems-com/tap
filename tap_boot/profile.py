@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@16f73031a630/e4b9c1e2ea27 (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@16f73031a630/54c542630ffd (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@08569e4a374d/e4b9c1e2ea27 (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@17659fc980df/54c542630ffd (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a
@@ -461,13 +461,15 @@ def _auth_and_install_consumers(data: dict[str, Any]) -> Iterator[tuple[str, str
     """``(ref, consumer label)`` for the secret consumers outside population (req-tap-aws-secrets).
 
     - An auth provider that takes client credentials: scope ``auth``, key = its ``secret``
-      override or its id. A GitHub device-flow entry has a public client and takes none.
+      override or its id. A GitHub device-flow entry has a public client and takes none, and a
+      ``saml`` provider takes none at all: TAP sends unsigned AuthnRequests (S4) and trusts the IdP by
+      its metadata, so the schema forbids ``secret`` on it (spec-tap-auth-saml-v0, The saml Provider Type).
     - The agent authorization server's signing key, when ``auth.agent_oauth`` is enabled: scope ``auth``.
     - An install source's ``credential``: scope ``tap_plugins.source``.
     """
     auth = data.get("auth") or {}
     for provider in auth.get("providers") or []:
-        if not isinstance(provider, dict) or provider.get("device_flow") is True:
+        if not isinstance(provider, dict) or provider.get("device_flow") is True or provider.get("type") == "saml":
             continue
         key = provider.get("secret") or provider.get("id")
         if key:

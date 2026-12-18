@@ -33,11 +33,12 @@
             "pattern": "^[a-z][a-z0-9-]*$"
           },
           "type": {
-            "description": "Provider type. 'openid_connect' (any OpenID Connect IdP — Google Workspace, Okta, Entra ID, Keycloak, Cognito — on allauth's stock openid_connect app) or 'github_oauth' (GitHub, plain OAuth 2.0 — GitHub publishes no OpenID discovery document for user login). Unknown types fail boot immediately (req-tap-auth-providers). Each type reads a DIFFERENT set of the config fields below; the allOf branches at the end of this section enforce that, so a field belonging to the other type is rejected rather than accepted and ignored.",
+            "description": "Provider type. 'openid_connect' (any OpenID Connect IdP — Google Workspace, Okta, Entra ID, Keycloak, Cognito — on allauth's stock openid_connect app) or 'github_oauth' (GitHub, plain OAuth 2.0 — GitHub publishes no OpenID discovery document for user login). Unknown types fail boot immediately (req-tap-auth-providers). Each type reads a DIFFERENT set of the config fields below; the allOf branches at the end of this section enforce that, so a field belonging to the other type is rejected rather than accepted and ignored. 'saml' (any SAML 2.0 IdP, on allauth's stock saml provider; tap_auth/specs/spec-tap-auth-saml-v0.md).",
             "type": "string",
             "enum": [
               "openid_connect",
-              "github_oauth"
+              "github_oauth",
+              "saml"
             ]
           },
           "display_name": {
@@ -164,6 +165,139 @@
           "owner_only": {
             "description": "github_oauth: permit only the account that created this instance. The owner's value is DERIVED at boot from the environment (TAP_AUTH_INSTANCE_OWNER), never written here, so a single-operator standup declares the intent without hardcoding a handle in committed config. The owner is matched by NUMERIC user_id only; an owner supplied as a login alone is unresolvable. When declared against an unresolvable owner the provider's self-test FAILs and every login is refused (policy_unresolvable) — a declared policy with no value denies, it never degrades to allow-anyone.",
             "type": "boolean"
+          },
+          "idp_entity_id": {
+            "description": "saml: the IdP's entity ID, as its metadata names it. allauth needs it to pick the IdP out of the metadata.",
+            "type": "string",
+            "minLength": 1
+          },
+          "idp_metadata_url": {
+            "description": "saml: the IdP metadata URL, https only. TAP fetches it itself at login (redirects refused, 10 s timeout, cached 1 hour; owner rulings S3, S13, S14) and trusts the TLS certificate of the server that answers.",
+            "type": "string",
+            "pattern": "^https://"
+          },
+          "sp_entity_id": {
+            "description": "saml: TAP's entity ID as registered at the IdP: an https URL on the canonical origin (TAP_PASSKEY_ORIGIN), exactly; boot refuses another scheme, host or port.",
+            "type": "string",
+            "pattern": "^https://"
+          },
+          "want_message_signed": {
+            "description": "saml: true when the IdP signs the whole Response as well as the assertion, false when it signs the assertion only. Required with no default, because what an IdP signs differs (Q85c); the assertion signature is required either way.",
+            "type": "boolean"
+          },
+          "subject_attribute": {
+            "description": "saml: the SAML attribute name carrying the identity key, e.g. Teleport's 'urn:oid:0.9.2342.19200300.100.1.1' (uid). Never NameID.",
+            "type": "string",
+            "minLength": 1
+          },
+          "email_attribute": {
+            "description": "saml: the attribute name carrying the email (a profile field, never identity, never verified), or 'none' to declare that the IdP sends none.",
+            "type": "string",
+            "minLength": 1
+          },
+          "email_match": {
+            "description": "saml: whether an assertion for a subject with no link may join the one existing active TAP user with its email (owner rulings Q184, Q216a, 2026-12-17). Stated either way: null declares it off; an object turns it on. The first join writes an audited ExternalIdentity link, and later sign-ins use only that link. A link row in any state blocks the join, so an unlinked person is never re-joined. No user is ever created, and an email two active users share joins neither. It mirrors auth.idp_jwt's email_match.",
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "email_attribute",
+                  "issuer_vouches_for_email",
+                  "allowed_domains",
+                  "allowed_emails"
+                ],
+                "properties": {
+                  "email_attribute": {
+                    "description": "The SAML attribute holding the email, named exactly; never guessed.",
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "issuer_vouches_for_email": {
+                    "description": "The operator's statement that this IdP only asserts addresses it has verified. SAML carries no verified flag, so this statement is what lets the match act; it must be true (Q216a).",
+                    "const": true
+                  },
+                  "allowed_domains": {
+                    "description": "Email domains a join may come from. Required and non-empty: there is no any-domain join.",
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  },
+                  "allowed_emails": {
+                    "description": "Individual emails a join is narrowed to, within allowed_domains. Empty: domain-only.",
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "uniqueItems": true
+                  }
+                }
+              }
+            ]
+          },
+          "groups_attribute": {
+            "description": "saml: the attribute name carrying group memberships, e.g. Teleport's 'urn:oid:1.3.6.1.4.1.5923.1.1.1.1' (its roles). Required with required_groups.",
+            "type": "string",
+            "minLength": 1
+          },
+          "links": {
+            "description": "saml: people the record links at boot (owner ruling S2: the record links its first operator, so the instance comes up ready). Each link binds a subject value to the TAP user with that email (created if none), under the provider's current IdP entity ID and subject attribute, and grants the roles. A subject already linked to another user fails boot. A link granting tap_admin counts as a declared admin for the last-admin invariant (req-tap-auth-saml-identity-2).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "subject",
+                "email",
+                "roles",
+                "reason"
+              ],
+              "properties": {
+                "subject": {
+                  "description": "The value of the provider's subject_attribute for this person, exactly. Not blank, and no space at either end: the login path trims the asserted value, so a padded subject could never match (owner ruling Q237b).",
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^\\S(?:[\\s\\S]*\\S)?(?![\\s\\S])"
+                },
+                "email": {
+                  "description": "The TAP user's email: the existing user with it is linked, or a user is created with it. A profile field, never identity.",
+                  "type": "string",
+                  "format": "email",
+                  "minLength": 3
+                },
+                "roles": {
+                  "description": "Human-assignable roles granted to the linked user, e.g. ['tap_admin'] for the first operator.",
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "uniqueItems": true
+                },
+                "reason": {
+                  "description": "Why the record links this person; logged as the record's act.",
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "also_allowed": {
+            "description": "Under auth.only_provider, whether this provider still serves beside it. false: none of its routes is mounted (404) and no page offers it. Required on every provider except the one named, when only_provider is named.",
+            "type": "boolean"
+          },
+          "logout_redirect_url": {
+            "description": "saml: where TAP's logout sends a person who signed in through this provider, after ending the TAP session: a path on TAP's own address, e.g. '/teleport-logout' to end a Teleport application session (req-tap-auth-saml-session-2). A path only, so it cannot be an open redirect.",
+            "type": "string",
+            "pattern": "^/[^/\\\\]"
           }
         },
         "allOf": [
@@ -199,7 +333,17 @@
                   "minItems": 1
                 },
                 "allowed_user_ids": false,
-                "owner_only": false
+                "owner_only": false,
+                "idp_entity_id": false,
+                "idp_metadata_url": false,
+                "sp_entity_id": false,
+                "want_message_signed": false,
+                "subject_attribute": false,
+                "email_attribute": false,
+                "email_match": false,
+                "groups_attribute": false,
+                "links": false,
+                "logout_redirect_url": false
               }
             }
           },
@@ -246,7 +390,64 @@
                 "required_groups": false,
                 "group_roles": false,
                 "server_url": false,
-                "scopes": false
+                "scopes": false,
+                "idp_entity_id": false,
+                "idp_metadata_url": false,
+                "sp_entity_id": false,
+                "want_message_signed": false,
+                "subject_attribute": false,
+                "email_attribute": false,
+                "email_match": false,
+                "groups_attribute": false,
+                "links": false,
+                "logout_redirect_url": false
+              }
+            }
+          },
+          {
+            "description": "saml (spec-tap-auth-saml-v0, req-tap-auth-saml-provider): every IdP fact is declared, none defaulted (Q85c). auto_provision must be stated and false: a person reaches TAP through a link only. The OIDC and GitHub fields are not its vocabulary; group_roles is refused in v0 (S5: gate yes, map later); no secret (S4).",
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "saml"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "required": [
+                "idp_entity_id",
+                "idp_metadata_url",
+                "sp_entity_id",
+                "want_message_signed",
+                "subject_attribute",
+                "email_attribute",
+                "email_match",
+                "auto_provision"
+              ],
+              "dependentRequired": {
+                "required_groups": [
+                  "groups_attribute"
+                ]
+              },
+              "properties": {
+                "auto_provision": {
+                  "const": false
+                },
+                "allowed_domains": false,
+                "allowed_emails": false,
+                "domain_source": false,
+                "groups_claim": false,
+                "group_roles": false,
+                "scopes": false,
+                "server_url": false,
+                "allowed_user_ids": false,
+                "device_flow": false,
+                "client_id": false,
+                "owner_only": false,
+                "secret": false
               }
             }
           }
@@ -462,6 +663,15 @@
           }
         }
       }
+    },
+    "only_provider": {
+      "description": "The id of the one saml provider people sign in through (req-tap-auth-saml-lockdown). When named, local_password_enabled, passkeys_enabled and every other provider's also_allowed must be stated (boot refuses otherwise, Q85c); the login wall sends a signed-out person to TAP's login page, which shows that provider's one sign-in button; the sign-in starts on a POST from that page, never a GET (req-tap-auth-saml-lockdown-3, -5).",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "passkeys_enabled": {
+      "description": "Whether the passkey sign-in pages serve. false: the passkey ceremony's options and verify endpoints and the passkey enrollment routes answer 404; the login page itself still serves, without a passkey control, because it carries the SAML sign-in button (req-tap-auth-saml-lockdown-2). Required when only_provider is named; unstated otherwise means passkeys stay on.",
+      "type": "boolean"
     }
   }
 }

@@ -138,6 +138,13 @@ from tap_auth.installed import AGENT_OAUTH_APP  # noqa: E402
 
 if AGENT_OAUTH_APP not in _INSTALLED_APPS:
     INSTALLED_APPS = [*_INSTALLED_APPS, AGENT_OAUTH_APP]
+
+# allauth's SAML provider (spec-tap-auth-saml-v0) is installed for the test runner always, so its routes
+# exist to test; a deployment installs it only when its record names a saml provider (tap/settings.py).
+from tap_auth.installed import SAML_APP  # noqa: E402
+
+if SAML_APP not in INSTALLED_APPS:
+    INSTALLED_APPS = [*INSTALLED_APPS, SAML_APP]
 IDP_OIDC_ADAPTER = "tap_auth.idp_adapter.TapOIDCAdapter"
 IDP_OIDC_ACCESS_TOKEN_EXPIRES_IN = 3600
 IDP_OIDC_REFRESH_TOKEN_EXPIRES_IN = 2592000

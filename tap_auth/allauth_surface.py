@@ -83,6 +83,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, Final
@@ -205,7 +206,24 @@ PROVIDER_EXTRA_SURFACE: Final[dict[str, Disposition]] = {
         "OIDC back-channel logout (allauth 65.23): an unauthenticated POST from the IdP that ends "
         "sessions on a logout token. A new inbound authentication endpoint, closed until ruled",
     ),
+    # SAML (spec-tap-auth-saml-v0, req-tap-auth-saml-provider-4): mounted only where a saml provider is
+    # configured (the app is installed conditionally); saml_login is derived above.
+    "saml_acs": Disposition(SERVE, "the SAML assertion consumer service: the IdP posts the Response here"),
+    "saml_finish_acs": Disposition(SERVE, "allauth's second ACS leg, which completes the login in TAP's session"),
+    "saml_metadata": Disposition(SERVE, "TAP's SP metadata, so an IdP can register TAP from it"),
+    "saml_sls": Disposition(CLOSED, "SAML single logout: v0 does none (spec-tap-auth-saml-v0)"),
 }
+
+#: Provider classes with no ``<id>_callback`` route: their return leg is a differently named route ruled
+#: by name in ``PROVIDER_EXTRA_SURFACE``. allauth's SAML provider returns through ``saml_acs`` (the IdP
+#: POSTs the Response there) and mounts no callback.
+NO_CALLBACK_PROVIDERS: Final[frozenset[str]] = frozenset({"saml"})
+
+
+def contract_suffixes(provider_id: str) -> tuple[str, ...]:
+    """The routes TAP's provider contract derives for a provider class: login, and callback unless it has none."""
+    return ("login",) if provider_id in NO_CALLBACK_PROVIDERS else ("login", "callback")
+
 
 #: ``allauth.socialaccount.urls`` — mounted under ``3rdparty/``.
 SOCIALACCOUNT_SURFACE: Final[dict[str, Disposition]] = {
@@ -449,7 +467,7 @@ def provider_dispositions() -> dict[str, Disposition]:
     derived = {
         f"{cls.id}_{suffix}": Disposition(SERVE, f"{suffix} route of installed provider class '{cls.id}'")
         for cls in providers.registry.get_class_list()
-        for suffix in ("login", "callback")
+        for suffix in contract_suffixes(cls.id)
     }
     return {**derived, **PROVIDER_EXTRA_SURFACE}
 
@@ -517,12 +535,51 @@ def tap_allauth_urlpatterns() -> list[Any]:
             ),
         )
     ]
-    patterns += apply_surface(
-        list(allauth_urls.build_provider_urlpatterns()),
-        provider_dispositions(),
-        source="allauth.urls.build_provider_urlpatterns",
+    patterns += _override_views(
+        apply_surface(
+            list(allauth_urls.build_provider_urlpatterns()),
+            provider_dispositions(),
+            source="allauth.urls.build_provider_urlpatterns",
+        )
     )
     return patterns
+
+
+#: Provider routes TAP serves with its own view in place of allauth's, by route name. The ruling (SERVE) is
+#: unchanged; only the view is. ``saml_finish_acs``: allauth validates and logs in within one method, and
+#: TAP's checks on the signed assertion and its single-use request consume must run between the two
+#: (tap_auth/specs/spec-tap-auth-saml-v0.md, req-tap-auth-saml-assertion).
+#: Each value loads its view on call: the import is deferred (the SAML provider app is installed only where a
+#: record names one) and is a plain ``from ... import``, never a module named by data.
+def _saml_finish_acs_view() -> Any:
+    from tap_auth.saml_finish import finish_acs
+
+    return finish_acs
+
+
+PROVIDER_VIEW_OVERRIDES: Final[dict[str, Callable[[], Any]]] = {"saml_finish_acs": _saml_finish_acs_view}
+
+
+def _override_views(patterns: list[Any]) -> list[Any]:
+    """Swap the view of each route named in :data:`PROVIDER_VIEW_OVERRIDES`, keeping pattern and name."""
+    out: list[Any] = []
+    for pattern in patterns:
+        if isinstance(pattern, URLResolver):
+            out.append(
+                URLResolver(
+                    pattern.pattern,
+                    _override_views(list(pattern.url_patterns)),
+                    pattern.default_kwargs,
+                    pattern.app_name,
+                    pattern.namespace,
+                )
+            )
+        elif getattr(pattern, "name", None) in PROVIDER_VIEW_OVERRIDES:
+            view = PROVIDER_VIEW_OVERRIDES[pattern.name]()
+            out.append(URLPattern(pattern.pattern, view, pattern.default_args, pattern.name))
+        else:
+            out.append(pattern)
+    return out
 
 
 def tap_idp_urlpatterns() -> list[Any]:

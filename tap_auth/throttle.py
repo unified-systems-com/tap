@@ -26,8 +26,8 @@ Only the methods that start or finish a ceremony spend budget (``COUNTED_METHODS
 routes are POST-only views, so only a POST is counted there. A GET, HEAD or OPTIONS request gets
 405 from the view and spends nothing, because any page could make a visitor's browser send one and
 drain that address's budget (CSRF refuses a cross-site POST before this middleware runs). The SAML
-sign-in start is a GET, so ``saml_login`` counts GET and POST (allauth exempts GET unless told
-otherwise).
+sign-in start is a POST too: ``SOCIALACCOUNT_LOGIN_ON_GET`` stays False (owner ruling Q183a), so a GET
+of ``saml_login`` only shows allauth's confirm page and is not counted either.
 
 A throttled action with no declared rate would be silently unlimited (allauth treats a missing
 action as "no limit"), so the middleware refuses to start until every action it uses has one
@@ -64,8 +64,8 @@ COUNTED_METHODS: dict[str, frozenset[str]] = {
     "passkey_login_verify": frozenset({"POST"}),
     "passkey_enroll_options": frozenset({"POST"}),
     "passkey_enroll_verify": frozenset({"POST"}),
-    # allauth's SAML sign-in start is a GET.
-    "saml_login": frozenset({"GET", "POST"}),
+    # The SAML sign-in start is a POST from TAP's login page (Q183a: no GET start).
+    "saml_login": frozenset({"POST"}),
 }
 
 

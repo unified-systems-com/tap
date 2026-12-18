@@ -297,3 +297,45 @@ def test_a_refusal_repeats_only_a_known_identifier() -> None:
     with pytest.raises(SamlAlgorithmRefused) as refused:
         check_signature_algorithms(_with_signature(shaped, saml_signing.SHA256))
     assert "_LEAK_CANARY" not in str(refused.value)
+
+
+def _signed_info_with(transform_xml: str) -> bytes:
+    return _signature(
+        f"<ds:Signature><ds:SignedInfo>{_GOOD_SIGNED_INFO}</ds:SignedInfo>{transform_xml}</ds:Signature>"
+    ).replace(
+        b'<ds:Reference URI="#_a">',
+        b'<ds:Reference URI="#_a"><ds:Transforms>' + transform_xml.encode() + b"</ds:Transforms>",
+    )
+
+
+@pytest.mark.spec("req-tap-auth-saml-dependency-7")
+@pytest.mark.parametrize(
+    "inner",
+    [
+        pytest.param('<ds:Transform Algorithm="http://www.w3.org/TR/1999/REC-xslt-19991116"/>', id="xslt"),
+        pytest.param('<ds:Transform Algorithm="http://www.w3.org/TR/1999/REC-xpath-19991116"/>', id="xpath"),
+    ],
+)
+def test_tap_check_refuses_a_transform_outside_the_allow_list(inner: str) -> None:
+    """XSLT and XPath run inside verification; refused before it (AI review, PR# 2017 - tap)."""
+    with pytest.raises(SamlAlgorithmRefused, match="Transform"):
+        check_signature_algorithms(_signed_info_with(inner))
+
+
+@pytest.mark.spec("req-tap-auth-saml-dependency-7")
+def test_tap_check_refuses_a_retrieval_method() -> None:
+    document = _signature(
+        f"<ds:Signature><ds:SignedInfo>{_GOOD_SIGNED_INFO}</ds:SignedInfo>"
+        '<ds:KeyInfo><ds:RetrievalMethod URI="https://attacker.example/key"/></ds:KeyInfo></ds:Signature>'
+    )
+    with pytest.raises(SamlAlgorithmRefused, match="RetrievalMethod"):
+        check_signature_algorithms(document)
+
+
+@pytest.mark.spec("req-tap-auth-saml-dependency-7")
+def test_tap_check_accepts_the_transforms_saml_signatures_use() -> None:
+    standard = (
+        '<ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/>'
+        '<ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>'
+    )
+    check_signature_algorithms(_signed_info_with(standard))
