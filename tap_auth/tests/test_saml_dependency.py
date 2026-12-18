@@ -124,11 +124,13 @@ def test_the_two_configurations_are_what_they_claim(tmp_path: Path) -> None:
 def test_fips_signs_and_verifies_sha256_and_refuses_sha1_signing(tmp_path: Path, signed) -> None:
     sha256 = signed(saml_signing.RSA_SHA256, saml_signing.SHA256)
     assert _run("verify", str(tmp_path), str(sha256), fips_loaded=True, tmp_path=tmp_path) == "ok"
-    out = tmp_path / "fips-sha1.xml"
-    refused = _run(
-        "sign", str(tmp_path), saml_signing.RSA_SHA1, saml_signing.SHA1, str(out), fips_loaded=True, tmp_path=tmp_path
-    )
-    assert refused.startswith("refused"), "FIPS signed RSA-SHA1"
+    # Only the signature algorithm differs from the SHA-256 control above: same key, SHA-256 digest.
+    # Without FIPS the same call signs, so the refusal is FIPS refusing RSA-SHA1 at the signing
+    # step (xmlsec.Error), not a setup failure the helper would also report as `refused`.
+    args = ("sign", str(tmp_path), saml_signing.RSA_SHA1, saml_signing.SHA256)
+    assert _run(*args, str(tmp_path / "no-fips-sha1.xml"), fips_loaded=False, tmp_path=tmp_path) == "ok"
+    refused = _run(*args, str(tmp_path / "fips-sha1.xml"), fips_loaded=True, tmp_path=tmp_path)
+    assert refused.startswith("refused Error"), f"FIPS did not refuse RSA-SHA1 signing: {refused}"
 
 
 @pytest.mark.spec("req-tap-auth-saml-dependency-2")
