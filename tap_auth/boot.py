@@ -317,6 +317,13 @@ def providers_allowed_beside(providers: list[dict[str, Any]], only_provider: str
     return [p for p in providers if p.get("id") == only_provider or p.get("also_allowed") is True]
 
 
+def serving_section(section: dict[str, Any]) -> dict[str, Any]:
+    """``section`` with only the providers that serve (:func:`providers_allowed_beside`), for the boot steps that
+    must not act on a provider without routes: record links and the last-admin path."""
+    providers = list(section.get("providers") or [])
+    return {**section, "providers": providers_allowed_beside(providers, section.get("only_provider"))}
+
+
 def check_lockdown(section: dict[str, Any]) -> None:
     """Refuse an ``only_provider`` record that leaves any other door unstated (req-tap-auth-saml-lockdown-1, Q85c)."""
     only = section.get("only_provider")
@@ -563,11 +570,15 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
             logger.warning("[3b6d] non-critical provider %s self-test FAILED: %s", config.id, [r.check for r in fails])
 
     _sweep_stale_idp_grants(section, echo=echo)
-    apply_saml_links(section, echo=echo)
+    # Only providers that serve link anyone or count as an admin's way in: under auth.only_provider an
+    # excluded provider has no routes, so its links would grant roles nobody can sign in to use, and counting
+    # it would pass the last-admin check with no admin path (AI review, PR# 2015 - tap).
+    serving = serving_section(section)
+    apply_saml_links(serving, echo=echo)
 
     _enforce_last_admin_invariant(
         allow_lockout=bool(section.get("allow_admin_lockout", False)),
-        declared_admin_path=_declares_admin_path(section),
+        declared_admin_path=_declares_admin_path(serving),
         echo=echo,
     )
     echo("Auth phase: auth section applied (providers validated, last-admin invariant enforced).")
@@ -723,7 +734,7 @@ def apply_saml_links(section: dict[str, Any], *, echo: Echo) -> None:
                 if existing is not None and existing.status != ExternalIdentityStatus.ACTIVE:
                     # The record's links relink an unlinked subject (identity section: unlink, then relink through
                     # the command or the record). Said loudly, so an unlink the record undoes is never silent.
-                    logger.warning("[7c46] saml provider %s: the record relinks a subject that was unlinked", pid)
+                    logger.warning("[996e] saml provider %s: the record relinks a subject that was unlinked", pid)
                     echo(f"  [auth] WARN saml provider {pid}: the record relinks a subject that was unlinked")
                 if user is None:
                     user = user_model.objects.create_user(username=email, email=email, user_kind=UserKind.HUMAN)
