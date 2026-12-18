@@ -88,7 +88,7 @@ the same message for the variable. The web server leaves the agent authorization
 (`req-boot-variable-resolution-10` in [spec-tap-boot-v0.md](../specs/spec-tap-boot-v0.md)).
 
 
-### 2. `link_external_identity` takes `--provider`, `--user-id`, `--as` and `--reason`; the v0.8.0 flags are gone
+### 3. `link_external_identity` takes `--provider`, `--user-id`, `--as` and `--reason`; the v0.8.0 flags are gone
 
 **What to do.** If a script or runbook calls `manage.py link_external_identity` with v0.8.0's flags,
 change it. One command now links both kinds of upstream identity, an `auth.idp_jwt` issuer and a
@@ -119,7 +119,7 @@ writes one log record `identity linked: kind=... provider=... user=... actor=...
 **Introduced by** the SAML identity PR, [tap#1982](https://github.com/unified-systems-com/tap/issues/1982)
 (`req-tap-auth-idp-jwt-4`, `req-tap-auth-saml-identity-3`).
 
-### 3. An `auth.idp_jwt` email match now writes a link the first time; to stop someone, unlink them
+### 4. An `auth.idp_jwt` email match now writes a link the first time; to stop someone, unlink them
 
 **What to do.** Only if an `auth.idp_jwt` issuer in your record states `email_match` (an object, not
 `null`). Nothing in the record changes. What changes is how you stop a person: remove their access with
@@ -371,7 +371,7 @@ scripts/dc exec web uv run --no-sync python manage.py link_external_identity \
 ```
 
 From v0.8.1 this command takes different flags; see
-[Unreleased entry 2](#2-link_external_identity-takes---provider---user-id---as-and---reason-the-v080-flags-are-gone).
+[Unreleased entry 3](#3-link_external_identity-takes---provider---user-id---as-and---reason-the-v080-flags-are-gone).
 
 Each linked user also needs `ai.delegate` (the `tap_agent_reader` role carries it). To match by email
 instead of linking each person, set `email_match` to an object stating all four of its fields:

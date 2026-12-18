@@ -81,7 +81,7 @@ All of the following is **read** from allauth 65.23.0 unless marked. It is what 
 | req-tap-auth-saml-provider | [The saml Provider Type](#the-saml-provider-type) | Proposed | A generic `saml` provider type beside `openid_connect`, on allauth's stock SAML app, with IdP metadata fetched from a declared URL and every allauth setting stated |
 | req-tap-auth-saml-identity | [Identity And Linking](#identity-and-linking) | Proposed | The key is provider id plus a declared subject attribute; no sign-up; the record links its first operator at boot, and a command links others |
 | req-tap-auth-saml-assertion | [Assertion Checks](#assertion-checks) | Implemented | Signed assertion required, strict mode, SP-initiated only, single-use request state, 300 s skew |
-| req-tap-auth-saml-lockdown | [Single Sign-In Method](#single-sign-in-method) | Proposed | A record can declare a SAML provider the only way in: every other login method stated on or off, and the login wall sends people straight to the IdP, so one IdP sign-in is the only sign-in |
+| req-tap-auth-saml-lockdown | [Single Sign-In Method](#single-sign-in-method) | Proposed | A record can declare a SAML provider the only way in: every other login method stated on or off, and the login wall's page shows that provider's one button, which POSTs to the IdP, so one IdP sign-in is the only sign-in (Q183) |
 | req-tap-auth-saml-session | [Session And Logout](#session-and-logout) | Proposed | TAP keeps its own session length; logout sends the person to a declared IdP logout URL |
 | req-tap-auth-saml-e2e | [End-to-End Lane](#end-to-end-lane) | Implemented | An opt-in lane signs a real browser in through a real SAML IdP (Keycloak) to a TAP served behind its own TLS edge, and refuses an unlinked IdP user |
 
