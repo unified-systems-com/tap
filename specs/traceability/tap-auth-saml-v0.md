@@ -4,5 +4,12 @@
 
 | Bucket | Count |
 | --- | ---: |
-| unbuilt | 6 |
+| mapped | 1 |
+| unbuilt | 5 |
 | 0-ACID (payable) | 0 |
+
+## Evidence
+
+| Requirement | Declared | Derived | Implementation | Verified by |
+| --- | --- | --- | --- | --- |
+| `req-tap-auth-saml-dependency` | Proposed | Tested | — | `req-tap-auth-saml-dependency-1`, `req-tap-auth-saml-dependency-2`, `req-tap-auth-saml-dependency-3`, `req-tap-auth-saml-dependency-6`, `req-tap-auth-saml-dependency-7` |

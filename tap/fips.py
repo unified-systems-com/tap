@@ -171,6 +171,16 @@ def openssl_cores(maps_text: str) -> set[str]:
     return cores
 
 
+#: Every installed module that links libcrypto, imported (mapped, no crypto run) before the core
+#: count. `xmlsec` is the SAML signature path (req-tap-auth-saml-dependency-1): libxmlsec1's
+#: OpenSSL backend links libcrypto, and an `xmlsec` wheel would bundle its own. It is imported here
+#: on every FIPS boot, not only where a record names a `saml` provider: this gate runs in its own
+#: process (`python -m tap.fips`), so the serving process still imports xmlsec only where
+#: configured, and an image whose SAML library brings a second core is refused before anyone
+#: configures one.
+CRYPTO_LINKED_MODULES = ("cryptography.hazmat.bindings._rust", "psycopg", "xmlsec")
+
+
 def _assert_single_openssl_core(maps_text: str | None = None) -> None:
     """Refuse to boot if more than one OpenSSL core is loaded (tap#933 root cause).
 
@@ -197,7 +207,7 @@ def _assert_single_openssl_core(maps_text: str | None = None) -> None:
     if maps_text is None:
         import _hashlib  # noqa: F401 - CPython's OpenSSL binding.
 
-        for module in ("cryptography.hazmat.bindings._rust", "psycopg"):
+        for module in CRYPTO_LINKED_MODULES:
             try:
                 __import__(module)
             except ImportError:
