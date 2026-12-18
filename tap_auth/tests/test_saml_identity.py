@@ -895,14 +895,14 @@ def test_unlinking_ends_every_session_of_the_user_and_a_relink_revives_none(
 
 @pytest.mark.spec("req-tap-auth-saml-session-4")
 def test_the_upgrade_ends_only_sessions_the_removed_middleware_would_have(idp: SyntheticIdp, ada: Any) -> None:
-    """Migration 0006's one-time step: a session bound to a link that is no longer active for its user ends."""
+    """Migration 0007's one-time step: a session bound to a link that is no longer active for its user ends."""
     import importlib
 
     from django.apps import apps
     from django.contrib.sessions.backends.db import SessionStore
     from django.contrib.sessions.models import Session
 
-    migration = importlib.import_module("tap_auth.migrations.0006_user_session_auth_salt")
+    migration = importlib.import_module("tap_auth.migrations.0007_end_sessions_of_unlinked_saml_links")
     step = migration.end_sessions_of_unlinked_saml_links
     live = _link(ada, "ada-teleport", idp)
     dead = _link(ada, "ada-old", idp)
