@@ -107,6 +107,15 @@
         "libpq-18",
         "krb5-libs",
         "libldap-2.7",
+        // SAML signature checking (req-tap-auth-saml-dependency): libxmlsec1 and its OpenSSL
+        // backend link libcrypto.so.4, so they join the closure the two-cores guard watches.
+        "xmlsec",
+        "xmlsec-openssl",
+        "xmlsec-dev",
+        "libxml2-16",
+        "libxml2-dev",
+        "libxslt",
+        "libxslt-dev",
         // Not part of the OpenSSL closure; watched so an exact pin cannot fall behind unseen
         // (tap#1643). `py3-pip-wheel` is a hard dependency of python-3.14-base that TAP never
         // runs, pinned after a CVE in it blocked a release. `nodejs-24` and `npm` are the
