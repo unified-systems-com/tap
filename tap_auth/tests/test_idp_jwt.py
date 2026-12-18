@@ -873,9 +873,31 @@ def test_a_vouching_issuer_matches_an_email_without_a_verified_flag(
     ],
 )
 def test_a_vouching_issuer_keeps_every_other_email_rule(
-    jwks: _Jwks, signing_key: Any, vouching_issuer: None, dana: Any, email: str | None
+    jwks: _Jwks,
+    signing_key: Any,
+    vouching_issuer: None,
+    dana: Any,
+    django_user_model: Any,
+    settings: Any,
+    caplog: Any,
+    email: str | None,
 ) -> None:
-    assert _post(_token(signing_key, sub="d", email=email)).status_code == 401
+    # An eligible user really holds the out-of-domain address, so a 401 is the allow-list refusing,
+    # not a missing user (PR #2009 review, round 2).
+    outsider = django_user_model.objects.create_user(username="erin-tap", email="dana@elsewhere.test", password="x")
+    outsider.groups.add(Group.objects.get(name="tap_agent_reader"))
+    response = _post(_token(signing_key, sub="d", email=email))
+    assert response.status_code == 401, response.content
+    assert _audits(caplog)[-1]["reason"] == "unknown_principal"
+    assert not ExternalIdentity.objects.filter(subject="d").exists()
+    if email is not None:
+        # Control: the same token matches once the allow-list takes the domain.
+        settings.TAP_IDP_JWT_ISSUERS = [
+            {**ISSUER_ENTRY, "email_match": {**VOUCHED_MATCH, "allowed_domains": ["example.test", "elsewhere.test"]}}
+        ]
+        allowed = _post(_token(signing_key, sub="d", email=email))
+        assert allowed.status_code == 200, allowed.content
+        assert allowed.json()["user"] == "erin-tap"
 
 
 @pytest.mark.spec("req-tap-auth-idp-jwt-11")
