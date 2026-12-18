@@ -37,7 +37,7 @@ from tap.installation_secret import resolve_secret_key
 # tap_auth owns the declaration of allauth's INSTALLED_APPS entries (the
 # django-oscar pattern); settings spreads it below. Import-safe: a bare list
 # constant, no Django access at module top.
-from tap_auth.installed import AGENT_OAUTH_APP, ALLAUTH_APPS
+from tap_auth.installed import AGENT_OAUTH_APP, ALLAUTH_APPS, SAML_APP, saml_providers_needing_xmlsec
 
 # =============================================================================
 # Paths
@@ -550,10 +550,17 @@ MIDDLEWARE = [
     # reaching authorization, rather than by an exempt-prefix list that has to stay
     # correct. Everything below this line is page-request machinery only.
     "whitenoise.middleware.WhiteNoiseMiddleware",
+    # The SAML routes' gate (spec-tap-auth-saml-v0): a request under /auth/saml/ off the canonical origin is
+    # refused before allauth builds any URL from its Host; the ACS Response passes TAP's algorithm allow-list
+    # before python3-saml; a metadata failure renders sign-in-unavailable. Inert on every other path.
+    "tap_auth.saml_gate.SamlGateMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # A session from a SAML sign-in lives only while its identity link is active (req-tap-auth-saml-session-4):
+    # an unlink ends it on the next request even if the sign-in saved its session after the unlink's scan.
+    "tap_auth.middleware.SamlLinkSessionMiddleware",
     # Explicit credentials (OAuth bearer, signed request) on a serving /api mount, resolved before
     # anything evaluates the lazy session user: a success replaces it and switches CSRF off for the
     # request; a failure is answered and audited here (tap_auth, contract #2 on tap#1766). It does
@@ -928,6 +935,8 @@ from tap_auth.boot import (  # noqa: E402
     initial_admins_for_settings,
     initial_grants_for_settings,
     local_password_enabled_from_profile,
+    lockdown_for_settings,
+    providers_allowed_beside,
     providers_for_settings,
 )
 from tap_auth.providers import build_socialaccount_providers  # noqa: E402
@@ -1006,7 +1015,22 @@ TAP_AUTH_OWNER_ROLE = (os.environ.get("TAP_AUTH_OWNER_ROLE") or "").strip()
 
 _env_providers = os.environ.get("TAP_AUTH_PROVIDERS")
 TAP_AUTH_PROVIDERS = json.loads(_env_providers) if _env_providers else providers_for_settings(_TAP_BOOT_PROFILE)
+# One sign-in method (spec-tap-auth-saml-v0, req-tap-auth-saml-lockdown): under auth.only_provider, only that
+# saml provider and those stating also_allowed: true build an allauth app; the others' routes answer 404.
+_LOCKDOWN = lockdown_for_settings(_TAP_BOOT_PROFILE)
+TAP_AUTH_ONLY_PROVIDER = _LOCKDOWN["only_provider"]
+TAP_PASSKEYS_ENABLED = _LOCKDOWN["passkeys_enabled"]
+TAP_AUTH_PROVIDERS = providers_allowed_beside(TAP_AUTH_PROVIDERS, TAP_AUTH_ONLY_PROVIDER)
 SOCIALACCOUNT_PROVIDERS = build_socialaccount_providers(TAP_AUTH_PROVIDERS)
+# Under only_provider the login wall still sends a signed-out person to TAP's login page (LOGIN_URL), which then
+# shows that provider's one POST button (req-tap-auth-saml-lockdown, owner ruling Q183b). SOCIALACCOUNT_LOGIN_ON_GET
+# stays False above in every case (Q183a): no sign-in is ever started by a GET.
+
+# SAML (spec-tap-auth-saml-v0): allauth's saml provider app is installed only when the record names a
+# `saml` provider, so its routes mount and xmlsec imports only there (S1). A record that names one on an
+# image where xmlsec cannot be imported stops here, naming the provider (req-tap-auth-saml-dependency-4).
+if saml_providers_needing_xmlsec(TAP_AUTH_PROVIDERS):
+    INSTALLED_APPS.append(SAML_APP)
 
 # Verified emails granted tap_admin on first login (req-tap-auth-boot). Add-only
 # (a typo cannot revoke admin). From the boot profile's auth section; env override

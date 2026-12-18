@@ -67,8 +67,80 @@ issue [tap#2002](https://github.com/unified-systems-com/tap/issues/2002)
 (`req-tap-serving-session-cleanup-9` and `req-tap-serving-cache-capacity-1` in
 [spec-tap-serving.md](../specs/spec-tap-serving.md)).
 
+### 2. Rename `auth.agent_oauth.signing_key_secret` to `signing_key_ref` in the boot record
 
-### 2. Optional: an `idp_jwt` issuer may vouch for the email itself (`issuer_vouches_for_email`)
+**What to do.** If your boot record has an `auth.agent_oauth` block, rename its
+`signing_key_secret` field to `signing_key_ref` and keep the value as it is. If you set
+`TAP_BOOT_AUTH__AGENT_OAUTH__SIGNING_KEY_SECRET` (to anything but blank), rename that variable to
+`TAP_BOOT_AUTH__AGENT_OAUTH__SIGNING_KEY_REF`. The secret itself (for example `auth:agent-oauth`)
+keeps its key and its file name.
+
+**Why.** Code scanners treat any `*_secret` field holding a string as a hard-coded credential. They
+flagged records whose field only names a secret (George, Q215). There is no alias: a record or
+environment that still uses the old name is refused, with the server on or off. Boot stops with
+`the record's auth.agent_oauth.signing_key_secret was renamed auth.agent_oauth.signing_key_ref`, or
+the same message for the variable. The web server leaves the agent authorization server off.
+
+**How to check.** `scripts/dc exec -T web uv run --no-sync python manage.py boot --check` passes, and
+`git grep -n signing_key_secret -- boot/` (or a search of your own record) finds nothing.
+
+**Introduced for** issue [tap#2030](https://github.com/unified-systems-com/tap/issues/2030)
+(`req-boot-variable-resolution-10` in [spec-tap-boot-v0.md](../specs/spec-tap-boot-v0.md)).
+
+
+### 3. `link_external_identity` takes `--provider`, `--user-id`, `--as` and `--reason`; the v0.8.0 flags are gone
+
+**What to do.** If a script or runbook calls `manage.py link_external_identity` with v0.8.0's flags,
+change it. One command now links both kinds of upstream identity, an `auth.idp_jwt` issuer and a
+`saml` provider, and every link is attributed to an administrator and audited (owner ruling Q181c):
+
+| v0.8.0 | v0.8.1 |
+| --- | --- |
+| `--issuer <id>` | `--provider <id>` (an `auth.idp_jwt` issuer or a `saml` provider) |
+| `--user <username>` | `--user-id <TAP user id>` |
+| `--unlink` | `manage.py unlink_external_identity --provider <id> --subject <value> --as <admin> --reason "<why>"` |
+| (none) | `--as <admin username>`, required: an active user holding `auth.manage_users` |
+| (none) | `--reason "<why>"`, required: written to the audit record |
+
+```bash
+scripts/dc exec web uv run --no-sync python manage.py link_external_identity \
+  --provider teleport --subject <value> --user-id <TAP user id> --as <your admin username> --reason "<why>"
+```
+
+The old flags are not accepted: each names its replacement and the command stops. Existing links are
+unchanged; only the command's interface moved.
+
+**Why.** SAML needs the same linking, and a link decides who someone is, so it is now always
+attributed to a named administrator with a reason, for both kinds.
+
+**How to check.** `manage.py link_external_identity --issuer x` stops with "use --provider". A link
+writes one log record `identity linked: kind=... provider=... user=... actor=... reason=...`.
+
+**Introduced by** the SAML identity PR, [tap#1982](https://github.com/unified-systems-com/tap/issues/1982)
+(`req-tap-auth-idp-jwt-4`, `req-tap-auth-saml-identity-3`).
+
+### 4. An `auth.idp_jwt` email match now writes a link the first time; to stop someone, unlink them
+
+**What to do.** Only if an `auth.idp_jwt` issuer in your record states `email_match` (an object, not
+`null`). Nothing in the record changes. What changes is how you stop a person: remove their access with
+`manage.py unlink_external_identity --provider <issuer id> --subject <value> --as <admin> --reason "<why>"`.
+Removing `email_match`, or changing the user's email, no longer stops someone who has already signed in
+by email, because their first matched call wrote a link.
+
+**Why.** Owner rulings Q184d and Q216 (2026-12-17) put `idp_jwt` on the same rule as a `saml`
+provider's email auto-join. The first email match writes an `ExternalIdentity` link, audited like a
+manual one, and every later call uses only that link. Unlinking deactivates the link, and an email
+match never bypasses a deactivated link, so an unlinked person is not re-joined by email. Before this
+release the email was matched again on every call and nothing was written.
+
+**How to check.** After a caller's first call admitted by email, the log has one
+`identity linked by email match: kind=idp_jwt provider=<issuer id> user=<id> ... reason='email_match'`
+record, and `link_external_identity`'s unlink counterpart finds that subject as linked.
+
+**Introduced by** the SAML identity PR, [tap#1982](https://github.com/unified-systems-com/tap/issues/1982)
+(`req-tap-auth-idp-jwt-10`).
+
+### 5. Optional: an `idp_jwt` issuer may vouch for the email itself (`issuer_vouches_for_email`)
 
 **What to do.** Nothing, unless an `auth.idp_jwt` issuer matches users by email
 ([v0.8.0 entry 5](#5-optional-accept-an-upstream-identity-providers-signed-token-on-the-mcp-route-authidp_jwt)),
@@ -89,7 +161,7 @@ such an issuer, replace `email_verified_claim` with `"issuer_vouches_for_email":
 
 State exactly one of `email_verified_claim` and `issuer_vouches_for_email`. Only `true` is
 accepted, and it is never assumed from a missing `email_verified_claim` (owner ruling Q178a). Every
-other rule is unchanged: the allowed domains and emails, an email two active users share matches
+other rule is unchanged: the allowed domains and emails, the first match writes a link (entry 4), an email two active users share matches
 neither, a link always wins, and a deactivated link still refuses the person. Every MCP user still
 needs `tap_agent_reader`.
 
@@ -101,7 +173,7 @@ A token whose email names one active user in an allowed domain then runs as that
 verified-flag claim in it.
 
 **Introduced by** [tap#2007](https://github.com/unified-systems-com/tap/issues/2007)
-(`req-tap-auth-idp-jwt-10` in
+(`req-tap-auth-idp-jwt-11` in
 [spec-tap-auth-agent-oauth-v0.md](../tap_auth/specs/spec-tap-auth-agent-oauth-v0.md)).
 
 ## v0.8.0
@@ -333,6 +405,9 @@ conventions (owner ruling 2026-12-15). Then link each person once, as a user who
 scripts/dc exec web uv run --no-sync python manage.py link_external_identity \
   --issuer teleport --subject <user_claim value> --user <TAP username>
 ```
+
+From v0.8.1 this command takes different flags; see
+[Unreleased entry 3](#3-link_external_identity-takes---provider---user-id---as-and---reason-the-v080-flags-are-gone).
 
 Every MCP user, linked or matched by email, needs the `tap_agent_reader` role: it carries `ai.delegate`,
 which every agent call requires (owner ruling Q178b). To match by email

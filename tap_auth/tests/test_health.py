@@ -67,7 +67,7 @@ class TestProbeAuthProviders:
 
     def test_unknown_provider_type_fails(self, tmp_path, settings) -> None:
         settings.TAP_SECRETS_ROOT = str(tmp_path)
-        settings.TAP_AUTH_PROVIDERS = [_provider(type="saml")]
+        settings.TAP_AUTH_PROVIDERS = [_provider(type="ldap")]
         result = probe_auth_providers()
         assert result.status is ProbeStatus.UNHEALTHY
         assert "example-google:unknown_type" in result.context["failed"]

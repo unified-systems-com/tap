@@ -84,7 +84,13 @@ dependencies = [
     # releases flow through lock refreshes; a minor release changes the OAuth server TAP runs
     # (allauth.idp.oidc) and needs a reviewed bump and a new inventory in
     # tap_auth/specs/spec-tap-auth-agent-oauth-v0.md (req-tap-auth-oauth-phase-order).
-    "django-allauth[socialaccount]>=65.23.1,<65.24",
+    # [saml] (tap_auth/specs/spec-tap-auth-saml-v0.md, req-tap-auth-saml-dependency) adds
+    # python3-saml, xmlsec, lxml and isodate for the generic `saml` provider type. Installed in
+    # every image, imported by serving processes only where a boot record names a `saml` provider (owner ruling S1);
+    # the FIPS boot gate (tap/fips.py) imports xmlsec on every FIPS boot to count OpenSSL cores.
+    # xmlsec and lxml build from source against the system OpenSSL/libxml2: see
+    # no-binary-package below.
+    "django-allauth[socialaccount,saml]>=65.23.1,<65.24",
     # requests is a DIRECT dependency of core tap_auth — the Google OIDC provider
     # (tap_auth/providers/openid_connect.py) and tap_auth/middleware.py import it at
     # module load. Declared explicitly rather than relied on transitively (it used
@@ -216,7 +222,13 @@ required-version = ">=0.12.20,<0.14"
 # ONLY provider activation differs between modes — otherwise the non-FIPS lane passes on a
 # bundled-OpenSSL wheel and FIPS breaks at the far end of the pipeline. The source build
 # needs a Rust + C toolchain and OpenSSL headers, carried by the image (see Dockerfile).
-no-binary-package = ["cryptography"]
+#
+# `xmlsec` and `lxml` join it for the same reason (req-tap-auth-saml-dependency-3): their PyPI
+# wheels bundle their own libxml2, libxmlsec1 and OpenSSL, a second crypto core outside the
+# FIPS boundary. Built from source they link Wolfi's libxmlsec1 (whose OpenSSL backend links
+# the image's one `libcrypto.so.4`) and one shared libxml2, which python-xmlsec requires of
+# lxml at import.
+no-binary-package = ["cryptography", "lxml", "xmlsec"]
 # Major-bound for key TRANSITIVES (same policy as the direct-deps block above;
 # constraint-dependencies bounds without declaring a direct dependency).
 # python-dateutil<3: core reaches dateutil only through croniter, which runs on 2.x, but
@@ -355,7 +367,7 @@ module = ["simple_history", "simple_history.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["botocore", "botocore.*", "boto3", "boto3.*", "jsonschema", "jsonschema.*", "sigstore", "sigstore.*", "allauth", "allauth.*", "playwright", "playwright.*"]
+module = ["botocore", "botocore.*", "boto3", "boto3.*", "jsonschema", "jsonschema.*", "sigstore", "sigstore.*", "allauth", "allauth.*", "playwright", "playwright.*", "onelogin", "onelogin.*", "xmlsec", "xmlsec.*", "lxml", "lxml.*"]
 ignore_missing_imports = true
 
 # Third-party runtime deps that ship no type stubs / py.typed marker (the async task

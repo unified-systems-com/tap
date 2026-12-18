@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://tap.dev/schemas/tap.auth.oidc_signing_key.schema.json",
   "title": "TAP OIDC Signing Key Secret",
-  "description": "The install secret holding the RSA private key that TAP's agent authorization server (allauth.idp.oidc) signs ID tokens with (spec-tap-auth-agent-oauth-v0, req-tap-auth-oauth-server). It uses the tap-cares '*.secret.json' envelope, and the boot profile names it by key in auth.agent_oauth.signing_key_secret. It is never placed in a profile, a settings file or a database row. The key must be RSA and at least 2048 bits; TAP refuses anything smaller because allauth does not check.",
+  "description": "The install secret holding the RSA private key that TAP's agent authorization server (allauth.idp.oidc) signs ID tokens with (spec-tap-auth-agent-oauth-v0, req-tap-auth-oauth-server). It uses the tap-cares '*.secret.json' envelope, and the boot profile names it by key in auth.agent_oauth.signing_key_ref. It is never placed in a profile, a settings file or a database row. The key must be RSA and at least 2048 bits; TAP refuses anything smaller because allauth does not check.",
   "type": "object",
   "additionalProperties": false,
   "required": ["scope", "key", "kind", "description", "data"],
@@ -13,7 +13,7 @@
       "const": "auth"
     },
     "key": {
-      "description": "Local key within the 'auth' scope. MUST equal the file basename (<key>.secret.json) and the profile's auth.agent_oauth.signing_key_secret.",
+      "description": "Local key within the 'auth' scope. MUST equal the file basename (<key>.secret.json) and the profile's auth.agent_oauth.signing_key_ref.",
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]*$"
     },

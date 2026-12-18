@@ -4,9 +4,9 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 7 |
+| mapped | 8 |
 | unbuilt | 11 |
-| unaccounted | 7 |
+| unaccounted | 6 |
 | 0-ACID (payable) | 0 |
 
 ## Evidence
@@ -20,3 +20,4 @@
 | `req-tap-auth-google-oidc` | Implemented | Verified | `OpenIdConnectProvider` | `req-tap-auth-google-oidc-10`, `req-tap-auth-google-oidc-11`, `req-tap-auth-google-oidc-12`, `req-tap-auth-google-oidc-13` |
 | `req-tap-auth-idp-groups` | Implemented | Verified | `TapSocialAccountAdapter._reconcile_group_roles` | `req-tap-auth-idp-groups-1`, `req-tap-auth-idp-groups-2`, `req-tap-auth-idp-groups-3`, `req-tap-auth-idp-groups-4`, `req-tap-auth-idp-groups-5`, `req-tap-auth-idp-groups-6`, `req-tap-auth-idp-groups-7`, `req-tap-auth-idp-groups-8` |
 | `req-tap-auth-policy` | Proposed | Tested | — | `req-tap-auth-policy-6` |
+| `req-tap-auth-providers` | Implemented | Tested | — | `req-tap-auth-providers-6` |

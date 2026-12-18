@@ -61,7 +61,7 @@ def server(settings: Any, tmp_path: Path, signing_pem: str) -> Iterator[dict[str
         "enabled": True,
         "access_token_lifetime_seconds": 3600,
         "refresh_token_lifetime_seconds": 2592000,
-        "signing_key_secret": "agent-signing",
+        "signing_key_ref": "agent-signing",
     }
     settings.TAP_PASSKEY_ORIGIN = ORIGIN
     settings.ROOT_URLCONF = "tap_auth.tests.oauth_urls"

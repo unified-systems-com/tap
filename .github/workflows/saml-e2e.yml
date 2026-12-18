@@ -1,0 +1,60 @@
+# SAML end-to-end lane (tap_auth/specs/spec-tap-auth-saml-v0.md, End-to-End Lane; owner ruling Q179).
+#
+# OPT-IN and separate from the core_ci lines: it runs when someone dispatches it, or on a pull request
+# that carries the `saml-e2e` label (added, or pushed to while labelled). It is not a required check and no
+# other workflow calls it.
+#
+# It boots TAP from this tree behind its own TLS edge (tap-nginx, built from this tree) with a real SAML
+# IdP beside it (Keycloak, pinned by digest in docker-compose.saml-e2e.yml), then drives a real browser:
+# a user the boot record links signs in at Keycloak and reaches a TAP session; a Keycloak user with no
+# link is refused. scripts/saml-e2e is the whole procedure, the same one a developer runs locally.
+name: saml-e2e
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: saml-e2e-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  saml-e2e:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'saml-e2e')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SAML_E2E_COMPOSE_BASE: docker-compose.yml:docker-compose.ci.yml
+      SAML_E2E_EDGE_IMAGE: tap-nginx:saml-e2e
+      TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Provide empty secrets root
+        uses: ./.github/actions/ci-secrets-root
+        with:
+          mode: create
+      - name: Align the container uid with the runner (built image runs as nonroot)
+        uses: ./.github/actions/ci-container-uid
+      - name: Provide web image (pull published when inputs unchanged, else build)
+        uses: ./.github/actions/ci-web-image
+        with:
+          build-attempts: "1"
+      - name: Build the TLS edge from this tree
+        run: docker build -q -f docker/nginx/Dockerfile -t tap-nginx:saml-e2e .
+      # The `runner` context is not available in a job-level env, so the venv path is set per step.
+      - name: Install the browser (drive-browser's hash-pinned Playwright, plus Chromium's system libraries)
+        env:
+          TAP_PLAYWRIGHT_VENV: ${{ runner.temp }}/tap-playwright
+        run: |
+          scripts/drive-browser install
+          "$TAP_PLAYWRIGHT_VENV/bin/python" -m playwright install-deps chromium
+      - name: Run the lane
+        env:
+          TAP_PLAYWRIGHT_VENV: ${{ runner.temp }}/tap-playwright
+        run: scripts/saml-e2e

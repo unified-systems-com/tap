@@ -58,15 +58,36 @@ def _tap_plugin_segment(dotted: str) -> str | None:
     return None
 
 
-def scan_observed_imports(package_dir: Path, own_slug: str) -> set[str]:
-    """Return the set of OTHER plugin slugs this package imports via ``tap_plugin.<slug>``.
+def _runtime_out_of_scope(scoped: Path) -> bool:
+    """True for a test file: anything under a ``tests`` directory, and ``conftest.py``.
 
-    Static AST scan of every ``*.py`` under *package_dir* for ``import tap_plugin.x`` and
+    Deliberately narrower than ``tap.source_scan.default_out_of_scope``: a ``test_*.py`` name is not
+    enough, because runtime code can carry one (a management command ``test_connection.py``), and a
+    runtime import missed here would pass the boot gate undeclared. Plugin tests live in ``tests/``
+    (``req-tap-plugin-arch-tests``), so the directory rule is what excludes them.
+    """
+    return "tests" in scoped.parts[1:] or scoped.name == "conftest.py"
+
+
+def scan_observed_imports(package_dir: Path, own_slug: str) -> set[str]:
+    """Return the set of OTHER plugin slugs this package's runtime code imports via ``tap_plugin.<slug>``.
+
+    Static AST scan of every runtime ``*.py`` under *package_dir* for ``import tap_plugin.x`` and
     ``from tap_plugin.x[.…] import …`` (absolute imports only). The plugin's own slug is
     excluded. Unparseable files are skipped (they surface elsewhere), never fatal here.
+
+    Test files are out of scope — anything under a ``tests`` directory, and ``conftest.py`` —
+    because a test may import a plugin the code under test never does (a fixture plugin, a sibling
+    it exercises against), and only what the plugin imports at run time is a dependency. A
+    ``test_*.py`` name alone does not exclude a file, and migrations stay in scope: both can be code
+    that runs on an install.
+
+    TAP-IMPLEMENTS: req-tap-plugin-arch-dependencies@b6288beab127/c10f770ec241 (derivation) — the one
+        observed-import scan behind the boot gate, the validator, the scan manifest and the report, so all four count
+        runtime imports only.
     """
     observed: set[str] = set()
-    for parsed in iter_parsed_sources([package_dir]):
+    for parsed in iter_parsed_sources([package_dir], skip=_runtime_out_of_scope):
         for node in ast.walk(parsed.tree):
             dotted_names: list[str] = []
             if isinstance(node, ast.Import):

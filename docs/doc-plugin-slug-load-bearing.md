@@ -47,6 +47,7 @@ treated as immutable-by-guardrail; this register documents *why that matters*.
 | `TAP_PLUGINS` / reconciliation guard (keyed by slug) | `req-boot-install-section-5`, `tap/preboot.py` | Discovery + declared-vs-actual reconciliation re-key. |
 | Other plugins' manifest `depends_on` | `req-tap-plugin-arch-dependencies`, `tap-plugin.toml` | Every dependent's declaration + the consistency gate must update. |
 | Plugin report / registry surface | `tap_plugins/report.py`, `manage.py plugins` | Report rows re-key (read-only, mechanical). |
+| Scan manifest filename and `slug` field | `req-tap-plugin-arch-scan-manifest`, `tap_plugin/<slug>/<slug>.scan-manifest.json` | Rename the file and rewrite it (`manage.py plugin_scan_manifest`); other plugins' manifests list the old slug in `observed_imports` until they are rewritten too. |
 | Collector registry key → on-grid `entity_id` | `register_collector(key="<slug>")`, `entity_id = uuid5(NAMESPACE_COLLECTOR, key)` (`spec-tap-cares-collector` — *superseded 2026-09-17 by `req-grid-entity-natural-key`; the derived id is the recorded exception until phase 3*) | **Persistent identity shift.** The collector key is conventionally the slug; changing it moves the collector's grid entity. This is the class the fedramp package-mode move hit (`e75aba38`). |
 
 ## Current couplings (data — persistent identity, migration)

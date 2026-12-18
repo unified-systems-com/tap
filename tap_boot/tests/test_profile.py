@@ -423,7 +423,7 @@ _MINT_AUTH = {
         "enabled": True,
         "access_token_lifetime_seconds": 3600,
         "refresh_token_lifetime_seconds": 2592000,
-        "signing_key_secret": "agent-oauth",
+        "signing_key_ref": "agent-oauth",
     }
 }
 
@@ -456,3 +456,26 @@ def test_minting_on_a_record_with_no_initializer_is_refused_at_load(boot_dir) ->
     _write(boot_dir, "p", {"version": 1, "auth": _MINT_AUTH, "secrets": [_mint_secret()]})
     with pytest.raises(BootProfileError, match="no initializer runs"):
         load_profile("p")
+
+
+@pytest.mark.spec("req-boot-required-secrets-8")
+def test_a_saml_provider_consumes_no_secret(boot_dir, caplog):
+    """A saml provider has no client credential (the schema forbids ``secret`` on it), so a record that
+    declares one must not be warned, and next release refused, for a secrets entry it cannot have."""
+    saml = {
+        "id": "teleport",
+        "type": "saml",
+        "display_name": "Teleport",
+        "description": "test",
+        "auto_provision": False,
+        "idp_entity_id": "https://idp.example.test/enterprise/saml-idp/metadata",
+        "idp_metadata_url": "https://idp.example.test/enterprise/saml-idp/metadata",
+        "sp_entity_id": "https://tap.example.test/auth/saml/teleport/metadata/",
+        "want_message_signed": False,
+        "subject_attribute": "urn:oid:0.9.2342.19200300.100.1.1",
+        "email_attribute": "email",
+        "email_match": None,
+    }
+    _write(boot_dir, "p", {"version": 1, "auth": {"description": "test", "providers": [saml]}})
+    load_profile("p")
+    assert "[b5e3]" not in caplog.text

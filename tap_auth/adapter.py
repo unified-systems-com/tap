@@ -61,6 +61,11 @@ from tap_auth.roles import is_login_grantable
 
 logger = logging.getLogger(__name__)
 
+#: The session key naming the ``saml`` provider a session signed in through (req-tap-auth-saml-session-2).
+SAML_PROVIDER_SESSION_KEY = "tap_saml_provider"
+#: The ExternalIdentity row a SAML sign-in came through; checked on every request (req-tap-auth-saml-session-4).
+SAML_LINK_SESSION_KEY = "tap_saml_link"
+
 
 def user_display(user: Any) -> str:
     """Human-facing label for a user (allauth ``ACCOUNT_USER_DISPLAY``).
@@ -165,6 +170,12 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
                 ),
             )
 
+        if config.type == "saml":
+            # SAML signs people in only through an explicit link, never by sign-up or email
+            # (tap_auth/specs/spec-tap-auth-saml-v0.md, req-tap-auth-saml-identity).
+            self._saml_login(request, sociallogin, config, claims)
+            return
+
         decision = get_provider(config.type).evaluate_access(config, claims)
         if not decision.allowed:
             # A verified token that no longer passes the gate (dropped from required_groups,
@@ -202,6 +213,140 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
         if sociallogin.is_existing and getattr(sociallogin.user, "pk", None):
             self._reconcile_group_roles(sociallogin, sociallogin.user)
 
+    def list_apps(self, request: HttpRequest, provider: Any = None, client_id: Any = None) -> list[Any]:
+        """allauth's apps, with a ``saml`` app's IdP block filled from TAP's own metadata fetch.
+
+        Only when allauth asks for one SAML app by its slug (its SAML views do, through ``get_app``), so a
+        page that merely lists providers never fetches metadata. The fetch refuses redirects and non-https
+        URLs and caches for an hour (``tap_auth.saml_metadata``; S3, S13, S14); a failure raises
+        ``SamlMetadataUnavailable``, which ``tap_auth.saml_gate`` answers with the sign-in-unavailable page
+        (req-tap-auth-saml-provider-3). allauth's own ``metadata_url`` fetch never runs."""
+        apps: list[Any] = super().list_apps(request, provider=provider, client_id=client_id)
+        if provider != "saml" or not client_id:
+            return apps
+        import copy
+
+        from tap_auth.saml_metadata import fetch_idp
+
+        filled = []
+        for app in apps:
+            config = get_provider_config(app.provider_id or app.client_id)
+            if config is None or config.type != "saml":
+                filled.append(app)
+                continue
+            block = fetch_idp(str(config.config["idp_metadata_url"]), str(config.config["idp_entity_id"]))
+            app = copy.copy(app)
+            app.settings = {**copy.deepcopy(app.settings), "idp": block.as_allauth_idp()}
+            filled.append(app)
+        return filled
+
+    def _saml_login(self, request: HttpRequest, sociallogin: SocialLogin, config: Any, claims: dict[str, Any]) -> None:
+        """A SAML login: the declared subject attribute, the group gate, then the explicit link.
+
+        - The subject is the declared ``subject_attribute``'s value. allauth falls back to the NameID when it is
+          absent; TAP refuses that (``subject_missing``, req-tap-auth-saml-identity-5).
+        - The link must be active and bound to this provider's current IdP entity ID and subject attribute
+          (req-tap-auth-saml-identity-6); otherwise ``identity_not_linked``, and no user is created (-1, -4).
+        - Failing a link, and only for a subject with no link row at all, the provider's stated ``email_match``
+          may join the one active user with the asserted email; that writes the link (-7, -8; Q216).
+        - An inactive TAP user is refused whatever the IdP says (req-tap-auth-saml-session-3).
+        - allauth's own ``SocialAccount`` follows the link: TAP's ``ExternalIdentity`` is the authority, so a
+          relinked subject signs in as the user it is linked to now.
+        """
+        provider_id = config.id
+        attribute = str(config.config.get("subject_attribute", ""))
+        values = claims.get(attribute)
+        if isinstance(values, str):
+            values = [values]
+        subject = str(values[0]).strip() if values else ""
+        if not subject or subject != str(sociallogin.account.uid):
+            self._deny(
+                request,
+                provider_id=provider_id,
+                subject=subject or "<none>",
+                decision=AccessDecision(
+                    allowed=False,
+                    reason="subject_missing",
+                    user_message="Your identity provider did not send the identifier this deployment signs people in by.",
+                    log_detail=f"declared subject attribute {attribute!r} absent; NameID is not used",
+                ),
+            )
+        decision = get_provider(config.type).evaluate_access(config, claims)
+        if not decision.allowed:
+            self._deny(request, provider_id=provider_id, subject=subject, decision=decision)
+        link = (
+            ExternalIdentity.objects.filter(
+                provider_id=provider_id,
+                provider_type="saml",
+                subject=subject,
+                idp_entity_id=str(config.config.get("idp_entity_id", "")),
+                subject_attribute=attribute,
+                status=ExternalIdentityStatus.ACTIVE,
+            )
+            .select_related("user")
+            .first()
+        )
+        if link is None:
+            link = self._saml_email_join(config, claims, subject)
+        if link is None or not link.user.is_active:
+            raise self._denial(
+                request,
+                provider_id=provider_id,
+                subject=subject,
+                decision=AccessDecision(
+                    allowed=False,
+                    reason="identity_not_linked" if link is None else "inactive_actor",
+                    user_message=(
+                        "Your account is not linked to a user on this deployment. An administrator must link it."
+                        if link is None
+                        else "Your account on this deployment is not active."
+                    ),
+                    log_detail="no active link for this subject under the current IdP and attribute"
+                    if link is None
+                    else "the linked TAP user is inactive",
+                ),
+            )
+        user = link.user
+        if not sociallogin.is_existing:
+            sociallogin.user = user
+            sociallogin.save(request, connect=True)
+        elif sociallogin.user.pk != user.pk:
+            sociallogin.account.user = user
+            sociallogin.account.save(update_fields=["user"])
+            sociallogin.user = user
+        link.last_login = timezone.now()
+        link.save(update_fields=["last_login", "last_seen"])
+        # Which provider this session came from, for the logout redirect (req-tap-auth-saml-session-2).
+        request.session[SAML_PROVIDER_SESSION_KEY] = provider_id
+        # The session is bound to this link: an unlink ends it on the next request, even when the unlink's session
+        # scan ran before this sign-in saved its session (req-tap-auth-saml-session-4).
+        request.session[SAML_LINK_SESSION_KEY] = link.pk
+
+    @staticmethod
+    def _saml_email_join(config: Any, claims: dict[str, Any], subject: str) -> Any | None:
+        """The link an email match writes for ``subject``, or ``None`` (owner rulings Q184, Q216).
+
+        Acts only when the provider states ``email_match`` with ``issuer_vouches_for_email: true``; SAML has
+        no verified flag, so the operator's vouch is what lets it act. ``auto_join_by_email`` refuses when any
+        row exists for the subject, so a deactivated link is never bypassed.
+        """
+        from tap_auth.identity_links import auto_join_by_email, resolve_provider, user_for_email
+
+        match = config.config.get("email_match")
+        if not isinstance(match, dict) or match.get("issuer_vouches_for_email") is not True:
+            return None
+        values = claims.get(str(match.get("email_attribute", "")))
+        if isinstance(values, (list, tuple)):
+            values = values[0] if len(values) == 1 else None
+        user = user_for_email(
+            values,
+            allowed_domains=frozenset(str(d).strip().lower() for d in match.get("allowed_domains") or ()),
+            allowed_emails=frozenset(str(e).strip().lower() for e in match.get("allowed_emails") or ()),
+        )
+        if user is None:
+            return None
+        return auto_join_by_email(resolve_provider(config.id), subject=subject, user=user)
+
     def is_open_for_signup(self, request: HttpRequest, sociallogin: SocialLogin) -> bool:
         # Social provisioning must NOT be gated by the LOCAL public-signup toggle.
         # allauth's default delegates this to the account adapter's
@@ -237,6 +382,18 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
     ) -> NoReturn:
         """Log a structured security event and short-circuit with a specific,
         safe 403 page. Raises ImmediateHttpResponse — never returns."""
+        raise self._denial(request, provider_id=provider_id, subject=subject, decision=decision)
+
+    def _denial(
+        self,
+        request: HttpRequest,
+        *,
+        provider_id: str,
+        subject: str,
+        decision: AccessDecision,
+    ) -> ImmediateHttpResponse:
+        """Log the denial and build the 403 :meth:`_deny` raises. A caller whose flow continues after
+        the refusal writes ``raise self._denial(...)`` so the raise is visible where it happens."""
         logger.warning(
             "[4d89] login denied: provider=%s reason=%s rule=%s subject=%s email=%s detail=%s",
             provider_id,
@@ -252,7 +409,7 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
             {"reason": decision.reason, "message": decision.user_message},
             status=403,
         )
-        raise ImmediateHttpResponse(response)
+        return ImmediateHttpResponse(response)
 
     def _sync_external_identity(self, sociallogin: SocialLogin, user: Any) -> None:
         provider_id = sociallogin.account.provider
@@ -582,6 +739,21 @@ class TapAccountAdapter(DefaultAccountAdapter):
 
     def is_open_for_signup(self, request: HttpRequest) -> bool:
         return False
+
+    def get_logout_redirect_url(self, request: HttpRequest) -> str:
+        """Where logout lands: a ``saml`` provider's declared ``logout_redirect_url`` when the person signed in
+        through it (req-tap-auth-saml-session-2), e.g. ``/teleport-logout`` to end the Teleport application
+        session; otherwise allauth's own setting. allauth's logout view asks for this before it ends the
+        session, so the session still names the provider."""
+        provider_id = request.session.get(SAML_PROVIDER_SESSION_KEY) if hasattr(request, "session") else None
+        if provider_id:
+            config = get_provider_config(provider_id)
+            target = config.config.get("logout_redirect_url") if config is not None else None
+            # A path on this site only: "//host" and "/\\host" are protocol-relative elsewhere. The schema refuses
+            # them, but TAP_AUTH_PROVIDERS from the environment skips the schema (AI review, PR# 2016 - tap).
+            if isinstance(target, str) and target.startswith("/") and target[1:2] not in ("/", "\\"):
+                return target
+        return str(super().get_logout_redirect_url(request))
 
     def get_client_ip(self, request: HttpRequest) -> str:
         """The address allauth's rate limits key on: TAP's one client address (req-tap-serving-proxy-5).
