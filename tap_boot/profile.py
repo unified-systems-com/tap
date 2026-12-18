@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@16f73031a630/1f84731d316c (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@16f73031a630/54c542630ffd (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@17659fc980df/1f84731d316c (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@17659fc980df/54c542630ffd (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a
@@ -436,17 +436,22 @@ def _secret_entries(profile_id: str, data: dict[str, Any]) -> tuple[RequiredSecr
 
 
 def _refuse_unusable_signing_key_name(profile_id: str, data: dict[str, Any]) -> None:
-    """Refuse a signing key name that is not a name before the secrets rules run (req-boot-variable-resolution-9).
+    """Refuse a signing key name that is not a name, or one set under its former name, before the secrets rules run.
+
+    req-boot-variable-resolution-9 and -10.
 
     A refused name is no consumer, so with nothing else naming its entry the stale-entry rule would
     fail first and tell the operator to remove an entry, when the fix is the setting. The refusal
     names the setting and the layer that set it, never the value.
     """
-    from tap_auth.boot import KEY_SIGNING_KEY, agent_oauth_from_section
+    from tap_auth.boot import KEY_SIGNING_KEY, agent_oauth_from_section, retired_setting_problems
 
     auth = data.get("auth")
-    resolved = agent_oauth_from_section(auth if isinstance(auth, dict) else None)
-    if KEY_SIGNING_KEY in resolved.unusable:
+    section = auth if isinstance(auth, dict) else None
+    resolved = agent_oauth_from_section(section)
+    # A former name (req-boot-variable-resolution-10) is a refused name too: told here, the operator
+    # renames the setting instead of being sent to a secrets entry that only looks stale.
+    if KEY_SIGNING_KEY in resolved.unusable or retired_setting_problems(section):
         raise BootProfileError(
             f"Boot profile '{profile_id}': agent authorization server: " + "; ".join(resolved.problems)
         )
@@ -471,11 +476,11 @@ def _auth_and_install_consumers(data: dict[str, Any]) -> Iterator[tuple[str, str
             yield f"{AUTH_CONSUMER_SCOPE}:{key}", f"auth provider '{provider.get('id')}'"
     agent_oauth = auth.get("agent_oauth")
     declared_key = ""
-    if isinstance(agent_oauth, dict) and agent_oauth.get("enabled") is True and agent_oauth.get("signing_key_secret"):
+    if isinstance(agent_oauth, dict) and agent_oauth.get("enabled") is True and agent_oauth.get("signing_key_ref"):
         # The agent authorization server's signing key (spec-tap-auth-agent-oauth-v0, owner ruling Q11a).
         # The record's own statement keeps its entry referenced even while the environment turns the
         # server off or names another key: the secrets section is checked against the record it sits in.
-        declared_key = str(agent_oauth["signing_key_secret"])
+        declared_key = str(agent_oauth["signing_key_ref"])
         yield f"{AUTH_CONSUMER_SCOPE}:{declared_key}", "agent authorization server signing key"
     from tap_auth.boot import KEY_SIGNING_KEY, agent_oauth_from_section
 

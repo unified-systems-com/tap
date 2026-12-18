@@ -82,6 +82,11 @@ def test_plugins_command_human_smoke() -> None:
     text = out.getvalue()
     assert "plugin(s):" in text
     assert "depends_on:" in text and "required_by:" in text
+    # Every row says where its observed imports came from, with the reason and detail on a live scan.
+    for p in build_report()["plugins"]:
+        source = p["dependencies"]["observed_imports_source"]
+        if source["source"] == "live_scan":
+            assert f"live scan, {source['reason']}: {source['detail']}" in text, p["slug"]
 
 
 # --- Service-layer capability gate (get_plugin_report) ------------------------
