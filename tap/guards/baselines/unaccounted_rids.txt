@@ -115,7 +115,6 @@ req-tap-auth-app
 req-tap-auth-boot
 req-tap-auth-external-identity
 req-tap-auth-local
-req-tap-auth-providers
 req-tap-auth-roles
 req-tap-auth-sessions
 req-tap-cares-collector-config

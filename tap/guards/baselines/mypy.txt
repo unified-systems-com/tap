@@ -17,7 +17,6 @@ tap_api/tests/test_searches.py:no-untyped-call:4
 tap_auth/tests/test_adapter.py:no-untyped-call:9
 tap_auth/tests/test_adapter.py:type-arg:4
 tap_auth/tests/test_authz_config.py:union-attr:1
-tap_auth/tests/test_boot_auth.py:no-untyped-call:4
 tap_auth/tests/test_boot_auth.py:type-arg:2
 tap_auth/tests/test_enforcement.py:func-returns-value:1
 tap_auth/tests/test_health.py:type-arg:2

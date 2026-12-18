@@ -262,9 +262,10 @@
               ],
               "properties": {
                 "subject": {
-                  "description": "The value of the provider's subject_attribute for this person, exactly.",
+                  "description": "The value of the provider's subject_attribute for this person, exactly. Not blank, and no space at either end: the login path trims the asserted value, so a padded subject could never match (owner ruling Q237b).",
                   "type": "string",
-                  "minLength": 1
+                  "minLength": 1,
+                  "pattern": "^\\S(?:[\\s\\S]*\\S)?(?![\\s\\S])"
                 },
                 "email": {
                   "description": "The TAP user's email: the existing user with it is linked, or a user is created with it. A profile field, never identity.",

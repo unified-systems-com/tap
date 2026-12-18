@@ -552,6 +552,14 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
     for raw in providers:
         config = ProviderConfig.from_dict(raw)
         provider = get_provider(config.type)  # unknown type → UnknownProviderType (fails boot)
+        # Malformed static config fails boot whatever critical_for_boot says: that flag covers live availability
+        # only (req-tap-auth-providers-6; owner ruling Q237a, AI review PR# 2017 - tap).
+        malformed = [r.check for r in provider.validate_config(config) if not r.ok]
+        if malformed:
+            raise AuthBootError(
+                f"provider '{config.id}' config is malformed: {malformed}; this fails boot even when the provider "
+                "is not critical_for_boot."
+            )
         try:
             secrets = provider.resolve_secrets(config)
         except Exception as exc:  # noqa: BLE001 - resolution failure is a boot-fatal config error
@@ -738,6 +746,19 @@ def apply_saml_links(section: dict[str, Any], *, echo: Echo) -> None:
                         f"saml provider {pid!r}: a record link's subject already has a {existing.provider_type!r} "
                         "identity under this provider id; unlink it first"
                     )
+                if existing is not None and existing.status != ExternalIdentityStatus.ACTIVE:
+                    # Boot never undoes an operator's unlink (owner ruling Q234b): the record's link is skipped, its
+                    # roles are not granted, and only link_external_identity relinks the subject. Said loudly.
+                    logger.warning(
+                        "[996e] saml provider %s: the record names a subject that was unlinked; boot does not relink "
+                        "it (relink with link_external_identity)",
+                        pid,
+                    )
+                    echo(
+                        f"  [auth] WARN saml provider {pid}: the record names an unlinked subject; not relinked "
+                        "(relink with link_external_identity)"
+                    )
+                    continue
                 matches = list(user_model.objects.filter(email__iexact=email).order_by("pk")[:2])
                 if len(matches) > 1:
                     # Never pick one of several (AI review, PR# 2016 - tap): the record names a person, not a row.
@@ -753,18 +774,12 @@ def apply_saml_links(section: dict[str, Any], *, echo: Echo) -> None:
                         f"saml provider {pid!r}: the record links a subject that is already linked to a different user"
                     )
                 if existing is not None and (existing.idp_entity_id, existing.subject_attribute) != (entity, attribute):
-                    if existing.status == ExternalIdentityStatus.ACTIVE:
-                        # A link under another IdP or attribute is not replaced (req-tap-auth-saml-identity-6): the
-                        # operator clears it with unlink_external_identity, and the next boot relinks it.
-                        raise AuthBootError(
-                            f"saml provider {pid!r}: a record link's subject is linked under another IdP entity ID or "
-                            "subject attribute; unlink it with unlink_external_identity, then boot relinks it"
-                        )
-                if existing is not None and existing.status != ExternalIdentityStatus.ACTIVE:
-                    # The record's links relink an unlinked subject (identity section: unlink, then relink through
-                    # the command or the record). Said loudly, so an unlink the record undoes is never silent.
-                    logger.warning("[996e] saml provider %s: the record relinks a subject that was unlinked", pid)
-                    echo(f"  [auth] WARN saml provider {pid}: the record relinks a subject that was unlinked")
+                    # A link under another IdP or attribute is not replaced (req-tap-auth-saml-identity-6): the
+                    # operator unlinks it, then relinks with link_external_identity (boot never relinks, Q234b).
+                    raise AuthBootError(
+                        f"saml provider {pid!r}: a record link's subject is linked under another IdP entity ID or "
+                        "subject attribute; unlink it, then relink with link_external_identity"
+                    )
                 if user is None:
                     user = user_model.objects.create_user(username=email, email=email, user_kind=UserKind.HUMAN)
                     user.set_unusable_password()
@@ -780,14 +795,8 @@ def apply_saml_links(section: dict[str, Any], *, echo: Echo) -> None:
                         subject_attribute=attribute,
                     )
                 else:
-                    if existing.status != ExternalIdentityStatus.ACTIVE:
-                        from tap_auth.identity_links import end_sessions_bound_to
-
-                        end_sessions_bound_to(existing.pk)
-                    existing.user = user
-                    existing.status = ExternalIdentityStatus.ACTIVE
-                    existing.idp_entity_id, existing.subject_attribute = entity, attribute
-                    existing.save(update_fields=["user", "status", "idp_entity_id", "subject_attribute", "last_seen"])
+                    # Only an active link reaches here, already bound to this user, entity and attribute.
+                    existing.save(update_fields=["last_seen"])
                 for role in roles:
                     user.groups.add(Group.objects.get(name=role))
             logger.info(

@@ -409,18 +409,63 @@ def test_a_record_link_does_not_take_over_another_types_row(idp: SyntheticIdp, a
 
 @pytest.mark.spec("req-tap-auth-saml-identity-6")
 def test_a_record_link_does_not_rebind_an_active_link_under_another_idp(idp: SyntheticIdp, ada: Any) -> None:
-    """Not replaced: the operator unlinks it, then boot relinks it (AI review, PR# 2016 - tap)."""
+    """Not replaced: the operator unlinks it, then relinks with the command (AI review, PR# 2016 - tap; Q234b)."""
     old = "https://old-idp.example.test/metadata"
     _link(ada, "ada-teleport", idp, entity=old)
     with pytest.raises(AuthBootError, match="another IdP entity ID"):
         apply_saml_links(_record(idp, "ada-teleport", ada.email), echo=lambda _: None)
     assert ExternalIdentity.objects.get(subject="ada-teleport").idp_entity_id == old
     ExternalIdentity.objects.filter(subject="ada-teleport").update(status=ExternalIdentityStatus.DEACTIVATED)
+    apply_saml_links(_record(idp, "ada-teleport", ada.email), echo=lambda _: None)
+    assert ExternalIdentity.objects.get(subject="ada-teleport").status == ExternalIdentityStatus.DEACTIVATED
+
+
+@pytest.mark.spec("req-tap-auth-saml-identity-10")
+def test_boot_never_relinks_a_subject_an_operator_unlinked(
+    idp: SyntheticIdp, ada: Any, admin: Any, caplog: Any
+) -> None:
+    """Owner ruling Q234b: the record's link is skipped with a warning; only the command relinks."""
+    from django.core.management import call_command
+
+    apply_saml_links(_record(idp, "ada-teleport", ada.email), echo=lambda _: None)
+    assert ada.groups.filter(name="tap_admin").exists()
+    call_command(
+        "unlink_external_identity", provider="teleport", subject="ada-teleport", as_user="root-admin", reason="left"
+    )
+    ada.groups.remove(Group.objects.get(name="tap_admin"))
     echoed: list[str] = []
     apply_saml_links(_record(idp, "ada-teleport", ada.email), echo=echoed.append)
-    relinked = ExternalIdentity.objects.get(subject="ada-teleport")
-    assert (relinked.status, relinked.idp_entity_id) == (ExternalIdentityStatus.ACTIVE, idp.entity_id)
-    assert any("relinks a subject that was unlinked" in line for line in echoed)
+    assert ExternalIdentity.objects.get(subject="ada-teleport").status == ExternalIdentityStatus.DEACTIVATED
+    assert not ada.groups.filter(name="tap_admin").exists()
+    assert any("not relinked" in line for line in echoed)
+    assert "[996e]" in caplog.text
+    assert _sign_in(https_client(HOST), idp, {UID_OID: ["ada-teleport"]}).status_code != 302
+    call_command(
+        "link_external_identity",
+        provider="teleport",
+        subject="ada-teleport",
+        user_id=ada.pk,
+        as_user="root-admin",
+        reason="back",
+    )
+    assert ExternalIdentity.objects.get(subject="ada-teleport").status == ExternalIdentityStatus.ACTIVE
+
+
+@pytest.mark.spec("req-tap-auth-saml-identity-11")
+@pytest.mark.parametrize("subject", ["", " ", " ada-teleport", "ada-teleport ", "ada-teleport\n"])
+def test_a_record_subject_must_be_exact(idp: SyntheticIdp, subject: str) -> None:
+    """Owner ruling Q237b: the login path trims the asserted value, so a padded record subject never signs in."""
+    from tap_auth.boot import validate_auth_section
+
+    good = {"description": "t", "providers": [_entry(idp, links=[_record_link("ada-teleport")])]}
+    validate_auth_section(good)
+    bad = {"description": "t", "providers": [_entry(idp, links=[_record_link(subject)])]}
+    with pytest.raises(AuthBootError, match="subject"):
+        validate_auth_section(bad)
+
+
+def _record_link(subject: str) -> dict[str, Any]:
+    return {"subject": subject, "email": "ada@example.test", "roles": [], "reason": "x"}
 
 
 # --- session --------------------------------------------------------------------------------------------------
@@ -740,10 +785,7 @@ def test_a_session_the_unlink_scan_missed_ends_on_its_next_request(idp: Syntheti
 
 
 @pytest.mark.spec("req-tap-auth-saml-session-4")
-@pytest.mark.parametrize("relink", ["command", "boot"])
-def test_a_relink_never_revives_a_session_the_unlink_missed(
-    idp: SyntheticIdp, ada: Any, admin: Any, relink: str
-) -> None:
+def test_a_relink_never_revives_a_session_the_unlink_missed(idp: SyntheticIdp, ada: Any, admin: Any) -> None:
     """Unlink, then relink the same user before the missed session's next request (AI review, PR# 2016 - tap)."""
     from django.core.management import call_command
 
@@ -753,17 +795,14 @@ def test_a_relink_never_revives_a_session_the_unlink_missed(
     assert _signed_in_as(client) == ada
     # The unlink's deactivation, its scan having missed this session; no request from it yet.
     ExternalIdentity.objects.filter(subject="ada-teleport").update(status=ExternalIdentityStatus.DEACTIVATED)
-    if relink == "command":
-        call_command(
-            "link_external_identity",
-            provider="teleport",
-            subject="ada-teleport",
-            user_id=ada.pk,
-            as_user="root-admin",
-            reason="back",
-        )
-    else:
-        apply_saml_links(_record(idp, "ada-teleport", ada.email), echo=lambda _: None)
+    call_command(
+        "link_external_identity",
+        provider="teleport",
+        subject="ada-teleport",
+        user_id=ada.pk,
+        as_user="root-admin",
+        reason="back",
+    )
     assert ExternalIdentity.objects.get(subject="ada-teleport").status == ExternalIdentityStatus.ACTIVE
     client.get("/")
     assert _signed_in_as(client) is None
