@@ -173,9 +173,9 @@ Status: `Proposed`
 | req-tap-auth-saml-provider-1 | Declared Fields | Implemented | A `saml` entry missing any required field (including `want_message_signed`), with an `http://` metadata URL, with an `sp_entity_id` whose parsed scheme, host or port differs from the canonical origin's (a test includes `https://<canonical host>.evil/` and a userinfo form), or with `auto_provision` absent or `true`, fails schema validation at boot. | Q85c |
 | req-tap-auth-saml-provider-2 | Settings Stated | Implemented | The built allauth app has `attribute_mapping`, `use_nameid_for_email` and every `advanced` key in Assertion Checks stated explicitly; a test reads them back. | |
 | req-tap-auth-saml-provider-3 | Metadata Failure | Implemented | When the metadata URL is unreachable or returns no matching entity, login shows the sign-in-unavailable page with no server error, and the log names the provider. | |
-| req-tap-auth-saml-provider-4 | Enumerated Routes | Implemented | Only the four named SAML routes mount, and only for a configured provider; `saml_sls` never mounts. | |
+| req-tap-auth-saml-provider-4 | Enumerated Routes | Implemented | Only the four named SAML routes serve, and only for a configured provider; `saml_sls` is closed: its route answers 403 and no single-logout handler runs. | |
 | req-tap-auth-saml-provider-5 | No Role Mapping | Implemented | A `saml` entry with `group_roles` fails boot in v0. | S5 |
-| req-tap-auth-saml-provider-6 | Metadata Fetch Bounds | Implemented | The metadata fetch refuses an `http://` URL and any redirect, gives up after 10 seconds, and is not repeated within 1 hour of a successful fetch. Fetched metadata with a DTD or an external entity is refused, and metadata whose SSO URL is not `https://` is refused. | S13, S14 |
+| req-tap-auth-saml-provider-6 | Metadata Fetch Bounds | Implemented | The metadata fetch refuses an `http://` URL and any redirect, gives up 10 seconds after it starts, however slowly the bytes arrive, and is not repeated by the same serving process within 1 hour of its last successful fetch. Fetched metadata with a DTD or an external entity is refused, and metadata whose SSO URL is not `https://` is refused. | S13, S14 |
 | req-tap-auth-saml-provider-7 | Canonical ACS URL | Implemented | A request to any SAML route whose parsed scheme, host or port differs from the canonical origin's gets a 400 (tested with `Host` values `<canonical host>:<other port>`, `<canonical host>.evil` and `<canonical host>@evil`, and with the scheme not https), and no host-derived URL appears in a response, the SP metadata or an AuthnRequest; on the canonical host, the advertised and requested ACS URLs are `<canonical origin>/auth/saml/<provider id>/acs/`. | `req-tap-serving-proxy-1` |
 
 ---
@@ -241,7 +241,7 @@ TAP writes allauth's `advanced` block in full:
 | `strict` | true | true | Destination, Audience, Issuer, time window and SubjectConfirmation are checked (python3-saml strict mode, **inferred** from its documentation) |
 | `want_assertion_signed` | true | false | The assertion itself must be signed; a signed Response around an unsigned assertion is the shape of XML-signature wrapping |
 | `want_message_signed` | the record's required `want_message_signed` | false | Set to what the IdP actually signs; no default. Not settled by Teleport's docs: field-filled (First IdP: Teleport) |
-| `reject_deprecated_algorithm` | true | true | SHA-1 refused; FIPS refuses it too |
+| `reject_deprecated_algorithm` | true | true | SHA-1 refused by policy. FIPS does not refuse SHA-1 *verification* (dependency-2), so this and TAP's own check (dependency-7) are what refuse it |
 | `signature_algorithm`, `digest_algorithm` | RSA-SHA256, SHA-256 | the same | Stated |
 | `reject_idp_initiated_sso` | true | true | Replay defence, below |
 | `want_assertion_encrypted`, `authn_request_signed` | false | false | S4, ruled no |

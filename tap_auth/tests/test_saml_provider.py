@@ -88,6 +88,7 @@ class _Idp:
         self.cert = _certificate()
         self.document = _metadata(self.cert)
         self.status = 200
+        self.chunks: int = 1
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def get(self, url: str, **kwargs: Any) -> Any:
@@ -97,7 +98,17 @@ class _Idp:
         class _Response:
             status_code = idp.status
             is_redirect = 300 <= idp.status < 400
-            content = idp.document
+
+            def __enter__(self) -> Any:
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                return None
+
+            def iter_content(self, chunk_size: int | None = None) -> Any:
+                size = -(-len(idp.document) // idp.chunks)
+                for start in range(0, len(idp.document), size):
+                    yield idp.document[start : start + size]
 
         return _Response()
 
@@ -228,13 +239,23 @@ def test_every_allauth_setting_is_stated() -> None:
 def test_metadata_is_fetched_without_redirects_bounded_and_cached(idp: _Idp, monkeypatch: pytest.MonkeyPatch) -> None:
     block = saml_metadata.fetch_idp(METADATA_URL, IDP_ENTITY)
     assert (block.entity_id, block.sso_url, block.x509cert) == (IDP_ENTITY, SSO_URL, idp.cert)
-    assert idp.calls == [(METADATA_URL, {"timeout": 10, "allow_redirects": False})]
+    assert idp.calls == [(METADATA_URL, {"timeout": 10, "allow_redirects": False, "stream": True})]
     saml_metadata.fetch_idp(METADATA_URL, IDP_ENTITY)
     assert len(idp.calls) == 1
     later = time.monotonic() + saml_metadata.METADATA_CACHE_SECONDS + 1
     monkeypatch.setattr(time, "monotonic", lambda: later)
     saml_metadata.fetch_idp(METADATA_URL, IDP_ENTITY)
     assert len(idp.calls) == 2
+
+
+@pytest.mark.spec("req-tap-auth-saml-provider-6")
+def test_a_fetch_that_outruns_the_deadline_is_refused(idp: _Idp, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The 10 s bound covers the whole download, not only each read (AI review, PR# 2014 - tap)."""
+    idp.chunks = 2
+    clock = iter([0.0, 6.0, 12.0])
+    monkeypatch.setattr(time, "monotonic", lambda: next(clock))
+    with pytest.raises(saml_metadata.SamlMetadataUnavailable, match="longer than 10 seconds"):
+        saml_metadata._fetch_and_parse(METADATA_URL, IDP_ENTITY)
 
 
 @pytest.mark.spec("req-tap-auth-saml-provider-6")
@@ -345,6 +366,39 @@ def test_a_userinfo_host_is_refused(idp: _Idp) -> None:
     request = RequestFactory().post("/auth/saml/teleport/login/", HTTP_HOST=f"{HOST}@evil.example", secure=True)
     response = SamlGateMiddleware(lambda r: pytest.fail("reached the view"))(request)
     assert response.status_code == 400
+
+
+@pytest.mark.spec("req-tap-auth-saml-provider-7")
+@pytest.mark.parametrize("bad_host", ["[::1", f"{HOST}:notaport"])
+def test_an_unparseable_host_is_refused_not_an_error(idp: _Idp, bad_host: str) -> None:
+    """A Host header urlsplit cannot parse is a 400, never a 500 (AI review, PR# 2014 - tap)."""
+    from django.test import RequestFactory
+
+    from tap_auth.saml_gate import SamlGateMiddleware
+
+    request = RequestFactory().post("/auth/saml/teleport/login/", HTTP_HOST=bad_host, secure=True)
+    response = SamlGateMiddleware(lambda r: pytest.fail("reached the view"))(request)
+    assert response.status_code == 400
+
+
+@pytest.mark.spec("req-tap-auth-saml-provider-4")
+def test_without_a_saml_provider_the_gate_parses_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No saml provider, no SAML app: an ACS-shaped POST falls through untouched (AI review, PR# 2014 - tap)."""
+    from django.apps import apps
+    from django.http import HttpResponse
+    from django.test import RequestFactory
+
+    from tap_auth import saml_gate
+    from tap_auth.installed import SAML_APP
+
+    real = apps.is_installed
+    monkeypatch.setattr(apps, "is_installed", lambda name: False if name == SAML_APP else real(name))
+    monkeypatch.setattr(saml_gate, "_algorithm_refusal", lambda *a: pytest.fail("parsed a Response"))
+    request = RequestFactory().post(
+        "/auth/saml/teleport/acs/", {"SAMLResponse": "PHI+"}, HTTP_HOST="elsewhere.example", secure=True
+    )
+    response = saml_gate.SamlGateMiddleware(lambda r: HttpResponse(status=404))(request)
+    assert response.status_code == 404
 
 
 @pytest.mark.spec("req-tap-auth-saml-provider-3")

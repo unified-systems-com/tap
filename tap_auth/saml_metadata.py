@@ -95,17 +95,29 @@ def _fetch_and_parse(metadata_url: str, entity_id: str) -> IdpBlock:
 
     if not _https(metadata_url):
         raise SamlMetadataUnavailable("the metadata URL is not https")
+    # The timeout bounds each connect and each read; the deadline bounds the whole fetch, so an IdP that
+    # trickles bytes cannot hold a sign-in past it (req-tap-auth-saml-provider-6).
+    deadline = time.monotonic() + METADATA_FETCH_TIMEOUT_SECONDS
     try:
-        response = requests.get(metadata_url, timeout=METADATA_FETCH_TIMEOUT_SECONDS, allow_redirects=False)
+        with requests.get(
+            metadata_url, timeout=METADATA_FETCH_TIMEOUT_SECONDS, allow_redirects=False, stream=True
+        ) as response:
+            if response.is_redirect or 300 <= response.status_code < 400:
+                raise SamlMetadataUnavailable(
+                    f"the metadata URL redirects (HTTP {response.status_code}); redirects are refused"
+                )
+            if response.status_code != 200:
+                raise SamlMetadataUnavailable(f"HTTP {response.status_code}")
+            chunks: list[bytes] = []
+            for chunk in response.iter_content(chunk_size=None):
+                if time.monotonic() > deadline:
+                    raise SamlMetadataUnavailable(
+                        f"the fetch took longer than {METADATA_FETCH_TIMEOUT_SECONDS} seconds"
+                    )
+                chunks.append(chunk)
     except requests.RequestException as exc:
         raise SamlMetadataUnavailable(f"fetch failed ({type(exc).__name__})") from None
-    if response.is_redirect or 300 <= response.status_code < 400:
-        raise SamlMetadataUnavailable(
-            f"the metadata URL redirects (HTTP {response.status_code}); redirects are refused"
-        )
-    if response.status_code != 200:
-        raise SamlMetadataUnavailable(f"HTTP {response.status_code}")
-    return parse_idp(response.content, entity_id)
+    return parse_idp(b"".join(chunks), entity_id)
 
 
 def parse_idp(document: bytes, entity_id: str) -> IdpBlock:
