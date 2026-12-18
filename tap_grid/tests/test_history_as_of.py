@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+import zoneinfo
 from typing import Any
 
 import pytest
@@ -31,8 +32,6 @@ from tap_grid.tests.test_history_timeline import BOTH_DBS, LINK, _create, _ctx, 
 from tap_grid.tests.test_history_timelines import _leaf
 
 pytestmark = pytest.mark.django_db(transaction=True, databases=BOTH_DBS)
-
-AC = {n: pytest.mark.spec(f"req-grid-history-query-{n}") for n in range(1, 13)}
 
 
 @pytest.fixture
@@ -59,7 +58,7 @@ def _filtered(whole: Timeline, keep: Any) -> list[Any]:
     return [e for e in whole.entries if keep(e)]
 
 
-@AC[1]
+@pytest.mark.spec("req-grid-history-query-1")
 def test_a_window_keeps_what_was_recorded_after_its_start_and_by_its_end() -> None:
     node, at = _five_versions()
     window = timeline(node, recorded_after=at[0], as_of=at[2])
@@ -70,7 +69,7 @@ def test_a_window_keeps_what_was_recorded_after_its_start_and_by_its_end() -> No
     assert [e.version for e in window.entries + later.entries] == [2, 3, 4, 5]
 
 
-@AC[2]
+@pytest.mark.spec("req-grid-history-query-2")
 def test_as_of_keeps_what_was_recorded_by_then_and_its_last_is_the_version_in_force() -> None:
     node, at = _five_versions()
     whole = timeline(node)
@@ -84,7 +83,7 @@ def test_as_of_keeps_what_was_recorded_by_then_and_its_last_is_the_version_in_fo
     assert timeline(node, as_of=between).entries == whole.entries[:3]
 
 
-@AC[3]
+@pytest.mark.spec("req-grid-history-query-3")
 def test_the_bounds_compose_and_change_nothing_in_the_entries_they_keep(moment_on_observed_at: None) -> None:
     node = _create("composed", observed_at="2026-01-10T00:00:00Z")
     _patch(node, description="b")
@@ -110,7 +109,7 @@ def test_the_bounds_compose_and_change_nothing_in_the_entries_they_keep(moment_o
     assert with_fields.entries[0].changed == whole.entries[3].changed
 
 
-@AC[4]
+@pytest.mark.spec("req-grid-history-query-4")
 def test_a_subject_absent_at_as_of_is_answered_not_raised() -> None:
     retired_before = _create("retired-before")
     assert delete_node(retired_before, caller_context=_ctx()).success
@@ -140,7 +139,7 @@ def test_a_subject_absent_at_as_of_is_answered_not_raised() -> None:
     assert (answer.missing, answer.untracked) == ([], [])
 
 
-@AC[5]
+@pytest.mark.spec("req-grid-history-query-5")
 def test_a_backdated_record_is_absent_as_of_an_instant_before_it_was_recorded(moment_on_observed_at: None) -> None:
     instant = timezone.now()
     backdated = _create("backdated", observed_at="2020-06-01T00:00:00Z")
@@ -155,7 +154,7 @@ def test_a_backdated_record_is_absent_as_of_an_instant_before_it_was_recorded(mo
     assert timelines([backdated], as_of=instant, event_window=covering).absent == [str(backdated)]
 
 
-@AC[6]
+@pytest.mark.spec("req-grid-history-query-6")
 def test_many_subjects_bounded_equal_one_by_one_in_the_same_statements() -> None:
     changed = _create("changed", severity_score=1)
     leaf = _leaf("leaf")
@@ -179,7 +178,7 @@ def test_many_subjects_bounded_equal_one_by_one_in_the_same_statements() -> None
     assert statements(as_of=instant, recorded_after=instant - dt.timedelta(hours=1)) == statements()
 
 
-@AC[7]
+@pytest.mark.spec("req-grid-history-query-7")
 def test_the_counts_are_the_whole_history() -> None:
     node, at = _five_versions()
     whole = timeline(node)
@@ -192,7 +191,7 @@ def test_the_counts_are_the_whole_history() -> None:
     assert (cut.recorded_versions, len(cut.entries)) == (5, 2)
 
 
-@AC[8]
+@pytest.mark.spec("req-grid-history-query-8")
 @pytest.mark.parametrize(
     "bounds",
     [
@@ -207,6 +206,8 @@ def test_the_counts_are_the_whole_history() -> None:
         {"actors": "admin"},
         {"actors": 7},
         {"batch_ids": str(uuid.uuid4())},
+        {"actors": 1.5},
+        {"batch_ids": 1.5},
     ],
 )
 def test_a_bad_bound_raises_before_any_read(bounds: dict[str, Any]) -> None:
@@ -217,7 +218,22 @@ def test_a_bad_bound_raises_before_any_read(bounds: dict[str, Any]) -> None:
         assert not captured.captured_queries
 
 
-@AC[9]
+@pytest.mark.spec("req-grid-history-query-8")
+def test_bounds_compare_as_instants_across_a_daylight_saving_rollback() -> None:
+    """01:45 before the rollback is earlier than 01:15 after it, though its wall time is later."""
+    zone = zoneinfo.ZoneInfo("America/New_York")
+    earlier = dt.datetime(2026, 11, 1, 1, 45, tzinfo=zone)
+    later = dt.datetime(2026, 11, 1, 1, 15, tzinfo=zone, fold=1)
+    node = _create("rollback")
+    assert timeline(node, recorded_after=earlier, as_of=later).entries == []
+    assert timeline(node, event_window=(earlier, later)).entries == []
+    with pytest.raises(ValueError):
+        timeline(node, recorded_after=later, as_of=earlier)
+    with pytest.raises(ValueError):
+        timeline(node, event_window=(later, earlier))
+
+
+@pytest.mark.spec("req-grid-history-query-9")
 def test_a_bounded_read_is_a_history_read(as_actor: Any) -> None:  # noqa: F811
     node = _create("guarded")
     instant = timezone.now()
@@ -231,7 +247,7 @@ def test_a_bounded_read_is_a_history_read(as_actor: Any) -> None:  # noqa: F811
         assert not captured.captured_queries
 
 
-@AC[10]
+@pytest.mark.spec("req-grid-history-query-10")
 def test_no_second_read_path() -> None:
     for retired in ("between", "latest_before", "as_of"):
         assert not hasattr(HistoryService, retired)
@@ -244,7 +260,7 @@ def test_no_second_read_path() -> None:
     )
 
 
-@AC[11]
+@pytest.mark.spec("req-grid-history-query-11")
 def test_first_and_last_are_the_ends_of_the_entries() -> None:
     node, at = _five_versions()
     whole = timeline(node)
@@ -253,7 +269,7 @@ def test_first_and_last_are_the_ends_of_the_entries() -> None:
     assert (window.first, window.last) == (whole.entries[1], whole.entries[3])
 
 
-@AC[12]
+@pytest.mark.spec("req-grid-history-query-12")
 def test_actor_and_batch_filters(as_actor: Any) -> None:  # noqa: F811
     first_batch = str(uuid.uuid7())
     made = create_node("grid_fixtures__node", {"name": "who"}, caller_context=CallerContext(batch_id=first_batch))

@@ -675,19 +675,24 @@ def _identity_key(value: Any) -> Any:
 
 
 def _zoned(name: str, value: Any) -> dt.datetime:
-    """A bound as a zoned ``datetime``, or ``ValueError`` naming it (req-grid-history-query rule 8)."""
+    """A bound as a zoned ``datetime`` in UTC, or ``ValueError`` naming it (req-grid-history-query rule 8).
+
+    It is converted to UTC so that two bounds compare as instants: Python compares two values that
+    share a ``tzinfo`` by wall time and ignores ``fold``, which misorders the repeated hour of a
+    daylight-saving rollback.
+    """
     if not isinstance(value, dt.datetime):
         raise ValueError(f"{name} must be a datetime, not {type(value).__name__}")
     if value.utcoffset() is None:
         raise ValueError(f"{name} must carry a time zone; got the naive {value.isoformat()}")
-    return value
+    return value.astimezone(dt.UTC)
 
 
 def _identities(name: str, values: Iterable[Any] | None) -> frozenset[Any] | None:
     """An ``actors`` or ``batch_ids`` filter as a set of keys; a single value raises (rule 8)."""
     if values is None:
         return None
-    if isinstance(values, (str, bytes, int, uuid.UUID)):
+    if isinstance(values, (str, bytes, int, float, uuid.UUID)) or not isinstance(values, Iterable):
         raise ValueError(f"{name} must be a collection, not the single value {values!r}")
     return frozenset(_identity_key(v) for v in values)
 
@@ -705,7 +710,7 @@ class _Bounds:
     def keeps(self, entry: HistoryEntry) -> bool:
         """Whether ``entry`` passes every bound and filter given (rules 1 to 3).
 
-        TAP-IMPLEMENTS: req-grid-history-query@c1afcad71eff/a29127499f89 (derivation) — the one place a history entry
+        TAP-IMPLEMENTS: req-grid-history-query@515014c51048/a29127499f89 (derivation) — the one place a history entry
             is kept or dropped by time, event time, actor or batch.
         """
         if self.as_of is not None and entry.recorded_at > self.as_of:
@@ -732,7 +737,7 @@ def _bounds(
     """Rule 8: the bounds checked, before any read, or ``ValueError`` naming the bad one."""
     if as_of is None and recorded_after is None and event_window is None and actors is None and batch_ids is None:
         return _UNBOUNDED  # rule 10: a call with no bound builds exactly what it built before
-    upper =None if as_of is None else _zoned("as_of", as_of)
+    upper = None if as_of is None else _zoned("as_of", as_of)
     lower = None if recorded_after is None else _zoned("recorded_after", recorded_after)
     if upper is not None and lower is not None and not lower < upper:
         raise ValueError(f"recorded_after must be before as_of; got {lower.isoformat()} and {upper.isoformat()}")
@@ -832,7 +837,7 @@ def timeline(
 ) -> Timeline:
     """One node's or edge's versions, in the order TAP wrote them (req-grid-history-timeline).
 
-    TAP-IMPLEMENTS: req-grid-history-timeline@6e121791a49a/d7ec36d662dd (derivation) — the single history-read path a
+    TAP-IMPLEMENTS: req-grid-history-timeline@c1baa7e7b30d/d7ec36d662dd (derivation) — the single history-read path a
         module Search calls and a later Gryphon construct would wrap.
 
     Args:
@@ -950,7 +955,7 @@ def timelines(
     in the answer is the one :func:`timeline` returns for that subject, read by the same
     reader and built by the same builder. The subjects are not split and nothing is capped.
 
-    TAP-IMPLEMENTS: req-grid-history-timelines@8effde458b0b/d5c936b87c4c (derivation) — the one many-subject
+    TAP-IMPLEMENTS: req-grid-history-timelines@c596c269861f/d5c936b87c4c (derivation) — the one many-subject
         history read; every subject is answered from here.
     TAP-IMPLEMENTS: req-grid-service-read-many@6176de57aa25/d5c936b87c4c (derivation) — the first read built
         to the many-subject convention.
