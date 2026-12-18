@@ -68,7 +68,10 @@ _cache: dict[tuple[str, str], _Cached] = {}
 
 
 def _https(url: str) -> bool:
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:  # an unparseable URL (e.g. an unclosed IPv6 bracket) is not an https URL
+        return False
     return parts.scheme == "https" and bool(parts.hostname)
 
 
@@ -95,17 +98,32 @@ def _fetch_and_parse(metadata_url: str, entity_id: str) -> IdpBlock:
 
     if not _https(metadata_url):
         raise SamlMetadataUnavailable("the metadata URL is not https")
+    # The timeout bounds each connect and each read; the deadline stops reading once 10 s have passed since
+    # the fetch started, so an IdP that trickles bytes cannot stretch it read by read. A read already
+    # waiting still ends at its own timeout (req-tap-auth-saml-provider-6).
+    deadline = time.monotonic() + METADATA_FETCH_TIMEOUT_SECONDS
     try:
-        response = requests.get(metadata_url, timeout=METADATA_FETCH_TIMEOUT_SECONDS, allow_redirects=False)
+        with requests.get(
+            metadata_url, timeout=METADATA_FETCH_TIMEOUT_SECONDS, allow_redirects=False, stream=True
+        ) as response:
+            if response.is_redirect or 300 <= response.status_code < 400:
+                raise SamlMetadataUnavailable(
+                    f"the metadata URL redirects (HTTP {response.status_code}); redirects are refused"
+                )
+            if response.status_code != 200:
+                raise SamlMetadataUnavailable(f"HTTP {response.status_code}")
+            chunks: list[bytes] = []
+            # requests' default chunk size, not chunk_size=None: with None, urllib3 reads a non-chunked body
+            # in one call, and the deadline below would only be checked after the whole body arrived.
+            for chunk in response.iter_content():
+                if time.monotonic() > deadline:
+                    raise SamlMetadataUnavailable(
+                        f"the fetch took longer than {METADATA_FETCH_TIMEOUT_SECONDS} seconds"
+                    )
+                chunks.append(chunk)
     except requests.RequestException as exc:
         raise SamlMetadataUnavailable(f"fetch failed ({type(exc).__name__})") from None
-    if response.is_redirect or 300 <= response.status_code < 400:
-        raise SamlMetadataUnavailable(
-            f"the metadata URL redirects (HTTP {response.status_code}); redirects are refused"
-        )
-    if response.status_code != 200:
-        raise SamlMetadataUnavailable(f"HTTP {response.status_code}")
-    return parse_idp(response.content, entity_id)
+    return parse_idp(b"".join(chunks), entity_id)
 
 
 def parse_idp(document: bytes, entity_id: str) -> IdpBlock:
@@ -129,7 +147,24 @@ def parse_idp(document: bytes, entity_id: str) -> IdpBlock:
         cert = certs[0] if certs else ""
     if not cert:
         raise SamlMetadataUnavailable("the metadata carries no signing certificate")
+    if not _is_x509(cert):
+        raise SamlMetadataUnavailable("the metadata's signing certificate is not a valid X.509 certificate")
     return IdpBlock(entity_id=found, sso_url=sso_url, x509cert=cert)
+
+
+def _is_x509(cert: str) -> bool:
+    """Whether ``cert`` (metadata's base64 text) decodes strictly and loads as an X.509 certificate, so a
+    malformed one is refused here and never reaches the cache or the self-test's fingerprint."""
+    import base64
+    import binascii
+
+    from cryptography import x509
+
+    try:
+        x509.load_der_x509_certificate(base64.b64decode("".join(cert.split()), validate=True))
+    except binascii.Error, ValueError:
+        return False
+    return True
 
 
 def _reset_for_tests() -> None:

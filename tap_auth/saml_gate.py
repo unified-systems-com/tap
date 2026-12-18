@@ -24,8 +24,11 @@ import re
 from collections.abc import Callable
 from typing import Final
 
+from django.apps import apps
 from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import render
+
+from tap_auth.installed import SAML_APP
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +55,9 @@ class SamlGateMiddleware:
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
         match = _SAML_PATH.match(request.path_info)
-        if match is None:
+        if match is None or not apps.is_installed(SAML_APP):
+            # No saml provider on this instance: its app is not installed and its routes do not mount, so
+            # the gate parses nothing and the request falls through to the ordinary 404.
             return self.get_response(request)
         if not _request_origin_ok(request):
             logger.warning("[5a71] SAML request refused: not on the canonical origin (route=%s)", match["route"])
