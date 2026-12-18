@@ -16,7 +16,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 
 from tap_auth import saml_metadata
-from tap_auth.boot import AuthBootError, apply_saml_links, check_lockdown, providers_allowed_beside
+from tap_auth.boot import AuthBootError, apply_saml_links, check_lockdown, providers_allowed_beside, serving_section
 from tap_auth.models import ExternalIdentity, ExternalIdentityStatus
 from tap_auth.providers import build_socialaccount_providers
 from tap_auth.providers.saml import acs_url
@@ -490,6 +490,39 @@ def test_other_doors_are_closed(idp: SyntheticIdp, settings: Any) -> None:
     assert 'id="login-btn"' in client.get("/auth/passkey/login/").content.decode()
     # Control: with passkeys on, the same enrollment requests reach the view (not the guard's 404).
     assert client.post("/auth/enroll/0123456789abcdef/options/").status_code != 404
+
+
+@pytest.mark.spec("req-tap-auth-saml-lockdown-2")
+def test_an_excluded_provider_links_nobody_and_is_no_admin_path(idp: SyntheticIdp) -> None:
+    """Boot acts only on serving providers (AI review, PR# 2015 - tap)."""
+    from tap_auth.boot import _declares_admin_path
+
+    admin = [{"subject": "x-sub", "email": "x@example.test", "roles": ["tap_admin"], "reason": "x"}]
+    excluded = {**_entry(idp, links=admin), "id": "other", "also_allowed": False}
+    section = {"description": "t", "only_provider": "teleport", "providers": [_entry(idp), excluded]}
+    serving = serving_section(section)
+    assert [p["id"] for p in serving["providers"]] == ["teleport"]
+    assert not _declares_admin_path(serving)
+    apply_saml_links(serving, echo=lambda _: None)
+    assert not ExternalIdentity.objects.filter(subject="x-sub").exists()
+
+
+@pytest.mark.spec("req-tap-auth-saml-lockdown-2")
+def test_the_gate_passes_an_excluded_providers_acs_through_unparsed(
+    idp: SyntheticIdp, settings: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its routes are unmounted, so it 404s; the gate never parses for it (AI review, PR# 2015 - tap)."""
+    from django.http import HttpResponse
+    from django.test import RequestFactory
+
+    from tap_auth import saml_gate
+
+    settings.TAP_AUTH_PROVIDERS = [_entry(idp)]  # "other" was dropped by providers_allowed_beside
+    monkeypatch.setattr(saml_gate, "_algorithm_refusal", lambda *a: pytest.fail("parsed a Response"))
+    request = RequestFactory().post(
+        "/auth/saml/other/acs/", {"SAMLResponse": "PHI+"}, HTTP_HOST="x.example", secure=True
+    )
+    assert saml_gate.SamlGateMiddleware(lambda r: HttpResponse(status=404))(request).status_code == 404
 
 
 def _forms(html: str) -> list[dict[str, Any]]:

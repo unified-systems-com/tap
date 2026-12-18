@@ -669,7 +669,7 @@
       "pattern": "^[a-z][a-z0-9-]*$"
     },
     "passkeys_enabled": {
-      "description": "Whether the passkey sign-in pages serve. false: the passkey login page and its options and verify endpoints answer 404 (req-tap-auth-saml-lockdown-2). Required when only_provider is named; unstated otherwise means passkeys stay on.",
+      "description": "Whether the passkey sign-in pages serve. false: the passkey ceremony's options and verify endpoints and the passkey enrollment routes answer 404; the login page itself still serves, without a passkey control, because it carries the SAML sign-in button (req-tap-auth-saml-lockdown-2). Required when only_provider is named; unstated otherwise means passkeys stay on.",
       "type": "boolean"
     }
   }
