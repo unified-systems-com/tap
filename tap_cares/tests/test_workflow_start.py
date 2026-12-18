@@ -32,6 +32,20 @@ _REAL_PARENT_EXISTS = _context_module._parent_exists
 
 
 @pytest.fixture(autouse=True)
+def _isolated_collector_registry() -> Any:
+    """Each test starts with the collector registry as it was before it, so a registration in one test (the success
+    path's collector, or the helper's) cannot make the next test's registration fail as "already registered" when the
+    worker runs them in another order (tap#1713: a fail-then-pass flake)."""
+    from tap_cares.registry import collector_registry
+
+    before = {scope: dict(keys) for scope, keys in collector_registry.all().items()}
+    try:
+        yield
+    finally:
+        collector_registry._reset_for_testing(before)
+
+
+@pytest.fixture(autouse=True)
 def _parent_is_a_workflow_job(monkeypatch: pytest.MonkeyPatch) -> None:
     """The unit refusals run without a database; the parent check is stubbed true and tested for real in TestParent."""
     monkeypatch.setattr("tap_cares.workflows.context._parent_exists", lambda parent_run_id: True)

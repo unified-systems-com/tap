@@ -317,7 +317,7 @@
           "type": "integer",
           "minimum": 1
         },
-        "signing_key_secret": {
+        "signing_key_ref": {
           "description": "Key, in the 'auth' secret scope, of the install secret holding the RSA private key that signs ID tokens (kind 'oidc_signing_key', at least 2048 bits). Never in a profile or settings file (req-tap-auth-oauth-server).",
           "type": "string",
           "pattern": "^[a-z][a-z0-9-]*$"
@@ -337,7 +337,7 @@
         "required": [
           "access_token_lifetime_seconds",
           "refresh_token_lifetime_seconds",
-          "signing_key_secret"
+          "signing_key_ref"
         ]
       }
     },

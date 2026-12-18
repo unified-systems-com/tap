@@ -52,7 +52,7 @@ def test_the_probe_is_healthy_while_the_server_is_off(settings: Any) -> None:
 def test_the_probe_names_a_missing_key_and_its_fix(settings: Any, tmp_path: Path) -> None:
     from tap_auth.idp_adapter import _configured_private_keys
 
-    settings.TAP_AGENT_OAUTH = {"enabled": True, "signing_key_secret": "agent-oauth-dev"}
+    settings.TAP_AGENT_OAUTH = {"enabled": True, "signing_key_ref": "agent-oauth-dev"}
     settings.TAP_SECRETS_ROOT = str(tmp_path)
     _configured_private_keys.cache_clear()
     try:
@@ -68,7 +68,7 @@ def test_core_dev_agent_turns_the_server_on_with_the_shared_dev_key() -> None:
 
     profile = json.loads((REPO / "boot" / "core_dev_agent.boot.json").read_text())
     block = profile["auth"]["agent_oauth"]
-    assert block["enabled"] is True and block["signing_key_secret"] == "agent-oauth-dev"
+    assert block["enabled"] is True and block["signing_key_ref"] == "agent-oauth-dev"
     assert (block["access_token_lifetime_seconds"], block["refresh_token_lifetime_seconds"]) == (3600, 2592000)
     declared = profile["secrets"][0]
     assert (declared["scope"], declared["key"], declared["kind"]) == ("auth", "agent-oauth-dev", "oidc_signing_key")

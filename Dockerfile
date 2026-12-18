@@ -140,7 +140,8 @@ WORKDIR /app
 #   SAML signature checking (tap_auth/specs/spec-tap-auth-saml-v0.md, req-tap-auth-saml-dependency):
 #   `xmlsec` and `lxml` build --no-binary like `cryptography`, so their wheels' bundled OpenSSL
 #   and libxml2 never load. In every image (owner ruling S1); imported only where a record names a
-#   `saml` provider.
+#   `saml` provider. These system packages land one image ahead of the Python bindings (tap#1985),
+#   so a stack that syncs the bindings on the published image can build them (owner ruling Q220a).
 #   - xmlsec, xmlsec-openssl: libxmlsec1 and its OpenSSL crypto backend. Both link
 #     `so:libcrypto.so.4` (APKINDEX, 1.3.13-r1), the one OpenSSL line below; python-xmlsec links
 #     the openssl backend directly, so no crypto library is loaded by name at run time.
