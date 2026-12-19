@@ -116,27 +116,41 @@ class TestBootRecordPinsAreWatched:
         )
 
 
+def _name_matches(pattern: str, package: str) -> bool | None:
+    """Exact names and a trailing `/**` prefix glob; None for any other glob or `/regex/` form."""
+    if pattern.endswith("/**") and not any(c in pattern[:-3] for c in "*?[]{}!"):
+        return package.startswith(pattern[:-2])
+    if pattern.startswith(("/", "!")) or any(c in pattern for c in "*?[]{}"):
+        return None
+    return package == pattern
+
+
 def _rules_for(config: dict[str, Any], manager: str, datasource: str, package: str) -> list[dict[str, Any]]:
     """The packageRules that select one dependency, in file order (later rules win in Renovate).
 
-    Covers the three selectors this config uses: an exact `matchPackageNames` entry or a
-    trailing `/**` prefix glob, `matchManagers` and `matchDatasources`. A rule using any
-    other selector is treated as not matching.
+    Evaluates `matchManagers`, `matchDatasources` and `matchPackageNames` (exact names or a
+    trailing `/**` prefix glob). A rule those selectors do not rule out, but which carries any
+    other `match*`/`exclude*` selector or a name pattern this helper cannot evaluate, FAILS
+    the test rather than being skipped: such a rule may select this dependency (for example a
+    later `matchUpdateTypes: ["minor"]` rule regrouping it), and skipping it would pass blind.
     """
     known = {"matchPackageNames", "matchManagers", "matchDatasources"}
     selected = []
     for rule in config.get("packageRules", []):
-        if any(key.startswith("match") and key not in known for key in rule):
-            continue
         if "matchManagers" in rule and manager not in rule["matchManagers"]:
             continue
         if "matchDatasources" in rule and datasource not in rule["matchDatasources"]:
             continue
         names = rule.get("matchPackageNames")
-        if names is not None and not any(
-            package == n or (n.endswith("/**") and package.startswith(n[:-2])) for n in names
-        ):
-            continue
+        if names is not None:
+            verdicts = [_name_matches(n, package) for n in names]
+            if None in verdicts:
+                pytest.fail(f"cannot evaluate matchPackageNames {names} for {package}; extend _rules_for")
+            if not any(verdicts):
+                continue
+        unknown = sorted(k for k in rule if k.startswith(("match", "exclude")) and k not in known)
+        if unknown:
+            pytest.fail(f"a packageRule that may select {package} uses {unknown}; extend _rules_for to evaluate it")
         selected.append(rule)
     return selected
 
