@@ -109,9 +109,9 @@ RUN for i in 1 2 3; do \
       if apk add --no-cache \
     nginx-mainline=1.31.11-r0 \
     nginx-mainline-config=1.31.11-r0 \
-    openssl-4.0=4.0.4-r4 \
-    openssl-4.0-libcrypto=4.0.4-r4 \
-    openssl-4.0-libssl=4.0.4-r4 \
+    openssl-4.0=4.0.4-r6 \
+    openssl-4.0-libcrypto=4.0.4-r6 \
+    openssl-4.0-libssl=4.0.4-r6 \
       ; then break; fi; \
       echo "apk add failed (attempt $i/3)" >&2; \
       if [ "$i" -eq 3 ]; then exit 1; fi; \
