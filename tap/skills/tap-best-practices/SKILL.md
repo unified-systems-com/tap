@@ -78,23 +78,35 @@ only). Rules with a candidate are the backlog for guard rails.
 
 - **Key identity on stable columns and record null for unobserved.** AGENTS.md items 4 and 5. Guard: the
   `NATURAL_KEY`-or-`KEYLESS` requirement. Audit: catalogue entries 10 and 11.
-- **Runs: a run node, plus a `run_id` field on what the run mints.** A run (a scanner pass, an evaluation run)
+- **Runs: a run node, plus a run stamp on what the run mints.** *Which stamp depends on the core you build
+  against.* Before the release that first ships `RunMinted`, a run-minted type declares its own `run_id` field (an
+  indexed UUID in its `NATURAL_KEY`), and the helper finds it by that name; follow the `add-model` and
+  `build-action` skills. From the release that first ships `RunMinted` (its rollout is stated once, in
+  `req-tap-cares-run-id`), it inherits that mixin instead, which supplies `tap_run_id`, and the plugin's minimum
+  TAP version must include that release; the rest of this bullet describes that form. Field naming follows the
+  naming-convention section of `tap_grid/specs/spec-grid-node.md` (`req-grid-node-naming`). A run (a scanner pass, an evaluation run)
   is its own node holding the run's information, with no edges to its results. Every node the run *mints*
-  carries `run_id`: the run node's entity id, a plain indexed UUID field, written once and part of the
+  carries `tap_run_id`: the run node's entity id, a plain indexed UUID field, written once and part of the
   `NATURAL_KEY`. It is not a foreign key, because there are none between typed node tables
   (`tap_grid/specs/spec-grid-service-delete.md`, "Cascade First"), and like core's batch pointers it is a plain id
   (`spec-grid-entity.md`, `req-grid-history-reobservation`). It is not a dimension either: dimensions gather
   diverse types from different plugins into one bucket, and a run's output sits in one or a few house tables.
   Nor is it an edge per result, because thousands of edges to one run node make a super-node. A persistent node
-  that many runs re-observe never carries `run_id`. Re-stamping it would hide earlier runs in history or write
-  a history row every run, so core's `last_observed_batch_id` answers which run last saw it. "Every run that
-  saw X" comes from the per-run nodes keyed on (X, run). A one-value-per-row classifier within one table, such
-  as an algorithm, is a key field too, not a dimension. The convention is canon in
+  that many runs re-observe never carries `tap_run_id`. Re-stamping it would hide earlier runs in history or
+  write a history row every run, so core's `last_observed_batch_id` answers which run last saw it. "Every run
+  that saw X" comes from the per-run nodes keyed on (X, run). A one-value-per-row classifier within one table,
+  such as an algorithm, is a key field too, not a dimension. The convention is canon in
   `tap_cares/specs/spec-tap-cares-run.md`. Plugins open their run nodes with the tap_cares run helper
   (`tap_cares.runs.open_run` on a type carrying `RunMixin`, and its handle's `submit_grift`, which stamps
-  `run_id`) rather than building run nodes by hand. *owner ruling 2026-11-25 (regscale session, Q39).* Candidate: flag an edge type
-  whose source is a run node and whose targets are minted per run, and a `run_id` written to a node that a later
-  batch re-observes.
+  `tap_run_id`) rather than building run nodes by hand. *owner ruling 2026-11-25 (regscale session, Q39).*
+  **The plugin does not declare the run field.** Its type inherits core's `RunMinted` mixin, which supplies
+  `tap_run_id`, and that inheritance is the only thing that makes a type run-minted. Core never infers it from
+  a field's name, so a plugin's own `run_id` (a vendor's run number, a scan id) stays the plugin's vocabulary,
+  and a plugin never declares a `tap_` field itself: boot refuses any `tap_` field that is not a core mixin's
+  field exactly as the mixin defined it. *owner rulings 2026-12-18, Q231a and Q238;
+  `req-tap-cares-run-id`, `req-grid-node-reserved-prefix`.* Existing types move to the mixin in one fleet bump
+  whose plugin releases ship the same day as that release (Issue# 1760 - tap). Candidate: flag an edge type whose source is a run node and whose targets are minted per
+  run, and a `tap_run_id` written to a node that a later batch re-observes.
 
 ### Dimensions and tags
 
