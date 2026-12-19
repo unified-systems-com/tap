@@ -7,9 +7,10 @@ administrator holding ``auth.manage_users``; every link and unlink writes one au
 administrator and the reason. ``manage.py link_external_identity`` and ``unlink_external_identity`` wrap it.
 
 A ``saml`` link is bound to the provider's current IdP entity ID and subject attribute; an ``idp_jwt`` link
-lives under the issuer's ``link_provider_id`` (id plus a digest of its URL and user claim). Unlinking a
-``saml`` subject also ends that user's sessions that signed in through the provider; an ``idp_jwt`` caller
-has no session, since every call carries its own token.
+lives under the issuer's ``link_provider_id`` (id plus a digest of its URL and user claim). Unlinking any
+subject rotates its user's session auth salt, which ends every session of that user on its next request,
+whichever way it signed in (req-tap-auth-saml-session-4); an ``idp_jwt`` caller has no session of its own,
+since every call carries its own token.
 
 Each provider type declares its link contract (``CONTRACTS``, owner rulings Q182 and Q184): where the subject
 comes from, what a link is bound to, and whether an email may join it. A type with no contract is never linked
@@ -158,8 +159,6 @@ def link_identity(actor: Any, *, provider_id: str, subject: str, user_id: int, r
                 subject_attribute=target.subject_attribute,
             )
         else:
-            if link.status != ExternalIdentityStatus.ACTIVE:
-                end_sessions_bound_to(link.pk)
             link.user = user
             link.status = ExternalIdentityStatus.ACTIVE
             link.idp_entity_id, link.subject_attribute = target.idp_entity_id, target.subject_attribute
@@ -175,37 +174,15 @@ def link_identity(actor: Any, *, provider_id: str, subject: str, user_id: int, r
     return link
 
 
-def end_sessions_bound_to(link_pk: int) -> int:
-    """Delete every session that signed in through link ``link_pk`` (req-tap-auth-saml-session-4).
+def unlink_identity(actor: Any, *, provider_id: str, subject: str, reason: str) -> None:
+    """Deactivate ``subject``'s link under ``provider_id`` and rotate its user's session auth salt.
 
-    Called before a deactivated link is made active again. A sign-in in flight during the unlink can save its
-    session after the unlink's own scan; the middleware ends it on its next request while the link is off, but
-    a relink first would make it valid again (AI review, PR# 2016 - tap). By the time of any relink that session
-    is saved, so this scan ends it. Returns how many it ended.
+    Both commit in one transaction, so every session of that user (any provider, passkeys too) fails Django's
+    session check on its next request, including a sign-in in flight that saves its session after the unlink: it
+    hashed the salt it read before the rotation (req-tap-auth-saml-session-4). A relink never restores an old
+    salt, so it revives nothing. An edit made directly in the admin or the database rotates nothing.
     """
-    from django.contrib.sessions.models import Session
-    from django.utils import timezone
-
-    from tap_auth.adapter import SAML_LINK_SESSION_KEY
-
-    ended = 0
-    for session in Session.objects.filter(expire_date__gte=timezone.now()):
-        if session.get_decoded().get(SAML_LINK_SESSION_KEY) == link_pk:
-            session.delete()
-            ended += 1
-    return ended
-
-
-def unlink_identity(actor: Any, *, provider_id: str, subject: str, reason: str) -> int:
-    """Deactivate ``subject``'s link under ``provider_id``; for ``saml``, end the user's sessions from it.
-
-    Returns the number of sessions ended."""
-    from django.contrib.auth import SESSION_KEY
-    from django.contrib.sessions.models import Session
-    from django.utils import timezone
-
-    from tap_auth.adapter import SAML_PROVIDER_SESSION_KEY
-    from tap_auth.models import ExternalIdentity, ExternalIdentityStatus
+    from tap_auth.models import ExternalIdentity, ExternalIdentityStatus, rotate_session_auth_salt
 
     _authorize(actor, "identity.unlink")
     if not reason.strip():
@@ -222,24 +199,15 @@ def unlink_identity(actor: Any, *, provider_id: str, subject: str, reason: str) 
             raise LinkError("this subject is not linked")
         link.status = ExternalIdentityStatus.DEACTIVATED
         link.save(update_fields=["status", "last_seen"])
-    ended = 0
-    if target.kind == "saml":
-        user_key = str(link.user.pk)
-        for session in Session.objects.filter(expire_date__gte=timezone.now()):
-            data = session.get_decoded()
-            if data.get(SESSION_KEY) == user_key and data.get(SAML_PROVIDER_SESSION_KEY) == provider_id:
-                session.delete()
-                ended += 1
+        rotate_session_auth_salt(link.user_id)
     logger.warning(
-        "[e3a2] identity unlinked: kind=%s provider=%s user=%s actor=%s sessions_ended=%d reason=%r",
+        "[e3a2] identity unlinked: kind=%s provider=%s user=%s actor=%s sessions=rotated reason=%r",
         target.kind,
         provider_id,
-        link.user.pk,
+        link.user_id,
         actor.get_username(),
-        ended,
         reason,
     )
-    return ended
 
 
 def auto_join_by_email(target: LinkTarget, *, subject: str, user: Any) -> Any | None:

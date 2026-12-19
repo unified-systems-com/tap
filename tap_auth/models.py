@@ -23,6 +23,7 @@ from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.utils.crypto import salted_hmac
 
 
 class UserKind(models.TextChoices):
@@ -101,6 +102,16 @@ class User(AbstractUser):
         related_name="deactivations_performed",
         help_text="The actor that performed the deactivation, where known.",
     )
+    session_auth_salt = models.TextField(
+        blank=True,
+        default="",
+        editable=False,
+        help_text=(
+            "Per-user salt folded into the session auth hash; rotating it ends every session of this user on its "
+            "next request (req-tap-auth-saml-session-4). Empty keeps Django's own hash. Written only by "
+            "rotate_session_auth_salt, never by a full save()."
+        ),
+    )
 
     class Meta:
         db_table = "tap_user"
@@ -137,11 +148,51 @@ class User(AbstractUser):
         — `tap_auth.sync` is the sole intended writer of built-in keys. DB
         uniqueness backs the per-key invariant independently.
         """
+        row_exists = False
         if self.pk is not None:
-            previous_key = type(self).objects.filter(pk=self.pk).values_list("tap_builtin_key", flat=True).first()
+            stored = list(type(self).objects.filter(pk=self.pk).values_list("tap_builtin_key", flat=True)[:1])
+            row_exists = bool(stored)
+            previous_key = stored[0] if stored else None
             if previous_key is not None and previous_key != self.tap_builtin_key:
                 raise ValidationError({"tap_builtin_key": "tap_builtin_key is immutable once set."})
+        # The save guard (req-tap-auth-saml-session-4): a full save of an existing row never writes the salt, so an
+        # instance read before a rotation (allauth's SocialLogin.save() on a first sign-in racing an unlink) cannot
+        # write the old salt back over it. Only an update_fields that names it does; rotate_session_auth_salt
+        # writes it with a queryset update. The row's existence is read, not taken from _state.adding: an instance
+        # built in memory with an existing pk is "adding" yet its save updates that row (AI review, PR# 2057 - tap).
+        if row_exists and not kwargs.get("force_insert") and kwargs.get("update_fields") is None:
+            deferred = self.get_deferred_fields()
+            kwargs["update_fields"] = [
+                field.name
+                for field in self._meta.concrete_fields
+                if not field.primary_key and field.name != "session_auth_salt" and field.attname not in deferred
+            ]
         super().save(*args, **kwargs)
+
+    def _get_session_auth_hash(self, secret: str | None = None) -> str:
+        """Django's session auth hash, with this user's salt folded in when it has one.
+
+        Django's ``get_user()`` compares it with the hash the session stored at sign-in, for this secret and every
+        ``SECRET_KEY_FALLBACKS`` entry, so a rotated salt ends every older session on its next request. An empty
+        salt returns Django's own hash, so the upgrade that added the salt signs nobody out.
+        """
+        if not self.session_auth_salt:
+            return str(super()._get_session_auth_hash(secret=secret))  # type: ignore[misc]  # private in django-stubs
+        return salted_hmac(
+            "tap_auth.models.User.get_session_auth_hash",
+            f"{self.password}\x00{self.session_auth_salt}",
+            secret=secret,
+            algorithm="sha256",
+        ).hexdigest()
+
+
+def rotate_session_auth_salt(user_pk: int) -> None:
+    """Give user ``user_pk`` a new session auth salt: each of their sessions ends on its next request.
+
+    A queryset update, so it never goes through ``save()`` and writes nothing else. Call it inside the transaction
+    that changes what the sessions depended on (the unlink), so both commit together (req-tap-auth-saml-session-4).
+    """
+    User.objects.filter(pk=user_pk).update(session_auth_salt=secrets.token_hex(32))
 
 
 class Capability(models.Model):
