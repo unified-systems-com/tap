@@ -48,7 +48,7 @@ A `tap_web` panel type `batch-list` (`tap_web/panels/batch_list/`), seeded by th
 | --- | --- | :---: | --- |
 | req-web-batch-viewer-roster-1 | Registered + Routed | Implemented | `batch-list` is registered; `/administrivia/batches` resolves and mounts it as the discoverable nav entry. |
 | req-web-batch-viewer-roster-2 | Lifecycle Columns | Implemented | status / started_at / closed_at render (read from `Batch` ORM, not the data envelope). |
-| req-web-batch-viewer-roster-3 | Row Click-Through | Implemented | With `detail_page_slug` set, a roster row's raw-mode `_url` is `<detail_page_slug>?<entity_id_var>=<id>`; with it unset, rows carry no `_url` and no plugin route appears in core. |
+| req-web-batch-viewer-roster-3 | Row Click-Through | Implemented | With `detail_page_slug` set, a roster row's raw-mode `_url` is `<detail_page_slug>?<entity_id_var>=<id>`; with it unset, every row carries an empty `_url` and renders inert, and no plugin route appears in core. |
 
 ### Batch Viewer Panel + Page
 ----
