@@ -689,7 +689,9 @@ _INDEX = '{"mediaType":"application/vnd.oci.image.index.v1+json"}'
 
 def _db_step() -> dict[str, Any]:
     steps = _action("ci-web-image")["runs"]["steps"]
-    return next(step for step in steps if step.get("id") == "db")
+    db = next(step for step in steps if step.get("id") == "db")
+    assert isinstance(db, dict), "ci-web-image's `db` step is not a mapping"
+    return db
 
 
 def _run_stubbed(body: str, tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess[str], str, list[str]]:
