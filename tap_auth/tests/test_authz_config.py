@@ -120,8 +120,11 @@ def test_bootloader_bundle_is_exactly_the_least_privilege_set():
 
 
 def test_cares_bundles_are_least_privilege():
+    # The collector reads the history of what it wrote before (req-grid-history-read-capability.sec-2,
+    # owner ruling 2026-12-18).
     assert set(roles.role_capabilities("tap_cares.collector")) == {
         "grid.read",
+        "grid.read_history",
         "grid.write",
         "grid.import_grift",
         "grid.reconcile",

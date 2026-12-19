@@ -345,12 +345,48 @@ def test_the_capability_is_declared_low_risk() -> None:
 
 
 @pytest.mark.spec("req-grid-history-read-capability.sec-2")
-def test_it_is_held_by_exactly_viewer_emitter_action_and_admin() -> None:
+def test_it_is_held_by_exactly_viewer_collector_emitter_action_and_admin() -> None:
     holders = {key for key in roles.ROLES if caps.READ_HISTORY_CAPABILITY in roles.role_capabilities(key)}
-    assert holders == {"tap_viewer", "tap_cares.emitter", "tap_cares.action", "tap_admin"}
+    assert holders == {"tap_viewer", "tap_cares.collector", "tap_cares.emitter", "tap_cares.action", "tap_admin"}
     listed = {key for key, spec in roles.ROLES.items() if not spec.is_wildcard and key in holders}
-    assert listed == {"tap_viewer", "tap_cares.emitter", "tap_cares.action"}
+    assert listed == {"tap_viewer", "tap_cares.collector", "tap_cares.emitter", "tap_cares.action"}
     assert roles.ROLES["tap_admin"].is_wildcard
+
+
+@pytest.mark.django_db(transaction=True, databases=BOTH_DBS)
+class TestProgramActors:
+    """The built-in program actors as sync binds them, not a hand-built group."""
+
+    @pytest.mark.spec("req-grid-history-read-capability.sec-2")
+    def test_the_collector_reads_a_timeline(self) -> None:
+        """A collector reconciles against what it wrote before (owner ruling 2026-12-18)."""
+        from tap_auth.actors import COLLECTOR, get_builtin_actor
+
+        entity_id = _create("collected")
+        _patch(entity_id, description="closed")
+        saved = get_caller_context()
+        set_caller_context(CallerContext(user=get_builtin_actor(COLLECTOR)))
+        try:
+            result = timeline(entity_id)
+        finally:
+            set_caller_context(saved)
+        assert [e.version for e in result.entries] == [1, 2]
+        assert result.complete is True
+
+    @pytest.mark.spec("req-grid-history-read-capability.sec-2")
+    @pytest.mark.spec("req-grid-history-read-capability.sec-5")
+    def test_the_scheduler_is_still_refused(self) -> None:
+        """A program actor without the grant is refused, naming the capability."""
+        from tap_auth.actors import SCHEDULER, get_builtin_actor
+
+        entity_id = _create("scheduled")
+        saved = get_caller_context()
+        set_caller_context(CallerContext(user=get_builtin_actor(SCHEDULER)))
+        try:
+            with pytest.raises(PermissionDenied, match=caps.READ_HISTORY_CAPABILITY):
+                timeline(entity_id)
+        finally:
+            set_caller_context(saved)
 
 
 @pytest.mark.django_db(databases=BOTH_DBS)
