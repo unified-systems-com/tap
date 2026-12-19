@@ -53,7 +53,8 @@ def _copies(model: type[models.Model], entity_id: Any) -> tuple[Any, Any]:
 
 
 def _spine(entity_id: Any) -> tuple[Any, Any]:
-    return tuple(Entity.objects.filter(pk=entity_id).values_list("deleted_at", "dimensions").get())
+    deleted_at, dimensions = Entity.objects.filter(pk=entity_id).values_list("deleted_at", "dimensions").get()
+    return deleted_at, dimensions
 
 
 def _sql(statement: str, params: list[Any] | None = None) -> list[tuple[Any, ...]]:

@@ -355,7 +355,9 @@ def test_the_entrypoint_refuses_an_unknown_argument() -> None:
 
 def _step(workflow: Path, job: str, step_id: str) -> dict[str, Any]:
     jobs = yaml.safe_load(_text(workflow))["jobs"]
-    return next(s for s in jobs[job]["steps"] if s.get("id") == step_id)
+    step = next(s for s in jobs[job]["steps"] if s.get("id") == step_id)
+    assert isinstance(step, dict), f"{workflow.name} {job}.{step_id} is not a mapping"
+    return step
 
 
 def _plan(tmp_path: Path, with_edge: bool) -> dict[str, Any]:
