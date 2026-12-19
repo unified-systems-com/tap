@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.9.1](https://github.com/unified-systems-com/tap/compare/v0.9.0...v0.9.1) (2026-12-19)
+
+
+### Features
+
+* **auth:** the collector role holds grid.read_history ([9b183c6](https://github.com/unified-systems-com/tap/commit/9b183c6127f838c4238f3ee444529709392ef825))
+* **auth:** the collector role holds grid.read_history [via agent-ad0a2f82da8310e4c] ([6064aed](https://github.com/unified-systems-com/tap/commit/6064aed623bf0d6a7863943c1465df0e3dee9ab2))
+
+
+### Bug Fixes
+
+* **auth:** the one-time session cleanup moves to its own migration, 0007 ([da6919c](https://github.com/unified-systems-com/tap/commit/da6919ca9e01dca7c85c5e8fbca49ee66edafbf1))
+* **auth:** the save guard reads whether the row exists, and a rollback ends rotated users' sessions (PR [#2057](https://github.com/unified-systems-com/tap/issues/2057) review, round 2) ([46c2b4b](https://github.com/unified-systems-com/tap/commit/46c2b4b4a16a3c271f5c96dc1977908e3b6582ee))
+* **auth:** unlinking rotates the user's session auth salt, replacing the SAML session middleware and the session scan ([6e9e564](https://github.com/unified-systems-com/tap/commit/6e9e564998815ab1282f6fb5bb617b5781e4eb01))
+* **auth:** unlinking rotates the user's session auth salt, replacing the SAML session middleware and the session scan [via tap-auth] ([c06cf1f](https://github.com/unified-systems-com/tap/commit/c06cf1f2cf4313b12bd41cb4442302a923aec522))
+* **drive-browser:** give Chromium the dead proxy as its own switches so route.fetch reaches the stack [via drive2052] ([4f6bebc](https://github.com/unified-systems-com/tap/commit/4f6bebc17a43e36ffdc7402656c83a59d5db8368))
+
+
+### Documentation
+
+* **auth:** state the collector's history grant at its real reach ([fb9c9b3](https://github.com/unified-systems-com/tap/commit/fb9c9b31058da8d56a1e630c1af5be704af73e5b))
+
 ## [0.9.0](https://github.com/unified-systems-com/tap/compare/v0.8.0...v0.9.0) (2026-12-18)
 
 
