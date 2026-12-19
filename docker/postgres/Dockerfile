@@ -104,13 +104,13 @@ RUN for i in 1 2 3; do \
     postgresql-18-client=18.7-r3 \
     postgresql-18-oci-entrypoint=18.7-r3 \
     libpq-18=18.7-r3 \
-    krb5-libs=1.22.3-r0 \
+    krb5-libs=1.22.5-r0 \
     libldap-2.7=2.7.2-r2 \
     pg_cron-18=1.6.8-r2 \
     gosu \
-    openssl-4.0=4.0.4-r4 \
-    openssl-4.0-libcrypto=4.0.4-r4 \
-    openssl-4.0-libssl=4.0.4-r4 \
+    openssl-4.0=4.0.4-r6 \
+    openssl-4.0-libcrypto=4.0.4-r6 \
+    openssl-4.0-libssl=4.0.4-r6 \
     bash \
     tzdata \
       ; then break; fi; \
