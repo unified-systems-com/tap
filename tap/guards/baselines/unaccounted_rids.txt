@@ -185,7 +185,6 @@ req-web-batch-viewer-header
 req-web-batch-viewer-nodes
 req-web-batch-viewer-panel
 req-web-batch-viewer-purges
-req-web-batch-viewer-roster
 req-web-editor-fields
 req-web-editor-form.sec
 req-web-editor-graph
