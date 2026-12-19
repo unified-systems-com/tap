@@ -70,6 +70,23 @@
       groupName: "base-image digests",
     },
     {
+      // The uv binary (the root Dockerfile's `COPY --from=ghcr.io/astral-sh/uv:<tag>@<digest>`)
+      // is a dockerfile dependency, so the rule above would fold it into the daily digest PR.
+      // It must not ride there: pyproject's `[tool.uv] required-version` bounds uv to one minor
+      // and CI and plugin CI install the uv it names, so a uv minor in the digest group fails
+      // every image build at `uv sync --frozen` and holds the wolfi patch stream hostage with it.
+      // Its own group keeps every uv release visible as its own reviewable PR. It is not
+      // capped with allowedVersions: a cap would hide the next minor, the same silent freeze
+      // the lockFileMaintenance block below exists to prevent.
+      matchManagers: ["dockerfile"],
+      matchPackageNames: ["ghcr.io/astral-sh/uv"],
+      groupName: "uv binary",
+      groupSlug: "uv",
+      prBodyNotes: [
+        "A uv MINOR bump (0.N to 0.N+1) also moves `[tool.uv] required-version` in pyproject.toml, in this same PR; tap/tests/test_python_uv_pins.py checks the two agree, and plugin CI installs the uv that pin names. Read the uv release notes for changes to existing installs or plugin CI and say so at the top of the PR body. A patch or digest bump needs neither.",
+      ],
+    },
+    {
       // The apk datasource (Renovate 44.63.0+; confirmed available at our pinned 44.103.1)
       // reads a Wolfi/Alpine repo's APKINDEX directly. Without a registryUrl the dockerfile
       // manager skips every `pkg=version` apk pin with skipReason: unknown-registry — this is

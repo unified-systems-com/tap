@@ -114,3 +114,49 @@ class TestBootRecordPinsAreWatched:
             f"the Renovate manager matches {matched} of {declared} commit-pinned git sources in "
             f"boot/. A pattern that stops matching reports no updates forever, silently (tap#635)."
         )
+
+
+def _rules_for(config: dict[str, Any], manager: str, datasource: str, package: str) -> list[dict[str, Any]]:
+    """The packageRules that select one dependency, in file order (later rules win in Renovate).
+
+    Covers the three selectors this config uses: an exact `matchPackageNames` entry or a
+    trailing `/**` prefix glob, `matchManagers` and `matchDatasources`. A rule using any
+    other selector is treated as not matching.
+    """
+    known = {"matchPackageNames", "matchManagers", "matchDatasources"}
+    selected = []
+    for rule in config.get("packageRules", []):
+        if any(key.startswith("match") and key not in known for key in rule):
+            continue
+        if "matchManagers" in rule and manager not in rule["matchManagers"]:
+            continue
+        if "matchDatasources" in rule and datasource not in rule["matchDatasources"]:
+            continue
+        names = rule.get("matchPackageNames")
+        if names is not None and not any(
+            package == n or (n.endswith("/**") and package.startswith(n[:-2])) for n in names
+        ):
+            continue
+        selected.append(rule)
+    return selected
+
+
+def test_uv_is_grouped_apart_from_the_daily_digest_refresh(config) -> None:
+    """A uv minor must never ride the base-image digest group (tap#2019).
+
+    pyproject's `[tool.uv] required-version` bounds uv to one minor, so a uv minor folded into
+    the daily wolfi-base PR failed every image build at `uv sync --frozen` and blocked the
+    digest refresh with it.
+    """
+    rules = _rules_for(config, "dockerfile", "docker", "ghcr.io/astral-sh/uv")
+    groups = [rule["groupName"] for rule in rules if "groupName" in rule]
+    assert groups, "no packageRule gives the uv binary a group"
+    assert groups[-1] != "base-image digests", (
+        "the last rule grouping ghcr.io/astral-sh/uv puts it in the base-image digest PR; "
+        "a uv minor there fails every image build against required-version (tap#2019)"
+    )
+    assert not any(rule.get("enabled") is False or "allowedVersions" in rule for rule in rules), (
+        "uv updates must stay visible: disabling or capping them hides the next minor"
+    )
+    wolfi = _rules_for(config, "dockerfile", "docker", "cgr.dev/chainguard/wolfi-base")
+    assert [r["groupName"] for r in wolfi if "groupName" in r][-1] == "base-image digests"
