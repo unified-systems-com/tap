@@ -114,3 +114,63 @@ class TestBootRecordPinsAreWatched:
             f"the Renovate manager matches {matched} of {declared} commit-pinned git sources in "
             f"boot/. A pattern that stops matching reports no updates forever, silently (tap#635)."
         )
+
+
+def _name_matches(pattern: str, package: str) -> bool | None:
+    """Exact names and a trailing `/**` prefix glob; None for any other glob or `/regex/` form."""
+    if pattern.endswith("/**") and not any(c in pattern[:-3] for c in "*?[]{}!"):
+        return package.startswith(pattern[:-2])
+    if pattern.startswith(("/", "!")) or any(c in pattern for c in "*?[]{}"):
+        return None
+    return package == pattern
+
+
+def _rules_for(config: dict[str, Any], manager: str, datasource: str, package: str) -> list[dict[str, Any]]:
+    """The packageRules that select one dependency, in file order (later rules win in Renovate).
+
+    Evaluates `matchManagers`, `matchDatasources` and `matchPackageNames` (exact names or a
+    trailing `/**` prefix glob). A rule those selectors do not rule out, but which carries any
+    other `match*`/`exclude*` selector or a name pattern this helper cannot evaluate, FAILS
+    the test rather than being skipped: such a rule may select this dependency (for example a
+    later `matchUpdateTypes: ["minor"]` rule regrouping it), and skipping it would pass blind.
+    """
+    known = {"matchPackageNames", "matchManagers", "matchDatasources"}
+    selected = []
+    for rule in config.get("packageRules", []):
+        if "matchManagers" in rule and manager not in rule["matchManagers"]:
+            continue
+        if "matchDatasources" in rule and datasource not in rule["matchDatasources"]:
+            continue
+        names = rule.get("matchPackageNames")
+        if names is not None:
+            verdicts = [_name_matches(n, package) for n in names]
+            if None in verdicts:
+                pytest.fail(f"cannot evaluate matchPackageNames {names} for {package}; extend _rules_for")
+            if not any(verdicts):
+                continue
+        unknown = sorted(k for k in rule if k.startswith(("match", "exclude")) and k not in known)
+        if unknown:
+            pytest.fail(f"a packageRule that may select {package} uses {unknown}; extend _rules_for to evaluate it")
+        selected.append(rule)
+    return selected
+
+
+def test_uv_is_grouped_apart_from_the_daily_digest_refresh(config) -> None:
+    """A uv minor must never ride the base-image digest group (tap#2019).
+
+    pyproject's `[tool.uv] required-version` bounds uv to one minor, so a uv minor folded into
+    the daily wolfi-base PR failed every image build at `uv sync --frozen` and blocked the
+    digest refresh with it.
+    """
+    rules = _rules_for(config, "dockerfile", "docker", "ghcr.io/astral-sh/uv")
+    groups = [rule["groupName"] for rule in rules if "groupName" in rule]
+    assert groups, "no packageRule gives the uv binary a group"
+    assert groups[-1] != "base-image digests", (
+        "the last rule grouping ghcr.io/astral-sh/uv puts it in the base-image digest PR; "
+        "a uv minor there fails every image build against required-version (tap#2019)"
+    )
+    assert not any(
+        rule.get("enabled") is False or "allowedVersions" in rule for rule in rules
+    ), "uv updates must stay visible: disabling or capping them hides the next minor"
+    wolfi = _rules_for(config, "dockerfile", "docker", "cgr.dev/chainguard/wolfi-base")
+    assert [r["groupName"] for r in wolfi if "groupName" in r][-1] == "base-image digests"
