@@ -263,8 +263,7 @@ function _cellText(value, format, decimals) {
 
 function _renderColumnsTable(rows, columns, rowUrlTemplate) {
     // The row link goes on the first column marked `link: true`, else on the first column
-    // (req-viz-info-window-columns-6). The finding_id fallback of the legacy Name column does not
-    // apply here: a configured table states its own link, or has none.
+    // (req-viz-info-window-columns-6). A configured table states its own link, or has none.
     const flagged = columns.findIndex((c) => c && c.link === true);
     const linkIdx = flagged >= 0 ? flagged : 0;
     const cellClass = (c) => (c.align === "right" ? ' class="tap-info-window__cell--right"' : "");
@@ -306,25 +305,17 @@ function _renderColumnsTable(rows, columns, rowUrlTemplate) {
 }
 
 function _renderTable(rows, rowUrlTemplate) {
-    // A configured row_url_template (req-viz-info-window-row-link) takes priority
-    // over the finding_id fallback below: two badge sets from different plugins
-    // can both return a `finding_id` field, and only the template knows which
-    // route that id actually belongs to.
-    //
-    // Legacy fallback: when a row carries finding_id and no template is
-    // configured, wrap the label in a click-through to the finding profile.
-    // Styling stays inline (no underline / no link blue) — see
-    // `.tap-info-window__row-link` in panel-graph.css.
+    // A row links only through the badge set's own row_url_template
+    // (req-viz-info-window-row-link): core names no plugin's page, so a row
+    // with no template renders as plain text (tap#996). Styling stays inline
+    // (no underline / no link blue) — see `.tap-info-window__row-link` in
+    // panel-graph.css.
     const cells = rows
         .map((r) => {
             const label = _escape(r.name || r.entity_id || "");
             const templated = _buildRowUrl(rowUrlTemplate, r);
             if (templated) {
                 return `<tr><td><a class="tap-info-window__row-link" href="${templated}">${label}</a></td></tr>`;
-            }
-            if (!rowUrlTemplate && r.finding_id) {
-                const href = `/fedramp-ksi/finding?entity_id=${encodeURIComponent(r.finding_id)}`;
-                return `<tr><td><a class="tap-info-window__row-link" href="${href}">${label}</a></td></tr>`;
             }
             return `<tr><td>${label}</td></tr>`;
         })

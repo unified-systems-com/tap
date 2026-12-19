@@ -129,7 +129,7 @@ A badge set's `info_window` may declare `columns`, turning the section body from
 - Absent `columns`, the section renders exactly as before: one `Name` column with no visible header.
 - With `columns`, the section is a real `<table>` with a header row of the labels. The header stays pinned at the top of the window body while the body scrolls.
 - A cell shows the row's value for `field`. A missing, null or empty value is an empty cell, never the text `undefined`. All cell and header text is HTML-escaped.
-- The row link uses [Row Links](#row-links) unchanged, including its all-or-nothing placeholder rule, and is placed on the first column marked `link: true`, or on the first column when none is marked. The legacy `finding_id` fallback does not apply to a configured table.
+- The row link uses [Row Links](#row-links) unchanged, including its all-or-nothing placeholder rule, and is placed on the first column marked `link: true`, or on the first column when none is marked.
 - `format: number` shows a numeric value with one decimal place (a CVSS score of `9` shows `9.0`). A value that is not a number is shown as given.
 - `format: percent` shows a fraction from 0 to 1 as a percentage (`0.0004` shows `0.04%`) with `decimals` places (0 to 6, default 2). A value outside 0 to 1, or not a number, is shown as given.
 - `tone_steps` (1 to 8 `{min, tone}` entries, tone one of `good`, `warn`, `bad`, `muted`, `info`) colours a numeric cell by thresholds: the first step, highest `min` first, whose `min` is at or below the value gives the tone, and `zero_tone` is the tone of exactly zero, taken instead of any step. The value is drawn as a badge (class `tap-info-window__tone--<tone>`, the tone name as its tooltip). A value below every step, or not a number, is plain text. The badge colours are `--tap-info-tone-*` tokens with light values (the table panel's tone palette) and dark values (the stat-card tone colours); `info` is the muted grey, so no tone adds a colour.
@@ -141,7 +141,7 @@ A badge set's `info_window` may declare `columns`, turning the section body from
 #### Development
 
 - A fixed cap rather than a configurable width keeps the config small; 560px fits ID, score and a wrapped title while leaving a typical graph panel visible. Long text wraps rather than widening the window further.
-- The `finding_id` fallback is left out of the columns path on purpose: it is a tracked defect (`tap#996`) awaiting removal, and a new feature should not extend it.
+- No row-linking behavior exists outside the template: core names no plugin's page (`tap#996`).
 - The `columns` shape mirrors the `{field, label}` column declaration the table panel already uses, so a plugin author who knows one recognizes the other.
 
 #### Acceptance Criteria
@@ -185,11 +185,11 @@ A badge set's `info_window` may declare a same-origin URL template that turns ea
 - `info_window.row_url_template` (optional) is a same-origin path (the pattern already enforced on `tap_web`'s table-panel `row_url_template`: must start with a single `/`, never `//`) containing `{field}` placeholders.
 - On render, every placeholder in the template must resolve to a present, non-empty value on that row, or the row renders as plain text — never a half-built URL. This mirrors `tap_web`'s `_with_row_urls` exactly (`tap_web/panels/table_panel/__init__.py`), so a plugin author who has already used the table panel's templating recognizes it here.
 - Values are URL-encoded per placeholder, so nothing a row contains can change the URL's shape.
-- A configured `row_url_template` takes priority over any other row-linking behavior: two badge sets from different plugins can both return a `finding_id` field, and only the template — not the field name — says which route it belongs to.
+- A configured `row_url_template` is the only row-linking behavior: two badge sets from different plugins can both return a `finding_id` field, and only the template — not the field name — says which route it belongs to. A badge set with no template renders plain rows.
 
 #### Development
 
-- Prior to this requirement, one caller (`fedramp_20x_ksi`) linked rows to `/fedramp-ksi/finding` whenever a row happened to carry `finding_id`, with no config and no spec coverage — a hardcoded special case in `info-window.js`, undocumented here. That fallback stays as v0's only unconfigured default (removing it is a separate, cross-plugin change, `git-serious-double-tap#11`-adjacent, not bundled into this fix); `row_url_template`, when present, bypasses it entirely so a second plugin's same-named field can't be misrouted to the first plugin's page.
+- Prior to this requirement, one caller (`fedramp_20x_ksi`) linked rows to `/fedramp-ksi/finding` whenever a row happened to carry `finding_id`, a hardcoded special case in `info-window.js`. It was removed on 2026-12-19 (`tap#996`) once no badge set relied on it: the one badge set in the fleet whose rows carry `finding_id` (git-serious-double-tap's) declares its own template.
 - Mirroring the table panel's placeholder syntax and same-origin pattern (rather than inventing a second convention) keeps the two templating surfaces interchangeable for anyone who already knows one.
 
 #### Acceptance Criteria
@@ -197,11 +197,10 @@ A badge set's `info_window` may declare a same-origin URL template that turns ea
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-viz-info-window-row-link-1 | Template Accepted | Implemented | `info_window.row_url_template` validates when present as a same-origin path with `{field}` placeholders; the schema still rejects a protocol-relative (`//`) path and any other unrecognized `info_window` key. | `tap_viz/tests/test_models.py::TestInfoWindowRowLinkSchema`. |
-| req-viz-info-window-row-link-2 | All-Or-Nothing Placeholders | Implemented | A row missing any field the template references renders as plain text, never a partially-filled URL; a configured template always wins over the pre-existing `finding_id` fallback. | `tap_viz/static/tap_viz/js/runtime/info-window.js::_buildRowUrl`. |
+| req-viz-info-window-row-link-2 | All-Or-Nothing Placeholders | Implemented | A row missing any field the template references renders as plain text, never a partially-filled URL; a row with no template renders as plain text, because core carries no fallback route. | `tap_viz/static/tap_viz/js/runtime/info-window.js::_buildRowUrl`. |
 
 #### Future
 
-- Retire the `fedramp_20x_ksi` hardcoded fallback once that plugin's own badge sets declare `row_url_template` explicitly, leaving no unconfigured default at all.
 - Row click opens the full TAP object viewer for that row's entity, for rows with no configured template.
 
 ### Window Rendering

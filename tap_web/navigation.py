@@ -233,7 +233,7 @@ def build_breadcrumb(url: str, explicit_parents: Mapping[str, str] | None = None
     # One batched query for every prefix, including the home page (slug "/").
     # Load every Page, hidden or not: the label is always the Page's name. The
     # `discoverable` flag only decides clickability, so parameterized pages
-    # (e.g. /samsite/finding, which requires an entity_id) render their name as
+    # (e.g. a profile page, which requires an entity_id) render their name as
     # plain text rather than as broken links — the same flag that gates
     # nav-index, palette, chevron popovers and column-view
     # (req-web-nav-page-discoverable-3).
