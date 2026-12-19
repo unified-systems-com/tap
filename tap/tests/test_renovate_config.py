@@ -155,8 +155,8 @@ def test_uv_is_grouped_apart_from_the_daily_digest_refresh(config) -> None:
         "the last rule grouping ghcr.io/astral-sh/uv puts it in the base-image digest PR; "
         "a uv minor there fails every image build against required-version (tap#2019)"
     )
-    assert not any(rule.get("enabled") is False or "allowedVersions" in rule for rule in rules), (
-        "uv updates must stay visible: disabling or capping them hides the next minor"
-    )
+    assert not any(
+        rule.get("enabled") is False or "allowedVersions" in rule for rule in rules
+    ), "uv updates must stay visible: disabling or capping them hides the next minor"
     wolfi = _rules_for(config, "dockerfile", "docker", "cgr.dev/chainguard/wolfi-base")
     assert [r["groupName"] for r in wolfi if "groupName" in r][-1] == "base-image digests"
