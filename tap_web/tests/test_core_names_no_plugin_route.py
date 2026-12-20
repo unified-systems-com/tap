@@ -30,6 +30,52 @@ def test_tap_web_urls_route_only_core_prefixes() -> None:
     assert not plugin, f"tap_web routes a plugin's path — seed a Page in the plugin's bundle instead: {sorted(plugin)}"
 
 
+def _declared_core_segments() -> set[str]:
+    """Top-level segments core declares: core apps' reserved prefixes, Django admin, the favicon, tap_web's own."""
+    from django.apps import apps
+
+    from tap_web.reserved import normalize_prefix
+
+    declared = {"admin", "favicon.ico"} | {c.strip("/") for c in CORE_ROUTES if c and not c.startswith("<")}
+    for config in apps.get_app_configs():
+        if config.name.startswith("tap_plugin."):
+            continue
+        for prefix in getattr(config, "reserved_url_prefixes", []) or []:
+            declared.add(normalize_prefix(prefix).lstrip("/").split("/", 1)[0])
+    return declared
+
+
+@pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-3")
+def test_root_urlconf_routes_only_declared_core_prefixes() -> None:
+    """Every top-level segment the whole root URLconf serves, through its `""` includes, is one core declares.
+
+    The guard takes core's routes from the URLconf, so this is what stops a plugin prefix added to any
+    included urlconf (not only `tap_web.urls`) from becoming "core" there.
+    """
+    from django.urls import get_resolver
+
+    from tap.guards.core_names_no_plugin import urlconf_segments
+
+    undeclared = urlconf_segments(get_resolver().url_patterns) - _declared_core_segments()
+    assert not undeclared, f"the root URLconf serves undeclared top-level prefixes: {sorted(undeclared)}"
+
+
+@pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-3")
+def test_a_plugin_prefix_inside_an_included_urlconf_is_undeclared() -> None:
+    from django.http import HttpResponse
+    from django.urls import include, path, re_path
+
+    def view(request: object) -> HttpResponse:
+        return HttpResponse()
+
+    from tap.guards.core_names_no_plugin import urlconf_segments
+
+    patterns = [path("", include([path("consumer/page/", view), re_path(r"^\.well-known/x$", view)]))]
+    segments = urlconf_segments(patterns)
+    assert segments == {"consumer", ".well-known"}
+    assert segments - _declared_core_segments() == {"consumer"}
+
+
 class _FakeBatches:
     def __init__(self, batches: list[Any]) -> None:
         self._batches = batches

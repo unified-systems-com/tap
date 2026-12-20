@@ -38,7 +38,7 @@ built its own, that is a finding. If none exists, the finding is a demand signal
 
 | RID | Name | Status | Notes |
 | --- | --- | :---: | --- |
-| req-tap-antipatterns-catalogue | [The Catalogue Is Canon](#the-catalogue-is-canon) | In Force | Stable AP ids, six parts per entry; the spec wins over any skill that cites it |
+| req-tap-antipatterns-catalogue | [The Catalogue Is Canon](#the-catalogue-is-canon) | In Force | Stable AP ids, five parts per entry; the spec wins over any skill that cites it |
 | req-tap-antipatterns-loop | [The Loop](#the-loop) | In Force | Fix, entry and guard in one PR; rulings go into canon, not notes; guard baselines cite an open issue |
 
 ---
@@ -58,10 +58,11 @@ audits cite its ids; they do not restate its rules.
   the order the `tap-conformance-audit` skill gave its categories on 2026-09-24 (PR #798), so a past
   audit report's category numbers still resolve. An entry that no longer applies is marked
   **Retired** with the reason and stays in place.
-- **Six parts per entry:** the **rule**, the **burn** (the commit, PR, issue or audit that taught it,
-  with its date, cited and not reconstructed), how to **detect** it, the **layer** that catches it,
-  and the TAP-native **fix**. Layers are `guard` (a per-commit check in `manage.py guards` and
-  `tap/tests/test_guards.py`), `review` (the human and AI review of a pull request), and `audit`
+- **Five parts per entry:** the **rule**, the **burn** (the commit, PR, issue or audit that taught it,
+  with its date, cited and not reconstructed; where no such artifact records a maintainer ruling, the
+  ruling itself, quoted and dated in the entry, and the entry says that no artifact exists), how to
+  **detect** it, the **layer** that catches it, and the TAP-native **fix**. Layers are `guard` (a
+  per-commit check in `manage.py guards` and `tap/tests/test_guards.py`), `review` (the human and AI review of a pull request), and `audit`
   (a `tap-conformance-audit` run over `origin/main`). An entry names every layer that applies.
 - **The spec wins.** The audit skill (`tap/skills/tap-conformance-audit/SKILL.md`) keeps the detection
   method: patterns, slices, output format. Where its text and an entry here disagree, this spec is
@@ -74,7 +75,7 @@ audits cite its ids; they do not restate its rules.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-antipatterns-catalogue-1 | Stable Ids | In Force | Every catalogue entry carries an `AP-<n>` id that is never renumbered or reused; a retired entry stays, marked Retired with its reason. | |
-| req-tap-antipatterns-catalogue-2 | Six Parts | In Force | Every entry states its rule, burn, detection, layer and fix; the burn cites a commit, PR, issue or audit and its date. | |
+| req-tap-antipatterns-catalogue-2 | Five Parts | In Force | Every entry states its rule, burn, detection, layer and fix. The burn cites a commit, PR, issue or audit and its date, or, where no artifact records it, a dated maintainer ruling quoted in the entry, which then says no artifact exists. | AP-20 and AP-24 are burned by their ruling alone. |
 | req-tap-antipatterns-catalogue-3 | Spec Over Skill | In Force | The audit skill cites AP ids for its categories and keeps only the method; a disagreement is fixed in the skill. | |
 
 ---
@@ -345,9 +346,10 @@ references are as of the cited revision and will drift.
   plugin must be refactored. Maintainer ruling, 2026-11-25 (Q85c): "explicit config and failing loudly
   is better than silent defaults. always." A default the maintainer names himself, documented in the
   schema and the spec, is not a silent default.
-- **Burn:** ruled on the collector run-configuration contract, where each collector either declares a
-  configuration schema or declares that it uses none, rather than having the choice inferred from a
-  missing declaration (2026-11-25).
+- **Burn:** PR #1388 (merged 2026-11-27), the run-configuration spec: "no silent defaults: every
+  component declares exactly one of CONFIG_SCHEMA (+ CONFIG_SCHEMA_VERSION) or RUN_CONFIGURATION =
+  NOT_CONFIGURABLE; registration refuses neither or both". PR #1401 (merged 2026-11-29) applied it to
+  the emitter self-test: "no self-test is a stated choice, never an inferred one."
 - **Detect:** registration or validation that falls back when an attribute is absent
   (`getattr(cls, "X", <default>)` on a declaration), "if not declared, assume".
 - **Layer:** review.
@@ -360,8 +362,9 @@ references are as of the cited revision and will drift.
   documented (the dimension's description, the owning spec's table, a shared constant), never
   enforced as a bounded list. Maintainer ruling, 2026-11-24 (Q4c): "tap conventions with open lists is
   the way."
-- **Burn:** ruled during the dimensional reload design, on whether dimension values should be a
-  bounded list (2026-11-24).
+- **Burn:** the ruling quoted above, made during the dimensional reload design on whether dimension
+  values should be a bounded list (2026-11-24). No issue or PR records it; the quoted, dated ruling is
+  the burn (`req-tap-antipatterns-catalogue-2`).
 - **Detect:** dimension declarations with a non-null `values`; enums standing in for a vocabulary that
   other plugins extend.
 - **Layer:** review.
@@ -374,7 +377,10 @@ references are as of the cited revision and will drift.
   checks itself. Maintainer ruling, 2026-11-25: "we're not creating net-new concepts unless there's a
   really good reason."
 - **Burn:** the emitter design kept growing core-side machinery (destination grants, side-effect
-  declarations, transports, digests) that added up to a second framework (2026-11-25).
+  declarations, transports, digests) that added up to a second framework (2026-11-25). PR #1401
+  (merged 2026-11-29) built the emitter self-test as a mirror of the collector self-test instead
+  (`req-tap-cares-v0-emitter-27`), and PR #1608 (merged 2026-12-04) specified actions as mirroring
+  "the collector and the emitter".
 - **Detect:** a design or PR adding a core concept with no counterpart named in the collector (or
   other existing) model.
 - **Layer:** review.
@@ -388,7 +394,8 @@ references are as of the cited revision and will drift.
   a new kind, and each branch is tested. Maintainer ruling, 2026-12-04: "building the table is
   premature optimization."
 - **Burn:** ruled while actions and receivers were being added, after a registry of component kinds
-  was proposed (2026-12-04).
+  was proposed (2026-12-04). PR #1608 (merged 2026-12-04) then added actions the ruled way, amending
+  each spec that named two component kinds, site by site.
 - **Detect:** a dict or registry keyed by kind names; a kind-dispatch refactor proposed ahead of the
   kind it serves.
 - **Layer:** review.
@@ -416,8 +423,9 @@ references are as of the cited revision and will drift.
   (Q257b): "this is by design, if there's a dependency where vdr imports compliance then vdr can use
   pages and panels from compliance, but not the other way around."
   (`req-tap-plugin-arch-core-names-no-plugin-6`.)
-- **Burn:** ruled when a FedRAMP plugin's exceptions page was built beside a compliance
-  substrate's exception register, which cannot name FedRAMP (2026-12-18).
+- **Burn:** the ruling quoted above, made when a FedRAMP plugin's exceptions page was built beside a
+  compliance substrate's exception register, which cannot name FedRAMP (2026-12-18). No tap issue or
+  PR records it; the quoted, dated ruling is the burn (`req-tap-antipatterns-catalogue-2`).
 - **Detect:** a dependency's page or panel config naming a dependent plugin; a proposal for a core
   cross-plugin slot or a "consumers" field on a dependency.
 - **Layer:** review (core already checks a page's slots exactly against its `USES_PANEL` edges).

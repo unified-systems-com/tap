@@ -11,8 +11,10 @@ What it scans, in every core root (each `tap_*` app plus the `tap` project packa
 files only (tests, fixtures and migrations are out of scope, as for every tree scanner):
 
 - **Python string literals**, read with `ast`, so comments and docstrings are never scanned.
-- **Templates** (`templates/**/*.html`), with `{# … #}`, `{% comment %}` and `<!-- -->` removed.
-- **Static JavaScript** (`static/**/*.js`), with comments removed.
+- **Templates** (`templates/**/*.html`), with `{# … #}`, `{% comment %}` and `<!-- -->` removed; quoted
+  path literals and unquoted URL attributes (`<a href=/x>`) are both read.
+- **Static JavaScript** (`static/**/*.js`), with comments removed by a scanner that reads strings,
+  template literals and regex literals as code, so a `//` inside a string never hides the rest of its line.
 - **JSON schemas and core GRIFT data** (`**/schemas/**/*.json`, `*.schema.json`, `data/*.json`):
   every string value and key, except the prose keys (`description`, `title`, `$comment`,
   `examples`).
@@ -29,7 +31,7 @@ What it flags, as `kind: literal @ file:line`:
 - **route** — an absolute path literal (`/x…`) whose first segment is not a core route. In Python
   only where the literal is used as a URL (a name, keyword or dict key containing url, href, slug,
   link, route, redirect or location, or the argument of a redirect), because Python also carries
-  filesystem paths of the same shape.
+  filesystem paths of the same shape. In JSON, any value.
 
 How the guard learns plugin slugs without core recording any (`req-tap-plugin-arch-core-names-no-plugin-5`):
 it asks the stack. `tap.plugin_testing.installed_plugin_slugs()` is the one reading of the installed
@@ -44,10 +46,12 @@ installs to test itself. They are read from that committed profile, not from a l
 
 Core routes are derived, never listed: the reserved prefixes core apps declare
 (`tap_web.reserved`), the top-level segments of the root URLconf (walking into its `""`
-includes, but never the Page catch-all), the static URL, and the slugs of the Pages core seeds from
-its own GRIFT bundles. Because `tap_web.urls` is itself one of those sources, a plugin route added to
-it would read as core here; `tap_web/tests/test_core_names_no_plugin_route.py` holds `tap_web.urls`
-to its declared core prefixes for that reason.
+includes, but never the Page catch-all), the static URL, and the slugs of the Page records (and only
+Page records) core seeds from its own GRIFT bundles. Each source is itself held: the URLconf by
+`tap_web/tests/test_core_names_no_plugin_route.py`, which pins `tap_web.urls` to its declared core
+prefixes and every top-level segment of the root URLconf to core's declared ones (so a plugin prefix
+added to any included urlconf fails there, rather than reading as core here); the bundles by this
+guard's own JSON route check, so a core bundle cannot both add a plugin route and make it core.
 
 There is no baseline. A finding is fixed in the same change, or the change does not land.
 """
@@ -75,6 +79,12 @@ _OWNED_TYPE = re.compile(r"^([a-z][a-z0-9_]*[a-z0-9])__([a-z][a-z0-9_]*)$")
 _OWNED_TYPE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])([a-z][a-z0-9_]*[a-z0-9])__([a-z][a-z0-9_]*)(?![A-Za-z0-9_])")
 #: A quoted absolute-path literal in JS or a template (the pattern the JS-only test used).
 _QUOTED_PATH = re.compile(r"""(["'`])(/[A-Za-z0-9_.\-][^"'`\s]*)\1""")
+#: An unquoted HTML attribute holding a path (`<a href=/x>`), which HTML allows and the quoted pattern misses.
+_UNQUOTED_ATTR_PATH = re.compile(
+    r"""(?<![\w-])(?:href|src|action|formaction|hx-(?:get|post|put|patch|delete)|data-[\w-]*url[\w-]*)"""
+    r"""\s*=\s*(/[A-Za-z0-9_.\-][^\s"'<>`]*)""",
+    re.IGNORECASE,
+)
 #: A Python name, keyword or key that says "this value is a URL".
 _URLISH = re.compile(r"(url|href|slug|link|route|redirect|location)", re.IGNORECASE)
 #: A Python name, keyword or key that says "this value is an entity type".
@@ -142,16 +152,20 @@ def _first_segment(route: str) -> str:
     return route.lstrip("/").split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
 
 
-def _urlconf_segments(patterns: list[Any]) -> set[str]:
+def urlconf_segments(patterns: list[Any]) -> set[str]:
+    """First literal segment of every pattern, walking into `""` includes; the Page catch-all names none.
+
+    Regex patterns are read with their escapes removed (`^\\.well-known/` is `.well-known`).
+    """
     from django.urls import URLResolver
 
     segments: set[str] = set()
     for pattern in patterns:
-        text = str(pattern.pattern).lstrip("^")
+        text = re.sub(r"\\(.)", r"\1", str(pattern.pattern).lstrip("^"))
         if text.startswith("<"):  # the Page catch-all: every path, so it names none
             continue
         if text == "" and isinstance(pattern, URLResolver):
-            segments |= _urlconf_segments(pattern.url_patterns)
+            segments |= urlconf_segments(pattern.url_patterns)
             continue
         segment = _first_segment(text)
         if segment:
@@ -166,13 +180,13 @@ def core_route_segments() -> frozenset[str]:
 
     from tap_web.reserved import normalize_prefix
 
-    segments = {"admin"} | _urlconf_segments(get_resolver().url_patterns)
+    segments = {"admin"} | urlconf_segments(get_resolver().url_patterns)
     for config in _core_app_configs():
         for prefix in getattr(config, "reserved_url_prefixes", []) or []:
             segments.add(_first_segment(normalize_prefix(prefix)))
     segments.add(_first_segment("/" + settings.STATIC_URL))
     for bundle in _core_bundle_paths():
-        for value in _json_strings_under(json.loads(bundle.read_text(encoding="utf-8")), "slug"):
+        for value in page_slugs(json.loads(bundle.read_text(encoding="utf-8"))):
             if value.startswith("/"):
                 segments.add(_first_segment(value))
     return frozenset(s for s in segments if s)
@@ -202,15 +216,26 @@ def _core_bundle_paths() -> list[Path]:
     return [p for p in _files("*.grift.json") if p.parent.name == "data"]
 
 
-def _json_strings_under(node: object, key: str) -> Iterator[str]:
+def page_slugs(node: object) -> Iterator[str]:
+    """The `slug` of every Page record in a GRIFT document, and of nothing else.
+
+    A GRIFT record is `{"entity": {"entity_type": ...}, "node": {...}}`. Only a record whose type is
+    the Page model's own carries a route; a `slug` on a panel, a Search or a config is not one, and
+    letting it in would let a core bundle declare a plugin prefix "core" by naming it anywhere.
+    """
+    from tap_web.models import Page
+
     if isinstance(node, dict):
-        for k, v in node.items():
-            if k == key and isinstance(v, str):
-                yield v
-            yield from _json_strings_under(v, key)
+        entity, record = node.get("entity"), node.get("node")
+        if isinstance(entity, dict) and isinstance(record, dict) and entity.get("entity_type") == Page.ENTITY_TYPE:
+            slug = record.get("slug")
+            if isinstance(slug, str):
+                yield slug
+        for value in node.values():
+            yield from page_slugs(value)
     elif isinstance(node, list):
         for item in node:
-            yield from _json_strings_under(item, key)
+            yield from page_slugs(item)
 
 
 class Classifier:
@@ -243,8 +268,8 @@ class Classifier:
         """A path whose first segment is a plugin slug, spelt with underscores or dashes."""
         return value.startswith("/") and _first_segment(value).replace("-", "_") in self.slugs
 
-    def text_findings(self, text: str, rel: str) -> Iterator[str]:
-        """Findings in comment-stripped template or JS text.
+    def text_findings(self, text: str, rel: str, *, html: bool = False) -> Iterator[str]:
+        """Findings in comment-stripped template or JS text; `html` also reads unquoted attribute values.
 
         The `<owner>__<name>` shape is not checked here: it is also the BEM spelling of CSS classes
         (`statcard__value`), which templates and JS carry by the hundred. The slug check covers
@@ -253,12 +278,14 @@ class Classifier:
         for match in _OWNED_TYPE_TOKEN.finditer(text):
             if self.slug(match.group(0)):
                 yield f"slug: {match.group(0)} @ {rel}:{_line(text, match.start())}"
-        for match in _QUOTED_PATH.finditer(text):
-            literal = match.group(2)
+        paths = [(m.group(2), m.start()) for m in _QUOTED_PATH.finditer(text)]
+        if html:
+            paths += [(m.group(1), m.start()) for m in _UNQUOTED_ATTR_PATH.finditer(text)]
+        for literal, offset in paths:
             if self.route_slug(literal):
-                yield f"slug: {literal} @ {rel}:{_line(text, match.start())}"
+                yield f"slug: {literal} @ {rel}:{_line(text, offset)}"
             elif self.foreign_route(literal):
-                yield f"route: {literal} @ {rel}:{_line(text, match.start())}"
+                yield f"route: {literal} @ {rel}:{_line(text, offset)}"
         for slug in self.slugs:
             for match in re.finditer(rf"""(["'`]){re.escape(slug)}\1""", text):
                 yield f"slug: {slug} @ {rel}:{_line(text, match.start())}"
@@ -273,9 +300,70 @@ def _blank(match: re.Match[str]) -> str:
     return "\n" * match.group(0).count("\n")
 
 
+#: After one of these (or at the start), a `/` opens a regular-expression literal, not a division.
+_REGEX_PRECEDERS = frozenset("(,=:[!&|?{};+-*%<>~^")
+
+
+def _skip_regex_literal(source: str, start: int) -> int:
+    """Index just past the regex literal opening at `start` (its closing `/`, then its flags)."""
+    i, in_class = start + 1, False
+    while i < len(source) and source[i] != "\n":
+        ch = source[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "[":
+            in_class = True
+        elif ch == "]":
+            in_class = False
+        elif ch == "/" and not in_class:
+            i += 1
+            while i < len(source) and source[i].isalpha():
+                i += 1
+            return i
+        i += 1
+    return i
+
+
 def strip_js_comments(source: str) -> str:
-    source = re.sub(r"/\*.*?\*/", _blank, source, flags=re.S)
-    return re.sub(r"^\s*//.*$|(?<=\s)//(?!/)[^\n]*$", "", source, flags=re.M)
+    """Remove `//` and `/* */` comments, reading strings, template literals and regex literals as code.
+
+    A `//` inside a string (`"See // notes"`) or a regex is not a comment, so the rest of its line
+    (a live link, say) is kept. Each removed comment keeps its newlines, so line numbers stay true.
+    """
+    out: list[str] = []
+    i, n = 0, len(source)
+    previous = ""  # the last non-space code character, to tell a regex literal from a division
+    while i < n:
+        ch = source[i]
+        if ch in "\"'`":
+            j = i + 1
+            while j < n and source[j] != ch:
+                if source[j] == "\\":
+                    j += 1
+                elif source[j] == "\n" and ch != "`":
+                    break  # an unterminated string ends at its line
+                j += 1
+            out.append(source[i : j + 1])
+            i, previous = j + 1, ch
+        elif source.startswith("//", i):
+            j = source.find("\n", i)
+            i = n if j < 0 else j
+        elif source.startswith("/*", i):
+            j = source.find("*/", i + 2)
+            end = n if j < 0 else j + 2
+            out.append("\n" * source.count("\n", i, end))
+            i = end
+        elif ch == "/" and (previous == "" or previous in _REGEX_PRECEDERS):
+            j = _skip_regex_literal(source, i)
+            out.append(source[i:j])
+            i, previous = j, "/"
+        else:
+            out.append(ch)
+            if not ch.isspace():
+                previous = ch
+            i += 1
+    return "".join(out)
 
 
 def strip_template_comments(source: str) -> str:
@@ -393,10 +481,12 @@ def _json_findings(classifier: Classifier, node: object, rel: str, line_of: dict
 
 def _json_value_findings(classifier: Classifier, value: str, rel: str, line_of: dict[str, int]) -> Iterator[str]:
     where = f"{rel}:{line_of.get(value, 0)}"
-    if classifier.slug(value):
+    if classifier.slug(value) or classifier.route_slug(value):
         yield f"slug: {value} @ {where}"
     elif classifier.foreign_type(value):
         yield f"type: {value} @ {where}"
+    elif classifier.foreign_route(value):
+        yield f"route: {value} @ {where}"
 
 
 def _first_lines(text: str) -> dict[str, int]:
@@ -417,7 +507,7 @@ def findings(classifier: Classifier | None = None) -> list[str]:
     for path in _files("*.html"):
         if "templates" in path.relative_to(REPO_ROOT).parts:
             text = strip_template_comments(path.read_text(encoding="utf-8"))
-            found.update(classifier.text_findings(text, path.relative_to(REPO_ROOT).as_posix()))
+            found.update(classifier.text_findings(text, path.relative_to(REPO_ROOT).as_posix(), html=True))
     for path in _files("*.js"):
         if "static" in path.relative_to(REPO_ROOT).parts:
             text = strip_js_comments(path.read_text(encoding="utf-8"))
@@ -446,7 +536,7 @@ class CoreNamesNoPluginGuard(Guard):
     def check(self) -> None:
         """Fail on any core literal that names a plugin.
 
-        TAP-IMPLEMENTS: req-tap-plugin-arch-core-names-no-plugin@e85285315bad/7f0fadb0d5b4 (enforcement) — the guard
+        TAP-IMPLEMENTS: req-tap-plugin-arch-core-names-no-plugin@451bdccc0fe4/7f0fadb0d5b4 (enforcement) — the guard
             that fails a plugin's slug, type or route named in core.
         """
         found = findings()

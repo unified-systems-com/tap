@@ -32,7 +32,7 @@ def _js(source: str, slugs: frozenset[str] = frozenset()) -> list[str]:
 
 
 def _html(source: str, slugs: frozenset[str] = frozenset()) -> list[str]:
-    return sorted(_classifier(slugs).text_findings(guard.strip_template_comments(source), "x.html"))
+    return sorted(_classifier(slugs).text_findings(guard.strip_template_comments(source), "x.html", html=True))
 
 
 @pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-2")
@@ -195,3 +195,54 @@ def test_core_routes_are_derived_from_core() -> None:
 @pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-1", "req-tap-plugin-arch-core-names-no-plugin-2")
 def test_core_names_no_plugin_today() -> None:
     assert guard.findings() == []
+
+
+@pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-2")
+def test_only_page_records_lend_their_slug_to_core_routes() -> None:
+    """A `slug` on a panel or in a config is not a route; only a Page record's slug is (review round 1)."""
+    bundle = {
+        "nodes": [
+            {"entity": {"entity_type": "page"}, "node": {"slug": "/__core-page"}},
+            {"entity": {"entity_type": "panel"}, "node": {"slug": "/consumer/page", "config": {"slug": "/other/x"}}},
+        ]
+    }
+    assert list(guard.page_slugs(bundle)) == ["/__core-page"]
+
+
+@pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-2")
+def test_json_route_values_are_flagged() -> None:
+    """A core bundle or schema naming a plugin route is a finding, so it cannot add one and call it core."""
+    bundle = {
+        "description": "/consumer/page in prose is fine",
+        "nodes": [{"node": {"config": {"row_url_template": "/consumer/page?id={entity_id}", "home": "/object/x/"}}}],
+    }
+    found = sorted(guard._json_findings(_classifier(), bundle, "x.json", {}))
+    assert found == ["route: /consumer/page?id={entity_id} @ x.json:0"]
+
+
+@pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-2")
+def test_template_unquoted_attribute_route_is_flagged() -> None:
+    source = "<a href=/consumer/page>x</a>\n<form action=/object/x/></form>\n<a class=card__head href=/panel/p/>p</a>\n"
+    assert _html(source) == ["route: /consumer/page @ x.html:1"]
+
+
+@pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-2")
+def test_js_double_slash_inside_a_string_is_not_a_comment() -> None:
+    source = (
+        'const label = "See // notes"; location.href = "/consumer/page";\n'
+        "const proto = 'http://x'; const next = '/consumer/next';\n"
+        'var re = /a\\/\\/b/; window.location = "/consumer/after-regex";\n'
+        "var t = `// not a comment ${x}`; go('/consumer/tpl'); // '/consumer/commented'\n"
+    )
+    assert _js(source) == [
+        "route: /consumer/after-regex @ x.js:3",
+        "route: /consumer/next @ x.js:2",
+        "route: /consumer/page @ x.js:1",
+        "route: /consumer/tpl @ x.js:4",
+    ]
+
+
+def test_js_comment_stripping_keeps_line_numbers() -> None:
+    stripped = guard.strip_js_comments("a(); /* one\ntwo */ b(); // c\nd();\n")
+    assert stripped.count("\n") == 3
+    assert "one" not in stripped and "c\n" not in stripped
