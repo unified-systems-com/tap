@@ -43,6 +43,7 @@ Plugins may be developed as standalone git repositories and integrated into TAP 
 | req-tap-plugin-arch-dependencies | [Plugin Dependencies](#plugin-dependencies) | Partially Implemented | Tier 0 (package deps → uv/pyproject, -1) built across the set. Tier 1/2 (-2/-3/-4) built 2026-07-02: manifest `depends_on` schema (slug + min-version + optional + note), the import-graph AST scanner (`tap/plugin_deps.py`), and the pre-boot `dependency_consistency_guard` (declared ⊇ observed, order, min-version — fail closed) are live; `samsite` declares its real edges. Only the topological-sort resolver stays deferred (declare-now, resolver-later — hand-ordering fine at N=10) |
 | req-tap-plugin-arch-skills | [Plugin Skills](#plugin-skills) | Implemented | Plugins may ship Claude Code skills for plugin-specific automation |
 | req-tap-plugin-arch-runtime | [Runtime Boundaries](#runtime-boundaries) | Implemented | TAP-facing startup behavior flows through the plugin contract |
+| req-tap-plugin-arch-core-names-no-plugin | [Core Names No Plugin](#core-names-no-plugin) | Implemented | No core code, template, static file, setting, URL or schema names a plugin's slug, route, entity type or page; the `core-names-no-plugin` guard holds it (AP-18) |
 | req-tap-plugin-arch-tests | [Testing Requirements](#testing-requirements) | Implemented | Plugins include plugin-specific tests and participate in shared validation |
 | req-tap-plugin-arch-iterative-dev | [Iterative Development](#iterative-development) | Implemented | Canonical patterns for revising GRIFT content during and after initial import |
 | req-tap-plugin-arch-python-deps | [Plugin Python Dependencies](#plugin-python-dependencies) | Implemented | Per-plugin `pyproject.toml` owns Tier-0 deps; plugins install profile-driven via the pre-boot `install` section (editable), not uv workspace membership (`members = []`). Deps resolve at install time — not in the root `uv.lock` during the transition (`github_core` declares `PyYAML`) |
@@ -1038,6 +1039,67 @@ A plugin's *configuration* is part of this boundary. A plugin must not place its
 | req-tap-plugin-arch-runtime-2 | Implementation Still Allowed | Implemented | Plugins may include ordinary implementation code behind the declared contract. | |
 | req-tap-plugin-arch-runtime-3 | Inspectable Load Shape | Implemented | A reviewer can understand the plugin's TAP-facing load shape without reading arbitrary startup logic. | |
 | req-tap-plugin-arch-runtime-4 | Self-Contained Configuration | Implemented | A plugin's configuration does not live in `docker-compose.yml`, core settings, or other shared infrastructure; plugins self-configure through plugin-owned mechanisms (v0: on-disk secrets under `TAP_SECRETS_ROOT`). | Durable on-grid plugin config is future work. |
+
+### Core Names No Plugin
+----
+RID: `req-tap-plugin-arch-core-names-no-plugin`
+
+Status: `Implemented`
+
+No `tap_*` code, template, static file, setting, URL or schema names a plugin's slug, route, entity
+type or page. Dependencies point one way: a plugin knows core, and core knows no plugin. This is
+anti-pattern AP-18 in [`specs/spec-tap-antipatterns.md`](../../specs/spec-tap-antipatterns.md).
+
+#### Implementation
+
+- **A plugin's page is a Page in its own bundle**, reached through the `tap_web` catch-all with query
+  parameters. Its links are declared on the plugin's own panel config: `row_url_template` (table
+  panel, badge-set info window), `nav_rules`, `detail_page_slug` / `entity_id_var` (batch panels).
+  Core's fallbacks are generic: a node-mode table row with no template opens `/object/`, a badge row
+  with no template is plain text, a batch row with no detail page is inert.
+- **If a plugin needs core to know about it, core needs a generic mechanism**, declared by the
+  plugin and read by core without naming it. Adding the plugin's name to core is never the fix.
+- **Core records nothing about a plugin.** Maintainer ruling, 2026-11-29 (Q96): "We never write
+  things from plugins into core." A plugin's exemptions, dispositions and reviews live in the
+  plugin's own repository; a core check that would need a plugin row in core to pass is scoped to
+  core, and the plugin-carried mechanism is follow-up work.
+- **Page reuse follows the dependency direction.** Maintainer ruling, 2026-12-18 (Q257b): "this is
+  by design, if there's a dependency where vdr imports compliance then vdr can use pages and panels
+  from compliance, but not the other way around." Core checks a page's layout slots exactly against
+  its `USES_PANEL` edges, so no plugin adds a panel to another plugin's page, and core has no
+  cross-plugin slot mechanism. A dependent plugin that wants its facts beside a dependency's page
+  gets its own page, which may embed the dependency's panels, and links the two.
+- **Exempt:** core's own fixture plugins, the plugins core's CI profile (`boot/core_ci.boot.json`)
+  installs to test itself (today `grid_fixtures`, `gryphon_playground`, `validation_sample`); and
+  plugin names used as examples in prose: comments, docstrings, spec text, and schema
+  `description` / `examples`.
+- **Enforcement:** the `core-names-no-plugin` guard (`tap/guards/core_names_no_plugin.py`) scans
+  every core root's production Python string literals (by `ast`, so never comments or docstrings),
+  templates, static JavaScript and JSON schemas. It flags an installed plugin's slug or
+  `<slug>__<type>` anywhere; a `<owner>__<type>` literal whose owner is not a core app or fixture,
+  where the literal stands for an entity type; and an absolute route whose first segment core does
+  not serve. Plugin slugs come from the stack the guard runs in
+  (`tap.plugin_testing.installed_plugin_slugs`), never from a list in core; core's routes are derived
+  from its reserved prefixes, its URLconf, its static URL and the Pages its own bundles seed. It has
+  no baseline.
+- **Known limits, stated so nobody reads the guard as total:** a bare, un-namespaced type name
+  (`vdr_finding`) is indistinguishable from any other identifier and is left to review and the audit;
+  `<owner>__<name>` is not checked in templates and JavaScript, where it is also the BEM spelling of
+  CSS classes; Python route literals are checked only where they are bound as a URL, because Python
+  also carries filesystem paths of the same shape. Because `tap_web.urls` is one of the sources
+  core's route set is derived from, `tap_web/tests/test_core_names_no_plugin_route.py` holds it to its
+  declared core prefixes separately (`-3`).
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-plugin-arch-core-names-no-plugin-1 | No Plugin Slug Or Type | Implemented | No core production literal is an installed plugin's slug or starts `<slug>__`; no core literal in an entity-type position, and no core JSON schema value, is a `<owner>__<type>` whose owner is not a core app or core fixture plugin. | Guard `core-names-no-plugin`. |
+| req-tap-plugin-arch-core-names-no-plugin-2 | No Plugin Route | Implemented | No core template, static JavaScript, or Python literal bound as a URL is an absolute route whose first segment core does not serve; core's served segments are derived from its reserved prefixes, URLconf, static URL and own Page slugs. | Guard `core-names-no-plugin`; subsumes the JS-only test of tap#996. |
+| req-tap-plugin-arch-core-names-no-plugin-3 | Core URLconf Routes Only Core Prefixes | Implemented | `tap_web.urls` routes only its declared core prefixes; every other path is a Page resolved by the catch-all. | `tap_web/tests/test_core_names_no_plugin_route.py`. |
+| req-tap-plugin-arch-core-names-no-plugin-4 | Fixtures And Prose Exempt | Implemented | Core's fixture plugins (the plugins `boot/core_ci.boot.json` installs) and plugin names in comments, docstrings and schema prose keys are not findings. | Fixture set read from the committed profile, not listed in the guard. |
+| req-tap-plugin-arch-core-names-no-plugin-5 | Core Records Nothing About A Plugin | Implemented | Core carries no plugin's slug, exemption, disposition or review; the guard learns slugs from the installed set at run time. | Maintainer ruling Q96, 2026-11-29. |
+| req-tap-plugin-arch-core-names-no-plugin-6 | Page Reuse Follows Dependency Direction | Implemented | A plugin may place the pages and panels of plugins it depends on, never the reverse; core offers no cross-plugin slot. | Maintainer ruling Q257b, 2026-12-18; slot exactness in `tap_web/models.py`. |
 
 ### Plugin Type Ownership & DB Isolation
 ----

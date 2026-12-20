@@ -4,6 +4,10 @@
 longer registers, and the `batch-list` panel linked every row to administrivia's page. A plugin's
 page is the plugin's to declare: a Page slug in its own bundle, reached by query parameters through
 the catch-all, and a link target in its own panel config.
+
+The URLconf check stays here, with its declared prefix set, rather than in the `core-names-no-plugin`
+guard: that guard derives core's routes from the URLconf, so a plugin route added to `tap_web.urls`
+would read to it as core.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ import pytest
 CORE_ROUTES = {"panel/", "object/", "__nav-index.json", "", "<path:page_slug>"}
 
 
+@pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-3")
 def test_tap_web_urls_route_only_core_prefixes() -> None:
     from tap_web.urls import urlpatterns
 
