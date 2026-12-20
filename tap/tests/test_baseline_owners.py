@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -237,7 +238,9 @@ def test_a_file_wide_baseline_has_one_owner():
 
 @pytest.mark.spec("req-dev-validation-baseline-owner-5")
 def test_every_file_in_the_baselines_directory_is_registered():
-    on_disk = {p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "tap/guards/baselines").iterdir()}
+    baselines = REPO_ROOT / "tap/guards/baselines"
+    on_disk = {p.relative_to(REPO_ROOT).as_posix() for p in baselines.rglob("*") if p.is_file()}
+    assert on_disk
     assert on_disk <= set(text_baselines(REPO_ROOT))
 
 
@@ -288,7 +291,10 @@ def test_a_baseline_outside_the_repo_is_exempt_only_inside_its_plugin_package(tm
     package = tmp_path / "site-packages/tap_plugin/acme"
     (package / "guards/baselines").mkdir(parents=True)
     inside = package / "guards/baselines/x.txt"
+    inside.write_text("# Baseline-owner: per-entry\n")
     stray = tmp_path / "elsewhere/x.txt"
+    stray.parent.mkdir()
+    stray.write_text("# Baseline-owner: per-entry\n")
 
     # Not a plugin module: no exemption, whatever the path.
     assert len(_registry(tmp_path, [("g", "some_lib.guards", inside)])) == 1
@@ -331,11 +337,28 @@ def test_an_in_repo_baseline_is_exempt_only_under_a_real_plugin_root(tmp_path):
     (repo / "plugins/acme/tap-plugin.toml").write_text("")
     (repo / "plugins/fake/guards").mkdir(parents=True)
     plugin_baseline = repo / "plugins/acme/guards/baselines/x.txt"
+    plugin_baseline.parent.mkdir(parents=True)
+    plugin_baseline.write_text("# Baseline-owner: per-entry\n")
     fake_baseline = repo / "plugins/fake/guards/x.txt"
     fake_baseline.write_text("")
     assert _registry(tmp_path, [("g", "m", plugin_baseline)]) == []
     problems = _registry(tmp_path, [("g", "m", fake_baseline)])
     assert len(problems) == 1 and "does not register it" in problems[0]
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-5")
+def test_a_missing_plugin_baseline_fails_before_any_exemption(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "plugins/acme").mkdir(parents=True)
+    (repo / "plugins/acme/tap-plugin.toml").write_text("")
+    package = tmp_path / "site-packages/tap_plugin/acme"
+    package.mkdir(parents=True)
+    identified = {"tap_plugin.acme.guards.x": package}
+
+    in_repo = _registry(tmp_path, [("g", "m", repo / "plugins/acme/guards/baselines/gone.txt")])
+    assert len(in_repo) == 1 and "does not exist" in in_repo[0]
+    installed = _registry(tmp_path, [("g", "tap_plugin.acme.guards.x", package / "gone.txt")], identified.get)
+    assert len(installed) == 1 and "does not exist" in installed[0]
 
 
 @pytest.mark.spec("req-dev-validation-baseline-owner-5")
@@ -572,10 +595,10 @@ def test_gh_lookup_reads_state_404_and_errors(monkeypatch):
     asked: list[list[str]] = []
 
     def fake(returncode: int, stdout: str = "", stderr: str = ""):
-        def run(argv: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        def run(argv: list[str], **_: object) -> SimpleNamespace:
             asked.append(argv)
-            # A test double: it builds a result object and runs nothing.
-            return subprocess.CompletedProcess(argv, returncode, stdout, stderr)  # nosemgrep
+            # gh_lookup reads only these three fields, so a plain stand-in is the whole result.
+            return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
 
         return run
 
@@ -609,7 +632,7 @@ def test_gh_lookup_refuses_an_unexpected_answer_naming_the_issue(monkeypatch, st
 
     from tap.baseline_owners import gh_lookup
 
-    monkeypatch.setattr(subprocess, "run", lambda argv, **_: subprocess.CompletedProcess(argv, 0, stdout, ""))
+    monkeypatch.setattr(subprocess, "run", lambda argv, **_: SimpleNamespace(returncode=0, stdout=stdout, stderr=""))
     with pytest.raises(LookupFailed) as caught:
         gh_lookup(TAP_2070)
     assert says in str(caught.value) and "unified-systems-com/tap#2070" in str(caught.value)

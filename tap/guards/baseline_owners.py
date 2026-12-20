@@ -1,6 +1,6 @@
 """Baseline-owner guard — `spec-dev-validation.md` (`req-dev-validation-baseline-owner`).
 
-TAP-IMPLEMENTS: req-dev-validation-baseline-owner@4db70eaedfa6/117e249c6b3f (enforcement) — the per-commit half: every
+TAP-IMPLEMENTS: req-dev-validation-baseline-owner@4db70eaedfa6/756e6fccbb05 (enforcement) — the per-commit half: every
     ratchet baseline declares a well-formed owner issue.
 
 A grandfathered violation must always be owned and visible. This guard is the offline half of
@@ -67,15 +67,24 @@ def ratchet_registry_problems(
     positively a plugin's: in this repository, under a `plugins/<slug>/` directory carrying a
     plugin manifest; outside it, inside the installed package directory of the plugin whose
     module defines the guard (`installed_plugin_dir`). Any other path outside the repository
-    fails, an in-repo baseline the registry does not know fails, and a baseline file that does
-    not exist fails (a missing file would read as an empty baseline, owned by nobody).
+    fails, and an in-repo baseline the registry does not know fails. A baseline file that does
+    not exist fails first, before any exemption, a plugin's included: a missing file would read
+    as an empty baseline, owned by nobody.
     """
     problems: list[str] = []
     for slug, module, path in ratchets:
         resolved = path.resolve()
         try:
-            rel = resolved.relative_to(repo_root.resolve()).as_posix()
+            rel: str | None = resolved.relative_to(repo_root.resolve()).as_posix()
         except ValueError:
+            rel = None
+        if not resolved.is_file():
+            problems.append(
+                f"{rel or resolved}: the `{slug}` ratchet reads a baseline that does not exist. Create it "
+                "with a `# Baseline-owner:` header (an empty per-entry baseline is the strict state)."
+            )
+            continue
+        if rel is None:
             owner = plugin_dir(module)
             if owner is not None and resolved.is_relative_to(owner):
                 continue
@@ -85,12 +94,6 @@ def ratchet_registry_problems(
             )
             continue
         if _in_repo_plugin_root(rel, repo_root):
-            continue
-        if not resolved.is_file():
-            problems.append(
-                f"{rel}: the `{slug}` ratchet reads a baseline that does not exist. Create it with a "
-                "`# Baseline-owner:` header (an empty per-entry baseline is the strict state)."
-            )
             continue
         if rel not in registered:
             problems.append(
