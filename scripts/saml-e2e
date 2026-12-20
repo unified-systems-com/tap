@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# SAML end-to-end lane (tap_auth/specs/spec-tap-auth-saml-v0.md, End-to-End Lane; owner ruling Q179).
+#
+# Brings up TAP behind its own TLS edge plus a real Keycloak IdP (docker-compose.saml-e2e.yml), then drives a
+# real browser through a SAML sign-in (tap_auth/tests/e2e_saml/drive.py): a linked user reaches a TAP session,
+# an unlinked one is refused. Opt-in: run by hand or by .github/workflows/saml-e2e.yml, never by core CI.
+#
+# Required, no defaults (an absent choice is refused, never guessed):
+#   SAML_E2E_EDGE_IMAGE   the tap-nginx image to front TAP with, built from this tree
+#                         (docker build -f docker/nginx/Dockerfile .), or a published one by digest
+#   SAML_E2E_COMPOSE_BASE the compose files under the overlay, colon-separated: CI passes
+#                         docker-compose.yml:docker-compose.ci.yml (its built tap-web:ci / tap-db:ci); a
+#                         developer passes docker-compose.yml (the session's own images from .env.local)
+#   TAP_WEB_IMAGE, TAP_DB_IMAGE, TAP_TRUSTED_PROXY_COUNT and the rest of what .env declares: pass
+#                         SAML_E2E_ENV_FILE=<file> to add a session's .env.local on top of .env
+# Optional:
+#   TAP_PLAYWRIGHT_VENV   the drive-browser venv (scripts/drive-browser install); defaults to its own path
+#   SAML_E2E_KEEP=1       leave the stack up and print where its files are, for debugging
+#
+# Everything secret is made here, into a fresh temporary directory, and removed at exit: the test CA and
+# Keycloak's certificate (openssl), the Keycloak admin and user passwords (openssl rand). Nothing is committed.
+# The stack runs as its own compose project (tap-saml-e2e) and publishes only on 127.0.0.1: the edge on 443
+# and Keycloak on 8444.
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$REPO"
+
+: "${SAML_E2E_EDGE_IMAGE:?set SAML_E2E_EDGE_IMAGE to the tap-nginx image built from this tree}"
+: "${SAML_E2E_COMPOSE_BASE:?set SAML_E2E_COMPOSE_BASE: docker-compose.yml:docker-compose.ci.yml in CI, docker-compose.yml locally}"
+VENV="${TAP_PLAYWRIGHT_VENV:-$HOME/.cache/tap-playwright/venv}"
+[ -x "$VENV/bin/python" ] || { echo "saml-e2e: no Playwright venv at $VENV; run scripts/drive-browser install" >&2; exit 2; }
+
+started=$(date +%s)
+DIR="$(mktemp -d -t tap-saml-e2e.XXXXXX)"
+[ -n "$DIR" ] && [ -d "$DIR" ] || { echo "saml-e2e: could not make a temporary directory" >&2; exit 2; }
+export SAML_E2E_DIR="$DIR"
+export COMPOSE_PROJECT_NAME=tap-saml-e2e
+export COMPOSE_FILE=$SAML_E2E_COMPOSE_BASE:docker-compose.saml-e2e.yml
+ENV_ARGS=(--env-file .env)
+[ -n "${SAML_E2E_ENV_FILE:-}" ] && ENV_ARGS+=(--env-file "$SAML_E2E_ENV_FILE")
+dc() { docker compose "${ENV_ARGS[@]}" "$@"; }
+
+cleanup() {
+  status=$?
+  if [ "${SAML_E2E_KEEP:-}" = "1" ]; then
+    echo "saml-e2e: SAML_E2E_KEEP=1, stack left up (project $COMPOSE_PROJECT_NAME), files in $DIR"
+  else
+    if [ "$status" -ne 0 ]; then
+      echo "--- web log (tail) ---"; dc logs --tail 80 web 2>/dev/null || true
+      echo "--- keycloak log (tail) ---"; dc logs --tail 40 keycloak 2>/dev/null || true
+    fi
+    dc down -v --remove-orphans >/dev/null 2>&1 || true
+    case "$DIR" in /tmp/tap-saml-e2e.*|"${TMPDIR:-/tmp}"/tap-saml-e2e.*) rm -rf -- "$DIR" ;; esac
+  fi
+  echo "saml-e2e: $(( $(date +%s) - started )) s, exit $status"
+}
+trap cleanup EXIT
+
+# --- certificates and passwords ----------------------------------------------------------------------------
+# Python verifies strictly (VERIFY_X509_STRICT): the CA must carry its CA extensions, the leaf its usages.
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=tap-saml-e2e test CA" \
+  -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+  -addext "subjectKeyIdentifier=hash" -keyout "$DIR/ca.key" -out "$DIR/ca.pem" 2>/dev/null
+openssl req -newkey rsa:2048 -nodes -subj "/CN=keycloak.e2e.test" \
+  -keyout "$DIR/keycloak.key" -out "$DIR/keycloak.csr" 2>/dev/null
+printf 'subjectAltName=DNS:keycloak.e2e.test\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\nsubjectKeyIdentifier=hash\n' > "$DIR/san.ext"
+openssl x509 -req -in "$DIR/keycloak.csr" -CA "$DIR/ca.pem" -CAkey "$DIR/ca.key" -CAcreateserial \
+  -days 1 -extfile "$DIR/san.ext" -out "$DIR/keycloak.pem" 2>/dev/null
+chmod 0644 "$DIR/keycloak.key"  # Keycloak runs as its own uid; the key exists only for this run
+
+SAML_E2E_KC_ADMIN_USER="e2e-admin"
+SAML_E2E_KC_ADMIN_PASSWORD="$(openssl rand -hex 24)"
+SAML_E2E_ADA_PASSWORD="$(openssl rand -hex 24)"
+SAML_E2E_EVE_PASSWORD="$(openssl rand -hex 24)"
+export SAML_E2E_KC_ADMIN_USER SAML_E2E_KC_ADMIN_PASSWORD SAML_E2E_ADA_PASSWORD SAML_E2E_EVE_PASSWORD
+
+mkdir -p "$DIR/import"
+sed -e "s/__ADA_PASSWORD__/$SAML_E2E_ADA_PASSWORD/" -e "s/__EVE_PASSWORD__/$SAML_E2E_EVE_PASSWORD/" \
+  tap_auth/tests/e2e_saml/realm.template.json > "$DIR/import/realm.json"
+chmod -R a+rX "$DIR"
+# The containers read only the certificates, Keycloak's key and the realm; no container mounts the CA key, so it
+# stays private to this user (AI review, PR# 2017 - tap), including on the SAML_E2E_KEEP=1 path.
+chmod 0600 "$DIR/ca.key"
+
+# --- the IdP first: TAP fetches its metadata at boot ---------------------------------------------------------
+echo "saml-e2e: starting Keycloak"
+dc up -d keycloak
+until curl -sf --cacert "$DIR/ca.pem" --resolve keycloak.e2e.test:8444:127.0.0.1 \
+    -o /dev/null https://keycloak.e2e.test:8444/realms/tap/protocol/saml/descriptor; do
+  [ "$(dc ps -q keycloak | xargs -r docker inspect -f '{{.State.Running}}')" = "true" ] \
+    || { echo "saml-e2e: Keycloak stopped before serving the realm" >&2; exit 1; }
+  sleep 2
+done
+echo "saml-e2e: Keycloak serves realm tap ($(( $(date +%s) - started )) s)"
+
+# --- TAP and its edge ----------------------------------------------------------------------------------------
+echo "saml-e2e: starting TAP (boot profile saml_e2e) behind tap-nginx"
+dc up -d db web edge
+until dc exec -T web uv run --no-sync sh -c "cd /app && python manage.py health --set readiness" >/dev/null 2>&1; do
+  [ "$(dc ps -q web | xargs -r docker inspect -f '{{.State.Running}}')" = "true" ] \
+    || { echo "saml-e2e: web stopped before it was healthy" >&2; exit 1; }
+  sleep 3
+done
+# The entrypoint migrates and serves but never runs boot (as in api-fuzz): boot applies the record's auth
+# section, whose link makes `ada` the first operator. No superuser is minted: the link alone must suffice.
+dc exec -T web sh -c 'cd /app && uv run --no-sync python manage.py boot --profile saml_e2e'
+until curl -sk --resolve tap.e2e.test:443:127.0.0.1 -o /dev/null https://tap.e2e.test/; do sleep 2; done
+echo "saml-e2e: TAP healthy behind the edge ($(( $(date +%s) - started )) s)"
+
+# --- the browser ---------------------------------------------------------------------------------------------
+"$VENV/bin/python" -I tap_auth/tests/e2e_saml/drive.py

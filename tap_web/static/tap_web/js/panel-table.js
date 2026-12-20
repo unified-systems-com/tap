@@ -720,29 +720,6 @@
 
   COMMON_METADATA_COLUMNS.forEach(_centred);
 
-  // Per-entity-type detail URLs override the generic /object/<type>/.../ route
-  // when a custom page exists (Path B parameterized pages). Coupling lives in
-  // the URL map for now; a per-plugin registration mechanism would lift this.
-  // Each function receives (entity_id, rowData) so a single entity_type can
-  // route by an inner field — compliance_artifact fans out by `kind` to the
-  // dedicated OSCAL workbench viewers (entity passed via each viewer's
-  // entity_id_var query param), falling back to the universal viewer.
-  var PER_TYPE_DETAIL_URL = {
-    vdr_finding:         function (id) { return "/samsite/finding/"   + id; },
-    ksi_indicator:       function (id) { return "/samsite/indicator/" + id; },
-    ksi_component:       function (id) { return "/samsite/component/" + id; },
-    ksi_signal:          function (id) { return "/samsite/artifacts/ksi-signal?ksi_signal_entity_id=" + id; },
-    vdr_report:          function (id) { return "/samsite/artifacts/vdr-report?vdr_report_entity_id=" + id; },
-    batch:               function (id) { return "/administrivia/batch?batch_entity_id=" + id; },
-    compliance_artifact: function (id, row) {
-      var kind = ((row || {}).data || {}).kind || "";
-      if (kind === "oscal_ssp")  return "/samsite/artifacts/ssp?oscal_ssp_artifact_entity_id=" + id;
-      if (kind === "oscal_poam") return "/samsite/artifacts/poam?oscal_poam_artifact_entity_id=" + id;
-      if (kind === "iiw")        return "/samsite/artifacts/iiw?iiw_artifact_entity_id=" + id;
-      return "/samsite/artifact/" + id;  // fallback: universal viewer
-    },
-  };
-
   function buildCustomColumns(specs) {
     return specs.map(function (spec) {
       // A GROUP (title + columns, no field) is Tabulator's grouped header:
@@ -1007,16 +984,12 @@
           if (ev && ev.target && ev.target.closest && ev.target.closest("a")) return;
           var data = row.getData();
           var entityType = data.entity_type || "";
-          var entityId = data.entity_id || "";
           var urlId = ((data.display || {}).tap_viz || {}).url_id || "";
           if (!entityType) return;
           // Save scroll position so the back-button restoration can return
           // the user to where they were on this page.
           saveScrollForReturn();
-          var perType = PER_TYPE_DETAIL_URL[entityType];
-          if (perType && entityId) {
-            window.location.href = perType(entityId, data);
-          } else if (urlId) {
+          if (urlId) {
             window.location.href = "/object/" + entityType + "/" + urlId + "/";
           }
         });

@@ -127,17 +127,19 @@ def load_rules(path: Path | None = None) -> dict[str, Any]:
         import jsonschema  # noqa: PLC0415 - optional at import time so a bare host can still import this module
     except ImportError as exc:
         raise RulesError(f"jsonschema is not importable, so the rules cannot be validated: {exc}") from exc
-    rules: dict[str, Any]
     try:
-        rules = json.loads(path.read_text(encoding="utf-8"))
+        loaded = json.loads(path.read_text(encoding="utf-8"))
         schema = json.loads(RULES_SCHEMA.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise RulesError(f"cannot read the rules or their schema: {exc}") from exc
     try:
-        jsonschema.validate(rules, schema)
+        jsonschema.validate(loaded, schema)
     except jsonschema.ValidationError as exc:
         raise RulesError(f"rules do not validate: {exc.message} at {list(exc.absolute_path)}") from exc
-    return rules
+    # The schema already requires an object; this narrows json.loads' Any for the return type.
+    if not isinstance(loaded, dict):
+        raise RulesError(f"the rules must be a JSON object, got {type(loaded).__name__}")
+    return loaded
 
 
 def _purl_type(purl: str) -> str:

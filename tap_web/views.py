@@ -112,26 +112,6 @@ def page_view(request: HttpRequest, page_slug: str) -> HttpResponse:
     return _render_page(request, page)
 
 
-@require_GET
-def parameterized_page_view(
-    request: HttpRequest,
-    page_slug: str,
-    **kwargs: Any,
-) -> HttpResponse:
-    """Render a Page by slug with URL path segments injected as search inputs.
-
-    Captures like ``entity_id`` from URL patterns are merged into query
-    parameters so panel seed searches receive them as ``$entity_id`` inputs.
-    """
-    _authorize_grid_read("parameterized_page_view")
-    slug = f"/{page_slug}"
-    page = get_page_by_slug(slug)
-    if page is None:
-        raise Http404(f"Page '{slug}' not found.")
-    extra = {k: str(v) for k, v in kwargs.items()}
-    return _render_page(request, page, extra_query_params=extra)
-
-
 # ---------------------------------------------------------------------------
 # Panel views
 # ---------------------------------------------------------------------------
@@ -919,7 +899,7 @@ def nav_index_view(request: HttpRequest) -> JsonResponse:
     _authorize_grid_read("nav_index_view")
 
     # Filter `discoverable=True` per req-web-nav-page-discoverable — parameterized
-    # pages (e.g. /samsite/finding/<entity_id>) opt out of discovery surfaces
+    # pages (e.g. a profile page that needs ?entity_id=) opt out of discovery surfaces
     # because clicking them without a parameter produces a broken render. They
     # still resolve on direct visit; only browse-style discovery is gated.
     #

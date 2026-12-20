@@ -85,21 +85,27 @@ ISSUER_KEYS: Final[tuple[str, ...]] = (
     "email_match",
 )
 
-#: The fields an issuer's ``email_match`` states when it is not ``null`` (the boot schema requires them all).
-EMAIL_MATCH_KEYS: Final[tuple[str, ...]] = ("email_claim", "email_verified_claim", "allowed_domains", "allowed_emails")
+#: The fields every non-null ``email_match`` states. Besides these it states exactly one of
+#: ``email_verified_claim`` and ``issuer_vouches_for_email`` (the boot schema enforces it; owner ruling Q178a).
+EMAIL_MATCH_KEYS: Final[tuple[str, ...]] = ("email_claim", "allowed_domains", "allowed_emails")
 
 
 @dataclass(frozen=True)
 class EmailMatch:
     """How an issuer's token may name an existing TAP user by email (owner ruling Q166b).
 
-    The claim names are stated, never guessed. A token whose verified-flag claim is absent or not true gets no
-    email match. The email's domain must be in ``allowed_domains`` and, when ``allowed_emails`` is non-empty,
-    the email must be on it: the social adapter's own gate (``openid_connect.evaluate_access``).
+    The claim names are stated, never guessed. How the email counts as verified is stated too, one way or the
+    other (owner ruling Q178a, never inferred from absence, Q85c): either ``email_verified_claim`` names the
+    claim the issuer sets true, and a token without it true gets no email match; or the record states
+    ``issuer_vouches_for_email: true``, that this issuer only ever puts an email it has itself verified in
+    ``email_claim``, and no flag is read. The email's domain must be in ``allowed_domains`` and, when
+    ``allowed_emails`` is non-empty, the email must be on it: the social adapter's own gate
+    (``openid_connect.evaluate_access``).
     """
 
     email_claim: str
-    email_verified_claim: str
+    email_verified_claim: str | None
+    issuer_vouches_for_email: bool
     allowed_domains: frozenset[str]
     allowed_emails: frozenset[str]
 
@@ -172,7 +178,8 @@ def _email_match(raw: Mapping[str, Any] | None) -> EmailMatch | None:
         return None
     return EmailMatch(
         email_claim=raw["email_claim"],
-        email_verified_claim=raw["email_verified_claim"],
+        email_verified_claim=raw.get("email_verified_claim"),
+        issuer_vouches_for_email=raw.get("issuer_vouches_for_email") is True,
         allowed_domains=frozenset(str(d).strip().lower() for d in raw["allowed_domains"]),
         allowed_emails=frozenset(str(e).strip().lower() for e in raw["allowed_emails"]),
     )
@@ -444,6 +451,21 @@ def _principal(issuer: IdpJwtIssuer, claims: Mapping[str, Any]) -> IdpJwtVerdict
         user = _user_by_verified_email(issuer.email_match, claims)
         if user is None:
             return _fail(issuer, "unknown_principal", subject, "none")
+        if not holds_delegation(user):
+            # Checked before the join: only a call the match ADMITS writes the link (req-tap-auth-idp-jwt-10),
+            # so a refused caller reserves no subject-to-user mapping for later.
+            return _fail(issuer, "not_delegated", subject, "email")
+        # The first match writes the link (owner rulings Q184d, Q216b); later calls take the link path. A row
+        # written by a concurrent call first is read back, so the caller is never joined twice.
+        from tap_auth.identity_links import LinkTarget, auto_join_by_email
+
+        target = LinkTarget(PROVIDER_TYPE, issuer.id, link_provider_id(issuer), "", "")
+        if auto_join_by_email(target, subject=subject, user=user) is None:
+            return (
+                _principal(issuer, claims)
+                if _has_link(issuer, subject)
+                else _fail(issuer, "unknown_principal", subject, "none")
+            )
         path = "email"
     if not holds_delegation(user):
         # The same gate an OAuth token meets: a call made for a human by an agent needs ai.delegate
@@ -459,6 +481,15 @@ def _principal(issuer: IdpJwtIssuer, claims: Mapping[str, Any]) -> IdpJwtVerdict
     )
 
 
+def _has_link(issuer: IdpJwtIssuer, subject: str) -> bool:
+    from tap_auth.models import ExternalIdentity
+
+    # Filtered on the type as _principal's own lookup is, so the re-read below always finds what this found.
+    return ExternalIdentity.objects.filter(
+        provider_id=link_provider_id(issuer), provider_type=PROVIDER_TYPE, subject=subject
+    ).exists()
+
+
 def _verified(value: Any) -> bool:
     """A JSON ``true``, or the string ``"true"`` some issuers send, as ``openid_connect`` reads it. An absent
     flag, or anything else, is not verified."""
@@ -468,24 +499,22 @@ def _verified(value: Any) -> bool:
 
 
 def _user_by_verified_email(match: EmailMatch | None, claims: Mapping[str, Any]) -> Any | None:
-    """The one existing active user whose email the token asserts AND marks verified, inside the allow-lists.
+    """The one existing active user whose email the token asserts as verified, inside the allow-lists.
 
-    ``None`` when the issuer states no email match, the claim is absent, the verified flag is absent or not
-    true, the domain or address is outside the allow-lists, or not exactly one active user has the email
+    Verified means the stated ``email_verified_claim`` is true, or the issuer vouches for the claim
+    (``issuer_vouches_for_email``, owner ruling Q178a). ``None`` when the issuer states no email match, the
+    claim is absent, the email is not verified in one of those two ways, the domain or address is outside
+    the allow-lists, or not exactly one active user has the email
     (email is not unique in TAP, so two matches are refused rather than one picked). Nothing is created.
     """
-    from django.contrib.auth import get_user_model
+    from tap_auth.identity_links import user_for_email
 
-    if match is None or not _verified(claims.get(match.email_verified_claim)):
+    if match is None:
         return None
-    raw = claims.get(match.email_claim)
-    if not isinstance(raw, str):
+    if not match.issuer_vouches_for_email and (
+        match.email_verified_claim is None or not _verified(claims.get(match.email_verified_claim))
+    ):
         return None
-    email = raw.strip().lower()
-    local, sep, domain = email.rpartition("@")
-    if not sep or not local or domain not in match.allowed_domains:
-        return None
-    if match.allowed_emails and email not in match.allowed_emails:
-        return None
-    users = list(get_user_model().objects.filter(email__iexact=email, is_active=True)[:2])
-    return users[0] if len(users) == 1 else None
+    return user_for_email(
+        claims.get(match.email_claim), allowed_domains=match.allowed_domains, allowed_emails=match.allowed_emails
+    )

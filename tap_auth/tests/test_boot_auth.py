@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from django.contrib.auth import get_user_model
@@ -147,7 +148,7 @@ class TestValidation:
 
 @pytest.mark.django_db
 class TestApply:
-    def _make_admin(self, *, active=True, human=True):
+    def _make_admin(self, *, active: bool = True, human: bool = True) -> Any:
         group, _ = Group.objects.get_or_create(name="tap_admin")
         u = get_user_model().objects.create_user(
             username="admin-x",
@@ -171,6 +172,26 @@ class TestApply:
         self._make_admin()
         with pytest.raises(AuthBootError):
             apply_auth_boot_section(_section(providers=[_provider(critical_for_boot=True)]), deploy=False, echo=_NOOP)
+
+    @pytest.mark.spec("req-tap-auth-providers-6")
+    @pytest.mark.parametrize("critical", [False, True])
+    def test_malformed_static_config_fails_boot_whatever_the_criticality(
+        self, tmp_path, settings, monkeypatch, critical
+    ):
+        """Owner ruling Q237a: critical_for_boot covers live availability only (AI review, PR# 2017 - tap)."""
+        from tap_auth.providers.base import SelfTestPhase, SelfTestResult, SelfTestStatus
+        from tap_auth.providers.openid_connect import OpenIdConnectProvider
+
+        settings.TAP_SECRETS_ROOT = str(tmp_path)
+        settings.TAP_BASE_URL = "https://x"
+        _write_secret(tmp_path)
+        self._make_admin()
+        section = _section(providers=[_provider(critical_for_boot=critical)])
+        apply_auth_boot_section(section, deploy=False, echo=_NOOP)  # control: the same config boots
+        malformed = SelfTestResult("server_url", SelfTestStatus.FAIL, SelfTestPhase.OFFLINE, "malformed")
+        monkeypatch.setattr(OpenIdConnectProvider, "validate_config", lambda self, config: [malformed])
+        with pytest.raises(AuthBootError, match=r"config is malformed: \['server_url'\]"):
+            apply_auth_boot_section(section, deploy=False, echo=_NOOP)
 
     def test_last_admin_ok_with_active_human_admin(self):
         self._make_admin()
@@ -206,7 +227,7 @@ def test_an_enabled_agent_server_with_no_usable_key_fails_boot(settings, tmp_pat
             "enabled": True,
             "access_token_lifetime_seconds": 3600,
             "refresh_token_lifetime_seconds": 2592000,
-            "signing_key_secret": "agent-oauth-dev",
+            "signing_key_ref": "agent-oauth-dev",
         }
     }
     with pytest.raises(AuthBootError, match="mint_dev_oidc_signing_key"):

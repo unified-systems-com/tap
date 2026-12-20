@@ -23,7 +23,7 @@ The purge row is the crux the design has to solve honestly: a **purge is a hard 
 
 | RID | Name | Status | Notes |
 | --- | --- | :---: | --- |
-| req-web-batch-viewer-roster | [Batch Roster Page](#batch-roster-page) | Implemented | `tap_web` `batch-list` panel; `administrivia` page at `/administrivia/batches`; the discoverable nav entry; rows click through to the single-batch viewer |
+| req-web-batch-viewer-roster | [Batch Roster Page](#batch-roster-page) | Implemented | `tap_web` `batch-list` panel; `administrivia` page at `/administrivia/batches`; the discoverable nav entry; rows click through to the page the panel's `detail_page_slug` names |
 | req-web-batch-viewer-panel | [Batch Viewer Panel + Page](#batch-viewer-panel--page) | Implemented | `tap_web` `batch-viewer` panel; `administrivia` page at `/administrivia/batch` (hidden from nav); latest-by-default + deep-link |
 | req-web-batch-viewer-header | [Batch Header](#batch-header) | Implemented | name, source, status, started/closed, description, at-a-glance counts |
 | req-web-batch-viewer-nodes | [Nodes Added Table](#nodes-added-table) | Implemented | Gryphon by `last_changed_batch_id`; Tabulator (type, name, entity_id), grouped by type |
@@ -38,7 +38,7 @@ RID: `req-web-batch-viewer-roster`
 
 Status: `Implemented`
 
-A `tap_web` panel type `batch-list` (`tap_web/panels/batch_list/`), seeded by the `administrivia` plugin at **`/administrivia/batches`** — the discoverable Administrivia nav entry. It lists **every** batch on the grid, newest-first, with columns: name, source, status, started_at, closed_at, plus an at-a-glance count band (total / closed / open / failed). Each row clicks through to the single-batch viewer at `/administrivia/batch?batch_entity_id=<id>`.
+A `tap_web` panel type `batch-list` (`tap_web/panels/batch_list/`), seeded by the `administrivia` plugin at **`/administrivia/batches`** — the discoverable Administrivia nav entry. It lists **every** batch on the grid, newest-first, with columns: name, source, status, started_at, closed_at, plus an at-a-glance count band (total / closed / open / failed). A row clicks through to the single-batch page only when the mounting panel names that page in its own config, `detail_page_slug` (with `entity_id_var`, default `batch_entity_id`), the same contract as `batch-summary`: the administrivia roster names `/administrivia/batch`. Core ships no plugin route as a default, so a `batch-list` with no `detail_page_slug` renders inert rows.
 
 **Why a dedicated panel rather than the generic search-driven `table` panel:** a batch's most useful columns — `status`, `started_at`, `closed_at` — are lifecycle fields the `Batch` model deliberately keeps **out** of its writeable `FIELD_CRUD_SCHEMA`, so they never enter the Gryphon node `data` envelope that the generic table reads (they render blank). `batch-list` reads the `Batch` ORM rows directly, so those fields are available. It emits a `raw`-mode Tabulator (`panel-table.js`); each row carries a `_url` string, and raw-mode rows with a `_url` become click-through navigations (the generic raw-table row-nav hook added alongside this panel).
 
@@ -48,7 +48,7 @@ A `tap_web` panel type `batch-list` (`tap_web/panels/batch_list/`), seeded by th
 | --- | --- | :---: | --- |
 | req-web-batch-viewer-roster-1 | Registered + Routed | Implemented | `batch-list` is registered; `/administrivia/batches` resolves and mounts it as the discoverable nav entry. |
 | req-web-batch-viewer-roster-2 | Lifecycle Columns | Implemented | status / started_at / closed_at render (read from `Batch` ORM, not the data envelope). |
-| req-web-batch-viewer-roster-3 | Row Click-Through | Implemented | A roster row navigates to `/administrivia/batch?batch_entity_id=<id>` via the raw-mode `_url` hook. |
+| req-web-batch-viewer-roster-3 | Row Click-Through | Implemented | With `detail_page_slug` set, a roster row's raw-mode `_url` is `<detail_page_slug>?<entity_id_var>=<id>`; with it unset, every row carries an empty `_url` and renders inert, and no plugin route appears in core. |
 
 ### Batch Viewer Panel + Page
 ----

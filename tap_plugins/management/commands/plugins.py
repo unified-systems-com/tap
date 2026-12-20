@@ -63,6 +63,10 @@ class Command(BaseCommand):
             deps = p["dependencies"]
             self.stdout.write(f"      depends_on: {', '.join(deps['depends_on']) or '(none)'}")
             self.stdout.write(f"      required_by: {', '.join(deps['required_by']) or '(none)'}")
+            source = deps["observed_imports_source"]
+            how = "scan manifest" if source["source"] == "manifest" else f"live scan, {source['reason']}"
+            how = f"{how}: {source['detail']}" if source["detail"] else how
+            self.stdout.write(f"      observed imports: {', '.join(deps['observed_imports']) or '(none)'} — from {how}")
             if deps["undeclared_imports"]:
                 self.stdout.write(
                     self.style.ERROR(f"      UNDECLARED imports: {', '.join(deps['undeclared_imports'])}")

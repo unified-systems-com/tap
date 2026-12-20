@@ -203,6 +203,19 @@ CASES = [
         "MATCH (a:batch)-[e:X]->(b:batch) RETURN b",
         id="node-and-edge-share-a-name-rejects",
     ),
+    # The data lane on a chain node whose model sets its own Entity related_name
+    # (`workflow_job` -> `cares_workflow_job`). The join name used to be built from the
+    # class name, so both spellings raised a raw FieldError instead of running.
+    pytest.param(
+        'MATCH (j:workflow_job)-[:X]->(b:batch) WHERE j.data.step_name = "x" RETURN b.name AS n',
+        "MATCH (j:workflow_job)-[:X]->(b:batch) RETURN b.name AS n",
+        id="data-lane-where-on-explicit-related-name",
+    ),
+    pytest.param(
+        "MATCH (j:workflow_job)-[:X]->(b:batch) RETURN j.data.step_name AS s",
+        "MATCH (j:workflow_job)-[:X]->(b:batch) RETURN j.name AS s",
+        id="data-lane-return-on-explicit-related-name",
+    ),
 ]
 
 

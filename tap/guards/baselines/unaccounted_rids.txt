@@ -115,7 +115,6 @@ req-tap-auth-app
 req-tap-auth-boot
 req-tap-auth-external-identity
 req-tap-auth-local
-req-tap-auth-providers
 req-tap-auth-roles
 req-tap-auth-sessions
 req-tap-cares-collector-config
@@ -186,7 +185,6 @@ req-web-batch-viewer-header
 req-web-batch-viewer-nodes
 req-web-batch-viewer-panel
 req-web-batch-viewer-purges
-req-web-batch-viewer-roster
 req-web-editor-fields
 req-web-editor-form.sec
 req-web-editor-graph

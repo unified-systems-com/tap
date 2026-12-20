@@ -4,6 +4,13 @@
 
 | Bucket | Count |
 | --- | ---: |
+| mapped | 1 |
 | unbuilt | 1 |
-| unaccounted | 7 |
+| unaccounted | 6 |
 | 0-ACID (payable) | 5 |
+
+## Evidence
+
+| Requirement | Declared | Derived | Implementation | Verified by |
+| --- | --- | --- | --- | --- |
+| `req-web-batch-viewer-roster` | Implemented | Tested | — | `req-web-batch-viewer-roster-3` |

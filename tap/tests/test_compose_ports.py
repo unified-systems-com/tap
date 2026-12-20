@@ -39,6 +39,31 @@ def compose_files(root: Path = _REPO_ROOT) -> list[Path]:
 
 
 _COMPOSE_FILES = compose_files()
+
+
+class _ComposeLoader(yaml.SafeLoader):
+    """``yaml.SafeLoader`` plus the Compose specification's own merge tags, ``!reset`` and ``!override``.
+
+    Compose applies them when it layers files (an overlay's ``ports: !reset []`` removes the base's ports;
+    ``!override`` replaces rather than merges). For a check of what ONE file publishes, the tagged value is
+    simply that file's value, so both load as the plain node they tag."""
+
+
+def _compose_tag(loader: yaml.SafeLoader, node: yaml.Node) -> object:
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node, deep=True)
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node, deep=True)
+    return loader.construct_scalar(node)  # type: ignore[arg-type]
+
+
+for _tag in ("!reset", "!override"):
+    _ComposeLoader.add_constructor(_tag, _compose_tag)
+
+
+def load_compose(path: Path) -> Any:
+    """One compose file as data, Compose's merge tags included (:class:`_ComposeLoader`)."""
+    return yaml.load(path.read_text(), Loader=_ComposeLoader)  # noqa: S506 - a SafeLoader subclass
 _LOOPBACK = {"127.0.0.1", "::1"}
 # `${NAME}` or `${NAME:-default}`, innermost first (the default may not itself contain `${`).
 _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^${}]*))?\}")
@@ -92,7 +117,7 @@ def non_loopback_defaults(compose: Mapping[str, Any]) -> list[str]:
 @pytest.mark.spec("req-dev-multisession-bind-loopback-1")
 @pytest.mark.parametrize("path", _COMPOSE_FILES, ids=lambda p: p.relative_to(_REPO_ROOT).as_posix())
 def test_every_published_port_binds_loopback_by_default(path: Path) -> None:
-    compose = yaml.safe_load(path.read_text())
+    compose = load_compose(path)
     assert non_loopback_defaults(compose) == []
 
 
@@ -173,3 +198,11 @@ def test_a_per_port_setting_opens_that_port_only_and_beats_tap_bind() -> None:
 def test_an_empty_setting_falls_back_to_loopback() -> None:
     for entry in _real_entries().values():
         assert host_address(entry, {"TAP_BIND": "", "WEB_BIND": "", "POSTGRES_BIND": ""}) == "127.0.0.1"
+
+
+@pytest.mark.spec("req-dev-multisession-bind-loopback-1")
+def test_compose_merge_tags_load_as_the_value_they_tag(tmp_path: Path) -> None:
+    path = tmp_path / "docker-compose.overlay.yml"
+    path.write_text("services:\n  web:\n    ports: !reset []\n    environment: !override {A: b}\n")
+    assert load_compose(path) == {"services": {"web": {"ports": [], "environment": {"A": "b"}}}}
+

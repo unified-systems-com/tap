@@ -401,8 +401,26 @@ def test_the_network_layer_reaches_only_the_exact_host_and_port() -> None:
     (this one lacks libnspr4), so the test pins what Chromium is told. Every connection goes through a
     closed port except `localhost:8999`, and `<-loopback>` removes Chromium's implicit bypass of every
     loopback address, so `localhost:<other port>` (where the unported cookie would otherwise go) fails."""
+    args = _drive_module().launch_options(ORIGIN)["args"]
+    assert "--proxy-server=http://127.0.0.1:9" in args
+    assert "--proxy-bypass-list=<-loopback>;localhost:8999" in args
+    assert [a for a in args if a.startswith("--proxy")] == [
+        "--proxy-server=http://127.0.0.1:9",
+        "--proxy-bypass-list=<-loopback>;localhost:8999",
+    ]
+
+
+def test_the_guards_own_fetch_is_not_sent_to_the_dead_proxy() -> None:
+    """tap#2052: Playwright applies a `proxy` launch option to the request client behind `route.fetch`
+    as well, and that client's bypass check compares host names only, so `localhost:<port>` never
+    matched and every allowed request was fetched through the dead proxy (ECONNREFUSED 127.0.0.1:9).
+    The proxy is Chromium's own switches instead, so only the browser's traffic goes through it; the
+    guard fetches only what `allowed_request` passed, with redirects off."""
     options = _drive_module().launch_options(ORIGIN)
-    assert options["proxy"] == {"server": "http://127.0.0.1:9", "bypass": "<-loopback>,localhost:8999"}
+    assert "proxy" not in options
+    text = DRIVE.read_text(encoding="utf-8")
+    guard = text[text.index("    def guard(route: Any)") : text.index("    def guard_socket(")]
+    assert guard.index("if not allowed_request(url, origin):") < guard.index("route.fetch(max_redirects=0)")
 
 
 def test_webrtc_may_use_only_the_dead_proxy() -> None:
