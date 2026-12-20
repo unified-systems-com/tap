@@ -42,7 +42,7 @@ ARG TAP_FIPS_ACTIVATION=system
 # The Wolfi base, pinned tag@digest, written ONCE here (req-cicd-base-image-labels): every
 # FROM below uses it, and the two OCI base-image labels in `base` are derived from it, so the
 # pin and the labels cannot disagree. Renovate's dockerfile manager reads this ARG's default.
-ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base:latest@sha256:a3d83c66a74e1b56efd55040a69a92e1f7b6d23176636e404379be291b7902f2
+ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base:latest@sha256:08fde33c72c0d405d41a7176291e445d12572ce9adc8fe494aa0be6e92f826a5
 
 # ============================================================================
 # ossl-builder — compile the pinned OpenSSL FIPS provider (fips.so)
@@ -104,13 +104,13 @@ RUN for i in 1 2 3; do \
     postgresql-18-client=18.7-r3 \
     postgresql-18-oci-entrypoint=18.7-r3 \
     libpq-18=18.7-r3 \
-    krb5-libs=1.22.3-r0 \
+    krb5-libs=1.22.5-r0 \
     libldap-2.7=2.7.2-r2 \
     pg_cron-18=1.6.8-r2 \
     gosu \
-    openssl-4.0=4.0.4-r4 \
-    openssl-4.0-libcrypto=4.0.4-r4 \
-    openssl-4.0-libssl=4.0.4-r4 \
+    openssl-4.0=4.0.4-r6 \
+    openssl-4.0-libcrypto=4.0.4-r6 \
+    openssl-4.0-libssl=4.0.4-r6 \
     bash \
     tzdata \
       ; then break; fi; \
