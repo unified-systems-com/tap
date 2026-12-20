@@ -198,6 +198,7 @@ Create `<panel-type-plugin>/templates/<plugin>/panels/<slug>.html`:
 - **Optional header** via `{% include "tap_web/panel_header.html" %}`, suppressed by `panel.config.hide_header`.
 - **Empty state** must render even when the data list is empty — never produce an empty container.
 - **Error rendering** — when a tile / row / section has an `error` field set by the resolver, render an inline error indicator with the message in the `title` attribute for hover.
+- **Links are panel config, never a route in code** (`req-tap-plugin-arch-core-names-no-plugin`, AP-18 in [`specs/spec-tap-antipatterns.md`](../../../specs/spec-tap-antipatterns.md)). A panel type in core (`tap_web`, `tap_viz`) takes its link targets from the instance's config — `row_url_template` (table panel, badge-set info window), `nav_rules` (graph panel), `detail_page_slug` / `entity_id_var` (batch panels) — and falls back to something generic (`/object/`, a plain row) when none is set. It never names a plugin's slug, type or page in its Python, template or JavaScript; the plugin that owns the page sets the config on its own panel instance, in its own bundle. The `core-names-no-plugin` guard fails a core panel that names one. If a panel needs core to know about a plugin, stop and ask for a generic mechanism.
 
 ### Tailwind: invoke /tailwind-rebuild after a class change
 

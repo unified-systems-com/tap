@@ -315,6 +315,8 @@ Editing GRIFT in place without one of those paths is silently ignored.
 
 The page's `slug` field doubles as the URL path. The Django URL configuration is generic — any `Page` entity in the database with a slug `/foo` becomes routable at `/foo` automatically; you do **not** add a new entry to a `urls.py` file for each page.
 
+**Core names no plugin** (`req-tap-plugin-arch-core-names-no-plugin`, AP-18 in [`specs/spec-tap-antipatterns.md`](../../../specs/spec-tap-antipatterns.md)). A plugin's page is a Page in its own bundle, and every link to it is declared on the plugin's own panel config: `row_url_template` on a table panel or badge set, `nav_rules` on a graph panel, `detail_page_slug` / `entity_id_var` on a batch panel. Never add the route to `tap_web/urls.py`, a slug or type map to core JavaScript, or a fallback route to a core template; the `core-names-no-plugin` guard fails the change. If the page needs core to know about it, stop and ask for a generic mechanism.
+
 If the slug collides with a reserved prefix, the validator rejects it at import time. Reserved prefixes include the admin URL prefix, the HTMX panel URL prefix (`/panel/`), and any other path Django routes have already claimed. The full reserved-prefix list is computed from the URL configuration; see [`tap_web/validation.py::validate_page_slug`](../../validation.py).
 
 ## Step 7: Wire Navigation (If Needed)

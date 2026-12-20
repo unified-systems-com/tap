@@ -262,6 +262,12 @@ The plugin's own spec gains a dcom section listing every node and edge type with
 
 - **No plugin config in core infrastructure** (`req-tap-plugin-arch-runtime-4`): not in compose, not in
   core settings. Plugins self-configure through plugin-owned mechanisms (secrets under `TAP_SECRETS_ROOT`).
+- **Core never names your plugin** (`req-tap-plugin-arch-core-names-no-plugin`; AP-18, AP-23, AP-24 in
+  [`specs/spec-tap-antipatterns.md`](../../../specs/spec-tap-antipatterns.md)). Your routes are Pages in your own
+  bundles, your links are your panels' config, your exemptions and dispositions live in your repository, and you
+  reuse pages and panels only of plugins in your `depends_on`. **If your plugin needs core to know about it, stop
+  and ask the author for a generic mechanism** that any plugin declares and core reads; do not add your slug, type,
+  route or a row about you to a `tap_*` file. The `core-names-no-plugin` guard fails a core change that does.
 - **No new third-party dependency without the author's explicit approval.**
 - **FIPS — two paths, chosen in Step 1.** *Opted out (most authors):* run `validate_plugin --strict`, declare
   in `[fips]` exactly what its `crypto-providers` check reports (`compatible` when it finds nothing;
