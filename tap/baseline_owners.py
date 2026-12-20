@@ -1,6 +1,6 @@
 """Ratchet-baseline ownership — every grandfathered violation names an open issue.
 
-TAP-IMPLEMENTS: req-dev-validation-baseline-owner@bd03c64d09a5/e1fa89c8b3d7 (derivation) — the one parser of baseline
+TAP-IMPLEMENTS: req-dev-validation-baseline-owner@4db70eaedfa6/4aa900f32548 (derivation) — the one parser of baseline
     owner citations, read by the per-commit guard and by the nightly resolution.
 
 A ratchet baseline freezes known violations so the guard fails only new ones. That is honest
@@ -127,9 +127,48 @@ def _lead_issue_ref(comment: str) -> IssueRef | None:
 
 
 def text_baselines(repo_root: Path) -> list[str]:
-    """Every line-per-entry baseline: each file in `BASELINES_DIR`, plus the named extras."""
-    found = sorted(p.relative_to(repo_root).as_posix() for p in (repo_root / BASELINES_DIR).iterdir() if p.is_file())
+    """Every line-per-entry baseline: each file under `BASELINES_DIR` at any depth, plus the named extras."""
+    found = sorted(p.relative_to(repo_root).as_posix() for p in (repo_root / BASELINES_DIR).rglob("*") if p.is_file())
     return found + [rel for rel in EXTRA_TEXT_BASELINES if rel not in found]
+
+
+def header_length(lines: list[str]) -> int:
+    """How many leading lines form the baseline's header: the unbroken run of `#` lines at the top.
+
+    The one definition of where a `# Baseline-owner:` line may sit. The parser refuses an
+    owner line anywhere else, and every writer that regenerates a baseline keeps this block
+    (`render_baseline`), so nothing the parser accepts can be dropped by a sync.
+    """
+    count = 0
+    for line in lines:
+        if not line.strip().startswith("#"):
+            break
+        count += 1
+    return count
+
+
+def render_baseline(previous: str, entries: Iterable[str], *, header: list[str] | None = None) -> str:
+    """A regenerated line-per-entry baseline that keeps its owner (`req-dev-validation-baseline-owner-6`).
+
+    `header=None` keeps the previous header block as it stands. A supplied header (a writer
+    that owns its own prose, like `--sync-mypy`) gets the previous owner line(s) appended, so
+    a sync never drops an owner and never invents one. Each entry that survives keeps its
+    trailing citation; a new entry gets none, and the guard asks for one.
+    """
+    lines = previous.splitlines()
+    kept_header = lines[: header_length(lines)]
+    if header is None:
+        head = kept_header
+    else:
+        head = list(header) + [line for line in kept_header if _OWNER_LINE.match(line.strip())]
+    cited: dict[str, str] = {}
+    for line in lines:
+        if line.strip() and not line.lstrip().startswith("#"):
+            entry, comment = split_baseline_line(line)
+            if comment is not None:
+                cited[entry] = line.strip()
+    body = [cited.get(entry, entry) for entry in entries]
+    return "\n".join(head + body) + "\n"
 
 
 def parse_text_baseline(rel: str, text: str) -> tuple[list[Citation], list[Problem]]:
@@ -138,17 +177,31 @@ def parse_text_baseline(rel: str, text: str) -> tuple[list[Citation], list[Probl
     problems: list[Problem] = []
     owner_lines: list[tuple[int, str]] = []
     entries: list[tuple[int, str, str | None]] = []
-    for number, raw in enumerate(text.splitlines(), start=1):
+    all_lines = text.splitlines()
+    in_header = header_length(all_lines)
+    for number, raw in enumerate(all_lines, start=1):
         stripped = raw.strip()
         if not stripped:
             continue
         if stripped.startswith("#"):
             match = _OWNER_LINE.match(stripped)
             if match is not None:
+                if number > in_header:
+                    problems.append(
+                        Problem(
+                            rel,
+                            number,
+                            "a `# Baseline-owner:` line must sit in the header (the unbroken run of `#` "
+                            "lines at the top of the file); move it there.",
+                        )
+                    )
+                    continue
                 owner_lines.append((number, match["value"].strip()))
             continue
         entry, comment = split_baseline_line(stripped)
         entries.append((number, entry, comment))
+    if problems:
+        return citations, problems
 
     if not owner_lines:
         problems.append(
@@ -227,15 +280,58 @@ def parse_json_manifest(rel: str, text: str) -> tuple[list[Citation], list[Probl
     entries = data.get("entries") if isinstance(data, dict) else None
     if not isinstance(entries, list):
         return citations, [Problem(rel, 1, "has no `entries` list.")]
+    starts = _entry_lines(text)
     for index, entry in enumerate(entries):
         name = entry.get("step", f"entries[{index}]") if isinstance(entry, dict) else f"entries[{index}]"
+        line = starts[index]
         raw = entry.get("issue") if isinstance(entry, dict) else None
         issue = parse_issue_ref(raw) if isinstance(raw, str) else None
         if issue is None:
-            problems.append(Problem(rel, 1, f'entry `{name}` needs `"issue": "owner/repo#n"`; it has {raw!r}.'))
+            problems.append(
+                Problem(
+                    rel, line, f'entry `{name}` (entries[{index}]) needs `"issue": "owner/repo#n"`; it has {raw!r}.'
+                )
+            )
             continue
-        citations.append(Citation(rel, 1, str(name), issue))
+        citations.append(Citation(rel, line, str(name), issue))
     return citations, problems
+
+
+def _entry_lines(text: str) -> list[int]:
+    """The 1-based line on which each element of the top-level `entries` array starts.
+
+    The stdlib parser keeps no positions, so this walks the already-validated document with
+    `raw_decode`, one top-level value at a time, and records where each `entries` element begins.
+    """
+    decoder = json.JSONDecoder()
+    whitespace = re.compile(r"[ \t\n\r]*")
+
+    def skip(pos: int) -> int:
+        match = whitespace.match(text, pos)
+        return match.end() if match else pos
+
+    starts: list[int] = []
+    pos = skip(text.index("{") + 1)
+    while text[pos] != "}":
+        key, pos = decoder.raw_decode(text, pos)
+        pos = skip(skip(pos) + 1)  # the ':'
+        if key == "entries" and text[pos] == "[":
+            # A repeated key: json.loads keeps the last one, so the walk does too.
+            starts = []
+            pos = skip(pos + 1)  # the '['
+            while text[pos] != "]":
+                starts.append(text.count("\n", 0, pos) + 1)
+                _, pos = decoder.raw_decode(text, pos)
+                pos = skip(pos)
+                if text[pos] == ",":
+                    pos = skip(pos + 1)
+            pos += 1  # the ']'
+        else:
+            _, pos = decoder.raw_decode(text, pos)
+        pos = skip(pos)
+        if text[pos] == ",":
+            pos = skip(pos + 1)
+    return starts
 
 
 def parse_in_code_baseline(rel: str, name: str, text: str) -> tuple[list[Citation], list[Problem]]:
@@ -255,6 +351,15 @@ def parse_in_code_baseline(rel: str, name: str, text: str) -> tuple[list[Citatio
             if isinstance(target, ast.Name) and target.id == name:
                 found_baseline = True
             if isinstance(target, ast.Name) and target.id == owner_name:
+                if owner is not None:
+                    return [], [
+                        Problem(
+                            rel,
+                            node.lineno,
+                            f"`{owner_name}` is assigned more than once (lines {owner[0]} and {node.lineno}); "
+                            "a baseline has one owner, so keep one assignment.",
+                        )
+                    ]
                 owner = (node.lineno, value)
     if not found_baseline:
         return [], [
@@ -425,11 +530,13 @@ __all__ = [
     "check_offline",
     "collect",
     "gh_lookup",
+    "header_length",
     "main",
     "parse_in_code_baseline",
     "parse_issue_ref",
     "parse_json_manifest",
     "parse_text_baseline",
+    "render_baseline",
     "resolve",
     "text_baselines",
 ]

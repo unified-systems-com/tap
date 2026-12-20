@@ -24,6 +24,7 @@ from tap.baseline_owners import (
     parse_issue_ref,
     parse_json_manifest,
     parse_text_baseline,
+    render_baseline,
     resolve,
     text_baselines,
 )
@@ -85,6 +86,30 @@ def test_a_known_broken_entry_needs_an_issue():
     citations, problems = parse_json_manifest("m.json", json.dumps({"entries": [good, bad]}))
     assert [c.entry for c in citations] == ["health"]
     assert len(problems) == 1 and "collector:cycle" in problems[0].message
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-1")
+def test_a_known_broken_problem_names_the_entry_line_and_index():
+    good = {"step": "health", "reason": "r", "issue": "unified-systems-com/tap#2070"}
+    bad = {"step": "collector:cycle", "reason": 'r, with "quotes" and ] brackets'}
+    text = json.dumps({"note": 'an "entries": [ decoy', "entries": [good, bad], "after": [1]}, indent=2)
+    citations, problems = parse_json_manifest("m.json", text)
+    lines = text.splitlines()
+    assert lines[citations[0].line - 1].strip() == "{" and '"health"' in lines[citations[0].line]
+    assert lines[problems[0].line - 1].strip() == "{" and '"collector:cycle"' in lines[problems[0].line]
+    assert problems[0].line > citations[0].line > 1
+    assert "(entries[1])" in problems[0].message
+    # Compact JSON: every entry starts on line 1, which is then the true line.
+    _, problems = parse_json_manifest("m.json", json.dumps({"entries": [bad]}))
+    assert problems[0].line == 1
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-1")
+def test_a_second_in_code_owner_assignment_is_refused():
+    text = 'FROZEN_OWNER = "o/r#1"\nFROZEN = set()\nFROZEN_OWNER = "o/r#2"\n'
+    citations, problems = parse_in_code_baseline("t.py", "FROZEN", text)
+    assert citations == []
+    assert len(problems) == 1 and problems[0].line == 3 and "more than once" in problems[0].message
 
 
 @pytest.mark.spec("req-dev-validation-baseline-owner-1")
@@ -227,17 +252,113 @@ def test_a_new_baseline_file_is_held_to_the_rule(tmp_path):
 
 
 @pytest.mark.spec("req-dev-validation-baseline-owner-5")
+def test_a_baseline_in_a_subdirectory_is_held_to_the_rule(tmp_path):
+    nested = tmp_path / "tap/guards/baselines/sub/deeper.txt"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("unowned-entry\n")
+    assert "tap/guards/baselines/sub/deeper.txt" in text_baselines(tmp_path)
+    _, problems = collect(tmp_path)
+    assert any(p.baseline == "tap/guards/baselines/sub/deeper.txt" for p in problems)
+
+
+def _registry(tmp_path: Path, ratchets, plugin_dir=lambda module: None) -> list[str]:
+    from tap.guards.baseline_owners import ratchet_registry_problems
+
+    return ratchet_registry_problems(
+        ratchets, repo_root=tmp_path / "repo", registered={"tap/guards/baselines/a.txt"}, plugin_dir=plugin_dir
+    )
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-5")
 def test_every_core_ceiling_ratchet_reads_a_registered_baseline():
     from tap.guards import CeilingRatchet, discover_guards
+    from tap.guards.baseline_owners import ratchet_registry_problems
 
-    registered = set(text_baselines(REPO_ROOT))
-    for guard in discover_guards():
-        if isinstance(guard, CeilingRatchet):
-            try:
-                rel = guard.baseline_path.resolve().relative_to(REPO_ROOT).as_posix()
-            except ValueError:
-                continue
-            assert rel.startswith("plugins/") or rel in registered, guard.slug
+    ratchets = [
+        (g.slug, type(g).__module__, g.baseline_path) for g in discover_guards() if isinstance(g, CeilingRatchet)
+    ]
+    assert ratchets
+    assert ratchet_registry_problems(ratchets, repo_root=REPO_ROOT, registered=set(text_baselines(REPO_ROOT))) == []
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-5")
+def test_a_baseline_outside_the_repo_is_exempt_only_inside_its_plugin_package(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    package = tmp_path / "site-packages/tap_plugin/acme"
+    (package / "guards/baselines").mkdir(parents=True)
+    inside = package / "guards/baselines/x.txt"
+    stray = tmp_path / "elsewhere/x.txt"
+
+    # Not a plugin module: no exemption, whatever the path.
+    assert len(_registry(tmp_path, [("g", "some_lib.guards", inside)])) == 1
+    # A plugin module whose package cannot be identified: no exemption.
+    assert len(_registry(tmp_path, [("g", "tap_plugin.acme.guards.x", inside)])) == 1
+    # Identified plugin package, baseline inside it: exempt.
+    identified = {"tap_plugin.acme.guards.x": package}
+    assert _registry(tmp_path, [("g", "tap_plugin.acme.guards.x", inside)], identified.get) == []
+    # Identified plugin package, baseline outside it: fails.
+    problems = _registry(tmp_path, [("g", "tap_plugin.acme.guards.x", stray)], identified.get)
+    assert len(problems) == 1 and "not inside the installed plugin package" in problems[0]
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-5")
+def test_installed_plugin_dir_needs_the_namespace_and_the_manifest(tmp_path, monkeypatch):
+    import sys
+
+    from tap.guards.baseline_owners import installed_plugin_dir
+
+    root = tmp_path / "site"
+    (root / "tap_plugin/acme").mkdir(parents=True)
+    (root / "tap_plugin/acme/__init__.py").write_text("")
+    (root / "tap_plugin/bare").mkdir(parents=True)
+    (root / "tap_plugin/bare/__init__.py").write_text("")
+    (root / "tap_plugin/acme/tap-plugin.toml").write_text("")
+    # tap_plugin is a PEP 420 namespace: its search path follows sys.path, so prepending is enough.
+    monkeypatch.syspath_prepend(str(root))
+    for name in ("tap_plugin.acme", "tap_plugin.bare"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    assert installed_plugin_dir("tap_plugin.acme.guards.x") == (root / "tap_plugin/acme").resolve()
+    assert installed_plugin_dir("tap_plugin.bare.guards.x") is None  # no manifest
+    assert installed_plugin_dir("tap_plugin.missing.guards.x") is None
+    assert installed_plugin_dir("acme.guards.x") is None  # not the plugin namespace
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-5")
+def test_an_in_repo_baseline_is_exempt_only_under_a_real_plugin_root(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "plugins/acme").mkdir(parents=True)
+    (repo / "plugins/acme/tap-plugin.toml").write_text("")
+    (repo / "plugins/fake/guards").mkdir(parents=True)
+    plugin_baseline = repo / "plugins/acme/guards/baselines/x.txt"
+    fake_baseline = repo / "plugins/fake/guards/x.txt"
+    fake_baseline.write_text("")
+    assert _registry(tmp_path, [("g", "m", plugin_baseline)]) == []
+    problems = _registry(tmp_path, [("g", "m", fake_baseline)])
+    assert len(problems) == 1 and "does not register it" in problems[0]
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-5")
+def test_a_missing_or_unregistered_in_repo_baseline_fails(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "tap/guards/baselines").mkdir(parents=True)
+    (repo / "tap/guards/baselines/a.txt").write_text("# Baseline-owner: per-entry\n")
+    (repo / "tap/other.txt").write_text("")
+    assert _registry(tmp_path, [("g", "m", repo / "tap/guards/baselines/a.txt")]) == []
+    missing = _registry(tmp_path, [("g", "m", repo / "tap/guards/baselines/gone.txt")])
+    assert len(missing) == 1 and "does not exist" in missing[0]
+    unregistered = _registry(tmp_path, [("g", "m", repo / "tap/other.txt")])
+    assert len(unregistered) == 1 and "does not register it" in unregistered[0]
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-5")
+def test_a_registered_baseline_that_does_not_exist_fails(tmp_path, monkeypatch):
+    import tap.baseline_owners as owners
+
+    (tmp_path / "tap/guards/baselines").mkdir(parents=True)
+    monkeypatch.setattr(owners, "EXTRA_TEXT_BASELINES", ("tap/tests/gone.txt",))
+    _, problems = collect(tmp_path)
+    assert any(p.baseline == "tap/tests/gone.txt" and "does not exist" in p.message for p in problems)
 
 
 # --- -6: syncs keep the owner ----------------------------------------------------------------
@@ -273,10 +394,69 @@ def test_sync_mypy_never_invents_an_owner(tmp_path, monkeypatch):
 
 
 @pytest.mark.spec("req-dev-validation-baseline-owner-6")
-def test_check_rids_sync_keeps_each_surviving_citation():
+def test_sync_mypy_keeps_any_owner_spelling_the_parser_accepts(tmp_path, monkeypatch):
+    import tap.guards.mypy as mypy_guard
+    from tap_boot.management.commands.guards import Command
+
+    path = tmp_path / "mypy.txt"
+    path.write_text("# old header\n#Baseline-owner:   unified-systems-com/tap#2071\nx.py:a:1\n")
+    assert parse_text_baseline("mypy.txt", path.read_text())[1] == []
+    monkeypatch.setattr(mypy_guard, "BASELINE_PATH", path)
+    monkeypatch.setattr(mypy_guard, "mypy_error_counts", lambda: {"y.py:b": 2})
+    Command()._sync_mypy()
+    citations, problems = parse_text_baseline("mypy.txt", path.read_text())
+    assert problems == [] and citations[0].issue == IssueRef("unified-systems-com", "tap", 2071)
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-6")
+def test_sync_mypy_keeps_per_entry_citations(tmp_path, monkeypatch):
+    import tap.guards.mypy as mypy_guard
+    from tap_boot.management.commands.guards import Command
+
+    path = tmp_path / "mypy.txt"
+    path.write_text("# Baseline-owner: per-entry\nx.py:a:1  # o/r#1\ngone.py:a:1  # o/r#2\n")
+    monkeypatch.setattr(mypy_guard, "BASELINE_PATH", path)
+    monkeypatch.setattr(mypy_guard, "mypy_error_counts", lambda: {"x.py:a": 1, "new.py:b": 1})
+    Command()._sync_mypy()
+    lines = path.read_text().splitlines()
+    assert "x.py:a:1  # o/r#1" in lines and "new.py:b:1" in lines and not any("gone.py" in line for line in lines)
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-6")
+def test_render_baseline_keeps_the_header_block_and_citations():
+    previous = "# header\n# Baseline-owner: per-entry\n# more prose\nb::k  # o/r#1\na::k  # o/r#2 why\n# a note\nz::k\n"
+    rendered = render_baseline(previous, ["a::k", "c::k", "z::k"])
+    assert rendered.splitlines() == [
+        "# header",
+        "# Baseline-owner: per-entry",
+        "# more prose",
+        "a::k  # o/r#2 why",
+        "c::k",
+        "z::k",
+    ]
+    # A header with no blank line after it is still only the header: entries are never doubled.
+    assert (
+        render_baseline("# Baseline-owner: per-entry\nx  # o/r#1\n", ["x"])
+        == "# Baseline-owner: per-entry\nx  # o/r#1\n"
+    )
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-6")
+def test_check_rids_sync_writes_through_the_shared_renderer():
     source = (REPO_ROOT / "scripts/check-rids").read_text(encoding="utf-8")
     sync = source.split('if mode == "--sync":', 1)[1].split("sys.exit(0)", 1)[0]
-    assert "split_baseline_line" in sync and "kept.get(key, key)" in sync
+    assert "render_baseline(text, sorted(current))" in sync
+    assert "split(" not in sync, "the sync keeps the header the parser defines, not a paragraph of its own"
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-1")
+def test_an_owner_line_outside_the_header_is_refused():
+    text = "# header\nentry  # o/r#1\n# Baseline-owner: per-entry\n"
+    _, problems = parse_text_baseline("b.txt", text)
+    assert len(problems) == 1 and problems[0].line == 3 and "must sit in the header" in problems[0].message
+    # A blank line ends the header too.
+    _, problems = parse_text_baseline("b.txt", "# header\n\n# Baseline-owner: per-entry\n")
+    assert "must sit in the header" in problems[0].message
 
 
 # --- -7: nightly, every cited issue is open --------------------------------------------------
