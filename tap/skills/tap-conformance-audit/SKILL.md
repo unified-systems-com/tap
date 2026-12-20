@@ -321,7 +321,7 @@ queries or tests).
 A run is not finished until this pass is written. After the report, list:
 
 - **(a) New anti-patterns** met that the catalogue does not have, each with a detection
-  method and the real example, as a proposed `AP-<next>` entry in all six parts.
+  method and the real example, as a proposed `AP-<next>` entry in all five parts.
 - **(b) Detection that failed:** entries whose detection missed something found another
   way, or produced false positives, and the corrected pattern.
 - **(c) Entries that no longer apply:** the platform removed the possibility, or the

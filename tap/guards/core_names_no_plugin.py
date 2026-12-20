@@ -46,8 +46,9 @@ installs to test itself. They are read from that committed profile, not from a l
 
 Core routes are derived, never listed: the reserved prefixes core apps declare
 (`tap_web.reserved`), the top-level segments of the root URLconf (walking into its `""`
-includes, but never the Page catch-all), the static URL, and the slugs of the Page records (and only
-Page records) core seeds from its own GRIFT bundles. Each source is itself held: the URLconf by
+includes, but never the Page catch-all), the static URL; and, as exact paths that clear
+themselves and nothing under them, the slugs of the Page records (and only Page records) core seeds
+from its own GRIFT bundles. Each source is itself held: the URLconf by
 `tap_web/tests/test_core_names_no_plugin_route.py`, which pins `tap_web.urls` to its declared core
 prefixes and every top-level segment of the root URLconf to core's declared ones (so a plugin prefix
 added to any included urlconf fails there, rather than reading as core here); the bundles by this
@@ -120,6 +121,8 @@ _ORM_CALLS = frozenset(
 )
 #: JSON keys whose values are prose, not names (plugin names used as examples in prose are allowed).
 _JSON_PROSE_KEYS = frozenset({"description", "title", "$comment", "examples", "note", "notes"})
+#: JSON Schema keywords whose object's keys are property names, never annotations.
+_SCHEMA_CONTAINERS = frozenset({"properties", "$defs", "definitions", "patternProperties"})
 
 
 def fixture_slugs() -> frozenset[str]:
@@ -179,7 +182,11 @@ def urlconf_segments(patterns: list[Any]) -> set[str]:
 
 
 def core_route_segments() -> frozenset[str]:
-    """First path segments core itself serves, derived from core's own declarations."""
+    """First path segments core itself serves, derived from core's own declarations.
+
+    Core's Page slugs are not among them: a Page is one exact path (`core_page_paths`), and letting its
+    first segment in would let a core bundle seeding `/consumer/dashboard` clear `/consumer/<anything>`.
+    """
     from django.conf import settings
     from django.urls import get_resolver
 
@@ -190,11 +197,22 @@ def core_route_segments() -> frozenset[str]:
         for prefix in getattr(config, "reserved_url_prefixes", []) or []:
             segments.add(_first_segment(normalize_prefix(prefix)))
     segments.add(_first_segment("/" + settings.STATIC_URL))
+    return frozenset(s for s in segments if s)
+
+
+def core_page_paths() -> frozenset[str]:
+    """The exact paths of the Pages core seeds from its own bundles; each allows itself and nothing under it."""
+    paths: set[str] = set()
     for bundle in _core_bundle_paths():
         for value in page_slugs(json.loads(bundle.read_text(encoding="utf-8"))):
             if value.startswith("/"):
-                segments.add(_first_segment(value))
-    return frozenset(s for s in segments if s)
+                paths.add(_page_path(value))
+    return frozenset(paths)
+
+
+def _page_path(value: str) -> str:
+    """A path without its query or fragment and without a trailing slash: the form a Page slug is compared in."""
+    return value.split("?", 1)[0].split("#", 1)[0].rstrip("/") or "/"
 
 
 def _core_roots() -> list[Path]:
@@ -246,10 +264,17 @@ def page_slugs(node: object) -> Iterator[str]:
 class Classifier:
     """Decides whether one literal names a plugin. Built once per check from the derived sets."""
 
-    def __init__(self, slugs: frozenset[str], owners: frozenset[str], routes: frozenset[str]) -> None:
+    def __init__(
+        self,
+        slugs: frozenset[str],
+        owners: frozenset[str],
+        routes: frozenset[str],
+        pages: frozenset[str] = frozenset(),
+    ) -> None:
         self.slugs = slugs
         self.owners = owners
         self.routes = routes
+        self.pages = pages  # exact core Page paths, never prefixes
 
     def slug(self, value: str) -> bool:
         return any(value == s or value.startswith(f"{s}__") for s in self.slugs)
@@ -268,7 +293,7 @@ class Classifier:
         last = path.rsplit("/", 1)[-1]  # empty when the path ends in "/", which names no file
         if "." in last and "?" not in value:
             return False  # a file (an icon, a script), not a route
-        return segment not in self.routes
+        return segment not in self.routes and _page_path(value) not in self.pages
 
     def route_slug(self, value: str) -> bool:
         """A path whose first segment is a plugin slug, spelt with underscores or dashes."""
@@ -472,12 +497,23 @@ def python_findings(classifier: Classifier, tree: ast.Module, rel: str) -> Itera
             yield f"route: {value} @ {where}"
 
 
-def _json_findings(classifier: Classifier, node: object, rel: str, line_of: dict[str, int]) -> Iterator[str]:
+def _json_findings(
+    classifier: Classifier, node: object, rel: str, line_of: dict[str, int], *, names_properties: bool = False
+) -> Iterator[str]:
+    """Findings in a JSON document's keys and values.
+
+    A prose key (`description`, `title`, …) is skipped only as an annotation: a value that is not an
+    object, under a key that is not a property name. Under `properties`, `$defs`, `definitions` or
+    `patternProperties` the keys name properties, so a property called `title` is read like any other.
+    """
     if isinstance(node, dict):
         for key, value in node.items():
             yield from _json_value_findings(classifier, key, rel, line_of)
-            if key not in _JSON_PROSE_KEYS:
-                yield from _json_findings(classifier, value, rel, line_of)
+            if key in _JSON_PROSE_KEYS and not names_properties and not isinstance(value, dict):
+                continue
+            yield from _json_findings(
+                classifier, value, rel, line_of, names_properties=(not names_properties and key in _SCHEMA_CONTAINERS)
+            )
     elif isinstance(node, list):
         for item in node:
             yield from _json_findings(classifier, item, rel, line_of)
@@ -505,7 +541,9 @@ def _first_lines(text: str) -> dict[str, int]:
 
 def findings(classifier: Classifier | None = None) -> list[str]:
     """Every place core names a plugin, as `kind: literal @ file:line`, sorted."""
-    classifier = classifier or Classifier(plugin_slugs(), core_owner_labels() | fixture_slugs(), core_route_segments())
+    classifier = classifier or Classifier(
+        plugin_slugs(), core_owner_labels() | fixture_slugs(), core_route_segments(), core_page_paths()
+    )
     found: set[str] = set()
     roots = _core_roots()
     for parsed in iter_parsed_sources(roots, skip=lambda p: default_out_of_scope(p) or "fixtures" in p.parts):
@@ -542,7 +580,7 @@ class CoreNamesNoPluginGuard(Guard):
     def check(self) -> None:
         """Fail on any core literal that names a plugin.
 
-        TAP-IMPLEMENTS: req-tap-plugin-arch-core-names-no-plugin@451bdccc0fe4/7f0fadb0d5b4 (enforcement) — the guard
+        TAP-IMPLEMENTS: req-tap-plugin-arch-core-names-no-plugin@fca9bc01ac16/7f0fadb0d5b4 (enforcement) — the guard
             that fails a plugin's slug, type or route named in core.
         """
         found = findings()

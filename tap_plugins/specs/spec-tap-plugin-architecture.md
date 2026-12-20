@@ -1080,8 +1080,8 @@ anti-pattern AP-18 in [`specs/spec-tap-antipatterns.md`](../../specs/spec-tap-an
   where the literal stands for an entity type; and an absolute route whose first segment core does
   not serve. Plugin slugs come from the stack the guard runs in
   (`tap.plugin_testing.installed_plugin_slugs`), never from a list in core; core's routes are derived
-  from its reserved prefixes, its URLconf, its static URL and the slugs of the Page records (only
-  Page records) its own bundles seed. Each of those sources is held in turn: the URLconf by `-3`, and
+  from its reserved prefixes, its URLconf, its static URL, plus the exact paths (never
+  prefixes) of the Page records, only Page records, its own bundles seed. Each of those sources is held in turn: the URLconf by `-3`, and
   core's bundles by the guard's own JSON route check. Templates are read for quoted paths and for
   unquoted URL attributes (`<a href=/x>`); JavaScript comments are removed by a scanner that reads
   strings and regex literals as code, so a `//` inside a string never hides a link. It has no
@@ -1103,7 +1103,7 @@ anti-pattern AP-18 in [`specs/spec-tap-antipatterns.md`](../../specs/spec-tap-an
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-plugin-arch-core-names-no-plugin-1 | No Plugin Slug Or Type | Implemented | No core production literal is an installed plugin's slug or starts `<slug>__`; no core literal in an entity-type position, and no core JSON schema value, is a `<owner>__<type>` whose owner is not a core app or core fixture plugin. | Guard `core-names-no-plugin`. |
-| req-tap-plugin-arch-core-names-no-plugin-2 | No Plugin Route | Implemented | No core template (quoted or unquoted attribute), static JavaScript (outside comments, read string-aware), JSON schema or bundle value, or Python literal bound as a URL is an absolute route whose first segment core does not serve; core's served segments are derived from its reserved prefixes, URLconf, static URL and own Page records' slugs. | Guard `core-names-no-plugin`; subsumes the JS-only test of tap#996. |
+| req-tap-plugin-arch-core-names-no-plugin-2 | No Plugin Route | Implemented | No core template (quoted or unquoted attribute), static JavaScript (outside comments, read string-aware), JSON schema or bundle value, or Python literal bound as a URL is an absolute route whose first segment core does not serve; core's served segments are derived from its reserved prefixes, URLconf, static URL, plus the exact paths of its own Page records (a core Page never clears its first segment). | Guard `core-names-no-plugin`; subsumes the JS-only test of tap#996. |
 | req-tap-plugin-arch-core-names-no-plugin-3 | Core URLconf Routes Only Core Prefixes | Implemented | `tap_web.urls` routes only its declared core prefixes, and every top-level segment of the root URLconf (through its `""` includes) is one core declares; every other path is a Page resolved by the catch-all. | `tap_web/tests/test_core_names_no_plugin_route.py`. |
 | req-tap-plugin-arch-core-names-no-plugin-4 | Fixtures And Prose Exempt | Implemented | Core's fixture plugins (the plugins `boot/core_ci.boot.json` installs) and plugin names in comments, docstrings and schema prose keys are not findings. | Fixture set read from the committed profile, not listed in the guard. |
 | req-tap-plugin-arch-core-names-no-plugin-5 | Core Records Nothing About A Plugin | Implemented | Core carries no plugin's slug, exemption, disposition or review; the guard learns slugs from the installed set at run time. | Maintainer ruling Q96, 2026-11-29. |

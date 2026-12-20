@@ -188,7 +188,8 @@ def test_plugin_slugs_come_from_the_stack_and_exclude_fixtures() -> None:
 @pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-2")
 def test_core_routes_are_derived_from_core() -> None:
     routes = guard.core_route_segments()
-    assert {"panel", "object", "api", "auth", "files", "viz", "static", "admin", "__entity-viewer"} <= routes
+    assert {"panel", "object", "api", "auth", "files", "viz", "static", "admin"} <= routes
+    assert "/__entity-viewer" in guard.core_page_paths()
     assert not any(r.startswith("<") for r in routes), "the Page catch-all must not count as a core route"
 
 
@@ -269,3 +270,33 @@ def test_a_static_first_segment_before_a_template_part_is_checked() -> None:
         "route: /partner/{{ row.id }}/ @ x.html:1",
     ]
     assert _js("go(`/partner/${ row.id }/view`);") == ["route: /partner/${ row.id }/view @ x.js:1"]
+
+
+@pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-2")
+def test_a_core_page_clears_its_exact_path_not_its_first_segment() -> None:
+    """A core bundle's Page at `/consumer/dashboard` must not clear `/consumer/<anything>` (review round 3)."""
+    classifier = guard.Classifier(frozenset(), OWNERS, CORE_ROUTES, frozenset({"/consumer/dashboard"}))
+    source = 'a = "/consumer/dashboard"; b = "/consumer/dashboard/?x=1"; c = "/consumer/other-page";\n'
+    assert sorted(classifier.text_findings(guard.strip_js_comments(source), "x.js")) == [
+        "route: /consumer/other-page @ x.js:1"
+    ]
+
+
+def test_core_page_slugs_do_not_widen_core_route_segments() -> None:
+    assert "__entity-viewer" not in guard.core_route_segments()
+
+
+@pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-1")
+def test_a_schema_property_named_like_prose_is_read() -> None:
+    """`title` under `properties` is a property, not an annotation; only annotation values are skipped."""
+    schema = {
+        "title": "consumer__record in a title is prose",
+        "properties": {"title": {"enum": ["consumer__record"]}, "description": {"const": "/consumer/page"}},
+        "$defs": {"note": {"default": "other__thing"}},
+    }
+    found = sorted(guard._json_findings(_classifier(), schema, "x.json", {}))
+    assert found == [
+        "route: /consumer/page @ x.json:0",
+        "type: consumer__record @ x.json:0",
+        "type: other__thing @ x.json:0",
+    ]
