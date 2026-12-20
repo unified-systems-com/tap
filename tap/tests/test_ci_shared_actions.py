@@ -913,6 +913,80 @@ def test_the_reporter_refuses_a_marker_that_is_not_an_html_comment(tmp_path: Pat
 
 
 # --------------------------------------------------------------------------- #
+# baseline-owners-nightly.yml: every cited owner issue is open (tap#2070)
+# --------------------------------------------------------------------------- #
+
+_NIGHTLY = WORKFLOWS / "baseline-owners-nightly.yml"
+# Stands in for `gh api repos/<o>/<r>/issues/<n> --jq ...`: prints the answer the --jq would.
+_ISSUES_GH = """#!/bin/sh
+echo "$2" >> "$GH_LOG"
+case "$2" in
+  */issues/1) echo open ;;
+  */issues/2) echo "closed 2026-10-26T00:00:00Z" ;;
+  */issues/3) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  */issues/4) echo "gh: Server Error (HTTP 502)" >&2; exit 1 ;;
+  */issues/5) echo "a pull request, not an issue" ;;
+esac
+"""
+
+
+def _resolve_owners(tmp_path: Path, rows: list[str]) -> tuple[subprocess.CompletedProcess[str], str, list[str]]:
+    (step,) = [s for s in _load(_NIGHTLY)["jobs"]["owners-open"]["steps"] if s.get("id") == "resolve"]
+    citations, output, log = tmp_path / "citations.tsv", tmp_path / "output", tmp_path / "gh.log"
+    citations.write_text("".join(f"{row}\n" for row in rows))
+    env = {"CITATIONS": str(citations), "GITHUB_OUTPUT": str(output), "GH_LOG": str(log)}
+    done = _run(step["run"], tmp_path, {"gh": _ISSUES_GH}, env)
+    return done, output.read_text(), log.read_text().splitlines() if log.exists() else []
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-5")
+def test_the_nightly_is_green_when_every_cited_issue_is_open(tmp_path: Path) -> None:
+    done, output, asked = _resolve_owners(tmp_path, ["o/r#1\ta.txt (Baseline-owner)", "o/r#1\tt.py:3"])
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert output == "failed=\n"
+    assert asked == ["repos/o/r/issues/1"], "each distinct issue is asked once"
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-5")
+def test_the_nightly_reds_on_a_closed_missing_or_unreadable_issue_and_names_each_citer(tmp_path: Path) -> None:
+    rows = ["o/r#1\tok.txt (Baseline-owner)", "o/r#2\tb.txt (Baseline-owner)", "o/r#2\tt.py:7"]
+    rows += ["o/r#3\tc.py:9", "o/r#4\td.py:1", "o/r#5\te.py:2"]
+    done, output, asked = _resolve_owners(tmp_path, rows)
+    assert done.returncode == 1
+    errors = [line for line in done.stdout.splitlines() if line.startswith("::error::")]
+    assert errors == [
+        "::error::b.txt (Baseline-owner) cites o/r#2, which is closed 2026-10-26T00:00:00Z",
+        "::error::t.py:7 cites o/r#2, which is closed 2026-10-26T00:00:00Z",
+        "::error::c.py:9 cites o/r#3, which could not be looked up: gh: Not Found (HTTP 404)",
+        "::error::d.py:1 cites o/r#4, which could not be looked up: gh: Server Error (HTTP 502)",
+        "::error::e.py:2 cites o/r#5, which is a pull request, not an issue",
+    ]
+    assert output == "failed=o/r#2 o/r#3 o/r#4 o/r#5\n"
+    assert len(asked) == 5
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-5")
+def test_a_red_scheduled_night_files_one_owner_issue() -> None:
+    job = _load(_NIGHTLY)["jobs"]["owner-issue"]
+    assert job["uses"] == "./.github/workflows/owner-issue.yml"
+    assert job["needs"] == ["owners-open"]
+    assert job["if"] == "always() && github.event_name == 'schedule'"
+    assert job["with"]["result"] == "${{ needs.owners-open.result }}"
+    assert job["with"]["marker"].startswith("<!--")
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-6")
+def test_the_nightly_holds_least_privilege_and_no_new_limits() -> None:
+    workflow = _load(_NIGHTLY)
+    assert workflow["permissions"] == {"contents": "read"}
+    assert workflow["jobs"]["owners-open"]["permissions"] == {"contents": "read", "issues": "read"}
+    assert workflow["jobs"]["owner-issue"]["permissions"] == {"issues": "write"}
+    raw = _NIGHTLY.read_text(encoding="utf-8")
+    for limit in ("timeout-minutes", "continue-on-error", "retry", "--limit"):
+        assert limit not in raw, f"{limit}: a new cap or retry needs the maintainer's approval first"
+
+
+# --------------------------------------------------------------------------- #
 # Small repeats: the PR-author identity and setup-repo-python
 # --------------------------------------------------------------------------- #
 
@@ -934,7 +1008,7 @@ def test_setup_repo_python_derives_the_version_from_pyproject() -> None:
     assert step["with"] == {"python-version-file": "pyproject.toml"}
     callers = sorted((workflow, job) for workflow, job, _ in _calls("setup-repo-python"))
     assert callers == [
-        # tap.baseline_owners --resolve, the nightly owner-issue check (tap#2070).
+        # tap.baseline_owners, the nightly harvest of owner citations (tap#2070).
         ("baseline-owners-nightly.yml", "owners-open"),
         ("plugin-ci.yml", "boot-and-test"),
         # tap.ci_triggers, the migration jobs' triggers (tap#1420).

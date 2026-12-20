@@ -1,5 +1,5 @@
 # Referenced-RID integrity baseline — req-docs-rid-integrity
-# Baseline-owner: per-entry  (each entry ends `  # owner/repo#n`, an open issue that owns it; req-dev-validation-baseline-owner)
+# Baseline-owner: none  (empty, the strict state; a frozen entry needs its open issue here, req-dev-validation-baseline-owner)
 #
 # Key format: `<repo-relative-path>::<req-token>` — file plus token, deliberately WITHOUT a
 # line number. A dangling citation is remediated per (file, token): you fix every occurrence

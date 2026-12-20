@@ -1,5 +1,5 @@
 # Family-B (pre-boot/boot) leaked public surface — ratchets to zero.
-# Baseline-owner: per-entry  (each entry ends `  # owner/repo#n`, an open issue that owns it; req-dev-validation-baseline-owner)
+# Baseline-owner: none  (empty, the strict state; a frozen entry needs its open issue here, req-dev-validation-baseline-owner)
 # One entry per public (non-_) top-level def/class NOT in its module's __all__.
 # See tap/guards/public_surface.py (req-service-boundary-family-b-surface).
 #

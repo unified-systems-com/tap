@@ -1,5 +1,5 @@
 # Authz-coverage ratchet baseline (req-tap-auth-policy-9). One line per ungated
-# Baseline-owner: per-entry  (each entry ends `  # owner/repo#n`, an open issue that owns it; req-dev-validation-baseline-owner)
+# Baseline-owner: none  (empty, the strict state; a frozen entry needs its open issue here, req-dev-validation-baseline-owner)
 # privileged-sink call site, keyed by enclosing scope: <path>::<qualname>::<sink>
 # (line-drift-proof). EMPTY = strict (zero tolerated).
 #

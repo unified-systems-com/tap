@@ -57,7 +57,6 @@ from tap_grid.models import BatchEventType, Entity
 from tap_grid.services import delete_node
 
 CASCADE = "req-grid-service-delete-cascade"
-KNOWN_DEFECT = "unified-systems-com/tap#590"
 
 
 @pytest.fixture

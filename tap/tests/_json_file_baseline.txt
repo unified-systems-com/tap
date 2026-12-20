@@ -1,5 +1,5 @@
 # JSON filename-convention baseline (req-tap-json-scanner).
-# Baseline-owner: per-entry  (each entry ends `  # owner/repo#n`, an open issue that owns it; req-dev-validation-baseline-owner)
+# Baseline-owner: unified-systems-com/tap#2075  (the open issue that owns every entry below; req-dev-validation-baseline-owner)
 #
 # Repo-relative paths of TAP-owned `.json` files that do NOT yet satisfy the
 # typed filename convention (spec-tap-json-files.md req-tap-json-naming) and are
@@ -17,4 +17,4 @@
 # green. RENAME is owned by the gryphon session (e.g. a conforming role like
 # `gryphon.coverage.json`), which must also update its reader
 # `scripts/gryphon-coverage-ratchet`; remove this line when they do.
-tap_grid/gryphon/coverage-baseline.json  # unified-systems-com/tap#2075
+tap_grid/gryphon/coverage-baseline.json

@@ -745,11 +745,11 @@ DECLARED_SURFACES: tuple[DeclaredSurface, ...] = (
         cadence="Nightly (`baseline-owners-nightly.yml`, 09:15 UTC) + on demand",
         status="CI-guarded (nightly; not on the PR path)",
         enforced_by=(
-            "`python -m tap.baseline_owners --resolve`: asks GitHub for every issue a baseline cites "
-            "(job token, `issues: read`) and fails on a closed, missing or pull-request number, naming the "
-            "baseline, the entry and when the issue closed. The offline half (every baseline cites a "
-            "well-formed owner) is the `baseline-owners` guard; the decision logic is tested offline in "
-            "`tap/tests/test_baseline_owners.py` with the lookup injected"
+            "`python -m tap.baseline_owners` harvests every owner citation (baseline headers, the "
+            "known-broken manifest, test skip/xfail reasons and module constants); the job asks GitHub about "
+            "each (`issues: read`) and reds on a closed, missing or unreadable one, naming each citing file "
+            "and line, and a red night files one owner issue (`owner-issue.yml`). The loop is tested under a "
+            "stub `gh` in `tap/tests/test_ci_shared_actions.py`; the offline half is the `baseline-owners` guard"
         ),
     ),
 )

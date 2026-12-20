@@ -22,7 +22,7 @@ Reasons verbatim from each `Trace:` line; ⚠ marks zero-ACID exempt.
 
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
-| `req-dev-validation-baseline-owner` | Implemented | Verified | `<module>`, `<module>` | `req-dev-validation-baseline-owner-1`, `req-dev-validation-baseline-owner-2`, `req-dev-validation-baseline-owner-3`, `req-dev-validation-baseline-owner-4`, `req-dev-validation-baseline-owner-5`, `req-dev-validation-baseline-owner-6`, `req-dev-validation-baseline-owner-7`, `req-dev-validation-baseline-owner-8` |
+| `req-dev-validation-baseline-owner` | Implemented | Verified | `<module>`, `<module>` | `req-dev-validation-baseline-owner-1`, `req-dev-validation-baseline-owner-2`, `req-dev-validation-baseline-owner-3`, `req-dev-validation-baseline-owner-4`, `req-dev-validation-baseline-owner-5`, `req-dev-validation-baseline-owner-6`, `req-dev-validation-baseline-owner-7` |
 | `req-dev-validation-baseline-vocabulary` | Implemented | Implemented | `missing_baseline_plugins`, `pytest_collection_modifyitems` | — |
 | `req-dev-validation-collection-complete` | Implemented | Implemented | `<module>` | — |
 | `req-dev-validation-known-broken` | Implemented | Implemented | `<module>` | — |

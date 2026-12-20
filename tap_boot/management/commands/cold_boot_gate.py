@@ -1,10 +1,10 @@
 """`manage.py cold_boot_gate` — the Phase-1 development-validation gate.
 
-TAP-IMPLEMENTS: req-dev-validation-smoke-gate@c474e4228294/c4c1223e4b0c (derivation) — the
+TAP-IMPLEMENTS: req-dev-validation-smoke-gate@c474e4228294/2e45dcc90145 (derivation) — the
     single gate artifact every invoker (dev, scripts/gate, promote, CI) runs identically.
-TAP-IMPLEMENTS: req-dev-validation-real-backend@943101bfc319/c4c1223e4b0c (enforcement) — the
+TAP-IMPLEMENTS: req-dev-validation-real-backend@943101bfc319/2e45dcc90145 (enforcement) — the
     gate cycle runs against the real DB-backed task backend, never a stub.
-TAP-IMPLEMENTS: req-dev-validation-known-broken@261bd2411c82/c4c1223e4b0c (derivation) — the
+TAP-IMPLEMENTS: req-dev-validation-known-broken@261bd2411c82/2e45dcc90145 (derivation) — the
     known-broken manifest's semantics (expected-fail vs must-pass) are applied here.
 
 The ordered, halt-on-failure check that a freshly-built environment can boot from
@@ -70,7 +70,7 @@ from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 
-from tap.baseline_owners import parse_issue_ref
+from tap.baseline_owners import is_citation
 from tap.ratchet import RatchetError, ratchet_ceiling
 
 logger = logging.getLogger(__name__)
@@ -287,7 +287,7 @@ class Command(BaseCommand):
                     f"known-broken manifest entry missing 'step' or 'reason' (req-dev-validation-known-broken-3): {entry}"
                 )
             issue = entry.get("issue")
-            if not isinstance(issue, str) or parse_issue_ref(issue) is None:
+            if not is_citation(issue):
                 raise CommandError(
                     "known-broken manifest entry needs an 'issue' naming the open issue that owns it, as "
                     f"'owner/repo#n' (req-dev-validation-baseline-owner-1): {entry}"

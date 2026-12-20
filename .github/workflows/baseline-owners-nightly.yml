@@ -1,20 +1,23 @@
-# Nightly: every ratchet baseline's owner issue is still open (req-dev-validation-baseline-owner,
-# tap#2070, maintainer ruling Q126c).
+# Nightly: every issue that owns a grandfathered violation is still open
+# (req-dev-validation-baseline-owner, tap#2070).
 #
-# A ratchet baseline freezes known violations so a guard fails only new ones. That stays honest
-# only while an open issue owns the frozen set. tap_viz once froze ten plugin-route violations
-# under tap#425, and when tap#425 closed for an unrelated fix nothing noticed for months. The
-# per-commit `baseline-owners` guard proves every baseline CITES an owner, offline. Whether that
-# owner is still OPEN changes without any commit, so it is asked here, every night.
+# A ratchet baseline or a test quarantine freezes known violations. That stays honest only while an
+# open issue owns them: tap_viz once froze ten plugin-route violations under tap#425, tap#425 closed
+# for an unrelated fix, and nothing noticed for months. The per-commit `baseline-owners` guard proves
+# every baseline names an owner. Whether that owner is still OPEN changes without any commit, so it is
+# asked here, every night.
 #
-# The logic is `tap/baseline_owners.py` (stdlib-only; its GitHub lookup is injected, so the whole
-# decision is tested offline in tap/tests/test_baseline_owners.py). This file only runs it. A red
-# names the baseline, the entry, the issue, and when the issue closed. A lookup that could not be
-# made (not a 404) is also red: a check that could not look has not passed.
+# `python -m tap.baseline_owners` (stdlib only) harvests every citation: each baseline's
+# `# Baseline-owner:` header, the cold-boot known-broken manifest's `issue` fields, and each
+# `owner/repo#n` in a core test module's skip/xfail reasons and module-level string constants. The
+# loop below asks GitHub about each distinct issue. A closed or missing issue, or a lookup that could
+# not be made, reds the job: a check that could not look has not passed. A red scheduled run also
+# files or updates ONE owner issue through `owner-issue.yml` (found by marker and author, never by
+# title), and the next green run closes it, so a red night is never only a red run.
 #
-# Token: the job's own GITHUB_TOKEN, `issues: read` and nothing else. It can read this
-# repository's issues and any public repository's. A citation of a private repository other than
-# this one cannot be resolved and reds the run, which is the honest answer.
+# Token: `owners-open` holds `contents: read` + `issues: read` and runs repository code;
+# `owner-issue` holds `issues: write` and checks out nothing. A citation of a private repository
+# other than this one cannot be read and reds the run, which is the honest answer.
 name: baseline-owners-nightly
 
 on:
@@ -27,17 +30,68 @@ permissions:
 
 jobs:
   owners-open:
-    name: every baseline owner issue is open
+    name: every cited owner issue is open
     runs-on: ubuntu-latest
     permissions:
       contents: read
       issues: read
+    outputs:
+      failed: ${{ steps.resolve.outputs.failed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false  # never leave the job token readable in .git config
       - uses: ./.github/actions/setup-repo-python
-      - name: Resolve every cited owner issue
+      - name: Harvest every owner citation
+        run: python -m tap.baseline_owners > "$RUNNER_TEMP/citations.tsv"
+      - name: Ask GitHub about each cited issue
+        id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python -m tap.baseline_owners --resolve
+          CITATIONS: ${{ runner.temp }}/citations.tsv
+        run: |
+          set -euo pipefail
+          failed=""
+          for cite in $(cut -f1 "$CITATIONS" | sort -u); do
+            if answer="$(gh api "repos/${cite%#*}/issues/${cite##*#}" --jq 'if .pull_request then
+                "a pull request, not an issue" elif .state == "open" then "open"
+                else "closed " + (.closed_at // "at an unknown time") end' 2>&1)"; then
+              [ "$answer" = open ] && continue
+              reason="is ${answer}"
+            else
+              reason="could not be looked up: ${answer}"
+            fi
+            failed="${failed:+$failed }$cite"
+            awk -F'\t' -v c="$cite" '$1 == c { print $2 }' "$CITATIONS" | while IFS= read -r where; do
+              echo "::error::${where} cites ${cite}, which ${reason}"
+            done
+          done
+          echo "failed=${failed}" >> "$GITHUB_OUTPUT"
+          if [ -n "$failed" ]; then
+            echo "Re-own each with an open issue, or drain it (req-dev-validation-baseline-owner)."
+            exit 1
+          fi
+          echo "$(wc -l < "$CITATIONS") citation(s); every cited issue is open."
+
+  owner-issue:
+    name: file or close the owner issue
+    needs: [owners-open]
+    if: always() && github.event_name == 'schedule'
+    permissions:
+      issues: write
+    uses: ./.github/workflows/owner-issue.yml
+    with:
+      result: ${{ needs.owners-open.result }}
+      title: "Nightly red: a grandfathered violation's owner issue is not open"
+      marker: "<!-- tap-baseline-owners-owner-issue -->"
+      assignee: notgeorge   # the first CODEOWNERS default owner (.github/CODEOWNERS `*`)
+      concurrency_group: baseline-owners-owner-issue
+      subject: "baseline owners"
+      headline: "The nightly `baseline-owners-nightly` run (`owners-open`)"
+      explanation: >-
+        A ratchet baseline, the cold-boot known-broken manifest, or a test's skip/xfail reason or
+        module constant cites an issue that is closed, missing, or could not be looked up. The run log
+        names each citing file and line. Re-own each with an open issue, or drain it. This issue is
+        updated by each red night and closed by the next green one (req-dev-validation-baseline-owner).
+      detail: ${{ needs.owners-open.outputs.failed }}
+      fail_on_red: false   # owners-open is already red; this job only reports it

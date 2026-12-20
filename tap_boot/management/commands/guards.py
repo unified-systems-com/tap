@@ -27,6 +27,7 @@ from tap.guards.report import MAP_BEGIN, MAP_END, build_report, render_map_markd
 
 _SPEC_PATH = REPO_ROOT / "specs" / "spec-dev-validation.md"
 
+
 class Command(BaseCommand):
     help = "List the registered development-time guards (the generated Validation Map)."
 
@@ -198,7 +199,6 @@ class Command(BaseCommand):
         Single source of the header + sort order the guard reads back, so a reviewed
         typing change re-baselines in one command instead of by hand.
         """
-        from tap.baseline_owners import render_baseline
         from tap.guards.mypy import BASELINE_PATH, mypy_error_counts
 
         counts = mypy_error_counts()
@@ -210,10 +210,11 @@ class Command(BaseCommand):
             "# A NEW error bumps a count -> ratchet fails. Regenerate ONLY for a reviewed change:",
             "#   manage.py guards --sync-mypy",
         ]
-        # The owner line and every surviving entry's citation are carried over by the one writer the
-        # parser shares (req-dev-validation-baseline-owner-6); a sync never invents an owner.
-        previous = BASELINE_PATH.read_text(encoding="utf-8") if BASELINE_PATH.exists() else ""
-        BASELINE_PATH.write_text(render_baseline(previous, lines, header=header), encoding="utf-8")
+        # A sync keeps the `# Baseline-owner:` line it found and never invents one
+        # (req-dev-validation-baseline-owner); a missing one fails the baseline-owners guard.
+        previous = BASELINE_PATH.read_text(encoding="utf-8").splitlines() if BASELINE_PATH.exists() else []
+        header += [line for line in previous if line.startswith("# Baseline-owner:")]
+        BASELINE_PATH.write_text("\n".join(header + lines) + "\n", encoding="utf-8")
         self.stdout.write(
             self.style.SUCCESS(f"Wrote {len(lines)} baseline line(s), {sum(counts.values())} total mypy error(s).")
         )

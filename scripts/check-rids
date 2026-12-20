@@ -52,13 +52,9 @@ if mode == "--list":
     sys.exit(0)
 
 if mode == "--sync":
-    from tap.baseline_owners import render_baseline
-
-    # The one writer the owner parser shares: the header block (and its owner line) stays as it
-    # stands, and an entry that stays keeps its citation (req-dev-validation-baseline-owner-6); a
-    # new entry gets none, and the baseline-owners guard asks for it.
-    text = baseline_path.read_text(encoding="utf-8") if baseline_path.exists() else ""
-    baseline_path.write_text(render_baseline(text, sorted(current)), encoding="utf-8")
+    header = baseline_path.read_text(encoding="utf-8").split("\n\n", 1)[0] if baseline_path.exists() else ""
+    body = "\n".join(sorted(current))
+    baseline_path.write_text(f"{header}\n\n{body}\n" if header else f"{body}\n", encoding="utf-8")
     print(f"baseline synced: {len(current)} entr(ies) -> {baseline_path}")
     sys.exit(0)
 
