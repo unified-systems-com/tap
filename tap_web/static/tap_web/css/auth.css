@@ -241,6 +241,8 @@
 }
 .tap-auth-btn:hover { background: rgb(var(--tap-slate-700)); }
 .tap-auth-btn:disabled { background: rgb(var(--tap-slate-400)); cursor: default; }
+/* One SAML provider's sign-in form on the login page (Q183b): a button per provider, stacked. */
+.tap-auth-provider-form { margin: 0 0 0.6rem; }
 
 /* ------------------------------------------------------------------------- */
 /* TAP-owned pages (no-access / login-denied) — our own views' templates.    */

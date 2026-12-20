@@ -116,7 +116,7 @@ SETTINGS: Final[tuple[BootSetting, ...]] = (
     BootSetting("auth", "agent_oauth__enabled", READ_BY_SERVER, values=BOOL_WORDS),
     BootSetting("auth", "agent_oauth__access_token_lifetime_seconds", READ_BY_SERVER),
     BootSetting("auth", "agent_oauth__refresh_token_lifetime_seconds", READ_BY_SERVER),
-    BootSetting("auth", "agent_oauth__signing_key_secret", READ_BY_SERVER),
+    BootSetting("auth", "agent_oauth__signing_key_ref", READ_BY_SERVER),
 )
 
 _BY_KEY: Final[dict[FlagKey, BootSetting]] = {(s.section, s.key): s for s in SETTINGS}

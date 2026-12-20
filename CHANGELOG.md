@@ -1,5 +1,75 @@
 # Changelog
 
+## [0.9.0](https://github.com/unified-systems-com/tap/compare/v0.8.0...v0.9.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* **boot:** rename auth.agent_oauth.signing_key_secret to signing_key_ref (Q215a)
+
+### Features
+
+* **auth:** idp_jwt email_match may state that the issuer vouches for the email (Q178a) ([87fab9e](https://github.com/unified-systems-com/tap/commit/87fab9e85d3f33c71997fe58529862dbc0056f6e))
+* **auth:** idp_jwt email_match may state that the issuer vouches for the email (Q178a) [via tap-auth] ([7f5985f](https://github.com/unified-systems-com/tap/commit/7f5985fd005c80e18a68ce2060c6b266400fe7cd))
+* **auth:** SAML assertion checks and single-use requests (SAML PR 4) ([f9b8e35](https://github.com/unified-systems-com/tap/commit/f9b8e351f8f745b39dabe1089c40381b46569ccf))
+* **auth:** SAML identity, links, lockdown and session (SAML PR 3) ([75b8c5a](https://github.com/unified-systems-com/tap/commit/75b8c5af3afee15290110e5be6380b922b89c6ed))
+* **auth:** SAML libraries under FIPS, and TAP's own signature-algorithm check (+7 more) [via tap-auth] ([ebbe04f](https://github.com/unified-systems-com/tap/commit/ebbe04f45ab31ce37a09307ba50edc1a3cc794d7))
+* **auth:** SAML libraries under FIPS, and TAP's own signature-algorithm check [via tap-auth] ([137e1c4](https://github.com/unified-systems-com/tap/commit/137e1c48c2c3c4f346b57c0a64fbd07b7903f421))
+* **auth:** SAML login buttons by POST, no GET start, and email auto-join that writes a link (Q183, Q184, Q216) ([bd5b7bd](https://github.com/unified-systems-com/tap/commit/bd5b7bd6ca75dd094d46fd4f991f02a2c8f33449))
+* **auth:** the generic saml provider type (SAML PR 2) ([e174445](https://github.com/unified-systems-com/tap/commit/e174445a8d0c564be9de2989c700deba4677ca7c))
+* **db:** tap_cache MAX_ENTRIES 100,000 and a daily pg_cron delete of expired rows (Q174) [via cache-q174] ([e45997a](https://github.com/unified-systems-com/tap/commit/e45997a095d65204e51b3a90d66da662e3f393ba))
+* **grid:** history reads bounded by grid time, event time, actor and batch ([7712cc3](https://github.com/unified-systems-com/tap/commit/7712cc35b3ecb9243c5df549f155d4903bed91fa))
+* **grid:** history reads bounded by grid time, event time, actor and batch [via grid-asof] ([0deea17](https://github.com/unified-systems-com/tap/commit/0deea17139761b43bcf5bd949664d1ed5e53a492))
+* **plugins:** read observed imports from a committed per-release scan manifest ([850545c](https://github.com/unified-systems-com/tap/commit/850545c281408f92757ea9a2a6569056da26cb1d))
+* **plugins:** read observed imports from a committed per-release scan manifest [via plugin-manifest] ([45771d2](https://github.com/unified-systems-com/tap/commit/45771d25836b1076c6f1e8cb403939f61a91182d))
+
+
+### Bug Fixes
+
+* **auth:** -9's verified-flag refusal is scoped to flag mode, and the vouch domain test proves the allow-list (PR [#2009](https://github.com/unified-systems-com/tap/issues/2009) review, round 2) ([5383390](https://github.com/unified-systems-com/tap/commit/538339088dfd6b3cc8b1b75d8c51a2c46bf70671))
+* **auth:** a record link boot skipped as unlinked is no admin path (review round 5, Q239) ([ef6e4ae](https://github.com/unified-systems-com/tap/commit/ef6e4ae32211c4eb68246af65575b3655c222893))
+* **auth:** a relink ends every session bound to the link first, so a missed session is never revived (review round 3) ([7ade198](https://github.com/unified-systems-com/tap/commit/7ade1980e9872f3de5b9bedb0b03ccd22cb8a3d6))
+* **auth:** a SAML session lives only while its link does; boot and the link command never take over or rebind (review round 3) ([c4df523](https://github.com/unified-systems-com/tap/commit/c4df5233ac211433ed71254f96026f912b3b5c72))
+* **auth:** a SAML-only lockdown counts only usable admin paths, its doors read closed, and refusal text is logged inert (review round 3) ([a83bb0a](https://github.com/unified-systems-com/tap/commit/a83bb0a250e4e195d270637e6b63c832768db4db))
+* **auth:** boot and the SAML gate act only on serving providers; texts agree with the code (review round 2) ([1971217](https://github.com/unified-systems-com/tap/commit/19712170f9885bdbc151305d8764b1d7bfae19f9))
+* **auth:** boot links never pick or rebind silently; refused JWT calls write no link; passkeys off closes enrollment ([f91cb09](https://github.com/unified-systems-com/tap/commit/f91cb0944b7d5161d24a7c63020eb1b736ce95d7))
+* **auth:** boot never relinks an unlinked subject, malformed static config fails boot, and a record subject must be exact (review round 4) ([c44dbfe](https://github.com/unified-systems-com/tap/commit/c44dbfefa45933dfb7effe51e64a4cf99a324220))
+* **auth:** every audience restriction, zone-less times and signature transforms are checked (review round 2) ([828329b](https://github.com/unified-systems-com/tap/commit/828329b5d1e4e87631cb0d400dadf08b5c38e25f))
+* **auth:** idp_jwt follow-up — review-mop-up tap[#1998](https://github.com/unified-systems-com/tap/issues/1998) and the UPGRADING entry [via tap-auth] ([0bd3d8a](https://github.com/unified-systems-com/tap/commit/0bd3d8ae9f00b9c0fa98d12e584db79ff1f7e9cd))
+* **auth:** load the overriding SAML view through a function, not a module named by a string (Codacy) ([1bb4d41](https://github.com/unified-systems-com/tap/commit/1bb4d410b7f35c76dfa5fc3ef7bc4f94efd185f9))
+* **auth:** malformed IdP metadata URL is a refusal, and the fetch bound is stated exactly (review round 2) ([5ca0eb3](https://github.com/unified-systems-com/tap/commit/5ca0eb3b0d0d7afe3f3380eec1404aabacc76757))
+* **auth:** raise the SAML login denial at its call site (Sonar reliability, PR [#2015](https://github.com/unified-systems-com/tap/issues/2015)) ([1107ea2](https://github.com/unified-systems-com/tap/commit/1107ea2aeae9ceb158910b27428174432e9ea4fb))
+* **auth:** SAML algorithm check reads every method in a signature, echoes no untrusted value (review round 1) ([9c77b36](https://github.com/unified-systems-com/tap/commit/9c77b36bcef532cb0d0fa2cc4cad2f4ad50ff5ab))
+* **auth:** SAML gate and metadata fetch match their requirements (review round 1) ([9d42dd2](https://github.com/unified-systems-com/tap/commit/9d42dd2e5210a6246e8a6de1886323485b569a5b))
+* **auth:** SAML spec says what the FIPS gate and the refusal text actually do (review round 3) ([19ae550](https://github.com/unified-systems-com/tap/commit/19ae550908481ab2d0b5deebb6c4b3ec072634ac))
+* **auth:** the ACS session goes before the provider lookup; the re-parse forbids entities (review round 1) ([a7d9731](https://github.com/unified-systems-com/tap/commit/a7d973190ef1c76bce750048bbfa6a17458156d3))
+* **auth:** the metadata deadline sees each read, and a bad signing certificate is refused (review round 3) ([73a5af2](https://github.com/unified-systems-com/tap/commit/73a5af2280e89795681f8cf67de2b4ad43838f1a))
+* **auth:** vouching becomes req-tap-auth-idp-jwt-11 beside main's first-match link rule ([68c2e35](https://github.com/unified-systems-com/tap/commit/68c2e358e9b7e0cc70ba6f5d3adcd82d01e275c6))
+* **boot:** a saml provider consumes no secret (SAML PR 2) ([9314e11](https://github.com/unified-systems-com/tap/commit/9314e11eca669133fc89c2e14e89d599e530b532))
+* **boot:** rename auth.agent_oauth.signing_key_secret to signing_key_ref (Q215a) ([4da44bb](https://github.com/unified-systems-com/tap/commit/4da44bbed98bf37c895a7ced4e133124e346b3ac))
+* **grid:** bind the migration actor for apply_version's writes [via fix1999] ([186a35c](https://github.com/unified-systems-com/tap/commit/186a35cc2c1c51bce993891e57c726b85a50e1d4))
+* **grid:** history bounds compare as instants; reject non-collection filters ([08e5c46](https://github.com/unified-systems-com/tap/commit/08e5c464cbee38b609a04eaeacde38c10aa2613d))
+* **gryphon:** join a chain node's data lane through its declared Entity relation ([27d19b3](https://github.com/unified-systems-com/tap/commit/27d19b335468df5ce37c29369c3ccc00b51892b9))
+* **gryphon:** join a chain node's data lane through its declared Entity relation [via gryphon-relname] ([852b4ad](https://github.com/unified-systems-com/tap/commit/852b4ad0bab0b44a1ec69496e3e944bc3b5d8a44))
+* **plugins:** a non-regular file at the scan-manifest path fails; an unparseable version is never trusted ([cac949b](https://github.com/unified-systems-com/tap/commit/cac949b02f5c176c0d3972f9b28e6b19b3e3eb02))
+* **plugins:** runtime-import scan keeps test_-named runtime code; missing scan manifest is reported, not warned ([6421d37](https://github.com/unified-systems-com/tap/commit/6421d372b39b375af12f7bd999869ffb243d8e39))
+* **plugins:** scan-manifest writer validates the slug and never writes an installed copy ([5de0be1](https://github.com/unified-systems-com/tap/commit/5de0be147243e0ee4a808313d07cad415296f328))
+
+
+### Documentation
+
+* **auth:** -11's shared-email rule names two active users, as -9 and the code do (PR [#2009](https://github.com/unified-systems-com/tap/issues/2009) review, round 3) ([56bc84c](https://github.com/unified-systems-com/tap/commit/56bc84c5e5266f22d630ec72cd9b8d40f6d9c506))
+* **auth:** lockdown index row and UPGRADING numbering match the code (review round 1) ([34c9d42](https://github.com/unified-systems-com/tap/commit/34c9d42ae03e584caad50d4d04f4b2106e46962f))
+* **auth:** the e2e lane's prose describes the journeys it runs (review round 1) ([289333b](https://github.com/unified-systems-com/tap/commit/289333bb3aab1489ba9fcde4c6726061a1d917b5))
+* **auth:** the Teleport example record validates against the schema (review round 1) ([097f482](https://github.com/unified-systems-com/tap/commit/097f4821fb9bd1ce1d0788bf8634d349b4aec2be))
+* **auth:** vouching needs an issuer that emits only verified emails; spec and docstring agree with -10 (PR [#2009](https://github.com/unified-systems-com/tap/issues/2009) review, round 1) ([598661f](https://github.com/unified-systems-com/tap/commit/598661fa1d2c37a53f0754d509cf30e3d911d6be))
+* **boot:** say which schema the rename refusal precedes, and that a blank variable is unset (PR [#2032](https://github.com/unified-systems-com/tap/issues/2032) review) ([bcdf2ee](https://github.com/unified-systems-com/tap/commit/bcdf2ee6bdeb3be064ab6ec690c1a8be2bcca7c7))
+* cache capacity is headroom, not a guarantee; UPGRADING entry under v0.8.1 (AI review round 2) ([a77a4b5](https://github.com/unified-systems-com/tap/commit/a77a4b54c399fdac0647e3fa2718723cc7ad76a3))
+* **grid:** state where the as-of field reading and reproducibility hold ([86f594b](https://github.com/unified-systems-com/tap/commit/86f594b487c25da3d0a2e4ae49a4eb85b89248f7))
+* **upgrading:** the next release is v0.9.0, because the signing_key_ref rename breaks old records ([659cb5c](https://github.com/unified-systems-com/tap/commit/659cb5ce3553de95a7d7114585c2f89288fd44ba))
+* **upgrading:** the next release is v0.9.0, because the signing_key_ref rename breaks old records [via tap-auth] ([e1af9da](https://github.com/unified-systems-com/tap/commit/e1af9da430bdaf5f61dc26ee932939f092ff8c05))
+* **upgrading:** the v0.9.0 summary also names the renamed environment variable (review round 1) ([137aaa7](https://github.com/unified-systems-com/tap/commit/137aaa76ef13c059e19a2d3561aa3650a704e138))
+
 ## [0.8.0](https://github.com/unified-systems-com/tap/compare/v0.7.1...v0.8.0) (2026-12-16)
 
 

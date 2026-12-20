@@ -141,6 +141,7 @@ class TestSyncGroupsAndActors:
         )
         assert collector_caps == {
             "grid_read",
+            "grid_read_history",
             "grid_write",
             "grid_import_grift",
             "grid_reconcile",

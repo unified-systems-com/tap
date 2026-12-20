@@ -1,0 +1,101 @@
+# SAML end-to-end overlay (tap_auth/specs/spec-tap-auth-saml-v0.md, "End-to-End Lane"; owner ruling Q179).
+#
+# TEST ONLY. Layered on docker-compose.yml + docker-compose.ci.yml by scripts/saml-e2e and the opt-in
+# .github/workflows/saml-e2e.yml, and by nothing else: no shipped image, product compose or other lane reads
+# it. It adds a real SAML IdP (Keycloak, pinned by digest) and TAP's own TLS edge (tap-nginx), so a browser
+# signs in through the same https path a deployment uses.
+#
+# Every certificate, key and password here is made by scripts/saml-e2e at run time into $SAML_E2E_DIR (a
+# fresh temporary directory) and never committed:
+#   ca.pem              the test CA; trusted by the web container ONLY (REQUESTS_CA_BUNDLE), for the IdP
+#                       metadata fetch. The browser does not trust it; that hop is not what this lane tests.
+#   keycloak.pem/.key   Keycloak's server certificate for keycloak.e2e.test, signed by the test CA
+#   import/realm.json   the realm, rendered from tap_auth/tests/e2e_saml/realm.template.json
+#
+# Addresses. tap-nginx takes its upstream as an IPv4 address (docker/nginx/entrypoint.sh), so the lane's
+# network has fixed addresses. They are test-only choices on a private range, named once here.
+# Ports. tap-nginx sends TAP the bare server name as Host (no port), so TAP's canonical origin is
+# https://tap.e2e.test on 443, as behind a deployment's load balancer; the edge is published on loopback
+# 443. Keycloak listens on the same port inside and out (8444), so its URLs read the same from TAP and the
+# browser. Both bind 127.0.0.1 only.
+
+networks:
+  saml-e2e:
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+
+services:
+  keycloak:
+    # Keycloak 26.8.1, published 2026-10-31. Pinned by digest; bump deliberately (quay.io/keycloak/keycloak).
+    image: quay.io/keycloak/keycloak@sha256:3f3c5f8e03c614774b4bd9173b88391fefa4153bfc010d8012d59ad825377332
+    command:
+      - start-dev
+      - --import-realm
+      - --hostname=https://keycloak.e2e.test:8444
+      - --https-port=8444
+      - --http-enabled=false
+      - --https-certificate-file=/e2e/keycloak.pem
+      - --https-certificate-key-file=/e2e/keycloak.key
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: "${SAML_E2E_KC_ADMIN_USER:?scripts/saml-e2e sets this}"
+      KC_BOOTSTRAP_ADMIN_PASSWORD: "${SAML_E2E_KC_ADMIN_PASSWORD:?scripts/saml-e2e sets this}"
+    volumes:
+      - "${SAML_E2E_DIR:?scripts/saml-e2e sets this}/keycloak.pem:/e2e/keycloak.pem:ro"
+      - "${SAML_E2E_DIR}/keycloak.key:/e2e/keycloak.key:ro"
+      - "${SAML_E2E_DIR}/import:/opt/keycloak/data/import:ro"
+    ports:
+      - "127.0.0.1:8444:8444"
+    networks:
+      saml-e2e:
+        ipv4_address: 172.31.250.30
+        aliases: [keycloak.e2e.test]
+
+  edge:
+    # TAP's own TLS edge (req-tap-aws-tls-edge), built from this tree by the caller.
+    image: "${SAML_E2E_EDGE_IMAGE:?scripts/saml-e2e sets this: the tap-nginx image built from this tree}"
+    environment:
+      TAP_NGINX_TLS_MODE: tls-self-issued
+      TAP_NGINX_SERVER_NAME: tap.e2e.test
+      TAP_NGINX_UPSTREAM: "172.31.250.10:8000"
+      TAP_NGINX_TRUSTED_PROXY_CIDRS: "127.0.0.1/32"
+      TAP_NGINX_CERT_VALIDITY_DAYS: "1"
+      TAP_NGINX_CLIENT_HEADER_TIMEOUT: 10s
+      TAP_NGINX_CLIENT_BODY_TIMEOUT: 10s
+      TAP_NGINX_SEND_TIMEOUT: 10s
+      TAP_NGINX_UPSTREAM_CONNECT_TIMEOUT: 5s
+      TAP_NGINX_UPSTREAM_READ_TIMEOUT: 65s
+      TAP_NGINX_KEEPALIVE_TIMEOUT: 75s
+      TAP_NGINX_CLIENT_MAX_BODY_SIZE: "2621440"
+      TAP_NGINX_MAX_HEADERS: "100"
+      TAP_NGINX_HSTS_MAX_AGE: "300"
+    ports:
+      - "127.0.0.1:443:8443"
+    networks:
+      saml-e2e:
+        ipv4_address: 172.31.250.20
+
+  db:
+    # Nothing outside the lane reaches the database; a session stack on the same host keeps its ports.
+    ports: !reset []
+
+  web:
+    # Reached only through the edge, as a deployment is.
+    ports: !reset []
+    environment:
+      TAP_BOOT_PROFILE: saml_e2e
+      TAP_PASSKEY_ORIGIN: https://tap.e2e.test
+      TAP_PASSKEY_RP_ID: tap.e2e.test
+      ALLOWED_HOSTS: tap.e2e.test,localhost,127.0.0.1
+      CSRF_TRUSTED_ORIGINS: https://tap.e2e.test
+      TAP_SECURE_PROXY_SSL_HEADER: HTTP_X_FORWARDED_PROTO,https
+      TAP_TRUSTED_PROXY_IPS: 172.31.250.20/32
+      TAP_TRUSTED_PROXY_COUNT: "1"
+      # The test CA, for this container only: TAP fetches the IdP metadata over https from Keycloak.
+      REQUESTS_CA_BUNDLE: /e2e/ca.pem
+    volumes:
+      - "${SAML_E2E_DIR}/ca.pem:/e2e/ca.pem:ro"
+    networks:
+      default: {}
+      saml-e2e:
+        ipv4_address: 172.31.250.10
