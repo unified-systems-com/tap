@@ -341,13 +341,24 @@ def _rows_uncovered(leaf: Leaf, value: Any, path: tuple[str, ...]) -> list[str]:
 
 
 def _cell_round_trips(column: Leaf, cell: Any) -> bool:
-    """Whether a stored cell comes back unchanged through its input: a text input drops line breaks, and a
-    textarea posts CRLF, which the rows read back as LF."""
+    """Whether a stored cell comes back unchanged through its input, derived by drawing it and reading it back.
+
+    The text is what the input would post: a one-line input drops line breaks, and a textarea posts CRLF. The
+    value read back must equal the cell in JSON, type included, so `5` stored in a string column, `2.0` in an
+    integer one, `""` left blank in an optional one or a value that is not one of the choices all fall back.
+    """
     if cell is None or isinstance(cell, (Mapping, list)):
         return False
-    if isinstance(cell, str):
-        return "\r" not in cell and (bool(column.schema.get("multiline")) or "\n" not in cell)
-    return True
+    text = _cell_text(column, cell)
+    if column.kind == "string" and column.schema.get("multiline"):
+        text = text.replace("\r\n", "\n").replace("\n", "\r\n")
+    elif column.kind == "string":
+        text = text.replace("\r", "").replace("\n", "")
+    try:
+        present, back = _read_cell(column, text, column.name)
+    except forms.ValidationError:
+        return False
+    return present and json.dumps(back) == json.dumps(cell)
 
 
 # --- Values in and out of the form fields --------------------------------------------------
@@ -522,33 +533,35 @@ def _read_rows(leaf: Leaf, rows: list[Mapping[str, str]]) -> list[dict[str, Any]
     for number, row in enumerate(rows, start=1):
         item: dict[str, Any] = {}
         for column in leaf.columns:
-            text = str(row.get(column.name) or "")
-            at = f"row {number}, {_label(column)}"
-            if column.kind == "string":
-                if column.schema.get("multiline"):
-                    text = text.replace("\r\n", "\n")  # a browser posts a textarea's line breaks as CRLF
-                if text or column.required:
-                    item[column.name] = text
-                continue
-            if not text.strip():
-                continue  # unchosen or blank: left out, and a required one is refused by the schema
-            if column.kind in ("boolean", "enum"):
-                values = [True, False] if column.kind == "boolean" else list(column.schema["enum"])
-                chosen = next((v for v in values if json.dumps(v) == text), ...)
-                if chosen is ...:
-                    errors.append(f"{at}: {text!r} is not one of the choices")
-                else:
-                    item[column.name] = chosen
-                continue
             try:
-                exact = _exact_integer(text.strip()) if column.kind == "number" else None
-                item[column.name] = exact if exact is not None else _coerce(column.kind, text.strip(), at)
+                present, value = _read_cell(column, str(row.get(column.name) or ""), f"row {number}, {_label(column)}")
             except forms.ValidationError as exc:
                 errors.extend(exc.messages)
+                continue
+            if present:
+                item[column.name] = value
         out.append(item)
     if errors:
         raise forms.ValidationError(errors)
     return out
+
+
+def _read_cell(column: Leaf, text: str, at: str) -> tuple[bool, Any]:
+    """`(present, value)` for one cell from the text its input posted; a bad cell raises, named by `at`."""
+    if column.kind == "string":
+        if column.schema.get("multiline"):
+            text = text.replace("\r\n", "\n")  # a browser posts a textarea's line breaks as CRLF
+        return (True, text) if text or column.required else (False, None)
+    if not text.strip():
+        return False, None  # unchosen or blank: left out, and a required one is refused by the schema
+    if column.kind in ("boolean", "enum"):
+        values = [True, False] if column.kind == "boolean" else list(column.schema["enum"])
+        chosen = next((v for v in values if json.dumps(v) == text), ...)
+        if chosen is ...:
+            raise forms.ValidationError(f"{at}: {text!r} is not one of the choices")
+        return True, chosen
+    exact = _exact_integer(text.strip()) if column.kind == "number" else None
+    return True, exact if exact is not None else _coerce(column.kind, text.strip(), at)
 
 
 def _rows_message(field: RowsField, rest: tuple[str, ...], message: str) -> str:
@@ -888,7 +901,7 @@ def form_class_for(
 ) -> type[RunConfigurationForm]:
     """The form for a configuration of the component `registry_key`: typed, or raw JSON naming why.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@ef4ac9e45dad/6eebb794ff60 (surface) — the one generic form drawn from any form-drawable
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@4d974e73b570/6eebb794ff60 (surface) — the one generic form drawn from any form-drawable
         CONFIG_SCHEMA, with the loud raw-JSON fallback.
 
     `stored_settings` are the settings an edit opens with (migrated in memory); when they hold a field

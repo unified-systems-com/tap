@@ -291,7 +291,8 @@ class TestRowsAreDrawn:
         again = form_class(data=_browser_post(form_class(initial=initial)))
         assert again.is_valid(), again.errors
         assert again.cleaned_data["settings"] == stored
-        for broken in ({"body": "a\r\nb"}, {"tag": "a\nb"}):  # a text input would drop the break
+        # a carriage return; a break a text input would drop; an optional "" a blank input would leave out
+        for broken in ({"body": "a\r\nb"}, {"tag": "a\nb"}, {"tag": ""}):
             form_class, _ = opened({"notes": [broken]})
             assert form_class.settings_plan is None and "notes[0]." in form_class.fallback_reason
 
@@ -438,10 +439,26 @@ class TestWhatIsNotDrawn:
             ({"group_type": "a"}, "groups"),
             ([{"group_type": {"nested": 1}, "stable_id": "b"}], "groups[0].group_type"),
             ([{"group_type": None, "stable_id": "b"}], "groups[0].group_type"),
+            ([{"group_type": 5, "stable_id": "b"}], "groups[0].group_type"),  # would save as "5"
         ],
     )
+    @pytest.mark.spec("req-tap-cares-runconfig-web-7")
     def test_stored_rows_the_form_cannot_carry_fall_back(self, groups, named):
         form_class = _form_class(stored_settings={"label": "x", "groups": groups})
+        assert form_class.settings_plan is None and named in form_class.fallback_reason
+
+    @pytest.mark.parametrize(
+        ("cell", "named"),
+        [
+            ({"name": "n", "weight": 2.0}, "weights[0].weight"),  # would be refused by int("2.0")
+            ({"name": "n", "active": "true"}, "weights[0].active"),  # not one of the choices: would be dropped
+            ({"name": "n", "tier": "bronze"}, "weights[0].tier"),
+            ({"name": "n", "ratio": "5"}, "weights[0].ratio"),  # would save as 5
+        ],
+    )
+    @pytest.mark.spec("req-tap-cares-runconfig-web-7")
+    def test_a_stored_cell_that_would_not_read_back_the_same_falls_back(self, cell, named):
+        form_class = _form_class(stored_settings={"label": "x", "groups": [], "weights": [cell]})
         assert form_class.settings_plan is None and named in form_class.fallback_reason
 
 
