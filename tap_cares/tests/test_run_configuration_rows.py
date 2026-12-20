@@ -6,9 +6,9 @@ req-tap-cares-runconfig-web-2 (every shape drawn before still renders and saves 
 
 from __future__ import annotations
 
+import hashlib
 import json
 from html.parser import HTMLParser
-from pathlib import Path
 from typing import Any, ClassVar, cast
 
 import pytest
@@ -94,13 +94,16 @@ def _form_class(**kw: Any) -> Any:
 
 
 class _Inputs(HTMLParser):
-    """What a browser would post from a rendered form: named inputs and selects, outside any <template>."""
+    """What a browser would post from a rendered form: named inputs, selects and textareas, outside any
+    <template>. A text input's value loses its line breaks, and a textarea drops one leading newline and
+    posts its line breaks as CRLF, as the HTML standard has a browser do."""
 
     def __init__(self) -> None:
         super().__init__()
         self.values: list[tuple[str, str]] = []
         self._template = 0
         self._select: str | None = None
+        self._textarea: str | None = None
         self._chosen = ""
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -110,23 +113,28 @@ class _Inputs(HTMLParser):
         if self._template:
             return
         if tag == "input" and "name" in a:
-            self.values.append((a["name"], a.get("value", "")))
+            self.values.append((a["name"], a.get("value", "").replace("\r", "").replace("\n", "")))
         elif tag == "textarea" and "name" in a:
-            self._select, self._chosen = a["name"], ""
+            self._textarea, self._chosen = a["name"], ""
         elif tag == "select" and "name" in a:
             self._select, self._chosen = a["name"], ""
         elif tag == "option" and self._select is not None and "selected" in a:
             self._chosen = a.get("value", "")
 
     def handle_data(self, data: str) -> None:
-        pass
+        if self._textarea is not None:
+            self._chosen += data
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "template":
             self._template -= 1
-        elif tag in ("select", "textarea") and self._select is not None and not self._template:
+        elif tag == "select" and self._select is not None and not self._template:
             self.values.append((self._select, self._chosen))
             self._select = None
+        elif tag == "textarea" and self._textarea is not None and not self._template:
+            text = self._chosen.removeprefix("\n").replace("\r\n", "\n").replace("\n", "\r\n")
+            self.values.append((self._textarea, text))
+            self._textarea = None
 
 
 def _browser_post(form: Any) -> dict[str, str]:
@@ -227,6 +235,65 @@ class TestRowsAreDrawn:
         )
         assert form.is_valid(), form.errors
         assert form.cleaned_data["settings"]["weights"] == [{"name": "n"}]
+
+    @pytest.mark.spec("req-tap-cares-runconfig-web-7")
+    def test_an_integer_in_a_number_cell_is_read_exactly(self):
+        stored = {"label": "prod", "groups": [], "weights": [{"name": "big", "ratio": 9007199254740993}]}
+        again = _form_class(stored_settings=stored)(data=_browser_post(_initial_form(stored)))
+        assert again.is_valid(), again.errors
+        assert again.cleaned_data["settings"] == stored  # not rounded through a float to ...992
+
+    def test_a_row_index_of_any_length_is_read_without_int(self):
+        huge = "9" * 5000  # past Python's int() digit limit
+        form = _post(
+            settings__groups="1",
+            **{
+                f"settings__groups__{huge}__group_type": "last",
+                f"settings__groups__{huge}__stable_id": "z",
+                "settings__groups__007__group_type": "first",
+                "settings__groups__007__stable_id": "a",
+            },
+        )
+        assert form.is_valid(), form.errors
+        assert [g["group_type"] for g in form.cleaned_data["settings"]["groups"]] == ["first", "last"]
+
+    @pytest.mark.spec("req-tap-cares-runconfig-web-7")
+    def test_line_breaks_round_trip_only_where_the_input_keeps_them(self):
+        class Notes(Rows):
+            CONFIG_SCHEMA: ClassVar[dict[str, Any]] = {
+                "$id": "https://example.test/runconfig-rows/notes",
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["notes"],
+                "properties": {
+                    "notes": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {"body": {"type": "string", "multiline": True}, "tag": {"type": "string"}},
+                        },
+                    }
+                },
+            }
+
+        def opened(settings: dict[str, Any]) -> Any:
+            form_class = form_class_for(f"{SCOPE}:notes", check_declaration(Notes), stored_settings=settings)
+
+            class Obj:
+                name, description, secret_ref, max_concurrent_runs = "cfg", "", "", None
+
+            return form_class, initial_for(form_class, cast("Any", Obj()), settings) if form_class.settings_plan else {}
+
+        stored = {"notes": [{"body": "\nfirst\nsecond", "tag": "t"}]}
+        form_class, initial = opened(stored)
+        assert "<textarea" in str(form_class(initial=initial))
+        again = form_class(data=_browser_post(form_class(initial=initial)))
+        assert again.is_valid(), again.errors
+        assert again.cleaned_data["settings"] == stored
+        for broken in ({"body": "a\r\nb"}, {"tag": "a\nb"}):  # a text input would drop the break
+            form_class, _ = opened({"notes": [broken]})
+            assert form_class.settings_plan is None and "notes[0]." in form_class.fallback_reason
 
     def test_values_are_escaped(self):
         hostile = '"><script>alert(1)</script>'
@@ -348,6 +415,7 @@ class TestWhatIsNotDrawn:
                 "p[].a",
             ),
             ({"type": "array", "items": {"type": "string"}}, "p"),
+            ({"type": "object", "additionalProperties": False, "properties": {"a__b": {"type": "string"}}}, "p[].a__b"),
         ],
     )
     @pytest.mark.spec("req-tap-cares-runconfig-web-7")
@@ -419,12 +487,17 @@ class TestThroughTheEditor:
 
 # --- Every shape drawn before renders and saves as it did ---------------------------------------
 #
-# The golden pages were rendered by tap_cares/config_form.py as it stood before the rows were added
+# The digests are of the pages tap_cares/config_form.py rendered as it stood before the rows were added
 # (origin/main 4ade67c6), from test_run_configuration_web's own schema and values, so a change to any
 # shape drawn before shows here byte for byte: the form opened on stored settings, the form as posted,
-# the same post with a failure on a field, and the settings it saves.
+# and the same post with a failure on a field; and the settings it saves, in full. Digests rather than
+# the pages themselves, which are near copies of each other.
 
-_GOLDEN = Path(__file__).parent / "golden"
+_RENDERED_BEFORE = {
+    "opened": "fdef6bd4d1ae0a518770f7a205d1f2e16dcdca6ebdb5530a17a91dbbefa1332e",
+    "posted": "42014389de82d7fc03f69e13e5cc0b42af2342e1c17daf010a86a68ff4dd2ee2",
+    "refused": "23f4e1335509dc1f03e274e4964821c3c783a77043ccad43e80529794f312bd7",
+}
 _SAVED_BEFORE = (
     '{"label": "prod", "scope": {"by": "groups", "group_ids": [3, 7]}, "sources": {"detections": true}, '
     '"account": "token", "names": {"vpc-1": "corp"}}'
@@ -441,12 +514,16 @@ def test_shapes_drawn_before_render_and_save_byte_identically():
     class Obj:
         name, description, secret_ref, max_concurrent_runs = "cfg", "", "", None
 
+    def digest(form: Any) -> str:
+        return hashlib.sha256(str(form).encode()).hexdigest()
+
     initial = initial_for(form_class, cast("Any", Obj()), SHAPED_VALID)
-    assert str(form_class(initial=initial)) == (_GOLDEN / "config_form_opened.html").read_text()
+    opened = form_class(initial=initial)
+    assert digest(opened) == _RENDERED_BEFORE["opened"], str(opened)
     bound = form_class(data={"name": "cfg", "description": "", **_TYPED})
     assert bound.is_valid(), bound.errors
-    assert str(bound) == (_GOLDEN / "config_form_posted.html").read_text()
+    assert digest(bound) == _RENDERED_BEFORE["posted"], str(bound)
     assert json.dumps(bound.cleaned_data["settings"]) == _SAVED_BEFORE
     bad = form_class(data={"name": "cfg", "description": "", **_TYPED, "settings__label": "Bad1"})
     assert not bad.is_valid()
-    assert str(bad) == (_GOLDEN / "config_form_refused.html").read_text()
+    assert digest(bad) == _RENDERED_BEFORE["refused"], str(bad)

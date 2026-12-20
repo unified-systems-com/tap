@@ -32,8 +32,8 @@
       return;
     }
     var name = widget.getAttribute("data-tap-rows");
-    var next = parseInt(widget.getAttribute("data-tap-rows-next") || "0", 10);
-    if (isNaN(next) || next < 0) {
+    var next = Number.parseInt(widget.getAttribute("data-tap-rows-next") || "0", 10);
+    if (Number.isNaN(next) || next < 0) {
       next = 0;
     }
     var row = template.content.firstElementChild.cloneNode(true);

@@ -205,6 +205,8 @@ def _columns(items: Mapping[str, Any], where: str) -> tuple[Leaf, ...]:
     for key in _ordered(properties):
         sub = properties[key]
         at = f"{here}.{key}"
+        if _SEP in key:  # the row inputs are named `<field>__<row>__<key>`, so the key could not be read back
+            raise NotDrawable(f"{at}: an array item property whose name holds {_SEP!r} is not drawn")
         if not isinstance(sub, Mapping) or "$ref" in sub or "oneOf" in sub or "const" in sub:
             raise NotDrawable(f"{at}: an array item property is drawn only as a string, number, boolean or enum")
         if "enum" in sub:
@@ -324,7 +326,7 @@ def _rows_uncovered(leaf: Leaf, value: Any, path: tuple[str, ...]) -> list[str]:
     """What a stored array of flat objects holds that its rows would not carry through a save."""
     if not isinstance(value, list):
         return [_where(path)]
-    columns = {column.name for column in leaf.columns}
+    columns = {column.name: column for column in leaf.columns}
     missing = []
     for i, row in enumerate(value):
         if not isinstance(row, Mapping):
@@ -333,9 +335,19 @@ def _rows_uncovered(leaf: Leaf, value: Any, path: tuple[str, ...]) -> list[str]:
         missing.extend(
             f"{_where(path)}[{i}].{key}"
             for key, cell in row.items()
-            if key not in columns or isinstance(cell, (Mapping, list)) or cell is None
+            if key not in columns or not _cell_round_trips(columns[key], cell)
         )
     return missing
+
+
+def _cell_round_trips(column: Leaf, cell: Any) -> bool:
+    """Whether a stored cell comes back unchanged through its input: a text input drops line breaks, and a
+    textarea posts CRLF, which the rows read back as LF."""
+    if cell is None or isinstance(cell, (Mapping, list)):
+        return False
+    if isinstance(cell, str):
+        return "\r" not in cell and (bool(column.schema.get("multiline")) or "\n" not in cell)
+    return True
 
 
 # --- Values in and out of the form fields --------------------------------------------------
@@ -386,16 +398,17 @@ class RowsWidget(forms.Widget):
     def value_from_datadict(self, data: Any, files: Any, name: str) -> list[dict[str, str]] | None:
         prefix = f"{name}{_SEP}"
         keys = {column.name for column in self.columns}
-        rows: dict[int, dict[str, str]] = {}
+        rows: dict[str, dict[str, str]] = {}
         for key in data:
             if not key.startswith(prefix):
                 continue
             index, sep, prop = key[len(prefix) :].partition(_SEP)
             if sep and _ROW_INDEX.fullmatch(index) and prop in keys:
-                rows.setdefault(int(index), {})[prop] = str(data.get(key) or "")
+                # Ordered as numbers without int(): a posted index of any length is only ever compared as text.
+                rows.setdefault(index.lstrip("0") or "0", {})[prop] = str(data.get(key) or "")
         if not rows and not data.get(name):
             return None
-        return [rows[i] for i in sorted(rows)]
+        return [rows[i] for i in sorted(rows, key=lambda i: (len(i), i))]
 
     def id_for_label(self, id_: str) -> str:
         return id_
@@ -418,6 +431,14 @@ class RowsWidget(forms.Widget):
                 column.name,
                 aria,
                 options,
+            )
+        if column.kind == "string" and column.schema.get("multiline"):
+            return format_html(
+                '<textarea{} rows="2" data-tap-rows-field="{}" aria-label="{}">\n{}</textarea>',
+                named,
+                column.name,
+                aria,
+                text,
             )
         input_type, step = {"integer": ("number", "1"), "number": ("number", "any")}.get(column.kind, ("text", ""))
         return format_html(
@@ -481,6 +502,19 @@ class RowsField(forms.Field):
         return value
 
 
+_INTEGER_TEXT = re.compile(r"-?[0-9]+")
+
+
+def _exact_integer(text: str) -> int | None:
+    """An integer written in a number cell, read exactly rather than through a float, which rounds past 2**53."""
+    if not _INTEGER_TEXT.fullmatch(text):
+        return None
+    try:
+        return int(text)
+    except ValueError:  # past Python's digit limit for int(): `_coerce` then refuses it on the cell
+        return None
+
+
 def _read_rows(leaf: Leaf, rows: list[Mapping[str, str]]) -> list[dict[str, Any]]:
     """The rows as settings: every bad cell named by its row and column, all at once."""
     out: list[dict[str, Any]] = []
@@ -491,6 +525,8 @@ def _read_rows(leaf: Leaf, rows: list[Mapping[str, str]]) -> list[dict[str, Any]
             text = str(row.get(column.name) or "")
             at = f"row {number}, {_label(column)}"
             if column.kind == "string":
+                if column.schema.get("multiline"):
+                    text = text.replace("\r\n", "\n")  # a browser posts a textarea's line breaks as CRLF
                 if text or column.required:
                     item[column.name] = text
                 continue
@@ -505,7 +541,8 @@ def _read_rows(leaf: Leaf, rows: list[Mapping[str, str]]) -> list[dict[str, Any]
                     item[column.name] = chosen
                 continue
             try:
-                item[column.name] = _coerce(column.kind, text.strip(), at)
+                exact = _exact_integer(text.strip()) if column.kind == "number" else None
+                item[column.name] = exact if exact is not None else _coerce(column.kind, text.strip(), at)
             except forms.ValidationError as exc:
                 errors.extend(exc.messages)
         out.append(item)
@@ -851,7 +888,7 @@ def form_class_for(
 ) -> type[RunConfigurationForm]:
     """The form for a configuration of the component `registry_key`: typed, or raw JSON naming why.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@aaf2378d55d8/6eebb794ff60 (surface) — the one generic form drawn from any form-drawable
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@ef4ac9e45dad/6eebb794ff60 (surface) — the one generic form drawn from any form-drawable
         CONFIG_SCHEMA, with the loud raw-JSON fallback.
 
     `stored_settings` are the settings an edit opens with (migrated in memory); when they hold a field
