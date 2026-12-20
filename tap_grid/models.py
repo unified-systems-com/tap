@@ -1784,6 +1784,10 @@ class BaseModel(models.Model):
                     # (strings only) cannot check: validate the ISO text the payload carried.
                     if isinstance(field_value, datetime.date):
                         field_value = field_value.isoformat()
+                    # A row read back holds a UUIDField as uuid.UUID, which a string schema refuses; check its canonical
+                    # string, as the payload carried it.
+                    if isinstance(field_value, uuid.UUID):
+                        field_value = str(field_value)
                     jsonschema_validate(field_value, entry["schema"])
                 except jsonschema.ValidationError as exc:
                     errors.setdefault(field_name, []).append(exc.message)
