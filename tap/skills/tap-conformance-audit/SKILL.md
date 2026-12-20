@@ -95,7 +95,9 @@ detached `origin/main` checkouts, running `scripts/check-rids` or a traceability
 regeneration for AP-15, and spawning the parallel reviewers. **Those are the
 operator's (or the coordinating session's) acts, done before or around the audit, not
 capabilities this skill grants.** If they were not done, say so in the report rather than
-auditing whatever checkout happens to be on disk. The `ran` method is available only for
+auditing whatever checkout happens to be on disk. The weekly unattended run does these steps through
+[`routine.md`](routine.md), which runs this skill unchanged and then, as its own step, files the findings under
+tap#2069. The `ran` method is available only for
 things the operator or session actually ran; with this grant alone, findings are `read`,
 `grepped` or `inferred`.
 
@@ -335,6 +337,6 @@ rewrote its own rules as it went would drift the same way the code it audits did
 
 ## What this skill is deliberately not
 
-Not a fixer, and not a gate: nothing runs it automatically and nothing blocks on it. Not
+Not a fixer, and not a gate: nothing blocks on it (the weekly routine runs it, but files only through `routine.md`). Not
 a code review of a pending PR (use `code-review` or the PR's AI review for that). And not
 the canon: where an entry here and a spec disagree, the spec wins and this file is the bug.
