@@ -291,8 +291,9 @@ class TestRowsAreDrawn:
         again = form_class(data=_browser_post(form_class(initial=initial)))
         assert again.is_valid(), again.errors
         assert again.cleaned_data["settings"] == stored
-        # a carriage return; a break a text input would drop; an optional "" a blank input would leave out
-        for broken in ({"body": "a\r\nb"}, {"tag": "a\nb"}, {"tag": ""}):
+        # a CRLF or a bare CR (the page's parser makes either LF); a break a text input would drop; an
+        # optional "" a blank input would leave out
+        for broken in ({"body": "a\r\nb"}, {"body": "a\rb"}, {"tag": "a\nb"}, {"tag": ""}):
             form_class, _ = opened({"notes": [broken]})
             assert form_class.settings_plan is None and "notes[0]." in form_class.fallback_reason
 
@@ -374,6 +375,17 @@ class TestRowErrors:
             form, [("settings.groups.1.group_type", "bad"), ("settings.groups", "too few"), ("settings.groups.0", "x")]
         )
         assert form.errors["settings__groups"] == ["row 2, Group type: bad", "too few", "row 1: x"]
+
+    def test_a_dotted_property_is_named_by_its_own_title(self):
+        from tap_cares.config_form import Leaf, RowsField, _rows_message
+
+        field = RowsField(
+            (
+                Leaf(("a",), "a", "string", {"title": "A"}, False),
+                Leaf(("a.b",), "a.b", "string", {"title": "A dot B"}, False),
+            )
+        )
+        assert _rows_message(field, ("0", "a", "b"), "bad") == "row 1, A dot B: bad"
 
 
 class TestWhatIsNotDrawn:

@@ -351,7 +351,8 @@ def _cell_round_trips(column: Leaf, cell: Any) -> bool:
         return False
     text = _cell_text(column, cell)
     if column.kind == "string" and column.schema.get("multiline"):
-        text = text.replace("\r\n", "\n").replace("\n", "\r\n")
+        # The page's parser turns CRLF and a bare CR into LF; submission turns every LF into CRLF.
+        text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
     elif column.kind == "string":
         text = text.replace("\r", "").replace("\n", "")
     try:
@@ -572,8 +573,9 @@ def _rows_message(field: RowsField, rest: tuple[str, ...], message: str) -> str:
         return f"{'.'.join(rest)}: {message}"
     where = f"row {int(rest[0]) + 1}"
     if len(rest) > 1:
-        column = next((c for c in field.columns if c.name == rest[1]), None)
-        where += f", {_label(column) if column else '.'.join(rest[1:])}"
+        key = ".".join(rest[1:])  # an item is flat, so the rest of the path is one property name, dots and all
+        column = next((c for c in field.columns if c.name == key), None)
+        where += f", {_label(column) if column else key}"
     return f"{where}: {message}"
 
 
