@@ -1,6 +1,6 @@
 """Baseline-owner guard — `spec-dev-validation.md` (`req-dev-validation-baseline-owner`).
 
-TAP-IMPLEMENTS: req-dev-validation-baseline-owner@36ca9468e385/a6cd5898d65a (enforcement) — the per-commit half: every
+TAP-IMPLEMENTS: req-dev-validation-baseline-owner@36ca9468e385/0d7344ff2aab (enforcement) — the per-commit half: every
     ratchet baseline carries a well-formed `# Baseline-owner:` header.
 
 Checks every committed line-per-entry baseline (`tap.baseline_owners.baseline_files`) and the
