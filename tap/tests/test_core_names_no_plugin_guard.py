@@ -246,3 +246,26 @@ def test_js_comment_stripping_keeps_line_numbers() -> None:
     stripped = guard.strip_js_comments("a(); /* one\ntwo */ b(); // c\nd();\n")
     assert stripped.count("\n") == 3
     assert "one" not in stripped and "c\n" not in stripped
+
+
+@pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-2")
+def test_a_trailing_slash_names_no_file() -> None:
+    """`/x/report.v2/` is a route, not a file: only a path that ends in a dotted name is exempt (review round 2)."""
+    assert _js('location.href = "/partner/report.v2/";') == ["route: /partner/report.v2/ @ x.js:1"]
+    assert _js('img.src = "/partner/report.v2";') == []
+
+
+@pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-2")
+def test_a_static_first_segment_before_a_template_part_is_checked() -> None:
+    """A path whose dynamic part begins after its first segment is read; a dynamic first segment is not."""
+    source = (
+        '<a href="/partner/{{ row.id }}/">r</a>\n'
+        '<a href="/partner/{% url "x" pk=row.id %}">u</a>\n'
+        '<a href="/panel/{{ panel.url_id }}/">p</a>\n'
+        '<a href="/{{ page.slug }}/">s</a>\n'
+    )
+    assert _html(source) == [
+        'route: /partner/{% url "x" pk=row.id %} @ x.html:2',
+        "route: /partner/{{ row.id }}/ @ x.html:1",
+    ]
+    assert _js("go(`/partner/${ row.id }/view`);") == ["route: /partner/${ row.id }/view @ x.js:1"]

@@ -77,8 +77,13 @@ CORE_CI_PROFILE = REPO_ROOT / "boot" / "core_ci.boot.json"
 #: `<owner>__<name>`: the shape of an owner-namespaced entity type.
 _OWNED_TYPE = re.compile(r"^([a-z][a-z0-9_]*[a-z0-9])__([a-z][a-z0-9_]*)$")
 _OWNED_TYPE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])([a-z][a-z0-9_]*[a-z0-9])__([a-z][a-z0-9_]*)(?![A-Za-z0-9_])")
-#: A quoted absolute-path literal in JS or a template (the pattern the JS-only test used).
-_QUOTED_PATH = re.compile(r"""(["'`])(/[A-Za-z0-9_.\-][^"'`\s]*)\1""")
+#: A template or interpolation part inside a path: `{{ … }}`, `{% … %}`, `${…}`.
+_DYNAMIC_PART = re.compile(r"\{\{[^\n]*?\}\}|\{%[^\n]*?%\}|\$\{[^}\n]*\}")
+#: A quoted absolute-path literal in JS or a template. Its first character is static; after it, a
+#: template or interpolation part (`{{ … }}`, `{% … %}`, `${…}`) may hold spaces and quotes, so
+#: `"/partner/{{ row.id }}/"` is read with its static first segment. A path whose FIRST segment is
+#: dynamic (`"/{{ page.slug }}"`) never matches.
+_QUOTED_PATH = re.compile(r"""(["'`])(/[A-Za-z0-9_.\-](?:""" + _DYNAMIC_PART.pattern + r"""|[^"'`\s])*)\1""")
 #: An unquoted HTML attribute holding a path (`<a href=/x>`), which HTML allows and the quoted pattern misses.
 _UNQUOTED_ATTR_PATH = re.compile(
     r"""(?<![\w-])(?:href|src|action|formaction|hx-(?:get|post|put|patch|delete)|data-[\w-]*url[\w-]*)"""
@@ -259,7 +264,8 @@ class Classifier:
         segment = _first_segment(value)
         if not segment or any(ch in segment for ch in "{<$%"):
             return False  # the landing page, or a path built from a variable
-        last = value.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+        path = _DYNAMIC_PART.sub("", value.split("?", 1)[0])  # a `{{ row.id }}` dot is not a file extension
+        last = path.rsplit("/", 1)[-1]  # empty when the path ends in "/", which names no file
         if "." in last and "?" not in value:
             return False  # a file (an icon, a script), not a route
         return segment not in self.routes
