@@ -1,6 +1,6 @@
 """Ratchet-baseline ownership — every grandfathered violation names an open issue.
 
-TAP-IMPLEMENTS: req-dev-validation-baseline-owner@4db70eaedfa6/4aa900f32548 (derivation) — the one parser of baseline
+TAP-IMPLEMENTS: req-dev-validation-baseline-owner@4db70eaedfa6/d49982a4d11c (derivation) — the one parser of baseline
     owner citations, read by the per-commit guard and by the nightly resolution.
 
 A ratchet baseline freezes known violations so the guard fails only new ones. That is honest
@@ -434,7 +434,9 @@ IssueLookup = Callable[[IssueRef], IssueState]
 def resolve(citations: Iterable[Citation], lookup: IssueLookup) -> list[str]:
     """Each citation whose issue is closed, missing, a pull request, or could not be looked up.
 
-    Each distinct issue is asked once; every citation of a failing issue is reported.
+    Each distinct issue is asked once; every citation of a failing issue is reported. A lookup
+    that raises anything at all is reported against that issue's citations, and the remaining
+    issues are still asked: one bad answer never hides the others.
     """
     by_issue: dict[IssueRef, list[Citation]] = {}
     for citation in citations:
@@ -445,6 +447,8 @@ def resolve(citations: Iterable[Citation], lookup: IssueLookup) -> list[str]:
             state = lookup(issue)
         except LookupFailed as exc:
             reason = f"could not be looked up: {exc}"
+        except Exception as exc:  # reported as this issue's failure, never swallowed
+            reason = f"could not be looked up: {type(exc).__name__}: {exc}"
         else:
             if not state.exists:
                 reason = "does not exist"
@@ -463,25 +467,29 @@ def gh_lookup(issue: IssueRef) -> IssueState:
     """Ask GitHub through the `gh` CLI (the runner's own, authenticated by GH_TOKEN)."""
     # The argv is a fixed list (no shell); owner, repo and number come from a citation already
     # parsed against the owner/repo#n pattern, and `gh` is the runner's own CLI.
-    proc = subprocess.run(  # nosec B603 B607  # nosemgrep
-        ["gh", "api", f"repos/{issue.owner}/{issue.repo}/issues/{issue.number}"],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        proc = subprocess.run(  # nosec B603 B607  # nosemgrep
+            ["gh", "api", f"repos/{issue.owner}/{issue.repo}/issues/{issue.number}"],
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        raise LookupFailed(f"could not run gh for {issue}: {exc}") from exc
     if proc.returncode != 0:
         if "HTTP 404" in proc.stderr or "HTTP 410" in proc.stderr:
             return IssueState(exists=False)
-        raise LookupFailed(proc.stderr.strip() or f"gh exited {proc.returncode}")
+        raise LookupFailed(proc.stderr.strip() or f"gh exited {proc.returncode} for {issue}")
     try:
         data = json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
-        raise LookupFailed(f"unreadable answer: {exc}") from exc
-    return IssueState(
-        exists=True,
-        state=str(data.get("state", "")),
-        closed_at=data.get("closed_at"),
-        is_pull_request="pull_request" in data,
-    )
+        raise LookupFailed(f"unreadable answer for {issue}: {exc}") from exc
+    # Only the documented issue shape is read; anything else is an answer this check cannot trust.
+    if not isinstance(data, dict):
+        raise LookupFailed(f"unexpected answer for {issue}: a JSON {type(data).__name__}, not an object")
+    state, closed_at = data.get("state"), data.get("closed_at")
+    if not isinstance(state, str) or not (closed_at is None or isinstance(closed_at, str)):
+        raise LookupFailed(f"unexpected answer for {issue}: state={state!r}, closed_at={closed_at!r}")
+    return IssueState(exists=True, state=state, closed_at=closed_at, is_pull_request="pull_request" in data)
 
 
 def main(argv: list[str] | None = None, *, lookup: IssueLookup = gh_lookup, repo_root: Path = REPO_ROOT) -> int:

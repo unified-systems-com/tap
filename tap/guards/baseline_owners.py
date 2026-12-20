@@ -1,6 +1,6 @@
 """Baseline-owner guard — `spec-dev-validation.md` (`req-dev-validation-baseline-owner`).
 
-TAP-IMPLEMENTS: req-dev-validation-baseline-owner@4db70eaedfa6/7401e9f40269 (enforcement) — the per-commit half: every
+TAP-IMPLEMENTS: req-dev-validation-baseline-owner@4db70eaedfa6/117e249c6b3f (enforcement) — the per-commit half: every
     ratchet baseline declares a well-formed owner issue.
 
 A grandfathered violation must always be owned and visible. This guard is the offline half of
@@ -102,7 +102,7 @@ def ratchet_registry_problems(
 
 class BaselineOwnersGuard(Guard):
     slug = "baseline-owners"
-    map_row = "Ratchet-baseline ownership (every entry cites an open issue)"
+    map_row = "Ratchet-baseline ownership (every baseline cites a well-formed owner issue; openness is the nightly row)"
     rid = "req-dev-validation-baseline-owner"
     description = (
         "A ratchet baseline that cites no issue, or one that has since closed, becomes permanent by "

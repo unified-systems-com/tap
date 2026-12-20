@@ -591,6 +591,69 @@ def test_gh_lookup_reads_state_404_and_errors(monkeypatch):
         gh_lookup(TAP_2070)
 
 
+@pytest.mark.spec("req-dev-validation-baseline-owner-7")
+@pytest.mark.parametrize(
+    ("stdout", "says"),
+    [
+        ("[]", "a JSON list, not an object"),
+        ("null", "a JSON NoneType, not an object"),
+        ('"open"', "a JSON str, not an object"),
+        ("{}", "state=None"),
+        ('{"state": 1}', "state=1"),
+        ('{"state": "closed", "closed_at": 5}', "closed_at=5"),
+        ("not json", "unreadable answer"),
+    ],
+)
+def test_gh_lookup_refuses_an_unexpected_answer_naming_the_issue(monkeypatch, stdout, says):
+    import subprocess
+
+    from tap.baseline_owners import gh_lookup
+
+    monkeypatch.setattr(subprocess, "run", lambda argv, **_: subprocess.CompletedProcess(argv, 0, stdout, ""))
+    with pytest.raises(LookupFailed) as caught:
+        gh_lookup(TAP_2070)
+    assert says in str(caught.value) and "unified-systems-com/tap#2070" in str(caught.value)
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-7")
+def test_gh_lookup_turns_a_launch_failure_into_a_lookup_failure(monkeypatch):
+    import subprocess
+
+    from tap.baseline_owners import gh_lookup
+
+    def missing(argv, **_):
+        raise FileNotFoundError(2, "No such file or directory", "gh")
+
+    monkeypatch.setattr(subprocess, "run", missing)
+    with pytest.raises(LookupFailed, match=r"could not run gh for unified-systems-com/tap#2070"):
+        gh_lookup(TAP_2070)
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-7")
+def test_a_lookup_that_raises_anything_is_reported_and_the_rest_are_still_asked():
+    asked: list[int] = []
+
+    def lookup(issue: IssueRef) -> IssueState:
+        asked.append(issue.number)
+        if issue.number == 1:
+            raise AttributeError("'list' object has no attribute 'get'")
+        if issue.number == 2:
+            raise OSError("gh: not found")
+        return IssueState(exists=True, state="closed", closed_at="2026-12-13T04:08:56Z")
+
+    failures = resolve(_citations(), lookup)
+    assert asked == [1, 2, 3]
+    assert failures == [
+        "tap/guards/baselines/log_site.txt:23 entry `a::b#1` cites o/r#1, which could not be looked up: "
+        "AttributeError: 'list' object has no attribute 'get'.",
+        "tap/guards/baselines/log_site.txt:24 entry `a::c#2` cites o/r#1, which could not be looked up: "
+        "AttributeError: 'list' object has no attribute 'get'.",
+        "tap/guards/baselines/mypy.txt:6 file-wide owner of 175 entr(y/ies) cites o/r#2, which could not be "
+        "looked up: OSError: gh: not found.",
+        "tap/tests/_json_file_baseline.txt:20 entry `x.json` cites o/r#3, which is closed, closed 2026-12-13T04:08:56Z.",
+    ]
+
+
 # --- -8: least privilege ---------------------------------------------------------------------
 
 
