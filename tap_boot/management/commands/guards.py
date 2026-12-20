@@ -18,6 +18,7 @@ write nothing.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError
@@ -26,6 +27,17 @@ from tap.guards.base import REPO_ROOT
 from tap.guards.report import MAP_BEGIN, MAP_END, build_report, render_map_markdown, render_sarif
 
 _SPEC_PATH = REPO_ROOT / "specs" / "spec-dev-validation.md"
+
+
+def _owner_lines(path: Path) -> list[str]:
+    """The baseline's `# Baseline-owner:` header, carried over as it stands (req-dev-validation-baseline-owner-6).
+
+    A regenerated baseline keeps its owner; a sync never invents one, so a file that had none
+    still has none and the baseline-owners guard says so.
+    """
+    if not path.exists():
+        return []
+    return [line for line in path.read_text(encoding="utf-8").splitlines() if line.startswith("# Baseline-owner:")]
 
 
 class Command(BaseCommand):
@@ -209,6 +221,7 @@ class Command(BaseCommand):
             "# Frozen debt, mostly django-stubs friction + test no-untyped-call cascade (audited: not bugs).",
             "# A NEW error bumps a count -> ratchet fails. Regenerate ONLY for a reviewed change:",
             "#   manage.py guards --sync-mypy",
+            *_owner_lines(BASELINE_PATH),
         ]
         BASELINE_PATH.write_text("\n".join(header + lines) + "\n", encoding="utf-8")
         self.stdout.write(

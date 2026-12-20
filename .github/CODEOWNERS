@@ -81,6 +81,7 @@
 /tap/direct_write_coverage.py            @notgeorge @criticalsec
 /tap/authz_coverage.py                   @notgeorge @criticalsec
 /tap/ratchet.py                          @notgeorge @criticalsec
+/tap/baseline_owners.py                  @notgeorge @criticalsec
 /tap/tests/test_guards.py                @notgeorge @criticalsec
 /tap_boot/management/commands/guards.py  @notgeorge @criticalsec
 /pyproject.toml                          @notgeorge @criticalsec

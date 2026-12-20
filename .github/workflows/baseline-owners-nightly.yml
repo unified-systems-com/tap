@@ -1,0 +1,43 @@
+# Nightly: every ratchet baseline's owner issue is still open (req-dev-validation-baseline-owner,
+# tap#2070, maintainer ruling Q126c).
+#
+# A ratchet baseline freezes known violations so a guard fails only new ones. That stays honest
+# only while an open issue owns the frozen set. tap_viz once froze ten plugin-route violations
+# under tap#425, and when tap#425 closed for an unrelated fix nothing noticed for months. The
+# per-commit `baseline-owners` guard proves every baseline CITES an owner, offline. Whether that
+# owner is still OPEN changes without any commit, so it is asked here, every night.
+#
+# The logic is `tap/baseline_owners.py` (stdlib-only; its GitHub lookup is injected, so the whole
+# decision is tested offline in tap/tests/test_baseline_owners.py). This file only runs it. A red
+# names the baseline, the entry, the issue, and when the issue closed. A lookup that could not be
+# made (not a 404) is also red: a check that could not look has not passed.
+#
+# Token: the job's own GITHUB_TOKEN, `issues: read` and nothing else. It can read this
+# repository's issues and any public repository's. A citation of a private repository other than
+# this one cannot be resolved and reds the run, which is the honest answer.
+name: baseline-owners-nightly
+
+on:
+  schedule:
+    - cron: "15 9 * * *"   # daily 09:15 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  owners-open:
+    name: every baseline owner issue is open
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false  # never leave the job token readable in .git config
+      - uses: ./.github/actions/setup-repo-python
+      - name: Resolve every cited owner issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -m tap.baseline_owners --resolve

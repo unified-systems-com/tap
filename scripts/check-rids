@@ -52,8 +52,17 @@ if mode == "--list":
     sys.exit(0)
 
 if mode == "--sync":
-    header = baseline_path.read_text(encoding="utf-8").split("\n\n", 1)[0] if baseline_path.exists() else ""
-    body = "\n".join(sorted(current))
+    from tap.ratchet import split_baseline_line
+
+    text = baseline_path.read_text(encoding="utf-8") if baseline_path.exists() else ""
+    header = text.split("\n\n", 1)[0] if text else ""
+    # An entry that stays keeps its owner citation (req-dev-validation-baseline-owner-6); a new
+    # one gets none, and the baseline-owners guard asks for it.
+    kept = {}
+    for line in text.splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            kept[split_baseline_line(line)[0]] = line.strip()
+    body = "\n".join(kept.get(key, key) for key in sorted(current))
     baseline_path.write_text(f"{header}\n\n{body}\n" if header else f"{body}\n", encoding="utf-8")
     print(f"baseline synced: {len(current)} entr(ies) -> {baseline_path}")
     sys.exit(0)

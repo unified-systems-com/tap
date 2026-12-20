@@ -22,6 +22,7 @@
 # Blank lines and #-comments are ignored (parsed by tap.ratchet.read_baseline_set).
 
 authz-coverage
+baseline-owners
 collection-addopts-registered
 collection-completeness
 credential-bind-provenance

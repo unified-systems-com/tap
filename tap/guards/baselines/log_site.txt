@@ -1,4 +1,5 @@
 # Site-ID scanner baseline — spec-tap-logging.md req-tap-logging-site-id-scanner-5.
+# Baseline-owner: per-entry  (each entry ends `  # owner/repo#n`, an open issue that owns it; req-dev-validation-baseline-owner)
 #
 # Each non-comment line is a drift-proof per-call occurrence key
 # `path::qualname::<construct>::<kind>#<disc>` (construct = logger.<level> or
@@ -20,10 +21,10 @@
 # genuine last resort.
 # 2026-11-28: the scenario kit stands in for steady_queue's own logger, and captures other loggers by
 # name, so these two cannot take __name__.
-tap_cares/tests/scenario_kit.py::Worker.perform::getLogger::getlogger-arg#b409fd660ff1
-tap_cares/tests/scenario_kit.py::capture_logs::getLogger::getlogger-arg#8f86273c6e03
-# 2026-12-13 (tap#1843): the write matrix hears the buffer's fallback warning on the buffer's logger, and
+tap_cares/tests/scenario_kit.py::Worker.perform::getLogger::getlogger-arg#b409fd660ff1  # unified-systems-com/tap#2074
+tap_cares/tests/scenario_kit.py::capture_logs::getLogger::getlogger-arg#8f86273c6e03  # unified-systems-com/tap#2074
+# 2026-12-13 (tap#1843, closed; owned since by tap#2074): the write matrix hears the buffer's fallback warning on the buffer's logger, and
 # its regression test stops tap_grid propagating; both name a logger that is not their own, and the matrix
 # may not import tap_grid.write_buffer (its public-surface test), so these two cannot take __name__.
-tap_grid/tests/test_write_matrix.py::test_the_fallback_is_seen_however_logging_was_left::getLogger::getlogger-arg#4852f0d9b5e3
-tap_grid/tests/write_matrix_kit.py::_world::getLogger::getlogger-arg#2beb7334ac64
+tap_grid/tests/test_write_matrix.py::test_the_fallback_is_seen_however_logging_was_left::getLogger::getlogger-arg#4852f0d9b5e3  # unified-systems-com/tap#2074
+tap_grid/tests/write_matrix_kit.py::_world::getLogger::getlogger-arg#2beb7334ac64  # unified-systems-com/tap#2074

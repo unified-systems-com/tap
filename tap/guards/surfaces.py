@@ -739,4 +739,17 @@ DECLARED_SURFACES: tuple[DeclaredSurface, ...] = (
         status="Advisory (non-blocking by design — Phase 1 of req-cicd-ai-review-graduation)",
         enforced_by="`.github/workflows/ai-review-capture.yml` + `.github/workflows/ai-review.yml` shims → SHA-pinned `unified-ai-review` reusable workflows",
     ),
+    DeclaredSurface(
+        surface="Ratchet-baseline owner issues are open",
+        rid="req-dev-validation-baseline-owner",
+        cadence="Nightly (`baseline-owners-nightly.yml`, 09:15 UTC) + on demand",
+        status="CI-guarded (nightly; not on the PR path)",
+        enforced_by=(
+            "`python -m tap.baseline_owners --resolve`: asks GitHub for every issue a baseline cites "
+            "(job token, `issues: read`) and fails on a closed, missing or pull-request number, naming the "
+            "baseline, the entry and when the issue closed. The offline half (every baseline cites a "
+            "well-formed owner) is the `baseline-owners` guard; the decision logic is tested offline in "
+            "`tap/tests/test_baseline_owners.py` with the lookup injected"
+        ),
+    ),
 )

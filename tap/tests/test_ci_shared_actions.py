@@ -934,6 +934,8 @@ def test_setup_repo_python_derives_the_version_from_pyproject() -> None:
     assert step["with"] == {"python-version-file": "pyproject.toml"}
     callers = sorted((workflow, job) for workflow, job, _ in _calls("setup-repo-python"))
     assert callers == [
+        # tap.baseline_owners --resolve, the nightly owner-issue check (tap#2070).
+        ("baseline-owners-nightly.yml", "owners-open"),
         ("plugin-ci.yml", "boot-and-test"),
         # tap.ci_triggers, the migration jobs' triggers (tap#1420).
         ("plugin-nightly.yml", "migration-triggers"),

@@ -1,6 +1,6 @@
 """Shared compare-and-report core for TAP's ratcheting baselines.
 
-TAP-IMPLEMENTS: req-dev-validation-ratchet-harness@ee65fef30e27/e80b711bfcbc (derivation) —
+TAP-IMPLEMENTS: req-dev-validation-ratchet-harness@ee65fef30e27/34b1532d6496 (derivation) —
     the one compare-and-report core every ratcheting baseline calls.
 
 A *ratchet* is a committed baseline plus a rule that it may only move one
@@ -78,11 +78,32 @@ def _out_of_repo_reason(entry: str) -> str | None:
     return None
 
 
+#: A trailing comment on an entry line: whitespace, then `#`. An entry key never contains
+#: whitespace, while a key may contain a bare `#` (the `#<disc>` of a callsite key), so the
+#: whitespace is what separates the two.
+_TRAILING_COMMENT = re.compile(r"\s+#")
+
+
+def split_baseline_line(line: str) -> tuple[str, str | None]:
+    """Split one entry line into (entry, trailing comment text or None).
+
+    The trailing comment carries the entry's owner citation
+    (`req-dev-validation-baseline-owner`), e.g. ``key  # unified-systems-com/tap#123``.
+    It is never part of the key, so adding or changing a citation does not move the entry.
+    """
+    stripped = line.strip()
+    match = _TRAILING_COMMENT.search(stripped)
+    if match is None:
+        return stripped, None
+    return stripped[: match.start()], stripped[match.end() :].strip()
+
+
 def read_baseline_set(path: Path) -> set[str]:
     """Read a line-per-entry baseline file into a set, ignoring blanks and `#` comments.
 
     A missing file is an empty baseline (strict). This is the shape every
-    ceiling ratchet's `_read_baseline` hand-rolled.
+    ceiling ratchet's `_read_baseline` hand-rolled. A trailing ``  # owner/repo#n`` on an
+    entry is its owner citation, never part of the key (`split_baseline_line`).
 
     Every entry passes the out-of-repo tripwire (`_out_of_repo_reason`): an
     absolute path, a `..` escape, or a path under `DEFAULT_EXCLUDE_DIRS`
@@ -93,7 +114,7 @@ def read_baseline_set(path: Path) -> set[str]:
     if not path.exists():
         return set()
     entries = {
-        line.strip()
+        split_baseline_line(line)[0]
         for line in path.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     }

@@ -15,9 +15,12 @@ from tap_viz.models import _PROJECTION_DEFINITION_SCHEMA, Layout, Projection
 # as Elevation-entity UUIDs. These tests need a dedicated viz pass to the
 # v1 model (the 5 sibling rejection-path tests currently pass for the wrong
 # reason — the invalid fixture trips their expected ValidationError). Honest
-# quarantine (strict xfail), NOT a rushed rewrite — see task #28.
+# quarantine (strict xfail), NOT a rushed rewrite. Owned by the open issue below
+# (req-dev-validation-baseline-owner); the nightly baseline-owner check fails if it
+# closes while the quarantine stands.
+_PROJECTION_V1_DEBT_OWNER = "unified-systems-com/tap#2076"
 _PROJECTION_V1_DEBT = pytest.mark.xfail(
-    reason="pre-v1 Projection fixture; v1 entity-chain reconciliation — task #28",
+    reason=f"pre-v1 Projection fixture; v1 entity-chain reconciliation — {_PROJECTION_V1_DEBT_OWNER}",
     strict=True,
 )
 
