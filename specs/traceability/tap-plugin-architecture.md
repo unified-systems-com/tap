@@ -4,7 +4,7 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 12 |
+| mapped | 13 |
 | excluded | 3 |
 | disputed | 1 |
 | unbuilt | 12 |
@@ -24,6 +24,7 @@ Reasons verbatim from each `Trace:` line; ⚠ marks zero-ACID exempt.
 
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
+| `req-tap-plugin-arch-core-names-no-plugin` | Implemented | Verified | `CoreNamesNoPluginGuard.check` | `req-tap-plugin-arch-core-names-no-plugin-1`, `req-tap-plugin-arch-core-names-no-plugin-2`, `req-tap-plugin-arch-core-names-no-plugin-3`, `req-tap-plugin-arch-core-names-no-plugin-4`, `req-tap-plugin-arch-core-names-no-plugin-5` |
 | `req-tap-plugin-arch-dependencies` | In Development | Verified | `scan_observed_imports` | `req-tap-plugin-arch-dependencies-6` |
 | `req-tap-plugin-arch-django` | Implemented | Implemented | `TapPluginConfig` | — |
 | `req-tap-plugin-arch-install-registry` | Proposed | Tested | — | `req-tap-plugin-arch-install-registry-3` |
