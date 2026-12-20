@@ -1,8 +1,10 @@
 """Batch List Panel Type — `batch-list`.
 
 A roster of every batch on the grid (collector runs, GRIFT imports, service
-mutations), newest-first. Rows click through to the single-batch viewer at
-`/administrivia/batch`.
+mutations), newest-first. Rows click through to a single-batch page only when
+the mounting page names one: `config["detail_page_slug"]` (and optionally
+`config["entity_id_var"]`), the same contract as `batch-summary`. Core ships
+no plugin route as a default; when unset, rows carry no link.
 
 Why a dedicated panel rather than the generic search-driven `table` panel:
 a batch's most useful columns — `status`, `started_at`, `closed_at` — are
@@ -21,6 +23,7 @@ from typing import Any, ClassVar
 from django.http import HttpRequest
 
 from tap_grid.models import Batch
+from tap_web.panels.batch_summary import DEFAULT_VAR_NAME, detail_url
 from tap_web.models import Panel
 from tap_web.panel import TABULATOR_CSS, TABULATOR_JS
 
@@ -31,6 +34,9 @@ def _iso(value: Any) -> str | None:
 
 def build_context(panel: Any, request: Any) -> dict[str, Any]:
     """Pure function — separated from the classmethod so tests can call it directly."""
+    config = getattr(panel, "config", None) or {}
+    detail_slug = config.get("detail_page_slug", "")
+    var_name = config.get("entity_id_var") or DEFAULT_VAR_NAME
     rows: list[dict[str, Any]] = []
     status_counts: dict[str, int] = {"open": 0, "closed": 0, "failed": 0}
     for b in Batch.objects.order_by("-started_at"):
@@ -43,7 +49,7 @@ def build_context(panel: Any, request: Any) -> dict[str, Any]:
                 "started_at": _iso(b.started_at),
                 "closed_at": _iso(b.closed_at),
                 "entity_id": str(b.entity_id),
-                "_url": f"/administrivia/batch?batch_entity_id={b.entity_id}",
+                "_url": detail_url(detail_slug, str(b.entity_id), var_name),
             }
         )
 
@@ -71,7 +77,7 @@ class BatchListPanelType:
     view: ClassVar[str] = "tap_web/panels/batch_list.html"
     css: ClassVar[list[str]] = [*TABULATOR_CSS, "tap_web/css/batch-viewer.css"]
     js: ClassVar[list[str]] = [*TABULATOR_JS]
-    config_defaults: ClassVar[dict[str, Any]] = {}
+    config_defaults: ClassVar[dict[str, Any]] = {"entity_id_var": DEFAULT_VAR_NAME, "detail_page_slug": ""}
 
     @classmethod
     def get_view_context(cls, panel: Panel, request: HttpRequest) -> dict[str, Any]:
