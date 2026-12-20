@@ -278,6 +278,16 @@ plugins not installed in the stack the guard ran in).
 4. **Route liveness.** For each behavioural route hit, check whether anything serves it: a
    Page slug in some plugin's bundle, a URL pattern. A dead route is reported as dead as well
    as misplaced (tap#2068's five routes pointed at types the grid no longer registered).
+5. **URL names.** Grep core for `reverse(`, `reverse_lazy(`, `redirect("<name>")` and
+   `{% url `; for each name, resolve its namespace (`x:` in `x:detail`) to the app that
+   registers it. A namespace a plugin registers is a finding: core names that plugin through its
+   URLconf. The guard does not read URL names.
+6. **Pages seeded by both core and a plugin.** List every Page slug core's bundles seed
+   (`tap_*/data/*.grift.json`, records whose `entity_type` is `page`), keeping the core-seeded
+   slugs that step 2's route filter discards, and list every plugin bundle's Page slugs for the
+   plugins in scope. A slug in both lists is a finding (a Page is keyed by its slug, so the two are
+   one node), whatever its first segment; it matters most for plugins not installed where the
+   guard ran.
 
 ### AP-19 to AP-24: rulings held at review
 

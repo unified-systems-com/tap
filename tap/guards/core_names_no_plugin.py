@@ -50,7 +50,10 @@ Core routes are derived, never listed: the reserved prefixes core apps declare
 includes, but never the Page catch-all), the static URL; and, as exact paths that clear
 themselves and nothing under them, the slugs of the Page records (and only Page records) core seeds
 from its own GRIFT bundles, less any path an installed plugin seeds as its own Page (there the core
-Page is the finding, so it cannot clear itself). Each source is itself held: the URLconf by
+Page is the finding, so it cannot clear itself). A core literal at a path an installed plugin seeds as
+its own Page is a finding before any of these allowances is consulted, so a plugin Page under a core
+segment that is not a reserved Page prefix (`/panel/dashboard`) is not cleared by that segment. Each
+source is itself held: the URLconf by
 `tap_web/tests/test_core_names_no_plugin_route.py`, which pins `tap_web.urls` to its declared core
 prefixes and every top-level segment of the root URLconf to core's declared ones (so a plugin prefix
 added to any included urlconf fails there, rather than reading as core here); the bundles by this
@@ -204,19 +207,21 @@ def core_route_segments() -> frozenset[str]:
     return frozenset(s for s in segments if s)
 
 
-def core_page_paths() -> frozenset[str]:
+def core_page_paths(plugin_pages: frozenset[str] | None = None) -> frozenset[str]:
     """The exact paths of the Pages core seeds from its own bundles; each allows itself and nothing under it.
 
     A path an installed plugin seeds as its own Page is left out: a core Page there is the leak (a Page
     is keyed by its slug, so the two are one node), and letting it in would let it clear itself when
     its bundle is scanned. Without that plugin in the stack the claim is held by review.
     """
+    if plugin_pages is None:
+        plugin_pages = plugin_page_paths()
     paths: set[str] = set()
     for bundle in _core_bundle_paths():
         for value in page_slugs(json.loads(bundle.read_text(encoding="utf-8"))):
             if value.startswith("/"):
                 paths.add(_page_path(value))
-    return frozenset(paths) - plugin_page_paths()
+    return frozenset(paths) - plugin_pages
 
 
 def plugin_page_paths(configs: list[Any] | None = None) -> frozenset[str]:
@@ -300,11 +305,13 @@ class Classifier:
         owners: frozenset[str],
         routes: frozenset[str],
         pages: frozenset[str] = frozenset(),
+        plugin_pages: frozenset[str] = frozenset(),
     ) -> None:
         self.slugs = slugs
         self.owners = owners
         self.routes = routes
         self.pages = pages  # exact core Page paths, never prefixes
+        self.plugin_pages = plugin_pages  # exact paths installed plugins seed as their own Pages
 
     def slug(self, value: str) -> bool:
         return any(value == s or value.startswith(f"{s}__") for s in self.slugs)
@@ -314,11 +321,18 @@ class Classifier:
         return match is not None and match.group(1) not in self.owners
 
     def foreign_route(self, value: str) -> bool:
+        """A path core does not serve, or one an installed plugin seeds as its own Page.
+
+        Page ownership is decided first: a plugin may seed a Page under a core segment that is not a
+        reserved Page prefix (`/panel/dashboard`), and no core prefix clears a core literal naming it.
+        """
         if not value.startswith("/") or value.startswith("//"):
             return False
         segment = _first_segment(value)
         if not segment or any(ch in segment for ch in "{<$%"):
             return False  # the landing page, or a path built from a variable
+        if _page_path(value) in self.plugin_pages:
+            return True
         path = _DYNAMIC_PART.sub("", value.split("?", 1)[0])  # a `{{ row.id }}` dot is not a file extension
         last = path.rsplit("/", 1)[-1]  # empty when the path ends in "/", which names no file
         if "." in last and "?" not in value:
@@ -420,6 +434,7 @@ def strip_js_comments(source: str) -> str:
     i, n = 0, len(source)
     previous = ""  # the last non-space code character, to tell a regex literal from a division
     word = ""  # the last code token when it was a word (`return`), else empty
+    member = False  # that word followed `.` or `?.`: a property (`stats.return`), never a keyword
     while i < n:
         ch = source[i]
         if ch in "\"'`":
@@ -440,7 +455,7 @@ def strip_js_comments(source: str) -> str:
             end = n if j < 0 else j + 2
             out.append("\n" * source.count("\n", i, end))
             i = end
-        elif ch == "/" and (previous == "" or previous in _REGEX_PRECEDERS or word in _REGEX_KEYWORDS):
+        elif ch == "/" and (previous == "" or previous in _REGEX_PRECEDERS or (word in _REGEX_KEYWORDS and not member)):
             j = _skip_regex_literal(source, i)
             out.append(source[i:j])
             i, previous, word = j, "/", ""
@@ -448,6 +463,8 @@ def strip_js_comments(source: str) -> str:
             out.append(ch)
             if _is_word_char(ch):
                 continues = i > 0 and source[i - 1] == previous and _is_word_char(previous)
+                if not continues:
+                    member = previous == "."  # `a.return`, `a?.return`, `a. return`
                 word = word + ch if continues else ch
             elif not ch.isspace():
                 word = ""
@@ -599,11 +616,21 @@ def _first_lines(text: str) -> dict[str, int]:
     return lines
 
 
+def default_classifier() -> Classifier:
+    """The classifier the guard runs with, built from the stack: the derived core sets and the installed plugins'."""
+    plugin_pages = plugin_page_paths()
+    return Classifier(
+        plugin_slugs(),
+        core_owner_labels() | fixture_slugs(),
+        core_route_segments(),
+        core_page_paths(plugin_pages),
+        plugin_pages,
+    )
+
+
 def findings(classifier: Classifier | None = None) -> list[str]:
     """Every place core names a plugin, as `kind: literal @ file:line`, sorted."""
-    classifier = classifier or Classifier(
-        plugin_slugs(), core_owner_labels() | fixture_slugs(), core_route_segments(), core_page_paths()
-    )
+    classifier = classifier or default_classifier()
     found: set[str] = set()
     roots = _core_roots()
     for parsed in iter_parsed_sources(roots, skip=lambda p: default_out_of_scope(p) or "fixtures" in p.parts):
@@ -640,7 +667,7 @@ class CoreNamesNoPluginGuard(Guard):
     def check(self) -> None:
         """Fail on any core literal that names a plugin.
 
-        TAP-IMPLEMENTS: req-tap-plugin-arch-core-names-no-plugin@ade6b1fc790c/7f0fadb0d5b4 (enforcement) — the guard
+        TAP-IMPLEMENTS: req-tap-plugin-arch-core-names-no-plugin@67f4e16fda6d/7f0fadb0d5b4 (enforcement) — the guard
             that fails a plugin's slug, type or route named in core.
         """
         found = findings()

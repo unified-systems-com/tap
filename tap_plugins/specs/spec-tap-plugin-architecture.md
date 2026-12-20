@@ -1082,7 +1082,10 @@ anti-pattern AP-18 in [`specs/spec-tap-antipatterns.md`](../../specs/spec-tap-an
   (`tap.plugin_testing.installed_plugin_slugs`), never from a list in core; core's routes are derived
   from its reserved prefixes, its URLconf, its static URL, plus the exact paths (never
   prefixes) of the Page records, only Page records, its own bundles seed, less any path an installed
-  plugin seeds as its own Page: a core Page there is the finding, so it never clears itself. Each of
+  plugin seeds as its own Page: a core Page there is the finding, so it never clears itself. A core
+  literal at an installed plugin's Page path is a finding before any of those allowances is
+  consulted, so a plugin Page under a core segment that is not a reserved Page prefix
+  (`/panel/dashboard`) is not cleared by that segment. Each of
   those sources is held in turn: the URLconf by `-3`, and core's bundles by the guard's own JSON route
   check. Templates are read for quoted paths and for
   unquoted URL attributes (`<a href=/x>`); JavaScript comments are removed by a scanner that reads
@@ -1091,8 +1094,12 @@ anti-pattern AP-18 in [`specs/spec-tap-antipatterns.md`](../../specs/spec-tap-an
 - **Where it runs with real plugins.** Core's own CI installs only its fixture plugins, so there the
   type and route checks bite and the installed-slug check has nothing to learn. `product-health`
   boots each product's real, multi-plugin composition and then runs `manage.py guards --only
-  core-names-no-plugin` inside that stack, which fails the run on any finding. The slugs and plugin
-  Pages still come from the stack; nothing in core lists a plugin.
+  core-names-no-plugin` inside that stack, which fails the run on any finding. The core source it
+  scans, and the guard code that scans it, are the harness checkout at the workflow's `harness_ref`
+  (`main` by default), which `docker-compose.yml` bind-mounts over the published image's `/app`;
+  the image supplies the interpreter and dependencies. A `harness_ref` older than `guards --only`
+  fails the step loudly. The slugs and plugin Pages still come from the stack; nothing in core
+  lists a plugin.
 - **Known limits, stated so nobody reads the guard as total:** a bare, un-namespaced type name
   (`vdr_finding`) is indistinguishable from any other identifier and is left to review and the audit;
   `<owner>__<name>` is not checked in templates and JavaScript, where it is also the BEM spelling of

@@ -22,7 +22,8 @@
 # "does the product boot against what core has already shipped," not "does this PR's
 # Dockerfile still work" — there is nothing to build. That is also why this workflow
 # needs no `contents: write`, no image-build permissions, and no PAT: the harness
-# checkout is for `docker-compose.yml` / `.env` only, and the image is already public.
+# checkout supplies `docker-compose.yml` / `.env` and the core source that compose file
+# bind-mounts at /app, and the image (interpreter and venv) is already public.
 #
 # The tags are only a lookup (tap#1424). `.github/actions/ci-release-images` (`from: main-tip`)
 # resolves `:latest` of both images once to their digests, requires each digest's provenance to
@@ -149,7 +150,11 @@ jobs:
       # The one lane where real plugins are installed: core_ci installs only core's fixture plugins,
       # so the guard's installed-slug check (and a core Page at a plugin's own path) can only bite
       # here. It learns the slugs from this stack; core lists no plugin (AP-18,
-      # req-tap-plugin-arch-core-names-no-plugin). It scans core's source in the harness checkout.
+      # req-tap-plugin-arch-core-names-no-plugin). /app is the harness checkout at harness_ref,
+      # bind-mounted over the image's copy by docker-compose.yml (nothing here sets COMPOSE_FILE),
+      # so the guard code and the core source it scans are that checkout's, the code the stack
+      # booted; the image supplies the interpreter and venv. A harness_ref that predates
+      # `guards --only` fails this step loudly.
       - name: Core names none of this product's plugins
         env:
           TAP_WEB_IMAGE: ${{ steps.images.outputs.web-image }}

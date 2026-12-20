@@ -365,6 +365,64 @@ def test_a_core_page_at_an_installed_plugins_page_path_does_not_clear_itself(
     assert sorted(guard._json_findings(classifier, bundle, "x.json", {})) == ["route: /consumer/dashboard @ x.json:0"]
 
 
+@pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-2")
+def test_a_plugin_page_under_a_core_segment_is_not_cleared_by_that_segment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`panel` is a core segment but not a reserved Page prefix: a plugin's `/panel/dashboard` Page,
+    seeded by core too, is a finding; Page ownership is checked before the prefix allowance (review round 5).
+    """
+    bundle_path = tmp_path / "data" / "core.grift.json"
+    bundle_path.parent.mkdir()
+    bundle = {"nodes": [{"entity": {"entity_type": "page"}, "node": {"slug": "/panel/dashboard"}}]}
+    bundle_path.write_text(json.dumps(bundle), encoding="utf-8")
+    monkeypatch.setattr(guard, "_core_bundle_paths", lambda: [bundle_path])
+    monkeypatch.setattr(guard, "plugin_page_paths", lambda configs=None: frozenset({"/panel/dashboard"}))
+    monkeypatch.setattr(guard, "plugin_slugs", lambda: frozenset())
+    monkeypatch.setattr(guard, "core_owner_labels", lambda: OWNERS)
+    monkeypatch.setattr(guard, "core_route_segments", lambda: CORE_ROUTES)
+
+    classifier = guard.default_classifier()
+    assert sorted(guard._json_findings(classifier, bundle, "x.json", {})) == ["route: /panel/dashboard @ x.json:0"]
+    source = 'go("/panel/dashboard/"); go("/panel/other");\n'
+    assert sorted(classifier.text_findings(guard.strip_js_comments(source), "x.js")) == [
+        "route: /panel/dashboard/ @ x.js:1"
+    ]
+
+
+@pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-4")
+def test_a_property_named_like_a_keyword_is_not_a_keyword() -> None:
+    """`stats.return / total` is a division; the comment after it is prose and hides nothing (review round 5)."""
+    source = (
+        'const ratio = stats.return / total; // old route: "/consumer/page"\n'
+        "const share = row?.in / all; // '/consumer/other'\n"
+        'var d = obj. typeof / 2; // "/consumer/third"\n'
+    )
+    assert _js(source) == []
+    assert _js('function f(x) { return /[//]/.test(x) ? "/consumer/page" : ""; }') == ["route: /consumer/page @ x.js:1"]
+
+
+@pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-1")
+def test_product_health_guard_reads_the_harness_checkout_at_app() -> None:
+    """The guard step reads core from the harness checkout, not the published image (review round 5).
+
+    docker-compose.yml bind-mounts the checkout over the image's /app, and product-health sets no
+    COMPOSE_FILE that could replace that file, so `cd /app` in the step is the checkout at `harness_ref`.
+    """
+    import yaml
+
+    compose = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    assert ".:/app" in compose["services"]["web"]["volumes"]
+    workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "product-health.yml").read_text(encoding="utf-8"))
+    job = workflow["jobs"]["boot-and-check"]
+    envs = [workflow.get("env") or {}, job.get("env") or {}, *((s.get("env") or {}) for s in job["steps"])]
+    assert not any("COMPOSE_FILE" in env for env in envs)
+    assert not any("COMPOSE_FILE" in str(s.get("run", "")) for s in job["steps"])
+    checkout = job["steps"][0]
+    assert checkout["uses"].startswith("actions/checkout@") and "path" not in checkout["with"]
+    assert checkout["with"]["ref"] == "${{ inputs.harness_ref }}"
+
+
 def test_the_guard_is_on_the_guard_manifest_floor() -> None:
     """guard-integrity notices its removal only if it is on the committed floor (tap#2082)."""
     from tap.guards.guard_integrity import _MANIFEST_PATH
