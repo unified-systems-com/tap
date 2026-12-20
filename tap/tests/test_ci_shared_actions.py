@@ -966,6 +966,18 @@ def test_the_nightly_reds_on_a_closed_missing_or_unreadable_issue_and_names_each
 
 
 @pytest.mark.spec("req-dev-validation-baseline-owner-5")
+@pytest.mark.parametrize("tool", ["sort", "cut", "wc"])
+def test_the_nightly_reds_when_it_cannot_enumerate_the_citations(tmp_path: Path, tool: str) -> None:
+    (step,) = [s for s in _load(_NIGHTLY)["jobs"]["owners-open"]["steps"] if s.get("id") == "resolve"]
+    citations, output, log = tmp_path / "citations.tsv", tmp_path / "output", tmp_path / "gh.log"
+    citations.write_text("o/r#1\ta.txt (Baseline-owner)\n")
+    env = {"CITATIONS": str(citations), "GITHUB_OUTPUT": str(output), "GH_LOG": str(log)}
+    done = _run(step["run"], tmp_path, {"gh": _ISSUES_GH, tool: "#!/bin/sh\nexit 3\n"}, env)
+    assert done.returncode != 0, f"a failing `{tool}` went green: {done.stdout}"
+    assert not output.exists() or "failed=" not in output.read_text()
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-5")
 def test_a_red_scheduled_night_files_one_owner_issue() -> None:
     job = _load(_NIGHTLY)["jobs"]["owner-issue"]
     assert job["uses"] == "./.github/workflows/owner-issue.yml"

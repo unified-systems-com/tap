@@ -45,8 +45,16 @@ class BaselineOwnersGuard(Guard):
         from tap.guards.discovery import discover_guards
 
         ratchets = [g for g in discover_guards() if isinstance(g, CeilingRatchet)]
-        paths = list(dict.fromkeys(p.resolve() for p in baseline_files() + core_ratchet_baselines(ratchets)))
-        problems = header_problems(paths)
+        listed = [p.resolve() for p in baseline_files()]
+        # The nightly harvests `baseline_files()` only, so a core ratchet baseline outside that list
+        # would be checked here for form but never asked about on GitHub.
+        unlisted = [p for p in dict.fromkeys(p.resolve() for p in core_ratchet_baselines(ratchets)) if p not in listed]
+        problems = header_problems(listed + unlisted) + [
+            f"{p.relative_to(REPO_ROOT).as_posix() if p.is_relative_to(REPO_ROOT) else p}: a core ratchet reads "
+            "this baseline, but it is not in `tap.baseline_owners.baseline_files()`, so the nightly would never "
+            "check its owner; add it to `EXTRA_BASELINES`"
+            for p in unlisted
+        ]
         assert not problems, (  # nosec B101
             f"{len(problems)} ratchet baseline(s) without a well-formed owner (req-dev-validation-baseline-owner):\n  "
             + "\n  ".join(problems)

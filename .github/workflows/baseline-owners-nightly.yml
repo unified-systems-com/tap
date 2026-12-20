@@ -52,7 +52,11 @@ jobs:
         run: |
           set -euo pipefail
           failed=""
-          for cite in $(cut -f1 "$CITATIONS" | sort -u); do
+          # Enumerated as its own command so a failure stops the step: inside the `for` list its
+          # exit status would be lost and an empty list would read as "every issue open".
+          cites="$(cut -f1 "$CITATIONS" | sort -u)"
+          count="$(wc -l < "$CITATIONS")"
+          for cite in $cites; do
             if answer="$(gh api "repos/${cite%#*}/issues/${cite##*#}" --jq 'if .pull_request then
                 "a pull request, not an issue" elif .state == "open" then "open"
                 else "closed " + (.closed_at // "at an unknown time") end' 2>&1)"; then
@@ -71,7 +75,7 @@ jobs:
             echo "Re-own each with an open issue, or drain it (req-dev-validation-baseline-owner)."
             exit 1
           fi
-          echo "$(wc -l < "$CITATIONS") citation(s); every cited issue is open."
+          echo "${count} citation(s); every cited issue is open."
 
   owner-issue:
     name: file or close the owner issue

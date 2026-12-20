@@ -145,6 +145,25 @@ def _repo(tmp_path: Path, entries: list[dict[str, str]]) -> Path:
     return tmp_path
 
 
+@pytest.mark.spec("req-dev-validation-baseline-owner-1")
+def test_a_malformed_header_fails_the_harvest_rather_than_dropping_its_owner(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, [])
+    (repo / "tap/guards/baselines/x.txt").write_text("# Baseline-owner: tap#5\nentry\n")
+    with pytest.raises(ValueError, match="x.txt"):
+        harvest(repo)
+
+
+@pytest.mark.spec("req-dev-validation-baseline-owner-5")
+def test_a_core_ratchet_baseline_the_nightly_would_not_read_fails_the_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    import tap.guards.baseline_owners
+    import tap.guards.discovery
+
+    monkeypatch.setattr(tap.guards.discovery, "discover_guards", lambda: [_CoreRatchet()])
+    monkeypatch.setattr(tap.guards.baseline_owners, "CeilingRatchet", _CoreRatchet)
+    with pytest.raises(AssertionError, match="nightly would never check its owner"):
+        BaselineOwnersGuard().check()
+
+
 @pytest.mark.spec("req-dev-validation-baseline-owner-3")
 def test_a_test_module_the_harvest_cannot_parse_fails_it(tmp_path: Path) -> None:
     repo = _repo(tmp_path, [])

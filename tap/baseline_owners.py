@@ -114,7 +114,9 @@ def harvest(repo_root: Path = REPO_ROOT) -> list[tuple[str, str]]:
     """(citation, where) for every owner the nightly must find open. A source it cannot read raises."""
     cited: list[tuple[str, str]] = []
     for path in baseline_files(repo_root):
-        owner = header_owner(path.read_text(encoding="utf-8"))[0]
+        owner, problem = header_owner(path.read_text(encoding="utf-8"))
+        if problem:
+            raise ValueError(f"{path.relative_to(repo_root).as_posix()}: {problem}")
         if owner:
             cited.append((owner, f"{path.relative_to(repo_root).as_posix()} (Baseline-owner)"))
     manifest = json.loads((repo_root / KNOWN_BROKEN).read_text(encoding="utf-8"))
