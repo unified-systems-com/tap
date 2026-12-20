@@ -16,13 +16,16 @@ within it the form draws:
   choice of option and each option's own fields;
 - a string, integer, number or boolean leaf; an `enum` of scalars; a `const` (fixed, not drawn);
 - an array of strings, integers or numbers (or of an `enum` of them), one item per line;
+- an array of flat objects: items that are an object listing its `properties` with
+  `additionalProperties: false`, every property a string, integer, number, boolean or `enum` of
+  scalars, as an editable list of rows, one input per property (req-tap-cares-runconfig-web-7);
 - a map: an object with no `properties` whose `additionalProperties` is a string, integer or number
   schema, one `key = value` per line.
 
-Anything else (a `$ref`, a type list such as `["string", "null"]`, an array of objects, an optional
-nested object, an object open to unknown keys) makes the whole form fall back to raw JSON, with the
-reason on the form. So does a stored configuration holding a field the form would not show, because
-saving the typed form would drop it.
+Anything else (a `$ref`, a type list such as `["string", "null"]`, an array of objects that are not
+flat and closed, an optional nested object, an object open to unknown keys) makes the whole form
+fall back to raw JSON, with the reason on the form. So does a stored configuration holding a field
+the form would not show, because saving the typed form would drop it.
 
 **No silent defaults.** A required boolean or enum starts unchosen and must be chosen. A blank
 optional leaf is left out of the settings; a blank required one is sent as blank and the schema
@@ -31,8 +34,10 @@ judges it. The form fills in nothing the schema does not fix (`const`).
 **Field names.** `name`, `description`, `secret_ref` (only when the component declares a secret
 kind) and `max_concurrent_runs` (only when it declares `OVERLAP_WITHIN_CONFIGURATION = True`); each
 settings leaf is `settings__` plus its path joined by `__`; a `oneOf` is `settings__<path>__<the
-discriminator>` and its options' fields `settings__<path>__<option const>__<field>`. The arming
-fields are never fields: only `arm_emitter` writes them (req-tap-cares-runconfig-emitter-arming-3).
+discriminator>` and its options' fields `settings__<path>__<option const>__<field>`. An array of
+flat objects is one field, `settings__<path>`, whose widget posts that name as a presence marker
+and each row's inputs as `settings__<path>__<row>__<property>`. The arming fields are never fields:
+only `arm_emitter` writes them (req-tap-cares-runconfig-emitter-arming-3).
 
 **Refusals per field.** `clean()` validates the assembled settings against the schema and puts each
 failure on its field; on save, every `RunConfigurationRefused` error from the configuration service
@@ -45,11 +50,14 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from django import forms
+from django.utils.html import format_html, format_html_join
+from django.utils.safestring import SafeString
 from jsonschema import Draft202012Validator
 
 from tap_cares.run_configuration import Declaration
@@ -82,10 +90,11 @@ class Leaf:
 
     path: tuple[str, ...]
     name: str
-    kind: str  # string | integer | number | boolean | enum | list | map | const
+    kind: str  # string | integer | number | boolean | enum | list | rows | map | const
     schema: Mapping[str, Any]
     required: bool
     item_kind: str = ""  # list: the item type; map: the value type; "enum" for an enum of items
+    columns: tuple[Leaf, ...] = ()  # rows: one leaf per item property, `path` and `name` the property's key
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +169,8 @@ def _leaf(sub: Mapping[str, Any], path: tuple[str, ...], name: str, required: bo
         items = sub.get("items")
         if not isinstance(items, Mapping):
             raise NotDrawable(f"{where}: an array without one items schema is not drawn")
+        if items.get("type") == "object":
+            return Leaf(path, name, "rows", sub, required, "object", _columns(items, where))
         try:
             item_kind = _scalar_kind(items, f"{where}[]")
         except NotDrawable:
@@ -175,6 +186,35 @@ def _leaf(sub: Mapping[str, Any], path: tuple[str, ...], name: str, required: bo
             raise NotDrawable(f"{where}: an optional nested object is not drawn")
         return Group(path, sub, tuple(_object(sub, path, path)))
     raise NotDrawable(f"{where}: a field with no type, enum or const is not drawn")
+
+
+def _columns(items: Mapping[str, Any], where: str) -> tuple[Leaf, ...]:
+    """The inputs of one row of an array of flat objects; anything but a flat, closed object is not drawn."""
+    here = f"{where}[]"
+    if "$ref" in items or "oneOf" in items:
+        raise NotDrawable(f"{here}: an array of objects is drawn only when its items list their properties")
+    properties = items.get("properties")
+    if not isinstance(properties, Mapping) or not properties:
+        raise NotDrawable(f"{here}: an array of objects is drawn only when its items list their properties")
+    if items.get("additionalProperties") is not False:
+        raise NotDrawable(
+            f"{here}: an array of objects open to unlisted keys (no additionalProperties: false) is not drawn"
+        )
+    required = set(items.get("required") or [])
+    columns = []
+    for key in _ordered(properties):
+        sub = properties[key]
+        at = f"{here}.{key}"
+        if not isinstance(sub, Mapping) or "$ref" in sub or "oneOf" in sub or "const" in sub:
+            raise NotDrawable(f"{at}: an array item property is drawn only as a string, number, boolean or enum")
+        if "enum" in sub:
+            kind = _scalar_kind(sub, at)
+        elif sub.get("type") in (*_SCALARS, "boolean"):
+            kind = cast("str", sub["type"])
+        else:
+            raise NotDrawable(f"{at}: an array item property of type {sub.get('type')!r} is not drawn")
+        columns.append(Leaf((key,), key, kind, sub, key in required))
+    return tuple(columns)
 
 
 def _object(schema: Mapping[str, Any], path: tuple[str, ...], name_prefix: tuple[str, ...]) -> Iterator[Any]:
@@ -275,6 +315,26 @@ def uncovered(nodes: tuple[Any, ...], settings: Any, path: tuple[str, ...] = ())
             missing.extend(uncovered(node.nodes, value, (*path, key)))
         elif isinstance(node, Choice):
             missing.extend(uncovered((node,), value, (*path, key)))
+        elif isinstance(node, Leaf) and node.kind == "rows":
+            missing.extend(_rows_uncovered(node, value, (*path, key)))
+    return missing
+
+
+def _rows_uncovered(leaf: Leaf, value: Any, path: tuple[str, ...]) -> list[str]:
+    """What a stored array of flat objects holds that its rows would not carry through a save."""
+    if not isinstance(value, list):
+        return [_where(path)]
+    columns = {column.name for column in leaf.columns}
+    missing = []
+    for i, row in enumerate(value):
+        if not isinstance(row, Mapping):
+            missing.append(f"{_where(path)}[{i}]")
+            continue
+        missing.extend(
+            f"{_where(path)}[{i}].{key}"
+            for key, cell in row.items()
+            if key not in columns or isinstance(cell, (Mapping, list)) or cell is None
+        )
     return missing
 
 
@@ -296,6 +356,175 @@ def _coerce(kind: str, text: str, where: str) -> Any:
             raise forms.ValidationError(f"{where}: {text!r} is not a finite number; JSON has no NaN or infinity")
         return int(number) if number.is_integer() and "." not in text and "e" not in text.lower() else number
     return text
+
+
+_ROW_INDEX = re.compile(r"[0-9]+")
+
+
+def _label(leaf: Leaf) -> str:
+    return str(leaf.schema.get("title") or leaf.path[-1])
+
+
+def _cell_text(column: Leaf, value: Any) -> str:
+    """A stored cell as the text its input shows; a boolean or enum as the JSON its select posts."""
+    return json.dumps(value) if column.kind in ("boolean", "enum") else str(value)
+
+
+class RowsWidget(forms.Widget):
+    """An editable list of rows for an array of flat objects (req-tap-cares-runconfig-web-7).
+
+    The widget posts its own name as a presence marker ("1" once the list is set, even to no rows)
+    and each row's inputs as `<name>__<row>__<property>`. Adding and removing a row is
+    `tap_web/static/tap_web/js/form-rows.js`, which reads the `data-tap-rows*` attributes drawn
+    here; without it, the rows drawn still edit and save.
+    """
+
+    def __init__(self, columns: tuple[Leaf, ...], attrs: dict[str, Any] | None = None) -> None:
+        super().__init__(attrs)
+        self.columns = columns
+
+    def value_from_datadict(self, data: Any, files: Any, name: str) -> list[dict[str, str]] | None:
+        prefix = f"{name}{_SEP}"
+        keys = {column.name for column in self.columns}
+        rows: dict[int, dict[str, str]] = {}
+        for key in data:
+            if not key.startswith(prefix):
+                continue
+            index, sep, prop = key[len(prefix) :].partition(_SEP)
+            if sep and _ROW_INDEX.fullmatch(index) and prop in keys:
+                rows.setdefault(int(index), {})[prop] = str(data.get(key) or "")
+        if not rows and not data.get(name):
+            return None
+        return [rows[i] for i in sorted(rows)]
+
+    def id_for_label(self, id_: str) -> str:
+        return id_
+
+    def _cell(self, column: Leaf, text: str, name: str | None, row: int | None) -> SafeString:
+        label = _label(column)
+        aria = f"{label}, row {row + 1}" if row is not None else label
+        named = format_html(' name="{}"', f"{name}{_SEP}{row}{_SEP}{column.name}") if name is not None else ""
+        if column.kind in ("boolean", "enum"):
+            values = [True, False] if column.kind == "boolean" else list(column.schema["enum"])
+            names = {True: "Yes", False: "No"} if column.kind == "boolean" else {}
+            options = format_html_join(
+                "",
+                '<option value="{}"{}>{}</option>',
+                ((json.dumps(v), " selected" if json.dumps(v) == text else "", names.get(v, str(v))) for v in values),
+            )
+            return format_html(
+                '<select{} data-tap-rows-field="{}" aria-label="{}"><option value="">— choose —</option>{}</select>',
+                named,
+                column.name,
+                aria,
+                options,
+            )
+        input_type, step = {"integer": ("number", "1"), "number": ("number", "any")}.get(column.kind, ("text", ""))
+        return format_html(
+            '<input type="{}"{}{} data-tap-rows-field="{}" aria-label="{}" value="{}">',
+            input_type,
+            format_html(' step="{}"', step) if step else "",
+            named,
+            column.name,
+            aria,
+            text,
+        )
+
+    def _row(self, cells: Mapping[str, str], name: str | None, row: int | None) -> SafeString:
+        tds = format_html_join(
+            "",
+            "<td>{}</td>",
+            ((self._cell(column, cells.get(column.name, ""), name, row),) for column in self.columns),
+        )
+        return format_html(
+            '<tr data-tap-rows-row>{}<td><button type="button" class="tap-form-rows__remove" '
+            'data-tap-rows-remove aria-label="Remove row">Remove</button></td></tr>',
+            tds,
+        )
+
+    def render(self, name: str, value: Any, attrs: dict[str, Any] | None = None, renderer: Any = None) -> SafeString:
+        built = self.build_attrs(self.attrs, attrs)
+        rows = [row for row in value if isinstance(row, Mapping)] if isinstance(value, list) else []
+        head = format_html_join(
+            "",
+            '<th scope="col">{}{}</th>',
+            ((_label(column), " *" if column.required else "") for column in self.columns),
+        )
+        body = format_html_join("", "{}", ((self._row(row, name, i),) for i, row in enumerate(rows)))
+        return format_html(
+            '<div class="tap-form-rows"{} data-tap-rows="{}" data-tap-rows-next="{}">'
+            '<input type="hidden" name="{}" value="{}" data-tap-rows-marker>'
+            '<table class="tap-form-rows__table"><thead><tr>{}<th scope="col"></th></tr></thead>'
+            "<tbody data-tap-rows-body>{}</tbody></table>"
+            "<template data-tap-rows-template>{}</template>"
+            '<button type="button" class="tap-form-rows__add" data-tap-rows-add>Add row</button>'
+            "</div>",
+            format_html(' id="{}"', built["id"]) if built.get("id") else "",
+            name,
+            len(rows),
+            name,
+            "1" if isinstance(value, list) else "",
+            head,
+            body,
+            self._row({}, None, None),
+        )
+
+
+class RowsField(forms.Field):
+    """The field for an array of flat objects: cleans to the posted rows, each a dict of its inputs' text."""
+
+    def __init__(self, columns: tuple[Leaf, ...], **kwargs: Any) -> None:
+        super().__init__(widget=RowsWidget(columns), **kwargs)
+        self.columns = columns
+
+    def to_python(self, value: Any) -> Any:
+        return value
+
+
+def _read_rows(leaf: Leaf, rows: list[Mapping[str, str]]) -> list[dict[str, Any]]:
+    """The rows as settings: every bad cell named by its row and column, all at once."""
+    out: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for number, row in enumerate(rows, start=1):
+        item: dict[str, Any] = {}
+        for column in leaf.columns:
+            text = str(row.get(column.name) or "")
+            at = f"row {number}, {_label(column)}"
+            if column.kind == "string":
+                if text or column.required:
+                    item[column.name] = text
+                continue
+            if not text.strip():
+                continue  # unchosen or blank: left out, and a required one is refused by the schema
+            if column.kind in ("boolean", "enum"):
+                values = [True, False] if column.kind == "boolean" else list(column.schema["enum"])
+                chosen = next((v for v in values if json.dumps(v) == text), ...)
+                if chosen is ...:
+                    errors.append(f"{at}: {text!r} is not one of the choices")
+                else:
+                    item[column.name] = chosen
+                continue
+            try:
+                item[column.name] = _coerce(column.kind, text.strip(), at)
+            except forms.ValidationError as exc:
+                errors.extend(exc.messages)
+        out.append(item)
+    if errors:
+        raise forms.ValidationError(errors)
+    return out
+
+
+def _rows_message(field: RowsField, rest: tuple[str, ...], message: str) -> str:
+    """A failure inside an array of flat objects, named by its row and column."""
+    if not rest:
+        return message
+    if not _ROW_INDEX.fullmatch(rest[0]):
+        return f"{'.'.join(rest)}: {message}"
+    where = f"row {int(rest[0]) + 1}"
+    if len(rest) > 1:
+        column = next((c for c in field.columns if c.name == rest[1]), None)
+        where += f", {_label(column) if column else '.'.join(rest[1:])}"
+    return f"{where}: {message}"
 
 
 def _field_for(leaf: Leaf) -> forms.Field | None:
@@ -323,6 +552,8 @@ def _field_for(leaf: Leaf) -> forms.Field | None:
             widget=forms.Textarea(attrs={"rows": 4}),
             **{**common, "help_text": f"{help_text} One per line.".strip()},
         )
+    if leaf.kind == "rows":
+        return RowsField(leaf.columns, **common)
     if leaf.kind == "map":
         return forms.CharField(
             strip=False,
@@ -340,6 +571,8 @@ def _read(leaf: Leaf, raw: Any) -> tuple[bool, Any]:
     blank = raw is None or raw == ""
     if blank and not leaf.required:
         return False, None
+    if leaf.kind == "rows":
+        return True, _read_rows(leaf, raw or [])  # required and unset: sent as [], and the schema judges it
     if leaf.kind == "string":
         return True, raw or ""
     if leaf.kind in ("integer", "number"):
@@ -374,6 +607,12 @@ def _show(leaf: Leaf, value: Any) -> Any:
         return json.dumps(value)
     if leaf.kind == "list":
         return "\n".join(str(v) for v in value or [])
+    if leaf.kind == "rows":
+        return [
+            {column.name: _cell_text(column, row[column.name]) for column in leaf.columns if column.name in row}
+            for row in value or []
+            if isinstance(row, Mapping)
+        ]
     if leaf.kind == "map":
         return "\n".join(f"{k} = {v}" for k, v in (value or {}).items())
     return value
@@ -394,17 +633,28 @@ def _get(source: Any, path: tuple[str, ...]) -> tuple[bool, Any]:
 
 
 def _assemble(
-    nodes: tuple[Any, ...], data: Mapping[str, Any], out: dict[str, Any], index: dict[tuple[str, ...], str]
+    nodes: tuple[Any, ...],
+    data: Mapping[str, Any],
+    out: dict[str, Any],
+    index: dict[tuple[str, ...], str],
+    field_errors: dict[str, forms.ValidationError] | None = None,
 ) -> None:
+    """The settings from the cleaned fields; a bad cell in rows goes in `field_errors` under its field."""
     for node in nodes:
         if isinstance(node, Leaf):
-            present, value = _read(node, data.get(node.name))
             index[node.path] = node.name
+            try:
+                present, value = _read(node, data.get(node.name))
+            except forms.ValidationError as exc:
+                if node.kind != "rows" or field_errors is None:
+                    raise
+                field_errors[node.name] = exc
+                continue
             if present:
                 _put(out, node.path, value)
         elif isinstance(node, Group):
             _put(out, node.path, {})
-            _assemble(node.nodes, data, out, index)
+            _assemble(node.nodes, data, out, index, field_errors)
         else:
             index[(*node.path, node.discriminator)] = node.name
             index[node.path] = node.name
@@ -416,7 +666,7 @@ def _assemble(
             if chosen is None:
                 continue  # unchosen: the schema refuses the missing discriminator, on this field
             target[node.discriminator] = chosen.const
-            _assemble(chosen.nodes, data, out, index)
+            _assemble(chosen.nodes, data, out, index, field_errors)
 
 
 def _initial(nodes: tuple[Any, ...], settings: Any, out: dict[str, Any]) -> None:
@@ -511,6 +761,10 @@ def put_refusals(form: forms.BaseForm, errors: list[tuple[str, str]]) -> None:
             path = tuple(p for p in name.split(".")[1:] if p)
             target = _field_for_path(form, index, path)
             text = message if target and target != SETTINGS_JSON else f"{name}: {message}"
+            field = form.fields.get(target) if target else None
+            if isinstance(field, RowsField):
+                depth = next((end for end in range(len(path), 0, -1) if index.get(path[:end]) == target), len(path))
+                text = _rows_message(field, path[depth:], message)
         else:
             target = name if name in form.fields else None
             text = message if target else (f"{name}: {message}" if name and name != "__all__" else message)
@@ -552,10 +806,15 @@ class RunConfigurationForm(forms.Form):
                 self.add_error(SETTINGS_JSON, "the settings are a JSON object")
                 return data
         else:
+            field_errors: dict[str, forms.ValidationError] = {}
             try:
-                _assemble(self.settings_plan, data, settings, self.settings_index)
+                _assemble(self.settings_plan, data, settings, self.settings_index, field_errors)
             except forms.ValidationError as exc:
                 self.add_error(None, exc)
+                return data
+            if field_errors:
+                for field_name, error in field_errors.items():
+                    self.add_error(field_name, error)
                 return data
         schema = self.declaration.schema or {}
         put_refusals(
@@ -592,7 +851,7 @@ def form_class_for(
 ) -> type[RunConfigurationForm]:
     """The form for a configuration of the component `registry_key`: typed, or raw JSON naming why.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@9b3528444d58/6eebb794ff60 (surface) — the one generic form drawn from any form-drawable
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@aaf2378d55d8/6eebb794ff60 (surface) — the one generic form drawn from any form-drawable
         CONFIG_SCHEMA, with the loud raw-JSON fallback.
 
     `stored_settings` are the settings an edit opens with (migrated in memory); when they hold a field
