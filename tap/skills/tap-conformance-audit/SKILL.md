@@ -9,7 +9,7 @@ metadata:
 
 # TAP conformance audit
 
-> **Skill source-of-truth.** Canonical location: `tap/skills/tap-conformance-audit/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `AGENTS.md` § Best practices for TAP and the module specs each finding cites, starting with `tap_plugins/specs/spec-tap-plugin-architecture.md` (what a project may carry); where this skill and a spec disagree, the spec wins and this skill is the bug.
+> **Skill source-of-truth.** Canonical location: `tap/skills/tap-conformance-audit/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `specs/spec-tap-antipatterns.md` (the anti-pattern catalogue, AP-1 … AP-24, whose ids this skill cites), `AGENTS.md` § Best practices for TAP, and the module specs each finding cites, starting with `tap_plugins/specs/spec-tap-plugin-architecture.md` (what a project may carry); where this skill and a spec disagree, the spec wins and this skill is the bug.
 
 The standard, in the owner's words (George, 2026-09-24): **"no hidden ID maps or any
 one-off / bespoke builds or hardcoded things (unless it's for a uuid which we plan to
@@ -30,7 +30,7 @@ The shared list is [AGENTS.md § Best practices for TAP](../../../AGENTS.md#best
 
 ## Why this exists
 
-On 2026-09-24 a highbar demo was reviewed and turned out to be held together by things
+On 2026-09-24 a demo instance was reviewed and turned out to be held together by things
 the platform already had native forms for: a layout file that invented containment with a
 child-to-parent id map, twenty-three UUIDs standing in for role names, bundles produced
 by a generator that lived in a session scratchpad and no longer reproduced them, and
@@ -38,8 +38,9 @@ Gryphon workarounds that had stayed in place after the Gryphon fixes landed. Non
 was hidden on purpose. Each piece was the quickest thing that worked when it was written,
 and nothing afterwards asked whether a TAP-native form existed.
 
-The catalogue below is seeded from that audit. It is meant to grow, which is why the
-final pass is required.
+The catalogue was seeded from that audit and now lives in canon, in
+`specs/spec-tap-antipatterns.md`; this skill keeps the method for hunting each entry. It is
+meant to grow, which is why the final pass is required.
 
 ## Scope and stance
 
@@ -78,7 +79,7 @@ final pass is required.
   2. the vendor plugins;
   3. the substrates plus recent tap core changes (the last few weeks of merged PRs).
 
-  Each reviewer gets this catalogue and the output format, reads only its slice, and
+  Each reviewer gets the catalogue (the spec), the detection method below and the output format, reads only its slice, and
   returns rows. The coordinating session merges them, removes duplicates, and owns the
   final pass. A reviewer's summary is not an observation: spot-read at least one cited
   line from every reviewer before relying on its rows.
@@ -91,7 +92,7 @@ final pass is required.
 otherwise.** It depends on steps that reach the network, write local git state, execute
 code, or delegate: fetching each repo, creating the
 detached `origin/main` checkouts, running `scripts/check-rids` or a traceability
-regeneration for entry 15, and spawning the parallel reviewers. **Those are the
+regeneration for AP-15, and spawning the parallel reviewers. **Those are the
 operator's (or the coordinating session's) acts, done before or around the audit, not
 capabilities this skill grants.** If they were not done, say so in the report rather than
 auditing whatever checkout happens to be on disk. The `ran` method is available only for
@@ -111,231 +112,94 @@ core helper, a Gryphon predicate, a requirement ID. If one exists and the code b
 own, that is a finding. If none exists, the finding is a demand signal for the platform,
 and is reported as such rather than as a plugin defect.
 
-## Anti-pattern catalogue
+## Detection method, by catalogue entry
 
-Each entry: what it looks like, how to detect it, the TAP-native fix, and a real example
-from the seeding audit (2026-09-24; line numbers as of that audit's revisions, so they
-will drift).
+The catalogue is canon: [`specs/spec-tap-antipatterns.md`](../../../specs/spec-tap-antipatterns.md).
+Each entry there (`AP-1` … `AP-24`) states the rule, the burn that taught it, the layer that
+catches it and the TAP-native fix. This skill does not restate them. It holds the **method**:
+where to look and which patterns to run, so a reviewer can hunt one entry at a time. Read the
+entry in the spec before reporting under its id; quote its fix in the report's `TAP-native
+fix` column. Where the method here and the spec disagree, the spec wins and this skill is the
+bug.
 
-### 1. Hidden ID or name maps in layout JS
+A pattern match is a lead, not a finding. Open every hit and read it before you report it.
 
-**Looks like:** a constant in a projection or layout file that maps one entity to
-another (child to parent, node to cell, node to "outside" or "above"), inventing
-containment or position that is not in the graph. Often paired with synthetic edges the
-layout adds at runtime.
+### AP-1: hidden id or name maps in layout code
 
-**Detect:**
 - Grep projection JS for object literals keyed by ids: `const [A-Z_]+ = \{` in
   `**/static/**/js/**/*.js`, then read each one.
 - Grep for synthetic edge types: `_[A-Z]+_(CONTAINS|RUNS_IN|NESTS)` and `SYN\s*=`.
 - Grep for coordinates attached to ids: `\[\s*\d+\s*,\s*\d+\s*\]` near an id reference.
 
-**Fix:** put the relationship in the graph as a real edge, and let a standard natural
-layout (`req-viz-nested-projection-natural-layouts`: `grid`, `tiered-rows`, `flow`,
-`ranked`, `align-distribute-vertical`) place nodes, ordered by data: tags, OU or group
-membership, or an explicit order field.
+### AP-2: UUIDs used as role names
 
-**Example:** highbar-tap `tap_plugin/highbar/static/highbar/js/projections/landing-network.js`
-had `CONTAINS` (child id to parent id, line 95), `CELLS` (`[col,row]` per id, line 120),
-`OUTSIDE` (line 130) and `ABOVE_OVER` (line 137), and added synthetic
-`_HIGHBAR_CONTAINS` edges (line 62) instead of drawing graph edges.
+Grep for a UUID literal (`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+in `.js`, `.py` and `.json` outside GRIFT bundles and test fixtures; read each hit and ask
+whether the code uses it to **identify one node** (fine) or to **mean a role** (the finding).
 
-### 2. UUIDs used as role names
+### AP-3: an entity id as a search selector standing in for a category
 
-**Looks like:** an `ID = { acctBackend: "…uuid…", okta: "…uuid…" }` table, so code
-branches on "this is the backend account" by comparing to a fixed UUID.
+Grep bundles and search definitions for `entity_id\s*=\s*"` and `entity_id IN`. A query that
+is *about* one node is fine; one that uses the id to stand for a class of node is the finding.
 
-**Detect:** grep for a UUID literal (`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-in `.js`, `.py` and `.json` outside GRIFT bundles and test fixtures; read each hit and
-ask whether the code uses it to **identify one node** (fine) or to **mean a role** (the
-finding).
+### AP-4: logic keyed to display text when a typed field exists
 
-**Fix:** a permanent GRIFT node UUID may be referenced as that node. A role is data: a
-typed field, a tag, a dimension, or an edge, which the layout or query selects on.
+In projection JS grep `data\("label"\)`, `data\("name"\)`, `\.includes\(`, `/\^.*\$/i\.test`
+and read each. For every hit, open the model's schema and look for a boolean or enum carrying
+the same meaning.
 
-**Example:** the same highbar `landing-network.js` held 23 UUIDs named `acctBackend`,
-`acctTeleport`, `okta` and so on, used to decide placement by role.
+### AP-5: bespoke re-implementations of core mechanisms
 
-### 3. An entity id as a search selector standing in for a category
-
-**Looks like:** a Search or panel query with `n.entity_id = "…"` (often `OR`-ed onto a
-real predicate) to pick out "the special one".
-
-**Detect:** grep bundles and search definitions for `entity_id\s*=\s*"` and
-`entity_id IN`. Read each: a query that is *about* one node is fine; one that uses the id
-to stand for a class of node is the finding.
-
-**Fix:** select on the property that makes it special (a type, field, tag, dimension or
-edge). If no such property exists, the model is missing one.
-
-**Example:** highbar-tap `landing.grift.json` selected "the placed workload" with
-`OR n.entity_id = "…"`.
-
-### 4. Layout or logic keyed to display text when a typed field exists
-
-**Looks like:** matching a label or name string (regex, `includes`, `startsWith`) to
-decide order, grouping or behaviour, when the model has a field that says the same thing.
-
-**Detect:** in projection JS grep `data\("label"\)`, `data\("name"\)`,
-`\.includes\(`, `/\^.*\$/i\.test` and read each. For every hit, open the model's schema
-and look for a boolean or enum carrying the same meaning.
-
-**Fix:** put the typed field on the node data the projection receives and key on it.
-
-**Examples:**
-- duo-tap `tap_plugin/duo/static/duo/js/projections/account-map.js:201` matched the
-  label `Global Policy`, although the model has `is_global` (the comment at line 200
-  says the field was not on the node).
-- gitlab-tap `tap_plugin/gitlab/static/gitlab/js/projections/gitlab-deployment.js:76-77`
-  had a `COMPONENT_ORDER` list matched against name substrings (line 251), while the
-  model has a `component` enum.
-
-### 5. Bespoke re-implementations of core mechanisms
-
-**Looks like:** a plugin or app writing its own version of something core already does:
-a hand-written grid, fit or move-subtree helper; the same helpers copied across plugins; a
-new panel type that differs from an existing one only by an inline query; a second
-template engine; a repeated small utility.
-
-**Detect:**
 - Grep for helper names that recur across repos: `_childrenOf`, `_moveTree`, `_etype`,
-  `_fitAround`, and any function defined identically in two or more repos (grep the
-  function name across all plugin checkouts).
+  `_fitAround`, and any function defined identically in two or more repos (grep the function
+  name across all plugin checkouts).
 - Compare new panel types against existing ones: a panel with an inline query string is a
   candidate for a Search entity plus an existing panel.
-- Grep for `_template` config keys and template-filling code (`\{[a-z_]+\}` substitution)
-  and check whether an engine already exists (`href_template`).
+- Grep for `_template` config keys and template-filling code (`\{[a-z_]+\}` substitution) and
+  check whether an engine already exists (`href_template`).
 - Grep for small readers repeated in several files (for example `csrf` meta-tag reads).
 
-**Fix:** use the core mechanism (`projectNested` and its natural layouts for placement; a
-Search entity for a query; the existing template engine); if core is missing something,
-add it to core once and delete the copies.
+### AP-6: uncommitted generators and positional id registries
 
-**Examples:**
-- highbar `landing-network.js` had a hand-written grid plus `_fitAround` and `_moveTree`
-  duplicating `projectNested`.
-- The same `_childrenOf` / `_moveTree` / `_etype` helpers were copied into the teleport,
-  gitlab, okta and duo layouts.
-- Three separate "three-state tile strip" panel types each carried an inline query
-  instead of a Search entity.
-- `PR# 786 - tap` added `row_url_template` to the table panel, a second URL-template
-  engine beside the existing `href_template`.
-- Five copies of the CSRF meta-tag reader (`PR# 775 - tap`).
-
-### 6. Uncommitted generators and ID registries
-
-**Looks like:** committed bundles, models, edges or docs that were produced by a script
-that is not in the repo; positional ID pools (`ids.txt`, "take the next line"); absolute
-paths; hand edits applied after generation, so rerunning the generator no longer
-reproduces what is committed.
-
-**Detect:**
-- For each large committed data file (GRIFT bundles, fixture JSON), ask where it came
-  from: grep the repo for its filename in a script; check `git log --follow` on it for a
-  generator commit. No producer in the tree = finding.
+- For each large committed data file (GRIFT bundles, fixture JSON), ask where it came from:
+  grep the repo for its filename in a script; check `git log --follow` on it for a generator
+  commit. No producer in the tree = finding.
 - Grep for `ids.txt`, `/Users/`, `/tmp/`, `scratchpad`, `readline()` over an id file.
 - Models or edges added in bulk in one commit, with near-identical docstrings, are a
   generator signal.
 
-**Fix:** commit data generators with a **keyed** ID registry (name to UUID, never
-position) and a test that regenerates the output and compares it byte for byte. **Never
-generate models or edges**: build each with `add-model` and `add-edge`, one at a time
-(`PR# 782 - tap` wrote this into those skills).
+### AP-7: a generator or join matching by display name
 
-**Example:** highbar's bundles, and the vendor models, edges and docs, were produced by
-Python scripts in an ephemeral session scratchpad, with positional `ids.txt` pools,
-absolute paths, and hand edits after generation.
+Grep generators and import code for `by_name`, `\["name"\]\s*:`, `{.*\.name:` dict
+comprehensions; read each and ask whether names are unique in scope.
 
-### 7. A generator or join matching by display name
+### AP-8: copy-shaped stub residue
 
-**Looks like:** `by_name = {x["name"]: x ...}` or any lookup keyed on a human-readable
-name across things from different sources, where two things can share a name.
-
-**Detect:** grep generators and import code for `by_name`, `\["name"\]\s*:`,
-`{.*\.name:` dict comprehensions; read each and ask whether names are unique in scope.
-
-**Fix:** key by the registry key or the id.
-
-**Example:** highbar `vendors.py` built `by_name`; names collided, so the generated
-design said a KMS key `RUNS_SERVICE` seven GitLab services.
-
-### 8. Copy-shaped stub residue
-
-**Looks like:** fields, docstrings or prose that exist because the author copied a
-neighbour, not because this type needs them: bare `configuration` or `tags` JSON fields
-with no named source on a type no collector fills; the same docstring repeated across
-many models; a substrate's philosophy paragraph lifted from a product plugin.
-
-**Detect:**
 - Grep models for `configuration\s*=\s*models\.JSONField` and `tags\s*=\s*models\.JSONField`;
   for each, find what writes it (a collector, an importer). Nothing writes it = finding.
-- Count identical docstrings: extract triple-quoted strings from `models.py` files and
-  look for repeats.
+- Count identical docstrings: extract triple-quoted strings from `models.py` files and look
+  for repeats.
 - Compare README / spec opening paragraphs across plugins for copied text.
 
-**Fix:** delete the field or text; derive every field from the BaseModel contract and
-this type's own source (`add-model` Step 1).
+### AP-9: free-form security-bearing blobs
 
-**Examples:** bare `configuration` fields were removed from about 45 models across six
-plugins. `tags` remained, at the time of the audit, on okta, duo, gruntwork,
-identity_core `organization`, `gitlab_instance` and `teleport_cluster`. One docstring
-appeared 19 times. `project_management_core`'s philosophy paragraph was copied from
-`rampart_20x`.
+Grep schemas for `"type":\s*"object"` with no sibling `properties`, and Python for
+`JSONField` on fields named `allow`, `deny`, `options`, `policy`, `sections`, `rules`,
+`permissions`.
 
-### 9. Free-form security-bearing blobs
+### AP-10: name-keyed identity where a stable id exists, or scope is missing
 
-**Looks like:** a JSON field whose contents decide access (role allow/deny, policy
-sections, options) declared as a bare `{"type": "object"}` with no properties.
+Grep `NATURAL_KEY\s*=` across models; flag tuples that are only `("name",)` and ask whether
+the name is unique across the parent scope. Then list model classes with neither
+`NATURAL_KEY` nor `KEYLESS`.
 
-**Detect:** grep schemas for `"type":\s*"object"` with no sibling `properties`, and
-Python for `JSONField` on fields named `allow`, `deny`, `options`, `policy`, `sections`,
-`rules`, `permissions`.
+### AP-11: unobserved-as-empty defaults
 
-**Fix:** a schema that names the fields and their meanings, with descriptions, so the
-JSON lane and queries can see inside.
+Grep models for `default=list`, `default=dict`, `default=""`, `default=0`, `default=False`
+on observed fields; read which collector fills each.
 
-**Example:** teleport role `allow` / `deny` / `options`, and duo policy `sections`, were
-bare `{type: object}`.
+### AP-12: workarounds kept after their fix landed
 
-### 10. Name-keyed identity where a stable id exists, or scope is missing
-
-**Looks like:** `NATURAL_KEY = ("name",)` on a type whose names repeat across a parent
-(account, org, tenant), or on a type whose source offers a stable id; or no declaration at
-all. `req-grid-entity-natural-key` requires every type to declare `NATURAL_KEY` or
-`KEYLESS`.
-
-**Detect:** grep `NATURAL_KEY\s*=` across models; flag tuples that are only `("name",)`
-and ask whether the name is unique across the parent scope. Then list model classes with
-neither `NATURAL_KEY` nor `KEYLESS`.
-
-**Fix:** key on the source's stable id, or scope the name by its parent
-(`("account", "name")`).
-
-**Examples:** duo policy, application and group had `NATURAL_KEY=("name",)` unscoped by
-account, so `Global Policy` from two accounts would merge. aws_core declared no
-`NATURAL_KEY` at all.
-
-### 11. Unobserved-as-empty defaults
-
-**Looks like:** `default=list` or `default=dict` on a field a collector may not fill, so
-an uncollected row reads as "observed empty". `req-grid-node-observation`: `null` means
-unobserved; a concrete empty value means observed-empty.
-
-**Detect:** grep models for `default=list`, `default=dict`, `default=""`,
-`default=0`, `default=False` on observed fields; read which collector fills each.
-
-**Fix:** `null=True, default=None`, and the collector writes the empty value only when
-it observed emptiness.
-
-**Example:** aws_core lambda `vpc_*_ids` used `default=list` and cloudfront
-`origin_access` used `default=dict`.
-
-### 12. Workarounds kept after their fix landed
-
-**Looks like:** query or code shapes written to dodge a platform limitation, still in
-place after the platform fixed it. Often commented with the issue they worked around.
-
-**Detect:**
 - Grep for issue references in comments (`tap#\d+`, `Issue# \d+`) and check whether each
   issue is closed; a closed issue next to a workaround is a candidate.
 - Known Gryphon shapes: sentinel filters (`name = \$\w+ OR entity_type = \$\w+`),
@@ -344,81 +208,33 @@ place after the platform fixed it. Often commented with the issue they worked ar
 - For each candidate, check the plugin's `requires_tap` floor in `tap-plugin.toml`: the
   workaround can only be removed once the floor includes the fixing release.
 
-**Fix:** remove the workaround and raise `requires_tap` to the release that carries the
-fix, in the same change.
+### AP-13: raw ORM graph reads that go around Search
 
-**Example:** Gryphon sentinel filters, `STARTS_WITH`+`ENDS_WITH` over-matching, and
-org-to-org two-variable paths remained after `Issue# 360 - tap` (`$p IS NULL`) and the
-reused-variable fix (`Issue# 780 - tap`) landed, and the plugin's `requires_tap` floor
-(v0.2.1) did not yet include those fixes.
+Grep non-test, non-migration code for `Edge\.objects\.`, `Entity\.objects\.` and
+model-manager reads of grid types; a hit inside a registered `module` runner is fine if the
+Search's description names the missing Gryphon capability. Flag a module runner whose Search
+has no such reason, and any runner that does not exclude deleted nodes or honour `db_alias`
+and `layer`.
 
-### 13. Raw ORM graph reads that go around Search
+### AP-14: session-local authority in canon
 
-**Looks like:** `Entity.objects…` / `Edge.objects…` reads of the graph in app or plugin
-code outside a Search. (An `orm`-mode or `module` Search is a sanctioned choice, ruled
-2026-10-19, `req-grid-search-canonical-read`; this finding is about reads that bypass
-Search entirely.)
+Grep canon and code for `\bQ\d+[a-z]?\b`, `per the register`, `as ruled`,
+`session [a-z-]+ decided`. A question id beside a ruling that canon itself quotes and dates
+(as in AP-19 to AP-24) is a cross-reference, not a finding.
 
-**Detect:** grep non-test, non-migration code for `Edge\.objects\.`, `Entity\.objects\.`
-and model-manager reads of grid types; a hit inside a registered `module` runner is fine
-if the Search's description names the missing Gryphon capability. Flag a module runner
-whose Search has no such reason, and any runner that does not exclude deleted nodes or
-honour `db_alias` and `layer`.
+### AP-15: circular or dangling citations, and stale derived artifacts
 
-**Fix:** a Search (Gryphon first; `orm` mode or a `module` runner if the user chose that),
-with the reason recorded in its description.
+For every `req-…` cited in the audited tree, confirm it exists on main (`scripts/check-rids`
+does this); for recent merged PRs, read the bodies for mutual citation; compare
+`specs/traceability/` fragments against a regeneration.
 
-**Example:** `PR# 785 - tap` `tap_web/navigation.py:107` reads `NESTS_UNDER` edges with
-`Edge.objects.filter(...)`.
+### AP-16: stale self-descriptions
 
-### 14. Session-local authority in canon
+For each panel and bundle description that names a mechanism (an edge type, a visual, a
+field), grep the code for that mechanism.
 
-**Looks like:** specs, skills or comments citing a session's private register ("Q38",
-"Q44a", "ruled in session X") as the source of a rule. Nobody outside that session can
-check it.
+### AP-17: code in a project plugin
 
-**Detect:** grep canon and code for `\bQ\d+[a-z]?\b`, `per the register`, `as ruled`,
-`session [a-z-]+ decided`.
-
-**Fix:** cite an issue, a PR, or a requirement ID on main.
-
-**Example:** specs and comments cited `Q38` and `Q44a` as the source of rules.
-
-### 15. Circular or dangling citations, and stale derived artifacts
-
-**Looks like:** a PR citing another PR that cites it back as authority; a requirement ID
-cited that is not on main; traceability fragments not regenerated after a spec edit.
-
-**Detect:** for every `req-…` cited in the audited tree, confirm it exists on main
-(`scripts/check-rids` does this); for recent merged PRs, read the bodies for mutual
-citation; compare `specs/traceability/` fragments against a regeneration.
-
-**Fix:** cite only what is on main; regenerate derived artifacts after the last change.
-
-**Example:** both occurred on `PR# 784 - tap`.
-
-### 16. Stale self-descriptions
-
-**Looks like:** a bundle, panel or page description that describes behaviour the code no
-longer has.
-
-**Detect:** for each panel and bundle description that names a mechanism (an edge type,
-a visual, a field), grep the code for that mechanism.
-
-**Fix:** rewrite the description from the current code.
-
-**Example:** the highbar landing description still mentioned `_HIGHBAR_RUNS_IN` and a
-"dashed box" after both were gone.
-
-### 17. Code in a project plugin
-
-**Looks like:** Python or JavaScript living in an instance or project plugin (a demo, a customer
-environment) rather than in the plugin that owns the mechanism. This is the audit's view of the standing
-rule in `AGENTS.md` (*No bespoke code in a project*, and *Best practices for TAP*): a project carries data,
-collectors are the Python it may hold when asked for, and a programmatic JavaScript layout is welcome when
-it is written through the [`create-layout`](../../../tap_viz/skills/create-layout/SKILL.md) skill.
-
-**Detect:**
 - List the instance plugins in scope (the boot profile's anchor plugins), then glob each for every `**/*.py`
   outside `tests/` (collector packages and `migrations/` included) and for every `**/static/**/*.js`.
   Nothing is excluded before it is read: an exemption is decided from evidence, per file.
@@ -426,29 +242,57 @@ it is written through the [`create-layout`](../../../tap_viz/skills/create-layou
   since vocabulary belongs in a vocabulary plugin.
 - A collector is expected only with the maintainer's request on record: the issue, PR or spec requirement
   that asked for that collector. Cite it in the report; with no record found, the collector is a finding.
-- A JavaScript layout is expected only when it follows the `create-layout` skill: it configures the tap_viz
-  runtime (`projectNested`, natural layouts, arrangements, align-distribute) and carries no geometry helper
-  of its own. A copied or general-purpose helper (walking descendants, moving a subtree, wrapping rows,
-  stretching a box) is a finding, fixed by moving it into `tap_viz/static/tap_viz/js/runtime/`. Id maps or
-  name matching inside any layout are also reported under entries 1 and 4.
+- A JavaScript layout is expected only when it follows the [`create-layout`](../../../tap_viz/skills/create-layout/SKILL.md)
+  skill: it configures the tap_viz runtime (`projectNested`, natural layouts, arrangements, align-distribute)
+  and carries no geometry helper of its own. A copied or general-purpose helper (walking descendants, moving
+  a subtree, wrapping rows, stretching a box) is a finding. Id maps or name matching inside any layout are
+  also reported under AP-1 and AP-4.
 - Look for generator or tooling directories in the instance repo (`tools/`, `gen/`, `scripts/`) that produce
   its bundles: the grid-first practice (*Best practices for TAP*, item 10) exports bundles instead.
 
-**Fix:** move the data into bundles and tags; move the missing capability into its owning plugin by a
-reviewed PR; keep a layout script only if it follows the `create-layout` skill.
+### AP-18: core names a plugin
 
-**Example:** highbar-tap carried `landing-network.js` (a hand-built layout, entries 1 and 5) and the
-`tools/gen` bundle generators (entry 6) at the time the rule was adopted.
+The `core-names-no-plugin` guard runs per commit; the audit covers what it cannot see (bare
+un-namespaced type names, `<owner>__<name>` in templates and JS, Python routes not bound as a
+URL, and plugins not installed in the stack the guard ran in).
 
-## What is NOT an anti-pattern
+1. **List the plugin slugs in scope** from the boot profiles and the plugin repos being audited.
+   Core's fixture plugins (the ones `boot/core_ci.boot.json` installs) are exempt.
+2. **Grep core** (`tap/`, every `tap_*` app; `.py`, `.html`, `.js`, `.json`; tests, fixtures and
+   migrations excluded) for:
+   - each slug as a whole word, with dashes and underscores (`\b<slug>\b`, `\b<slug-with-dashes>\b`);
+   - owner-namespaced types: `\b[a-z][a-z0-9_]*__[a-z][a-z0-9_]*\b`, keeping hits whose owner is
+     not a core app label or fixture;
+   - the bare type names those plugins register (from each plugin's models), as quoted literals;
+   - route literals: ``["'`]/[A-Za-z0-9_.-]``, keeping those whose first segment core does not
+     serve (core serves its reserved prefixes, `tap_web.urls`, `static/`, and the Page slugs its
+     own bundles seed).
+3. **Classify every hit** before reporting it: *behaviour* (a literal that decides a route,
+   a type match, a link, a schema value) is the finding; *prose* (a comment, docstring, spec
+   text, schema `description` or `examples`) and *fixture* (a core fixture plugin, a test) are
+   not. Record the classification in the method column.
+4. **Route liveness.** For each behavioural route hit, check whether anything serves it: a
+   Page slug in some plugin's bundle, a URL pattern. A dead route is reported as dead as well
+   as misplaced (tap#2068's five routes pointed at types the grid no longer registered).
 
-Found clean in the seeding audit; do not report these:
+### AP-19 to AP-24: rulings held at review
 
-- **Permanent GRIFT node UUIDs** referenced as that node (the owner's stated exception).
-- **`NESTS_UNDER` data edges** for page hierarchy: that is the graph carrying the fact.
-- **Dimensions for environment membership.**
-- **Vendor names in prose** (docs, descriptions) as opposed to in logic.
-- **Cross-plugin dependencies declared in `tap-plugin.toml`.**
+These are mostly caught in design and review. In an audit:
+
+- **AP-19 silent default:** grep registration and validation code for `getattr\(\w+, "[A-Z_]+", `
+  with a default and for "if not declared" / "assume" fallbacks; read each.
+- **AP-20 closed vocabulary:** grep dimension declarations and bundles for a non-null
+  `"values"` list.
+- **AP-21 net-new core concept:** for each core concept added since the last audit, name its
+  collector-model counterpart or the stated reason it has none.
+- **AP-22 component-kind table:** grep core for dicts or registries keyed by
+  `collector|emitter|action|receiver` together.
+- **AP-23 core records a plugin:** grep core tables, baselines and settings for plugin slugs
+  (step 2 of AP-18 covers it).
+- **AP-24 reverse page reuse:** for each plugin, check that the pages and panels its bundles
+  place belong to itself or to plugins in its `depends_on`.
+
+The spec's *What is not an anti-pattern* list holds the forms found clean; do not report them.
 
 ## Output format
 
@@ -460,7 +304,7 @@ a fetch, then:
 | repo | file:line | category | what's wrong | TAP-native fix | severity | method |
 | --- | --- | --- | --- | --- | --- | --- |
 
-`category` is a catalogue number and name, or `NEW: <name>`. Severity: `high` (wrong
+`category` is a catalogue id and name (`AP-18 core names a plugin`), or `NEW: <name>`. Severity: `high` (wrong
 answers, security meaning lost, or identity merge), `medium` (bespoke build or hidden map
 that will drift), `low` (residue, stale text).
 
@@ -477,14 +321,16 @@ queries or tests).
 A run is not finished until this pass is written. After the report, list:
 
 - **(a) New anti-patterns** met that the catalogue does not have, each with a detection
-  method and the real example.
+  method and the real example, as a proposed `AP-<next>` entry in all six parts.
 - **(b) Detection that failed:** entries whose detection missed something found another
   way, or produced false positives, and the corrected pattern.
 - **(c) Entries that no longer apply:** the platform removed the possibility, or the
   example was fixed and the pattern has not recurred; say which.
 
-Write these as a **proposed diff** to this file (`tap/skills/tap-conformance-audit/SKILL.md`)
-in the report. Do not apply it. The owner approves changes to the catalogue; a skill that
+Write these as a **proposed diff** to the catalogue (`specs/spec-tap-antipatterns.md`: rule, burn,
+layer, fix) and to this file (`tap/skills/tap-conformance-audit/SKILL.md`: the detection
+method) in the report. A pattern that is mechanically detectable also gets a proposed guard
+(`req-tap-antipatterns-loop`). Do not apply it. The owner approves changes to the catalogue; a skill that
 rewrote its own rules as it went would drift the same way the code it audits did.
 
 ## What this skill is deliberately not
