@@ -394,7 +394,8 @@ def test_gh_lookup_reads_state_404_and_errors(monkeypatch):
     def fake(returncode: int, stdout: str = "", stderr: str = ""):
         def run(argv: list[str], **_: object) -> subprocess.CompletedProcess[str]:
             asked.append(argv)
-            return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
+            # A test double: it builds a result object and runs nothing.
+            return subprocess.CompletedProcess(argv, returncode, stdout, stderr)  # nosemgrep
 
         return run
 

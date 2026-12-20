@@ -40,7 +40,7 @@ from __future__ import annotations
 import ast
 import json
 import re
-import subprocess
+import subprocess  # nosec B404 — one fixed `gh api` argv list, never a shell
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -356,7 +356,9 @@ def resolve(citations: Iterable[Citation], lookup: IssueLookup) -> list[str]:
 
 def gh_lookup(issue: IssueRef) -> IssueState:
     """Ask GitHub through the `gh` CLI (the runner's own, authenticated by GH_TOKEN)."""
-    proc = subprocess.run(
+    # The argv is a fixed list (no shell); owner, repo and number come from a citation already
+    # parsed against the owner/repo#n pattern, and `gh` is the runner's own CLI.
+    proc = subprocess.run(  # nosec B603 B607  # nosemgrep
         ["gh", "api", f"repos/{issue.owner}/{issue.repo}/issues/{issue.number}"],
         capture_output=True,
         text=True,
