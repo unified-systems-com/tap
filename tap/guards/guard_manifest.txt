@@ -24,6 +24,7 @@
 authz-coverage
 collection-addopts-registered
 collection-completeness
+core-names-no-plugin
 credential-bind-provenance
 dev-passkey-import-encapsulation
 direct-write-coverage

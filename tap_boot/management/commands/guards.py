@@ -5,7 +5,8 @@ the Validation Map is *read off the code* rather than hand-maintained. `--check`
 each guard and reports live pass/fail; `--json` emits machine-readable output;
 `--map` prints the generated Map table (guards ∪ declared surfaces); `--sync-map`
 writes that table into the generated block in `spec-dev-validation.md`; `--sarif`
-emits a SARIF 2.1.0 log of the callsite ratchets' per-offense findings.
+emits a SARIF 2.1.0 log of the callsite ratchets' per-offense findings. `--only <slug>`
+runs one guard and exits non-zero when it fails, which `--check` never does.
 
 Lives in tap_boot (the dev-validation gate's home, alongside `cold_boot_gate`).
 Read-only except the sync flags — `--sync-map`/`--sync-mypy` (committed baselines/
@@ -26,6 +27,19 @@ from tap.guards.base import REPO_ROOT
 from tap.guards.report import MAP_BEGIN, MAP_END, build_report, render_map_markdown, render_sarif
 
 _SPEC_PATH = REPO_ROOT / "specs" / "spec-dev-validation.md"
+#: Every other flag that selects what the command does; `--only` refuses to run beside any of them.
+_ACTION_FLAGS = (
+    "check",
+    "json",
+    "map",
+    "sarif",
+    "sync_map",
+    "sync_mypy",
+    "sync_evidence",
+    "sync_accounting",
+    "accounting",
+    "evidence",
+)
 
 
 class Command(BaseCommand):
@@ -36,6 +50,16 @@ class Command(BaseCommand):
             "--check",
             action="store_true",
             help="Run each guard's check() and report live pass/fail (slower: some fork pytest).",
+        )
+        parser.add_argument(
+            "--only",
+            action="append",
+            default=[],
+            metavar="SLUG",
+            help=(
+                "Run only the named guard's check() (repeatable), print its full message, and exit non-zero "
+                "if it fails or no guard has that slug. Runs alone: refused beside any other flag."
+            ),
         )
         parser.add_argument("--json", action="store_true", help="Emit JSON instead of a table.")
         parser.add_argument(
@@ -90,6 +114,12 @@ class Command(BaseCommand):
         # original first-match-returns dispatch silently dropped every flag after
         # the first (`--sync-accounting --sync-evidence` never synced evidence) —
         # found by ai-guards after two red gate runs on PR #117.
+        if options["only"]:
+            others = [flag for flag in _ACTION_FLAGS if options[flag]]
+            if others:
+                raise CommandError(f"--only runs alone; drop --{', --'.join(f.replace('_', '-') for f in others)}.")
+            self._run_only(options["only"])
+            return
         synced = False
         if options["sync_accounting"]:
             self._sync_accounting()
@@ -148,6 +178,31 @@ class Command(BaseCommand):
             if row.error:
                 self.stdout.write(self.style.ERROR(f"    error:   {row.error}"))
             self.stdout.write("")
+
+    def _run_only(self, slugs: list[str]) -> None:
+        """Run the named guards' checks and fail the command if any fails or is not registered.
+
+        `--check` reports and always exits 0, so a CI step cannot rest on it; this is the form a lane
+        runs to hold one guard (product-health runs `core-names-no-plugin` against a real composition).
+        """
+        from tap.guards.discovery import discover_guards
+
+        registered = {guard.slug: guard for guard in discover_guards()}
+        unknown = sorted(set(slugs) - registered.keys())
+        if unknown:
+            raise CommandError(f"No registered guard named: {', '.join(unknown)}.")
+        failed: list[str] = []
+        for slug in dict.fromkeys(slugs):
+            try:
+                registered[slug].check()
+            except AssertionError as exc:
+                failed.append(slug)
+                self.stdout.write(self.style.ERROR(f"• {slug}  FAIL"))
+                self.stdout.write(str(exc))
+            else:
+                self.stdout.write(self.style.SUCCESS(f"• {slug}  PASS"))
+        if failed:
+            raise CommandError(f"{len(failed)} guard(s) failed: {', '.join(failed)}.")
 
     def _sync_evidence(self) -> None:
         """Sync the per-spec traceability fragments (evidence and accounting share them).

@@ -146,6 +146,17 @@ jobs:
           # An input, not spliced into a script: the action hands it to its shell through env.
           timeout-message: "product '${{ inputs.product_slug }}' did not become healthy within the timeout, booting ${{ steps.images.outputs.web-image }}"
 
+      # The one lane where real plugins are installed: core_ci installs only core's fixture plugins,
+      # so the guard's installed-slug check (and a core Page at a plugin's own path) can only bite
+      # here. It learns the slugs from this stack; core lists no plugin (AP-18,
+      # req-tap-plugin-arch-core-names-no-plugin). It scans core's source in the harness checkout.
+      - name: Core names none of this product's plugins
+        env:
+          TAP_WEB_IMAGE: ${{ steps.images.outputs.web-image }}
+          TAP_DB_IMAGE: ${{ steps.images.outputs.db-image }}
+          TAP_BOOT_PROFILE: ${{ inputs.product_slug }}
+        run: docker compose --env-file .env exec -T web sh -c 'cd /app && uv run --no-sync python manage.py guards --only core-names-no-plugin'
+
       - name: Summary
         env:
           TAP_BOOT_PROFILE: ${{ inputs.product_slug }}

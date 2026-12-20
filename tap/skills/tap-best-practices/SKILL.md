@@ -189,8 +189,8 @@ the procedure. These are the guard rails around it.
   for `mock`.
 - **Build the page with `add-page`, `add-panel` and `design-page`.** A panel type used by more than one project
   belongs in `tap_web`, through a reviewed PR (AGENTS.md item 2).
-- **Core names no plugin.** No `tap_web` or `tap_viz` code, template, script or URL names a plugin's slug, route,
-  entity type or page. A plugin's page is a Page in its own bundle; its links are its panel config
+- **Core names no plugin.** No core `tap_*` app's code, template, static file, setting, URL or schema names a
+  plugin's slug, route, entity type or page; `tap_web` and `tap_viz` are where it has happened. A plugin's page is a Page in its own bundle; its links are its panel config
   (`row_url_template`, `nav_rules`, `detail_page_slug`), and core's fallback is generic (`/object/`, a plain row).
   *canon `req-tap-plugin-arch-core-names-no-plugin`, AP-18 (tap#2068 removed four such sites).* Guard:
   `core-names-no-plugin`.

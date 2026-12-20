@@ -1081,16 +1081,25 @@ anti-pattern AP-18 in [`specs/spec-tap-antipatterns.md`](../../specs/spec-tap-an
   not serve. Plugin slugs come from the stack the guard runs in
   (`tap.plugin_testing.installed_plugin_slugs`), never from a list in core; core's routes are derived
   from its reserved prefixes, its URLconf, its static URL, plus the exact paths (never
-  prefixes) of the Page records, only Page records, its own bundles seed. Each of those sources is held in turn: the URLconf by `-3`, and
-  core's bundles by the guard's own JSON route check. Templates are read for quoted paths and for
+  prefixes) of the Page records, only Page records, its own bundles seed, less any path an installed
+  plugin seeds as its own Page: a core Page there is the finding, so it never clears itself. Each of
+  those sources is held in turn: the URLconf by `-3`, and core's bundles by the guard's own JSON route
+  check. Templates are read for quoted paths and for
   unquoted URL attributes (`<a href=/x>`); JavaScript comments are removed by a scanner that reads
   strings and regex literals as code, so a `//` inside a string never hides a link. It has no
   baseline.
+- **Where it runs with real plugins.** Core's own CI installs only its fixture plugins, so there the
+  type and route checks bite and the installed-slug check has nothing to learn. `product-health`
+  boots each product's real, multi-plugin composition and then runs `manage.py guards --only
+  core-names-no-plugin` inside that stack, which fails the run on any finding. The slugs and plugin
+  Pages still come from the stack; nothing in core lists a plugin.
 - **Known limits, stated so nobody reads the guard as total:** a bare, un-namespaced type name
   (`vdr_finding`) is indistinguishable from any other identifier and is left to review and the audit;
   `<owner>__<name>` is not checked in templates and JavaScript, where it is also the BEM spelling of
   CSS classes; Python route literals are checked only where they are bound as a URL, because Python
-  also carries filesystem paths of the same shape. Because the URLconf is one of the sources core's
+  also carries filesystem paths of the same shape; a URL name (`reverse("x:detail")`,
+  `{% url 'x:y' %}`) is not read as a route; and a core Page at a plugin's own path is caught only
+  where that plugin is installed, so elsewhere its claim to the path is held by review. Because the URLconf is one of the sources core's
   route set is derived from, `tap_web/tests/test_core_names_no_plugin_route.py` holds it separately
   (`-3`): `tap_web.urls` to its declared prefixes, and every top-level segment of the whole root
   URLconf, through its `""` includes, to the prefixes core declares (core apps' reserved prefixes,
@@ -1102,12 +1111,12 @@ anti-pattern AP-18 in [`specs/spec-tap-antipatterns.md`](../../specs/spec-tap-an
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-plugin-arch-core-names-no-plugin-1 | No Plugin Slug Or Type | Implemented | No core production literal is an installed plugin's slug or starts `<slug>__`; no core literal in an entity-type position, and no core JSON schema value, is a `<owner>__<type>` whose owner is not a core app or core fixture plugin. | Guard `core-names-no-plugin`. |
-| req-tap-plugin-arch-core-names-no-plugin-2 | No Plugin Route | Implemented | No core template (quoted or unquoted attribute), static JavaScript (outside comments, read string-aware), JSON schema or bundle value, or Python literal bound as a URL is an absolute route whose first segment core does not serve; core's served segments are derived from its reserved prefixes, URLconf, static URL, plus the exact paths of its own Page records (a core Page never clears its first segment). | Guard `core-names-no-plugin`; subsumes the JS-only test of tap#996. |
+| req-tap-plugin-arch-core-names-no-plugin-1 | No Plugin Slug Or Type | Implemented | No core production literal is an installed plugin's slug or starts `<slug>__`; no core literal in an entity-type position, and no core JSON schema value, is a `<owner>__<type>` whose owner is not a core app or core fixture plugin. | Guard `core-names-no-plugin`; run against real plugins by `product-health`. |
+| req-tap-plugin-arch-core-names-no-plugin-2 | No Plugin Route | Implemented | No core template (quoted or unquoted attribute), static JavaScript (outside comments, read string-aware), JSON schema or bundle value, or Python literal bound as a URL is an absolute route whose first segment core does not serve; core's served segments are derived from its reserved prefixes, URLconf, static URL, plus the exact paths of its own Page records (a core Page never clears its first segment, and never a path an installed plugin seeds as its own Page). | Guard `core-names-no-plugin`; subsumes the JS-only test of tap#996. |
 | req-tap-plugin-arch-core-names-no-plugin-3 | Core URLconf Routes Only Core Prefixes | Implemented | `tap_web.urls` routes only its declared core prefixes, and every top-level segment of the root URLconf (through its `""` includes) is one core declares; every other path is a Page resolved by the catch-all. | `tap_web/tests/test_core_names_no_plugin_route.py`. |
 | req-tap-plugin-arch-core-names-no-plugin-4 | Fixtures And Prose Exempt | Implemented | Core's fixture plugins (the plugins `boot/core_ci.boot.json` installs) and plugin names in comments, docstrings and schema prose keys are not findings. | Fixture set read from the committed profile, not listed in the guard. |
-| req-tap-plugin-arch-core-names-no-plugin-5 | Core Records Nothing About A Plugin | Implemented | Core carries no plugin's slug, exemption, disposition or review; the guard learns slugs from the installed set at run time. | Maintainer ruling Q96, 2026-11-29. |
-| req-tap-plugin-arch-core-names-no-plugin-6 | Page Reuse Follows Dependency Direction | Implemented | A plugin may place the pages and panels of plugins it depends on, never the reverse; core offers no cross-plugin slot. | Maintainer ruling Q257b, 2026-12-18; slot exactness in `tap_web/models.py`. |
+| req-tap-plugin-arch-core-names-no-plugin-5 | Core Records Nothing About A Plugin | Implemented | Core carries no plugin's slug, exemption, disposition or review; the guard learns slugs from the installed set at run time. | Maintainer ruling, 2026-11-29: "We never write things from plugins into core." |
+| req-tap-plugin-arch-core-names-no-plugin-6 | Page Reuse Follows Dependency Direction | Implemented | A plugin may place the pages and panels of plugins it depends on, never the reverse; core offers no cross-plugin slot. | Maintainer ruling, 2026-12-18: "this is by design, if there's a dependency where vdr imports compliance then vdr can use pages and panels from compliance, but not the other way around." Slot exactness in `tap_web/models.py`. |
 
 ### Plugin Type Ownership & DB Isolation
 ----

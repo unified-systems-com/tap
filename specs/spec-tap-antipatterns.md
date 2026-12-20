@@ -60,7 +60,8 @@ audits cite its ids; they do not restate its rules.
   **Retired** with the reason and stays in place.
 - **Five parts per entry:** the **rule**, the **burn** (the commit, PR, issue or audit that taught it,
   with its date, cited and not reconstructed; where no such artifact records a maintainer ruling, the
-  ruling itself, quoted and dated in the entry, and the entry says that no artifact exists), how to
+  ruling itself, quoted and dated in the entry or in the requirement the entry's rule points at, and
+  the entry says that no artifact exists), how to
   **detect** it, the **layer** that catches it, and the TAP-native **fix**. Layers are `guard` (a
   per-commit check in `manage.py guards` and `tap/tests/test_guards.py`), `review` (the human and AI review of a pull request), and `audit`
   (a `tap-conformance-audit` run over `origin/main`). An entry names every layer that applies.
@@ -75,7 +76,7 @@ audits cite its ids; they do not restate its rules.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-antipatterns-catalogue-1 | Stable Ids | In Force | Every catalogue entry carries an `AP-<n>` id that is never renumbered or reused; a retired entry stays, marked Retired with its reason. | |
-| req-tap-antipatterns-catalogue-2 | Five Parts | In Force | Every entry states its rule, burn, detection, layer and fix. The burn cites a commit, PR, issue or audit and its date, or, where no artifact records it, a dated maintainer ruling quoted in the entry, which then says no artifact exists. | AP-20 and AP-24 are burned by their ruling alone. |
+| req-tap-antipatterns-catalogue-2 | Five Parts | In Force | Every entry states its rule, burn, detection, layer and fix. The burn cites a commit, PR, issue or audit and its date, or, where no artifact records it, a dated maintainer ruling quoted in the entry or in the requirement its rule points at, and the entry then says no artifact exists. An entry whose rule is a requirement points at it rather than restating it. | AP-20 and AP-24 are burned by their ruling alone. |
 | req-tap-antipatterns-catalogue-3 | Spec Over Skill | In Force | The audit skill cites AP ids for its categories and keeps only the method; a disagreement is fixed in the skill. | |
 
 ---
@@ -184,17 +185,21 @@ references are as of the cited revision and will drift.
 
 ### AP-6: Uncommitted generators and positional id registries
 
-- **Rule:** committed data is reproducible from a committed generator with a keyed id registry.
-  Models and edges are never generated.
+- **Rule:** committed data has a producer anyone can find: a committed generator with a keyed id
+  registry, or an export from a grid (`manage.py export_grift`, `req-grift-export`), whose batch names
+  the exporter as its `source` (`tap_grid.grift.exporter:captured-snapshot`). Models and edges are
+  never generated.
 - **Burn:** an instance's bundles and several vendor plugins' models, edges and docs came from
   scripts in an ephemeral scratchpad with positional `ids.txt` pools, absolute paths and hand edits
   after generation (2026-09-24); PR #782 wrote "never generate models or edges" into `add-model` and
   `add-edge`.
-- **Detect:** a large committed data file with no producer in the tree; `ids.txt`, absolute home or
-  temp paths, `readline()` over an id file; models added in bulk with near-identical docstrings.
+- **Detect:** a large committed data file that is neither produced by a generator in the tree nor an
+  export (its batch `source` is not the exporter's); `ids.txt`, absolute home or temp paths,
+  `readline()` over an id file; models added in bulk with near-identical docstrings.
 - **Layer:** audit, review.
-- **Fix:** commit the generator with a name-to-UUID registry and a byte-for-byte regeneration test;
-  build models and edges one at a time with `add-model` and `add-edge`.
+- **Fix:** export the bundle from a grid (AGENTS.md, *Best practices for TAP*, item 10), or commit the
+  generator with a name-to-UUID registry and a byte-for-byte regeneration test; build models and
+  edges one at a time with `add-model` and `add-edge`.
 
 ### AP-7: A generator or join matching by display name
 
@@ -278,7 +283,7 @@ references are as of the cited revision and will drift.
   (2026-09-24). The same class let AP-18 survive: "core names no plugin" existed only as rulings in
   session notes until tap#2077.
 - **Detect:** `\bQ\d+[a-z]?\b`, "per the register", "as ruled", "session … decided" in canon and code.
-  A question number beside a ruling quoted and dated in canon, as in AP-19 to AP-24 and
+  A question number beside a ruling quoted and dated in canon, as in AP-19, AP-20 and
   `req-tap-plugin-arch-core-names-no-plugin`, is a cross-reference, not a finding: the quote is the
   authority.
 - **Layer:** audit, review.
@@ -334,7 +339,8 @@ references are as of the cited revision and will drift.
   `<slug>__<type>` names and route literals outside core's set, classify each hit as behaviour or
   prose/fixture, and check each route for liveness (a route nothing serves is dead as well as
   misplaced).
-- **Layer:** guard (`core-names-no-plugin`, plus the `tap_web.urls` prefix test), review, audit.
+- **Layer:** guard (`core-names-no-plugin`, plus the `tap_web.urls` prefix test; its installed-slug
+  check runs against real plugins in `product-health`), review, audit.
 - **Fix:** delete the name from core. The plugin declares the link on its own panel
   (`row_url_template`, `nav_rules`, `detail_page_slug`), seeds the page in its own bundle, and core
   falls back to something generic (`/object/`, plain text, an inert row).
@@ -404,9 +410,9 @@ references are as of the cited revision and will drift.
 
 ### AP-23: Core records something about a plugin
 
-- **Rule:** core never carries a plugin's entry: an exemption, a disposition, a review, an opt-out
-  row. Maintainer ruling, 2026-11-29 (Q96): "We never write things from plugins into core."
-  (`req-tap-plugin-arch-core-names-no-plugin-5`.)
+- **Rule:** `req-tap-plugin-arch-core-names-no-plugin-5`, which states it and quotes the maintainer's
+  ruling of 2026-11-29: core carries no plugin's entry (an exemption, a disposition, a review, an
+  opt-out row).
 - **Burn:** a substrate plugin's FIPS opt-outs were proposed as rows in core's opt-out table to
   unblock it; PR #1414 scoped the inventory to core and what core locks instead, and the
   plugin-carried mechanism is tap#1413 (2026-11-29).
@@ -418,14 +424,13 @@ references are as of the cited revision and will drift.
 
 ### AP-24: Reverse page reuse, or a cross-plugin slot
 
-- **Rule:** a plugin may reuse the pages and panels of plugins it depends on, never the reverse; core
-  offers no mechanism for one plugin to add a slot to another's page. Maintainer ruling, 2026-12-18
-  (Q257b): "this is by design, if there's a dependency where vdr imports compliance then vdr can use
-  pages and panels from compliance, but not the other way around."
-  (`req-tap-plugin-arch-core-names-no-plugin-6`.)
-- **Burn:** the ruling quoted above, made when a FedRAMP plugin's exceptions page was built beside a
-  compliance substrate's exception register, which cannot name FedRAMP (2026-12-18). No tap issue or
-  PR records it; the quoted, dated ruling is the burn (`req-tap-antipatterns-catalogue-2`).
+- **Rule:** `req-tap-plugin-arch-core-names-no-plugin-6`, which states it and quotes the maintainer's
+  ruling of 2026-12-18: page reuse follows the dependency direction, and core offers no cross-plugin
+  slot.
+- **Burn:** that ruling, made when a FedRAMP plugin's exceptions page was built beside a compliance
+  substrate's exception register, which cannot name FedRAMP (2026-12-18). No tap issue or PR records
+  it; the ruling, quoted and dated in `req-tap-plugin-arch-core-names-no-plugin`, is the burn
+  (`req-tap-antipatterns-catalogue-2`).
 - **Detect:** a dependency's page or panel config naming a dependent plugin; a proposal for a core
   cross-plugin slot or a "consumers" field on a dependency.
 - **Layer:** review (core already checks a page's slots exactly against its `USES_PANEL` edges).

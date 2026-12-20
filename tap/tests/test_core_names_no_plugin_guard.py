@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import ast
 import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -300,3 +302,88 @@ def test_a_schema_property_named_like_prose_is_read() -> None:
         "type: consumer__record @ x.json:0",
         "type: other__thing @ x.json:0",
     ]
+
+
+@pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-2")
+def test_a_regex_literal_after_return_does_not_hide_the_rest_of_its_line() -> None:
+    """`return /[//]/` is a regex; reading its `//` as a comment hid the route after it (review round 4)."""
+    source = (
+        'function f(x) { return /[//]/.test(x) ? "/consumer/page" : "/object/"; }\n'
+        'function g(x) { if (typeof /a\\/\\//.source) { go("/consumer/typeof"); } }\n'
+        "var q = a / b; var r = c / d; go('/consumer/after-division');\n"
+    )
+    assert _js(source) == [
+        "route: /consumer/after-division @ x.js:3",
+        "route: /consumer/page @ x.js:1",
+        "route: /consumer/typeof @ x.js:2",
+    ]
+
+
+def _plugin_config(tmp_path: Path, slug: str, pages: list[str]) -> SimpleNamespace:
+    """A stand-in for an installed plugin's TapPluginConfig: its manifest and one seed bundle."""
+    root = tmp_path / slug
+    (root / "data").mkdir(parents=True)
+    nodes = [{"entity": {"entity_type": "page"}, "node": {"slug": p}} for p in pages]
+    nodes.append({"entity": {"entity_type": "panel"}, "node": {"slug": f"/{slug}/not-a-page"}})
+    (root / "data" / "seed.grift.json").write_text(json.dumps({"nodes": nodes}), encoding="utf-8")
+    manifest = SimpleNamespace(slug=slug, plugin_root=root, grift=[SimpleNamespace(path="data/seed.grift.json")])
+    return SimpleNamespace(manifest=manifest)
+
+
+@pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-2")
+def test_plugin_page_paths_come_from_installed_plugins_bundles(tmp_path: Path) -> None:
+    """Only Page records of non-fixture installed plugins, in the exact-path form (review round 4)."""
+    fixture = sorted(guard.fixture_slugs())[0]
+    configs = [
+        _plugin_config(tmp_path, "consumer", ["/consumer/dashboard/", "/consumer/x?y=1"]),
+        _plugin_config(tmp_path, fixture, ["/fixture/page"]),
+        SimpleNamespace(manifest=None),
+    ]
+    assert guard.plugin_page_paths(configs) == {"/consumer/dashboard", "/consumer/x"}
+
+
+@pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-2")
+def test_a_core_page_at_an_installed_plugins_page_path_does_not_clear_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A core bundle seeding a Page at a plugin's own path is the finding, not its clearance (review round 4)."""
+    bundle_path = tmp_path / "data" / "core.grift.json"
+    bundle_path.parent.mkdir()
+    bundle = {
+        "nodes": [
+            {"entity": {"entity_type": "page"}, "node": {"slug": "/consumer/dashboard"}},
+            {"entity": {"entity_type": "page"}, "node": {"slug": "/__core-page"}},
+        ]
+    }
+    bundle_path.write_text(json.dumps(bundle), encoding="utf-8")
+    monkeypatch.setattr(guard, "_core_bundle_paths", lambda: [bundle_path])
+    monkeypatch.setattr(guard, "plugin_page_paths", lambda configs=None: frozenset({"/consumer/dashboard"}))
+
+    pages = guard.core_page_paths()
+    assert pages == {"/__core-page"}
+    classifier = guard.Classifier(frozenset(), OWNERS, CORE_ROUTES, pages)
+    assert sorted(guard._json_findings(classifier, bundle, "x.json", {})) == ["route: /consumer/dashboard @ x.json:0"]
+
+
+def test_the_guard_is_on_the_guard_manifest_floor() -> None:
+    """guard-integrity notices its removal only if it is on the committed floor (tap#2082)."""
+    from tap.guards.guard_integrity import _MANIFEST_PATH
+    from tap.ratchet import read_baseline_set
+
+    assert guard.CoreNamesNoPluginGuard.slug in read_baseline_set(_MANIFEST_PATH)
+
+
+@pytest.mark.spec("req-tap-plugin-arch-core-names-no-plugin-1")
+def test_product_health_runs_the_guard_in_the_booted_real_composition() -> None:
+    """core_ci installs only fixtures, so product-health is where the installed-slug check bites (tap#2082)."""
+    import yaml
+
+    workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "product-health.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["boot-and-check"]["steps"]
+    boot = next(i for i, s in enumerate(steps) if str(s.get("uses", "")).endswith("/ci-boot-wait"))
+    runs = [i for i, s in enumerate(steps) if "guards --only core-names-no-plugin" in str(s.get("run", ""))]
+    assert len(runs) == 1 and runs[0] > boot, "the guard runs once, after the stack is ready"
+    step = steps[runs[0]]
+    assert "exec -T web" in step["run"] and "--no-sync" in step["run"], "inside the booted stack, venv untouched"
+    assert step["env"]["TAP_BOOT_PROFILE"] == "${{ inputs.product_slug }}"
+    assert workflow["permissions"] == {"contents": "read"}

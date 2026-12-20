@@ -163,7 +163,9 @@ the same meaning.
 
 - For each large committed data file (GRIFT bundles, fixture JSON), ask where it came from:
   grep the repo for its filename in a script; check `git log --follow` on it for a generator
-  commit. No producer in the tree = finding.
+  commit. A bundle exported from a grid has a producer: its batch `source` is
+  `tap_grid.grift.exporter:captured-snapshot` (`manage.py export_grift`). Neither a generator in
+  the tree nor an export = finding.
 - Grep for `ids.txt`, `/Users/`, `/tmp/`, `scratchpad`, `readline()` over an id file.
 - Models or edges added in bulk in one commit, with near-identical docstrings, are a
   generator signal.
@@ -252,9 +254,11 @@ field), grep the code for that mechanism.
 
 ### AP-18: core names a plugin
 
-The `core-names-no-plugin` guard runs per commit; the audit covers what it cannot see (bare
-un-namespaced type names, `<owner>__<name>` in templates and JS, Python routes not bound as a
-URL, and plugins not installed in the stack the guard ran in).
+The `core-names-no-plugin` guard runs per commit, and against each product's real plugins in
+`product-health`; the audit covers what it cannot see (bare un-namespaced type names,
+`<owner>__<name>` in templates and JS, Python routes not bound as a URL, URL names such as
+`reverse("x:detail")` and `{% url 'x:y' %}`, a core Page at the path of a plugin not installed, and
+plugins not installed in the stack the guard ran in).
 
 1. **List the plugin slugs in scope** from the boot profiles and the plugin repos being audited.
    Core's fixture plugins (the ones `boot/core_ci.boot.json` installs) are exempt.

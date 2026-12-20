@@ -68,3 +68,49 @@ def test_both_print_flags_compose() -> None:
     class this command already paid for once (PR #117)."""
     out = _capture("--accounting", "--evidence")
     assert "Unaccounted" in out and "carry evidence" in out
+
+
+class _FakeGuard:
+    def __init__(self, slug: str, message: str | None = None) -> None:
+        self.slug, self._message = slug, message
+
+    def check(self) -> None:
+        if self._message is not None:
+            raise AssertionError(self._message)
+
+
+def _fake_guards(monkeypatch, *guards: _FakeGuard) -> None:
+    monkeypatch.setattr("tap.guards.discovery.discover_guards", lambda: list(guards))
+
+
+def test_only_runs_the_named_guard_and_passes(monkeypatch) -> None:
+    """`--only` is what a CI lane runs to hold one guard (tap#2082): exit 0 on pass."""
+    _fake_guards(monkeypatch, _FakeGuard("wanted"), _FakeGuard("other", "never run"))
+    out = _capture("--only", "wanted")
+    assert "wanted  PASS" in out and "other" not in out
+
+
+def test_only_fails_the_command_with_the_full_message(monkeypatch) -> None:
+    """`--check` exits 0 on a failed guard; `--only` must not, or a lane step proves nothing."""
+    import pytest
+    from django.core.management.base import CommandError
+
+    _fake_guards(monkeypatch, _FakeGuard("leaky", "Core names a plugin (2):\n  slug: x @ a.py:1\n  route: /y @ b.js:2"))
+    from io import StringIO
+
+    out = StringIO()
+    with pytest.raises(CommandError, match="1 guard\\(s\\) failed: leaky"):
+        call_command("guards", "--only", "leaky", stdout=out)
+    assert "leaky  FAIL" in out.getvalue() and "route: /y @ b.js:2" in out.getvalue()
+
+
+def test_only_refuses_an_unknown_slug_and_other_flags(monkeypatch) -> None:
+    """An unknown slug is an error, never a silent pass; and `--only` does not compose with other actions."""
+    import pytest
+    from django.core.management.base import CommandError
+
+    _fake_guards(monkeypatch, _FakeGuard("known"))
+    with pytest.raises(CommandError, match="No registered guard named: missing"):
+        call_command("guards", "--only", "missing")
+    with pytest.raises(CommandError, match="--only runs alone"):
+        call_command("guards", "--only", "known", "--check")
