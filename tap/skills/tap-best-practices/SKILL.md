@@ -9,7 +9,7 @@ metadata:
 
 # TAP best practices
 
-> **Skill source-of-truth.** Canonical location: `tap/skills/tap-best-practices/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `AGENTS.md` § Best practices for TAP and the spec each rule names, starting with `tap_plugins/specs/spec-tap-plugin-architecture.md`; where this skill and a spec disagree, the spec wins and this skill is the bug.
+> **Skill source-of-truth.** Canonical location: `tap/skills/tap-best-practices/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `AGENTS.md` § Best practices for TAP, the anti-pattern catalogue `specs/spec-tap-antipatterns.md` (the `AP-<n>` ids cited below), and the spec each rule names, starting with `tap_plugins/specs/spec-tap-plugin-architecture.md`; where this skill and a spec disagree, the spec wins and this skill is the bug.
 
 The shared defaults every piece of TAP work starts from are the thirteen in
 [AGENTS.md § Best practices for TAP](../../../AGENTS.md#best-practices-for-tap), and that list stays the single
@@ -107,13 +107,13 @@ only). Rules with a candidate are the backlog for guard rails.
   *canon for dimension nodes; ruling George 2026-10-14 for view membership.*
 - **Order and arrangement come from typed fields first.** If the model has a field that says it (a zone, a
   boolean, an enum), use the field; a tag or dimension carries an arrangement only when no field does. *canon
-  AGENTS.md item 7; audit entry 4.*
+  AGENTS.md item 7; AP-4.*
 
 ### Bundles and mock data
 
 - **Ship bundles exported from a grid, or commit the generator.** A committed bundle with no producer in the tree
   is a finding; a generator uses a keyed id registry, never position, and a test that regenerates it. *canon
-  AGENTS.md item 10; audit entry 6.* Candidate.
+  AGENTS.md item 10; AP-6.* Candidate.
 - **IDs are real UUID7s.** A fabricated id is a real version-7 UUID; never hand-typed, and never keyed by name.
   *canon (`tap_grid/specs/spec-grift-seed-ids-real-uuid7.md`).* Candidate.
 - **Designed data carries `dcom: design`** and is never presented as collected. The framing lives in the patter, not
@@ -132,7 +132,7 @@ the procedure. These are the guard rails around it.
 
 - **No node ids and no edge ids in a layout.** A layout selects by type, dimension or Gryphon relationship. The only
   ids allowed are permanent entity ids referenced as that entity (a layout or elevation reference in a bundle).
-  *canon (audit entries 1–3); ruling George 2026-10-14.* Guard: audit. Candidate: grep for UUID literals in
+  *canon (AP-1 to AP-3); ruling George 2026-10-14.* Guard: audit. Candidate: grep for UUID literals in
   projection JavaScript.
 - **Take containment from a Gryphon relationship.** `projectNested` accepts relationships as Gryphon patterns. A
   helper that walks `cy.edges()` and matches edge-type strings re-derives what a relationship already says.
@@ -141,10 +141,10 @@ the procedure. These are the guard rails around it.
 - **Do not state a relationship twice.** The same relation in a layout's relationships and again as a separate
   Search is two sources of truth. Accepted for now for the same reason. *observed 2026-10-14.*
 - **Order by data, never by label.** Matching a name or label to decide order, grouping or behaviour is a bug when a
-  typed field, dimension or tag carries the same fact. *canon audit entry 4.*
+  typed field, dimension or tag carries the same fact. *canon AP-4.*
 - **Role-to-position maps do not belong in layout code.** A constant mapping a role to a column or a type to an
   order is a hidden map; put the column and order on the nodes (dimension values for types without tags). *canon
-  audit entry 1; observed 2026-10-14.*
+  AP-1; observed 2026-10-14.*
 - **Group by what the node says it is.** Zone copies are the same tier in different `availability_zone` values; do
   not group on a tag whose job is ordering. *observed 2026-10-14.*
 
@@ -152,7 +152,7 @@ the procedure. These are the guard rails around it.
 
 - **Use the tap_viz runtimes** (nested projection, stack, icon node, chrome, arrangements, align-distribute)
   rather than a copy. A general helper (walk descendants, move a subtree, stretch a box) goes into
-  `tap_viz/static/tap_viz/js/runtime/`. *canon AGENTS.md items 2 and 8; audit entry 5.*
+  `tap_viz/static/tap_viz/js/runtime/`. *canon AGENTS.md items 2 and 8; AP-5.*
 - **An icon node is the top-most representation of a thing** and is terminal: what it contains is not drawn.
   Stacks collapse identical things and show a count; the count must equal the number of members. *canon
   `spec-viz-icon-node`, `spec-viz-stack`.*
@@ -166,7 +166,7 @@ the procedure. These are the guard rails around it.
 ### Tables
 
 - **One table is one Gryphon Search and one existing table panel.** The query lives on a Search entity, never as an
-  inline string in a panel. *canon AGENTS.md item 11, audit entry 5.*
+  inline string in a panel. *canon AGENTS.md item 11, AP-5.*
 - **Every column is read from the grid.** A column is a field of the node, a property of a related node, or a value
   computed by a query. A value typed into a row for the table's sake is a gap in the model, not a column.
   *ruling George 2026-10-14.*
@@ -189,6 +189,11 @@ the procedure. These are the guard rails around it.
   for `mock`.
 - **Build the page with `add-page`, `add-panel` and `design-page`.** A panel type used by more than one project
   belongs in `tap_web`, through a reviewed PR (AGENTS.md item 2).
+- **Core names no plugin.** No `tap_web` or `tap_viz` code, template, script or URL names a plugin's slug, route,
+  entity type or page. A plugin's page is a Page in its own bundle; its links are its panel config
+  (`row_url_template`, `nav_rules`, `detail_page_slug`), and core's fallback is generic (`/object/`, a plain row).
+  *canon `req-tap-plugin-arch-core-names-no-plugin`, AP-18 (tap#2068 removed four such sites).* Guard:
+  `core-names-no-plugin`.
 - **Charts and stat cards are a platform capability first.** The chart panel (`chart`) and the Stat Cards panel
   (`stat-cards`) are in `tap_web`, configured as JSON from a Search; a chart is an ECharts option on the Panel
   node, with `series_by`, `hierarchy`, `types` and `color_map` for what a plain dataset cannot do. When a view
@@ -218,7 +223,12 @@ the procedure. These are the guard rails around it.
 - **A project is data.** Bundles, Searches, Pages, panel configs, dimensions, layout hints; Python only as a
   collector when asked; JavaScript only as a layout written through `create-layout`. A model class or a
   `migrations/` body in a project means it is declaring vocabulary that belongs in a vocabulary plugin. *canon
-  AGENTS.md item 1; audit entry 17.*
+  AGENTS.md item 1; AP-17.*
+- **A plugin never needs core to name it.** If your plugin seems to need core to know about it (a route, a type
+  map, an exemption row, a slot on a core page), stop and ask for a generic mechanism that any plugin declares and
+  core reads. Core records nothing about a plugin, and a plugin reuses pages and panels only of plugins it depends
+  on. *canon `req-tap-plugin-arch-core-names-no-plugin` (-5, -6), AP-18, AP-23, AP-24.* Guard:
+  `core-names-no-plugin`.
 - **`depends_on` names every plugin whose types the bundles seed,** with the note saying which. A boot record pins
   every plugin it installs by tag and peeled commit.
 - **A gap goes to the owning plugin as an issue, then the project waits for the release.** Do not work around it in
@@ -240,7 +250,7 @@ the procedure. These are the guard rails around it.
 - **A spec says what was read, what was run and what is designed.** Use provenance markers, name the method behind
   each claim, and mark every requirement Proposed until it is built. *canon AGENTS.md item 12.*
 - **Cite a requirement, an issue or a PR, never a session.** A "ruled by" line or a private question number is not
-  checkable by the next reader. When a ruling lands in a spec, cite the spec. *canon audit entry 14; observed
+  checkable by the next reader. When a ruling lands in a spec, cite the spec. *canon AP-14; observed
   2026-10-14.*
 - **Ask before building beyond one small change.** For anything larger, propose, get the owner's word, then build.
 - **Open a PR through the repository's process.** `open-a-pr` for tap; a plugin repository has no promote, so the
