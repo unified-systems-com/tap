@@ -1,6 +1,6 @@
 """Ratchet-baseline ownership: every grandfathered violation names an open issue.
 
-TAP-IMPLEMENTS: req-dev-validation-baseline-owner@36ca9468e385/668d91176aeb (derivation) — the one reader of
+TAP-IMPLEMENTS: req-dev-validation-baseline-owner@36ca9468e385/0bcfa6f0e92a (derivation) — the one reader of
     baseline owner headers and the one harvest of owner citations, for the guard and the nightly.
 
 A ratchet baseline freezes known violations so its guard fails only new ones. That is honest only
