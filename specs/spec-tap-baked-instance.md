@@ -643,8 +643,13 @@ seed ([`req-tap-bake-initializer`](#one-initializer-per-installation)):
    installation, and restoring in place is wipe, then restore (owner ruling Q306, 2026-12-20; in-place
    replacement is deferred to unified-systems-com/tap#2093). A root the archive omitted (`--only db`,
    `--skip`) is left exactly as it is.
-2. **Load** the dump into the pristine database, as a seed is loaded: parallel jobs are allowed, and a
-   failed load is discarded by dropping and recreating the database.
+2. **Load** the dump into the pristine database with
+   `pg_restore --no-owner --no-privileges --exit-on-error`, as a seed is loaded: parallel jobs are
+   allowed, and a failed load is discarded by dropping and recreating the database. `--no-owner` and
+   `--no-privileges` make the owner role own every restored object and apply none of the source's
+   grants, whose roles do not exist here. `--exit-on-error` stops the load at the first failing
+   statement instead of carrying on and leaving a partial database. A failed load stops the start
+   before Files, with the pending identity and the inbox in place.
 3. **Files.** Stage the file store and plugin data from the inbox and rename them into place, with the
    same markers and per-root commits as a seed.
 4. **Activate as a restore.** Mint a new activation id and new owner and search role passwords, and
@@ -684,6 +689,7 @@ under `mint` the initializer reads the grid id from the volume, and the restore 
 | req-tap-bake-restore-11 | Clone Gets Its Own Grid Id | Proposed | After the road under `--as-clone`, with a record declaring `grid_id: "mint"`, the grid id and the stamp's grid id equal the pending identity's new one and differ from the archive's. | |
 | req-tap-bake-restore-3 | Interrupted Restore Resumes | Proposed | Killing the initializer during each phase of the restore road in turn, then restarting it, yields the same installation as an uninterrupted restore, with no value minted twice. | One case per phase |
 | req-tap-bake-restore-4 | Existing Installation Refused | Proposed | A `restore-pending` identity with a database stamped by any activation, or with a file root the archive carries holding files the restore did not stage, is refused and nothing is dropped, moved or overwritten; a file root the archive omitted keeps its contents. | |
+| req-tap-bake-restore-12 | Load Applies No Ownership And Stops On Error | Proposed | A dump whose objects are owned by, and granted to, a role absent from the target loads with every object owned by the owner role and none of those grants; a dump with one failing statement stops the load at that statement, the database is dropped and recreated, and the start stops before Files with the pending identity and the inbox in place. | Fixes a fail-closed regression introduced by PR# 2091 - tap. Not `--single-transaction`, which the pre-#2091 text used: it cannot run with parallel jobs, and drop-and-recreate keeps the load all-or-nothing. |
 | req-tap-bake-restore-8 | Replace Keeps The Old Database | Retired | Deferred with in-place replacement to unified-systems-com/tap#2093 (owner ruling Q306, 2026-12-20). | |
 | req-tap-bake-restore-10 | Interrupted Prepare Refused | Proposed | A start that finds a restore-prepare marker refuses, naming it, and neither loads a seed nor initializes a new installation, even when the database is pristine. | |
 | req-tap-bake-restore-9 | Replace Authenticates | Retired | Deferred with in-place replacement to unified-systems-com/tap#2093 (owner ruling Q306, 2026-12-20). | |
