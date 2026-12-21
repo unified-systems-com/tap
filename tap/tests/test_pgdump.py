@@ -79,3 +79,23 @@ def test_one_pg_dump_invocation_site() -> None:
         if re.search(r"""(which\(|\[)\s*["']pg_dump["']""", text):
             sites.append(rel)
     assert sites == []
+
+
+@pytest.mark.parametrize(
+    ("url", "dsn"),
+    [
+        (
+            "postgres://tap:leak-canary@db:5432/tap?sslmode=verify-full",
+            "postgres://tap@db:5432/tap?sslmode=verify-full",
+        ),
+        ("postgres://tap@db/tap", "postgres://tap@db/tap"),
+        ("postgres://db:5432/tap?host=/var/run/postgresql", "postgres://db:5432/tap?host=/var/run/postgresql"),
+    ],
+)
+def test_connection_keeps_options_and_moves_the_password(url: str, dsn: str) -> None:
+    from tap.pgdump import connection
+
+    conn = connection(url)
+    assert conn.flags == ("--dbname", dsn)
+    assert all("leak-canary" not in flag for flag in conn.flags)
+    assert conn.env == ({"PGPASSWORD": "leak-canary"} if "leak-canary" in url else {})

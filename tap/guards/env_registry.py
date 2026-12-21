@@ -4,7 +4,8 @@ Every environment variable TAP reads is registered in `tap/env_registry.py` with
 backup knows which variables to capture, which to leave out, and which to refuse. This guard holds the
 registry complete: a name that looks like TAP's (``TAP_*``, ``DJANGO_*``, ``POSTGRES_*``, or a name
 Django or the database reads) used as a whole string literal in core Python, or referenced as
-``$NAME`` / ``${NAME}`` in a compose file or the entrypoint, must be registered, or listed in
+``$NAME`` / ``${NAME}`` in a compose file or the entrypoint, or named in a compose service's
+``environment`` block, must be registered, or listed in
 ``NOT_ENVIRONMENT`` with the reason it is not a variable.
 
 The scan is of string literals, not only ``os.environ`` calls, because TAP reads many variables
@@ -68,11 +69,39 @@ def _shell_names(path: Path) -> list[tuple[int, str]]:
     return found
 
 
+def _compose_environment_names(path: Path) -> list[tuple[int, str]]:
+    """Names a compose file passes through or sets in a service's ``environment`` (list or mapping).
+
+    A bare list entry (``- TAP_X``) passes the host's value through with no ``$`` reference, so the
+    ``${...}`` scan alone would miss it. Line numbers are not kept by the YAML parser: 0 stands for
+    "the file's environment blocks".
+    """
+    import yaml
+
+    try:
+        document = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError:
+        return []
+    services = document.get("services") if isinstance(document, dict) else None
+    names: list[tuple[int, str]] = []
+    for service in (services or {}).values():
+        environment = service.get("environment") if isinstance(service, dict) else None
+        if isinstance(environment, dict):
+            entries = [str(key) for key in environment]
+        elif isinstance(environment, list):
+            entries = [str(item).split("=", 1)[0] for item in environment]
+        else:
+            entries = []
+        names.extend((0, name) for name in entries if _NAME.match(name) and looks_like_taps(name))
+    return names
+
+
 def unregistered_references() -> list[str]:
     """``<file>:<line>: <NAME>`` for every reference to an unregistered name."""
     sources: list[tuple[Path, list[tuple[int, str]]]] = [(p, _python_names(p)) for p in _core_python_files()]
     shell = [REPO_ROOT / s for s in _SHELL_SOURCES] + sorted(REPO_ROOT.glob(_COMPOSE_GLOB))
     sources.extend((p, _shell_names(p)) for p in shell if p.is_file())
+    sources.extend((p, _compose_environment_names(p)) for p in sorted(REPO_ROOT.glob(_COMPOSE_GLOB)) if p.is_file())
     return [
         f"{path.relative_to(REPO_ROOT).as_posix()}:{lineno}: {name}"
         for path, names in sources

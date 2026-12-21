@@ -16,7 +16,7 @@ import subprocess  # nosec B404 — fixed argv: the resolved pg_dump / pg_restor
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 
 class DumpError(RuntimeError):
@@ -32,24 +32,22 @@ class Connection:
 
 
 def connection(database_url: str | None) -> Connection:
-    """Split ``database_url`` into connection flags and a ``PGPASSWORD`` overlay."""
+    """``database_url`` as a ``--dbname`` connection URI without its password, and a ``PGPASSWORD`` overlay.
+
+    The URI keeps the user, host, port, database and every query option (``sslmode``, a socket directory),
+    so libpq honours them exactly as it would the full URL; only the password moves to the environment.
+    """
     if not database_url:
         raise DumpError("DATABASE_URL is not set")
     parsed = urlsplit(database_url)
     if not parsed.path or parsed.path == "/":
         raise DumpError("DATABASE_URL has no database name")
-    flags = (
-        "--host",
-        parsed.hostname or "localhost",
-        "--port",
-        str(parsed.port or 5432),
-        "--username",
-        unquote(parsed.username or "postgres"),
-        "--dbname",
-        parsed.path.lstrip("/"),
-    )
+    userinfo, at, hostport = parsed.netloc.rpartition("@")
+    user = userinfo.partition(":")[0]
+    netloc = f"{user}@{hostport}" if at and user else hostport
+    dsn = urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
     env = {"PGPASSWORD": unquote(parsed.password)} if parsed.password else {}
-    return Connection(flags, env)
+    return Connection(("--dbname", dsn), env)
 
 
 def _binary(name: str) -> str:

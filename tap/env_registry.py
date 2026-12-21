@@ -99,6 +99,9 @@ REGISTRY: Final[dict[str, VariableClass]] = {
     # Captured with its password removed (req-tap-backup-env-7): the password is minted or bootstrap.
     "DATABASE_URL": WIRING,
     "POSTGRES_BIND": WIRING,
+    # The database image creates this database and owning role at initialisation.
+    "POSTGRES_DB": WIRING,
+    "POSTGRES_USER": WIRING,
     "POSTGRES_PORT": WIRING,
     "TAP_BIND": WIRING,
     "TAP_DB_IMAGE": WIRING,

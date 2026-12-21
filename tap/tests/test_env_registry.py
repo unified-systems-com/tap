@@ -64,3 +64,25 @@ def test_guard_names_an_unregistered_read(monkeypatch: pytest.MonkeyPatch, tmp_p
 @pytest.mark.spec("req-tap-backup-env-3")
 def test_guard_holds_on_this_tree() -> None:
     assert guard.unregistered_references() == []
+
+
+@pytest.mark.spec("req-tap-backup-env-3")
+def test_guard_names_a_compose_pass_through(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    (root / "tap").mkdir(parents=True)
+    (root / "docker-compose.yml").write_text(
+        "services:\n"
+        "  web:\n"
+        "    environment:\n"
+        "      - TAP_PASSTHROUGH_CANARY\n"
+        "      - TAP_BASE_URL=http://x\n"
+        "  worker:\n"
+        "    environment:\n"
+        "      TAP_MAPPING_CANARY: '1'\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(guard, "REPO_ROOT", root)
+    assert guard.unregistered_references() == [
+        "docker-compose.yml:0: TAP_PASSTHROUGH_CANARY",
+        "docker-compose.yml:0: TAP_MAPPING_CANARY",
+    ]
