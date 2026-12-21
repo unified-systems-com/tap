@@ -378,6 +378,8 @@ def add_bar_value_labels(option: dict[str, Any]) -> None:
     position = "right" if category_on_y else "top"
 
     def value_field(one: Any) -> str | None:
+        if not isinstance(one, dict) or "data" in one:  # inline data is what ECharts draws, not the dataset
+            return None
         enc = one.get("encode") if isinstance(one, dict) else None
         field_name = enc.get(val_axis) if isinstance(enc, dict) else None
         return field_name if isinstance(field_name, str) else None

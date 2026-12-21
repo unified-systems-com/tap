@@ -576,6 +576,10 @@ class TestBarValueLabels:
         ]
         option = build_option(self.ROWS, _cfg(option={**BAR, "series": inline})).option
         assert len(option["series"]) == 2 and "label" not in option["series"][1]
+        both = [{"type": "bar", "data": [1, 2, 3, 4], "encode": {"x": "k", "y": "n"}}]  # inline data wins in ECharts
+        assert build_option(self.ROWS, _cfg(option={**BAR, "series": both})).option["series"] == both
+        stacked = [{**both[0], "stack": "s"}, {"type": "bar", "stack": "s", "encode": {"x": "k", "y": "n"}}]
+        assert build_option(self.ROWS, _cfg(option={**BAR, "series": stacked})).option["series"] == stacked
         alone = [{"type": "bar", "data": [1, 2, 3, 4]}]  # no dataset field to read: nothing is added
         assert build_option(self.ROWS, _cfg(option={**BAR, "series": alone})).option["series"] == alone
 
