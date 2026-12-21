@@ -382,7 +382,8 @@ def add_bar_value_labels(option: dict[str, Any]) -> None:
         field_name = enc.get(val_axis) if isinstance(enc, dict) else None
         return field_name if isinstance(field_name, str) else None
 
-    bars = [one for one in series if isinstance(one, dict) and one.get("type") == "bar" and value_field(one)]
+    # Every bar series takes part in the grouping, so one that draws inline data can still opt its stack out.
+    bars = [one for one in series if isinstance(one, dict) and one.get("type") == "bar"]
     groups: list[list[dict[str, Any]]] = []
     by_stack: dict[str, list[dict[str, Any]]] = {}
     for one in bars:
@@ -398,7 +399,7 @@ def add_bar_value_labels(option: dict[str, Any]) -> None:
     added: list[dict[str, Any]] = []
     zero_dim: str | None = None
     for n, members in enumerate(groups):
-        if any("label" in one or one.get("silent") is True for one in members):
+        if any("label" in one or one.get("silent") is True or not value_field(one) for one in members):
             continue
         fields = [value_field(one) for one in members]
         dim = _free_dim((LABEL_DIM if len(members) == 1 else TOTAL_DIM).format(n=n), dims, source)

@@ -355,7 +355,8 @@ A bar chart shows the number of every bar without the config asking for it (tap#
 - An unstacked bar series, or the only member of a stack, gets `label: {show, position, formatter}`. The text is computed on the server into one more dataset dimension (`_label_<n>`) and read by the template `{@_label_<n>}`: digits grouped, at most two decimals, and empty for zero or no value, so an empty bar draws no label.
 - A stack of two or more series gets one more bar series on the same stack, of height zero (a `_zero` dimension), nameless, `silent`, out of the tooltip, whose label reads the stack's total from `_total_<n>`. The members get no label of their own.
 - `position` is `top`, or `right` when the category axis is the y axis.
-- A series that sets its own `label`, or is `silent`, is left alone, and so is every member of its stack. That is how a bar drawn as a band opts out.
+- A series that sets its own `label`, or is `silent`, is left alone, and so is every member of its stack. That is how a bar drawn as a band opts out. A bar series that draws inline `data` instead of a dataset field gets no label, and neither does a stack it belongs to: there is no row value to read.
+- A stack's total is of all its members, computed on the server. Hiding a member through the legend does not change the number shown (review of PR# 2100; recomputing it in the browser is tracked in the mop-up issue).
 - Labels that would overlap are hidden by ECharts (`labelLayout.hideOverlap`).
 - A dimension the panel adds never replaces a field of the rows: a name a row already uses is lengthened with underscores until it is free. The total's series takes `xAxisIndex`, `yAxisIndex` and the bar width and gap keys from its stack's first member, so it sits on the same axes and in the same slot.
 

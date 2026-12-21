@@ -570,6 +570,14 @@ class TestBarValueLabels:
         ]
         option = build_option(self.ROWS, _cfg(option={**BAR, "series": band})).option
         assert len(option["series"]) == 2 and all("label" not in s for s in option["series"])
+        inline = [
+            {"type": "bar", "stack": "s", "data": [1, 2, 3, 4], "label": {"show": False}},
+            {"type": "bar", "stack": "s", "encode": {"x": "k", "y": "n"}},
+        ]
+        option = build_option(self.ROWS, _cfg(option={**BAR, "series": inline})).option
+        assert len(option["series"]) == 2 and "label" not in option["series"][1]
+        alone = [{"type": "bar", "data": [1, 2, 3, 4]}]  # no dataset field to read: nothing is added
+        assert build_option(self.ROWS, _cfg(option={**BAR, "series": alone})).option["series"] == alone
 
     @pytest.mark.spec("req-web-panels-chart-value-labels-5")
     def test_a_row_field_named_like_an_added_dimension_is_kept(self):
