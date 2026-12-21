@@ -4,5 +4,6 @@
 
 | Bucket | Count |
 | --- | ---: |
-| unbuilt | 18 |
+| unbuilt | 25 |
+| retired | 1 |
 | 0-ACID (payable) | 0 |
