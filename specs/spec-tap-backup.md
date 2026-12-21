@@ -235,7 +235,7 @@ and passkey registrations even when it holds no secrets. How the archive is stag
 | req-tap-backup-command-1 | Runs Without Django | Proposed | `python -m tap.backup create` succeeds in an environment where `django.setup()` would fail (plugin import error), given every required declaration and a reachable database. | |
 | req-tap-backup-command-2 | Wrapper Is Thin | Proposed | `manage.py backup` delegates to `tap.backup` with the same arguments and adds no behaviour. | |
 | req-tap-backup-command-3 | Private By Mode | Proposed | The output directory is `0700` and the archive `0600` on creation. | |
-| req-tap-backup-command-4 | Ignored By Git | Proposed | `.tap-backups/` is in `.gitignore`. | |
+| req-tap-backup-command-4 | Ignored By Git | Proposed | `.tap-backups/` and `.tap-restore-staging/` are in `.gitignore`. | |
 | req-tap-backup-command-5 | Owner Password From The Volume | Proposed | On an initialized installation whose deploy-config `DATABASE_URL` still carries the bootstrap password, `create` connects with the owner password kept in the installation volume, and that password appears in no output, log or archive member. | The case the first version of this spec missed |
 
 ### Required Declarations
@@ -265,7 +265,12 @@ refused, because a secret value never sits in an unencrypted archive.
 The secret key is read from where the boot record declares it
 ([`req-tap-bake-identity-declared`](spec-tap-baked-instance.md#the-record-declares-the-identity)): the
 installation volume for `mint`, the secret store for a pointer, and the environment for
-`environment`. Leaving it out costs little. TAP uses the key only to sign (sessions, signed paging
+`environment`. For a pointer, `--secret-key` alone governs the envelope the pointer names, whatever
+`--secrets` says: `exclude` omits that envelope (recorded `omitted, by: --secret-key exclude`) even
+under `--secrets include`, and `include` carries it inside the encrypted archive. A pointer to a
+remote store carries only its pointer envelope, whose value stays in that store; a pointer to the
+local secrets root carries the envelope that holds the key. The key is never written to the
+installation volume. Leaving it out costs little. TAP uses the key only to sign (sessions, signed paging
 cursors, Django's signed tokens), and nothing at rest is encrypted under it. A restore without it
 starts with a key minted afresh where the record declares `mint`. Every login session and every
 outstanding signed link is then invalid, and no stored data is lost.
@@ -277,7 +282,7 @@ outstanding signed link is then invalid, and no stored data is lost.
 | req-tap-backup-declarations-1 | None Defaulted | Proposed | `create` missing any of `--reason`, `--mode`, `--secret-key`, `--secrets`, or a password source or `--no-password`, exits non-zero naming every missing declaration, before connecting to the database. | |
 | req-tap-backup-declarations-2 | Secrets Need A Password | Proposed | `--no-password` together with `--secrets include` or `--secret-key include` is refused before anything is written. | |
 | req-tap-backup-declarations-3 | Declarations Recorded | Proposed | The manifest's `acquisition` block records the value of every declaration, and records only whether a password was given, never the password. | |
-| req-tap-backup-declarations-4 | Key From Its Declared Source | Proposed | For each of the three secret-key declarations (`mint`, a pointer, `environment`), `--secret-key include` captures the key settings would use, and `exclude` leaves no copy of it in any member. | |
+| req-tap-backup-declarations-4 | Key From Its Declared Source | Proposed | For `mint` and `environment`, `--secret-key include` captures the key settings would use; for a pointer, the pointed-to envelope travels exactly when `--secret-key include` is given; `--secret-key exclude` leaves no copy of the key in any member, including under `--secrets include` with a key pointer into the local secrets root. | |
 
 ### Output And Packing
 ----
@@ -557,9 +562,9 @@ its entrypoint or its compose files read, and gives it one class:
 | Class | Captured | Example |
 | --- | --- | --- |
 | `setting` | Its value | `TAP_BOOT_PROFILE`, `TAP_BASE_URL`, `TAP_FIRST_ADMIN_LINK` |
-| `wiring` | Its value, marked as host wiring that restore prepare shows and lets the operator change | `TAP_INSTALLATION_DIR`, `TAP_FILES_ROOT`, `TAP_PLUGIN_DATA_ROOT`, published ports |
+| `wiring` | Its value, marked as host wiring that restore prepare shows and lets the operator change | `TAP_INSTALLATION_DIR`, `TAP_FILES_ROOT`, `TAP_PLUGIN_DATA_ROOT`, published ports, `DATABASE_URL` with its password removed |
 | `secret` | Its value only under the matching declaration (`SECRET_KEY` under `--secret-key include`, any other secret under `--secrets include`), only inside an encrypted archive, and only in its own member, `env/secrets.env`, which is streamed into the packer and never staged, like every secret member ([`req-tap-backup-output`](#output-and-packing)) | `SECRET_KEY` under `secret_key: environment` |
-| `minted` | Never: the initializer mints it again on restore (owner ruling 2026-12-20, "regenerate on a restore") | the owner and search role passwords |
+| `minted` | Never: the initializer mints it again on restore (owner ruling 2026-12-20, "regenerate on a restore") | the owner and search role passwords, including the password inside `DATABASE_URL` |
 | `runtime` | Never: set by the platform, by TAP for its own processes, or as the backup tool's own inputs (an archive never holds the password that opens it) | `HOSTNAME`, `PATH`, the initializer's hand-off, `TAP_BACKUP_PASSWORD`, `TAP_BACKUP_DIR` |
 
 **An unclassified variable fails.** Before writing anything, `create` refuses any variable in the
@@ -577,6 +582,7 @@ are read today, and the registry is new work.
 | req-tap-backup-env-2 | Unclassified Fails | Proposed | A `TAP_`-prefixed variable that the registry does not name makes `create` exit non-zero naming it, before any member is written. | |
 | req-tap-backup-env-3 | Registry Guarded | Proposed | A new `os.environ` read of an unregistered `TAP_` name in `tap/` or a `tap_*` app fails the guard suite, naming the file and line. | |
 | req-tap-backup-env-5 | Secret Variables Never Staged | Proposed | With `--secret-key include` under `secret_key: environment`, `SECRET_KEY` appears only in the encrypted `env/secrets.env` member, no file written during `create` holds it in plaintext, and restore prepare writes the resulting `.env` mode `0600`. | |
+| req-tap-backup-env-7 | Database URL Without Password | Proposed | `env/tap.env` carries `DATABASE_URL` with no password component, whether the URL's password is the bootstrap password or, under `environment` declarations, the live one; restore prepare requires the new host's bootstrap URL through `--set`. | |
 | req-tap-backup-env-6 | Backup Inputs Not Captured | Proposed | With `TAP_BACKUP_PASSWORD` and `TAP_BACKUP_DIR` set, `create` neither refuses them as unclassified nor captures either in any member. | |
 | req-tap-backup-env-4 | No Secret Unless Declared | Proposed | With `--secrets exclude` and `--secret-key exclude`, `env/tap.env` holds no `secret` or `minted` variable and nothing the credential-pattern scanner flags. | |
 
@@ -1084,15 +1090,26 @@ In order, it:
 7. Writes the installation volume's `identity.json` with status `restore-pending`, **last**: to a
    temporary name, then renamed into place, so the initializer never finds a pending identity whose
    inputs are incomplete. It carries the archived grid id (a new one for `--as-clone`), the archive
-   digest, the mode, whether `--replace` and `--force` were given, and the secret key when it was
-   included (never for a clone). It carries no role password.
+   digest, the mode, whether `--replace` and `--force` were given, and the secret key only when it was
+   included and the record declares `secret_key: "mint"` (never for a clone). A pointer's key stays in
+   its store, and an environment key goes only into `.env` (step 3): neither is ever kept on the volume
+   ([`req-tap-bake-identity-declared`](spec-tap-baked-instance.md#the-record-declares-the-identity)). It
+   carries no role password. `identity.json` and every minted secret are written mode `0600`, and
+   their directories `0700`.
 
-A restore prepare interrupted before step 7 leaves no pending identity, so no start acts on what it
-wrote. Running it again with `--replace` overwrites the `.env`, profile, envelopes and inbox it had
-written.
+**An interrupted restore prepare never becomes a new installation.** Before step 3, restore prepare
+writes `restore-preparing.json` to the installation volume, naming the archive digest. It removes the
+marker only after step 7 has published the pending identity. The initializer refuses any start that
+finds the marker, naming it ([`req-tap-bake-initializer`](spec-tap-baked-instance.md#one-initializer-per-installation)).
+So a pristine target left by an interrupted restore prepare is never seeded or initialized as a new
+installation. Running restore prepare again with `--replace` overwrites the `.env`, profile, envelopes,
+inbox and marker it had written.
 
 **It writes no plaintext outside the target.** Decryption and extraction happen only in a staging
-directory it creates inside the deploy directory, mode `0700`. That directory is removed on success
+directory named `.tap-restore-staging/` inside the deploy directory, mode `0700`. A deploy directory
+that is a git work tree must ignore that name: restore prepare checks it with `git check-ignore` and
+refuses before decrypting when it is not ignored, so plaintext left by a killed run cannot be
+committed. That directory is removed on success
 and on failure, and nothing is written under `/tmp` or `TMPDIR`, as for `create`
 ([`req-tap-backup-output`](#output-and-packing)).
 
@@ -1103,7 +1120,14 @@ or `environment` for either), `--as-clone` refuses before writing anything. It n
 because that record would bind the clone to its source's grid id or key through the record or the
 restored `.env`. Such a clone needs its own record.
 
-**A restore honours every declaration.** Under `--as-restore`:
+**A record that declares `environment` for both fields is refused.** Such a record never runs the
+initializer ([`req-tap-bake-initializer`](spec-tap-baked-instance.md#one-initializer-per-installation),
+as built), so no restore road would load the dump, and the start would migrate an empty database and
+serve a new, empty instance. Restore prepare refuses it for `--as-restore` and `--as-clone` before
+writing anything, naming both fields. Restoring such an installation needs the entrypoint to run the
+initializer whenever the installation volume holds a pending identity, which is not specified yet.
+
+**A restore honours every other declaration.** Under `--as-restore`:
 - `grid_id: "mint"` takes the grid id from the pending identity;
 - a named grid id must equal the archived one;
 - `grid_id: "environment"` takes `TAP_GRID_ID` from the restored `.env`, which must equal the archived
@@ -1118,6 +1142,14 @@ are recorded in the pending identity. That lets the initializer recognise the da
 to replace, and connect to it with that identity's owner password. Activation re-keyed the role
 away from the bootstrap password, and the pending identity holds no password of its own.
 
+Every host file restore prepare replaces (`.env`, the boot profile, secret envelopes and minted
+secrets) is kept beside the original as `<name>.replaced-<old activation id>`, never deleted.
+`restore-prepare --rollback` puts every one of them back, with the moved-aside identity. Together with
+the initializer's rollback of the database and the owner role
+([`req-tap-bake-restore`](spec-tap-baked-instance.md#restoring-an-installation)), a replace that fails
+at any phase before Finish leaves the old installation able to start as it was. After Finish
+completes, the replace is done, and the old database is dropped.
+
 Nothing here touches the database. The initializer does all of that, under its lock.
 
 #### Acceptance Criteria
@@ -1129,10 +1161,11 @@ Nothing here touches the database. The initializer does all of that, under its l
 | req-tap-backup-restore-prepare-3 | Pending Identity | Proposed | After restore prepare, `identity.json` has status `restore-pending`, the archived grid id, and no role password. | |
 | req-tap-backup-restore-prepare-4 | Replace Is Explicit | Proposed | Restore prepare refuses an existing `.env` or identity without `--replace`; with it, the old identity is kept beside the new one, not deleted. | |
 | req-tap-backup-restore-prepare-5 | Clone Record Checked | Proposed | `--as-clone` with a record that declares anything but `mint` for `grid_id` or `secret_key` (a named id, a pointer, or `environment`) refuses before writing anything, naming each field. | |
-| req-tap-backup-restore-prepare-9 | Environment Declarations Restore | Proposed | `--as-restore` of a record declaring `environment` for both fields yields a `.env` whose `TAP_GRID_ID` is the archived grid id and whose `SECRET_KEY` comes from the archive or `--secret-key-file`; with neither key source it refuses before writing anything. | |
+| req-tap-backup-restore-prepare-9 | Environment Declarations Restore | Proposed | `--as-restore` of a record declaring `environment` for one field yields a `.env` whose `TAP_GRID_ID` (for `grid_id`) is the archived grid id, or whose `SECRET_KEY` (for `secret_key`) comes from the archive or `--secret-key-file`; with neither key source it refuses before writing anything. | One case per field |
+| req-tap-backup-restore-prepare-10 | Both Environment Refused | Proposed | `--as-restore` and `--as-clone` of a record declaring `environment` for both fields refuse before writing anything, naming both fields. | |
 | req-tap-backup-restore-prepare-6 | Envelopes Land Where Boot Reads | Proposed | On a fresh host, after restore prepare and a start, a disk envelope and a pointer envelope from the archive are each loaded by the secrets loader from the restored secrets root. | |
-| req-tap-backup-restore-prepare-8 | Identity Published Last | Proposed | Killing restore prepare at each step before the last leaves no `restore-pending` identity, and a start of the stack then refuses rather than restoring. | One case per step |
-| req-tap-backup-restore-prepare-7 | No Plaintext Left Behind | Proposed | Restore prepare of an encrypted archive writes nothing under `/tmp` or `TMPDIR`, and a run killed mid-decryption leaves plaintext only in its marked staging directory inside the deploy directory. | |
+| req-tap-backup-restore-prepare-8 | Identity Published Last | Proposed | Killing restore prepare at each step before the last leaves no `restore-pending` identity and leaves the in-progress marker, and a start of the stack then refuses on the marker: it neither restores nor initializes a new installation. | One case per step |
+| req-tap-backup-restore-prepare-7 | No Plaintext Left Behind | Proposed | Restore prepare of an encrypted archive writes nothing under `/tmp` or `TMPDIR`; a run killed mid-decryption leaves plaintext only in `.tap-restore-staging/` inside the deploy directory; and in a git work tree that does not ignore that name, it refuses before decrypting. | |
 
 ### Restore
 ----
