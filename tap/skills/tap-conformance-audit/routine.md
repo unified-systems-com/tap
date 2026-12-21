@@ -27,9 +27,9 @@ The maintainer's later rulings on how it files and reads (2026-12-20, on tap#208
 - A report over GitHub's comment limit is split into parts ("c yes"); private repositories are skipped and counted
   ("a yes"); an issue closed as a duplicate is ignored when matching ("c yes").
 - Which plugins are products: "the only products we've got are git-serious and the fedramp playground and samsite".
-  Step 3 names those repositories. The maintainer has since approved a required `kind` field in `tap-plugin.toml`
-  (unified-systems-com/tap#2087): once it lands, the routine slices by each repository's declared `kind` and this
-  list is removed. Until then the list holds.
+  Those repositories carry the organisation's `tap-product` topic, and the routine reads the topic, never a list:
+  "let's backlog this as a manifest edit and go with the repo tags for now instead". A declared `kind` field in
+  `tap-plugin.toml` (unified-systems-com/tap#2087, backlogged) may replace the topic later.
 
 ## The rules that hold for the whole run
 
@@ -101,10 +101,11 @@ file or anywhere in core, and none is to be written down. List the organisation'
 (`gh repo list` stops at 30 by default; the REST listing below pages to the end):
 
 ```bash
-gh api --paginate 'orgs/unified-systems-com/repos?type=all&per_page=100' --jq '.[] | select(.topics | index("tap-plugin")) | [.name, .archived, .visibility] | @tsv'
+gh api --paginate 'orgs/unified-systems-com/repos?type=all&per_page=100' --jq '.[] | select(.topics | index("tap-plugin")) | [.name, .archived, .visibility, (.topics | index("tap-product") != null)] | @tsv'
 ```
 
-`per_page=100` is GitHub's maximum page size, not a cap: `--paginate` follows every page. For each row:
+`per_page=100` is GitHub's maximum page size, not a cap: `--paginate` follows every page. The last column says whether
+the repository also carries the `tap-product` topic; Step 3 slices by it. For each row:
 
 - **archived:** skip it, and name it in the run summary as skipped because archived.
 - **not public:** skip it, and count it in the summary without naming it. tap's issues are public, and a private
@@ -149,18 +150,15 @@ skill describes, over the tap clone and every fleet clone. In particular:
 
 - **Per-slice parallel read-only reviewers**, the skill's three slices: (1) instance and project plugins and any
   generator or fixture producer behind them; (2) vendor plugins; (3) substrate plugins (`*_core` slugs) plus tap core
-  changes in the Step 2e window. Each fleet repository goes in exactly one slice, by its name, never by reading what
-  it ships:
-  - **slice 1, the products** (the maintainer's list, above): `git-serious-tap`, `git-serious-double-tap`,
-    `rampart-20x-playground-tap` and `samsite-tap`;
-  - **slice 3, the substrates:** a name ending in `-core-tap`;
+  changes in the Step 2e window. Each fleet repository goes in exactly one slice, from its topics and name (Step 2b),
+  never by reading what it ships:
+  - **slice 1, the products:** a repository carrying the `tap-product` topic;
+  - **slice 3, the substrates:** otherwise, a name ending in `-core-tap` (an interim reading of the skill's `*_core`
+    slugs, until substrates are tagged or declared too);
   - **slice 2:** every other fleet repository.
 
-  This name-based split is interim: it gives way to the declared `kind` when tap#2087 lands.
-
-  A product named above that is not in the fleet (renamed, archived, made private or untagged) is reported in the
-  summary by name, not searched for. A slice may be split across several reviewers when it is large; no repository is
-  read by none.
+  An empty slice 1 is reported in the summary, not filled by guessing. A slice may be split across several reviewers
+  when it is large; no repository is read by none.
 - Each reviewer is a subagent briefed with: the catalogue (the spec), the skill's detection method, the skill's
   output format, the list of checkout paths in its slice with their SHAs, and the untrusted-content rule above. It is
   read-only: it reads and greps the checkouts, and it runs no command that writes, executes repository code, or
@@ -319,7 +317,7 @@ a file. It holds:
   child epics created, and sub-issue attaches refused, with the issue numbers in each bucket (in dry-run: what file
   mode would have done);
 - **repositories read**, each with its SHA and whether it was confirmed equal to origin/main; archived repositories
-  skipped, by name; non-public repositories skipped, by count; any named product missing from the fleet; and
+  skipped, by name; non-public repositories skipped, by count; the slice each repository was put in; and
   everything that **could not be read**, with why;
 - **reviewers run**: each reviewer's slice, its repositories, and its spot-read
   (`repo:path:line`, matched or not);
