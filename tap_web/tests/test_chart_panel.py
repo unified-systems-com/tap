@@ -530,7 +530,7 @@ class TestSeriesBy:
 class TestBarValueLabels:
     """req-web-panels-chart-value-labels: every bar carries its number unless the config says otherwise."""
 
-    ROWS = [{"k": "a", "n": 3}, {"k": "b", "n": 0}, {"k": "c", "n": 1234.5}, {"k": "d", "n": None}]
+    ROWS: list[dict[str, Any]] = [{"k": "a", "n": 3}, {"k": "b", "n": 0}, {"k": "c", "n": 1234.5}, {"k": "d", "n": None}]
     SB = {"category": "sev", "series": "tool", "value": "c"}
 
     @pytest.mark.spec("req-web-panels-chart-value-labels-1")
