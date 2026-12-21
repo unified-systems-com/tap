@@ -88,8 +88,15 @@ def test_one_pg_dump_invocation_site() -> None:
             "postgres://tap:leak-canary@db:5432/tap?sslmode=verify-full",
             "postgres://tap@db:5432/tap?sslmode=verify-full",
         ),
-        ("postgres://tap@db/tap", "postgres://tap@db/tap"),
-        ("postgres://db:5432/tap?host=/var/run/postgresql", "postgres://db:5432/tap?host=/var/run/postgresql"),
+        ("postgres://tap@db/tap", "postgres://tap@db:5432/tap"),
+        ("postgres://u@db:5432/tap?host=/var/run/postgresql", "postgres://u@db:5432/tap?host=/var/run/postgresql"),
+        # The snapshot's defaults, kept: a URL naming no host, user or port meant localhost, postgres, 5432.
+        ("postgresql:///tap", "postgresql://postgres@localhost:5432/tap"),
+        # A password given as a query option overrides the userinfo one in libpq, and never reaches argv.
+        (
+            "postgres://tap:other@db:5432/tap?password=leak-canary&sslmode=require",
+            "postgres://tap@db:5432/tap?sslmode=require",
+        ),
     ],
 )
 def test_connection_keeps_options_and_moves_the_password(url: str, dsn: str) -> None:

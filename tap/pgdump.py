@@ -16,7 +16,7 @@ import subprocess  # nosec B404 — fixed argv: the resolved pg_dump / pg_restor
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 
 class DumpError(RuntimeError):
@@ -32,22 +32,37 @@ class Connection:
 
 
 def connection(database_url: str | None) -> Connection:
-    """``database_url`` as a ``--dbname`` connection URI without its password, and a ``PGPASSWORD`` overlay.
+    """``database_url`` as a ``--dbname`` connection URI without any password, and a ``PGPASSWORD`` overlay.
 
-    The URI keeps the user, host, port, database and every query option (``sslmode``, a socket directory),
-    so libpq honours them exactly as it would the full URL; only the password moves to the environment.
+    The URI keeps the database and every query option (``sslmode``, a socket directory), so libpq honours
+    them as it would the full URL. A password moves to the environment wherever the URL carries it: in
+    the userinfo or as a ``password`` query option, which libpq lets override the userinfo, so that one
+    wins here too. Where the URL names no host, user or port (and no query option does), the snapshot's
+    long-standing defaults are kept explicitly: ``localhost``, ``postgres``, ``5432``.
     """
     if not database_url:
         raise DumpError("DATABASE_URL is not set")
     parsed = urlsplit(database_url)
     if not parsed.path or parsed.path == "/":
         raise DumpError("DATABASE_URL has no database name")
-    userinfo, at, hostport = parsed.netloc.rpartition("@")
-    user = userinfo.partition(":")[0]
-    netloc = f"{user}@{hostport}" if at and user else hostport
-    dsn = urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
-    env = {"PGPASSWORD": unquote(parsed.password)} if parsed.password else {}
-    return Connection(("--dbname", dsn), env)
+    options = parse_qsl(parsed.query, keep_blank_values=True)
+    query_passwords = [value for key, value in options if key == "password"]
+    kept = [(key, value) for key, value in options if key != "password"]
+    keys = {key for key, _ in kept}
+    userinfo, _, hostport = parsed.netloc.rpartition("@")
+    user = userinfo.partition(":")[0] or ("" if "user" in keys else "postgres")
+    if not hostport and "host" not in keys and "hostaddr" not in keys:
+        hostport = "localhost"
+    if hostport and parsed.port is None and "port" not in keys:
+        hostport = f"{hostport}:5432"
+    netloc = f"{user}@{hostport}" if user else hostport
+    query = urlencode(kept, safe="/:", quote_via=quote)
+    dsn = urlunsplit((parsed.scheme, netloc, parsed.path, query, parsed.fragment))
+    if query_passwords:
+        password: str | None = query_passwords[-1]
+    else:
+        password = unquote(parsed.password) if parsed.password else None
+    return Connection(("--dbname", dsn), {"PGPASSWORD": password} if password else {})
 
 
 def _binary(name: str) -> str:
