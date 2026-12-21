@@ -614,7 +614,9 @@ initializer; with a copied identity, as relations with no stamp from this instal
 
 **The pending identity.** Restore prepare writes `identity.json` with status `restore-pending`. It
 holds the archived grid id, the archive digest, the mode, whether `--replace` and `--force` were
-declared, the activation id of any identity it moved aside under `--replace`, and the secret key when
+declared, the activation id and file name of any identity it moved aside under `--replace` (the initializer
+connects with that identity's owner password to replace the database it served, because the
+bootstrap password no longer works there), and the secret key when
 the archive included one. It holds no role password, and no activation id of its own. Included minted
 secrets are already in the volume's `secrets/`. The dump and the file members wait in a restore inbox
 on the volume.
@@ -626,7 +628,10 @@ seed ([`req-tap-bake-initializer`](#one-initializer-per-installation)):
    backup spec's version gate. Nothing has been written yet, so a refusal leaves every store as
    restore prepare left it.
 2. **Replace, only when declared.** Under `--replace`, the database is accepted only if its stamp
-   names the activation id restore prepare moved aside. The initializer then drops and recreates it.
+   names the activation id restore prepare moved aside. The initializer renames it aside
+   (`<database>_replaced_<old activation id>`) and creates an empty database under the name. A refusal
+   or a failed load before Finish completes renames it back. It is dropped only after Finish has
+   completed, so a replace never leaves the operator with neither installation.
    A file root is touched only when the archive carries that component, and only at the path the
    restored environment names for it. Its existing contents are moved into `.tap-replaced-<activation
    id>/` inside the root, never deleted, before the archive's files are staged. A root the archive
@@ -639,7 +644,8 @@ seed ([`req-tap-bake-initializer`](#one-initializer-per-installation)):
 5. **Activate as a restore.** Mint a new activation id and new owner and search role passwords, and
    store them as `pending` before applying them. Keep the archived grid id; the record's grid-id
    declaration is checked against it exactly as `check_grid_id` checks a named id, so a `mint`
-   declaration adopts it and a named id must equal it. Mint a secret key only where the record
+   declaration adopts it, a named id must equal it, and an `environment` declaration's `TAP_GRID_ID`
+   must equal it. Mint a secret key only where the record
    declares `mint` and none was carried. Leave carried minted secrets as they are, and mint any the
    record declares that were not carried. Re-key the owner role and write the stamp
    (`tap-installation:<new activation id> grid:<archived grid id>`). Mark the identity `active` and
@@ -668,6 +674,8 @@ under `mint` the initializer reads the grid id from the volume, and the restore 
 | req-tap-bake-restore-2 | Grid Id Kept, Roles Re-keyed | Proposed | After the restore road, the grid id equals the archive's, and the owner and search role passwords differ from the source's and match the new identity. | |
 | req-tap-bake-restore-3 | Interrupted Restore Resumes | Proposed | Killing the initializer during each phase of the restore road in turn, then restarting it, yields the same installation as an uninterrupted restore, with no value minted twice. | One case per phase |
 | req-tap-bake-restore-4 | Replace Only Its Own | Proposed | Under `--replace`, a database stamped by the identity restore prepare moved aside is replaced; a database stamped by any other activation is refused, and nothing is dropped. A file root the archive omitted keeps its contents, and a replaced root's old contents are kept in `.tap-replaced-<activation id>/`. | |
+| req-tap-bake-restore-8 | Replace Keeps The Old Database | Proposed | Under `--replace`, a load that fails part-way leaves the old database restored under its own name, with its own stamp, and the moved-aside identity able to start it. | |
+| req-tap-bake-restore-9 | Replace Authenticates | Proposed | On an activated installation whose owner role no longer accepts the bootstrap password, the restore road under `--replace` connects with the moved-aside identity's owner password, and never prints it. | |
 | req-tap-bake-restore-7 | No Fallback | Proposed | A restore refused at any phase, or interrupted after its load began and then restarted, never runs the full initialization: the start stops, naming why, or resumes as a restore with the archived grid id. | |
 | req-tap-bake-restore-5 | Gate Before Writes | Proposed | A version-gate refusal leaves the database, the file roots and the pending identity exactly as restore prepare left them. | |
 | req-tap-bake-restore-6 | Mint Record Restores | Proposed | A byte-identical record declaring `grid_id: "mint"` and `secret_key: "mint"` restores to the archived grid id, and to the archived key when it was included. | |

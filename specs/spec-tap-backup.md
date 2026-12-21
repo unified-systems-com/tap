@@ -93,7 +93,7 @@ read it. So each one is stated on every run, and none has a default (owner rulin
 | req-tap-backup-env | [Environment](#environment) | Proposed | Every registered TAP variable, as a compose `.env`; an unregistered one fails `create` |
 | req-tap-backup-installation | [Installation Volume](#installation-volume) | Proposed | Grid id and activation facts; secret key and minted secrets only when declared; never role passwords |
 | req-tap-backup-file-store | [File Store](#file-store) | Proposed | The OCFL storage root, copied object by object after the database snapshot |
-| req-tap-backup-plugin-data | [Plugin Data](#plugin-data) | Proposed | `state` directories in; `cache` directories omitted by default; live mode needs a consistent-copy hook |
+| req-tap-backup-plugin-data | [Plugin Data](#plugin-data) | Proposed | `state` directories in; `cache` directories omitted by default; live mode needs a consistent-copy method |
 | req-tap-backup-plugins | [Plugins That Cannot Be Downloaded](#plugins-that-cannot-be-downloaded) | Proposed | Classify every plugin; vendor source for what a pin cannot reproduce; never execute plugin code |
 | req-tap-backup-secrets | [Secrets](#secrets) | Proposed | Inventory always; values only with `--secrets include`, under a password; pointer envelopes recorded as pointers |
 | req-tap-backup-secrets-encryption | [Secret Encryption](#secret-encryption) | Retired | Replaced 2026-12-20 by `req-tap-backup-encryption`: the whole archive is encrypted |
@@ -324,10 +324,10 @@ removes them only if they carry the tool's marker.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-backup-output-1 | Staging Inside | Proposed | During `create`, every file the tool writes lies under the output directory; nothing is written under `/tmp` or `TMPDIR`. | |
-| req-tap-backup-output-2 | Nothing Half-Written | Proposed | A `create` that fails at any step leaves neither a `.partial` file nor a staging directory, and never a file under the archive's final name. | One case per component |
+| req-tap-backup-output-2 | Nothing Half-Written | Proposed | A `create` that fails at any step leaves neither a `.partial` file nor a staging directory, and never a new archive under the final name; a previous archive kept under `--replace` stays under its name (`-output-4`). | One case per component |
 | req-tap-backup-output-3 | Secrets Never Staged | Proposed | With `--secrets include`, no file written during `create` contains a secret value in plaintext. | |
 | req-tap-backup-output-4 | Replace Is Explicit | Proposed | `create` refuses an existing name without `--replace`; with it, a `create` that fails at any step, including writing the sidecar, leaves the previous archive and sidecar intact under their names. | |
-| req-tap-backup-output-6 | Archive Published Last | Proposed | A failure while writing or renaming the sidecar leaves no file under the archive's final name, with or without `--replace`. | |
+| req-tap-backup-output-6 | Archive Published Last | Proposed | A failure while writing or renaming the sidecar leaves no new archive under the final name: without `--replace` that name is empty, and with it the previous archive and sidecar are back under their names. | |
 | req-tap-backup-output-5 | Compressed Before Encrypted | Proposed | The encrypted payload decrypts to a zstd stream, and that stream decompresses to the tar. | |
 
 ### The Manifest
@@ -558,9 +558,9 @@ its entrypoint or its compose files read, and gives it one class:
 | --- | --- | --- |
 | `setting` | Its value | `TAP_BOOT_PROFILE`, `TAP_BASE_URL`, `TAP_FIRST_ADMIN_LINK` |
 | `wiring` | Its value, marked as host wiring that restore prepare shows and lets the operator change | `TAP_INSTALLATION_DIR`, `TAP_FILES_ROOT`, `TAP_PLUGIN_DATA_ROOT`, published ports |
-| `secret` | Its value only under the matching declaration: `SECRET_KEY` under `--secret-key include`, any other secret under `--secrets include`, and only inside an encrypted archive | `SECRET_KEY` under `secret_key: environment` |
+| `secret` | Its value only under the matching declaration (`SECRET_KEY` under `--secret-key include`, any other secret under `--secrets include`), only inside an encrypted archive, and only in its own member, `env/secrets.env`, which is streamed into the packer and never staged, like every secret member ([`req-tap-backup-output`](#output-and-packing)) | `SECRET_KEY` under `secret_key: environment` |
 | `minted` | Never: the initializer mints it again on restore (owner ruling 2026-12-20, "regenerate on a restore") | the owner and search role passwords |
-| `runtime` | Never: set by the platform or by TAP for its own processes | `HOSTNAME`, `PATH`, the initializer's hand-off |
+| `runtime` | Never: set by the platform, by TAP for its own processes, or as the backup tool's own inputs (an archive never holds the password that opens it) | `HOSTNAME`, `PATH`, the initializer's hand-off, `TAP_BACKUP_PASSWORD`, `TAP_BACKUP_DIR` |
 
 **An unclassified variable fails.** Before writing anything, `create` refuses any variable in the
 environment that looks like TAP's (`TAP_*`, and the names Django and the database read) and is not
@@ -576,6 +576,8 @@ are read today, and the registry is new work.
 | req-tap-backup-env-1 | Every Registered Variable | Proposed | `env/tap.env` holds every `setting` and `wiring` variable set in the environment at capture, and `wiring` ones are marked. | |
 | req-tap-backup-env-2 | Unclassified Fails | Proposed | A `TAP_`-prefixed variable that the registry does not name makes `create` exit non-zero naming it, before any member is written. | |
 | req-tap-backup-env-3 | Registry Guarded | Proposed | A new `os.environ` read of an unregistered `TAP_` name in `tap/` or a `tap_*` app fails the guard suite, naming the file and line. | |
+| req-tap-backup-env-5 | Secret Variables Never Staged | Proposed | With `--secret-key include` under `secret_key: environment`, `SECRET_KEY` appears only in the encrypted `env/secrets.env` member, no file written during `create` holds it in plaintext, and restore prepare writes the resulting `.env` mode `0600`. | |
+| req-tap-backup-env-6 | Backup Inputs Not Captured | Proposed | With `TAP_BACKUP_PASSWORD` and `TAP_BACKUP_DIR` set, `create` neither refuses them as unclassified nor captures either in any member. | |
 | req-tap-backup-env-4 | No Secret Unless Declared | Proposed | With `--secrets exclude` and `--secret-key exclude`, `env/tap.env` holds no `secret` or `minted` variable and nothing the credential-pattern scanner flags. | |
 
 ### Installation Volume
@@ -654,16 +656,20 @@ plugin.
 
 A `state` directory may hold a live SQLite database or another file a plugin writes in place. In
 `maintenance` mode the plugin's processes are stopped, so a file copy is consistent. In `live` mode, a
-`state` directory is taken only through a consistent-copy hook the plugin declares (for SQLite, the
-online backup API). A plugin that declares a `state` directory with no hook is refused in `live` mode,
-by name, and the operator chooses `maintenance` or `--skip plugin-data`.
+`state` directory is taken only through a consistent-copy method the plugin declares in the
+directory's description file. The method is a name from a fixed list that TAP implements, today
+`sqlite`: TAP copies the declared database file through SQLite's online backup API. The declaration is
+data. TAP runs its own copier and never imports or runs plugin code
+([`req-tap-backup-plugins`](#plugins-that-cannot-be-downloaded)). A plugin that declares a `state`
+directory with no such method is refused in `live` mode, by name, and the operator chooses
+`maintenance` or `--skip plugin-data`.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-backup-plugin-data-1 | State In, Cache Out | Proposed | Every `state` directory is in the archive, and every `cache` directory is `omitted, by: default` in the manifest. | |
-| req-tap-backup-plugin-data-2 | Live Needs A Hook | Proposed | In `live` mode, a plugin with a `state` directory and no consistent-copy hook makes `create` exit non-zero naming the plugin, before any member is written. | |
+| req-tap-backup-plugin-data-2 | Live Needs A Hook | Proposed | In `live` mode, a plugin with a `state` directory and no consistent-copy method makes `create` exit non-zero naming the plugin, before any member is written. | |
 
 ### Plugins That Cannot Be Downloaded
 ----
@@ -864,10 +870,10 @@ streaming-AEAD layout of Google Tink and of age, built here from FIPS-approved p
 | Part | Choice | Why |
 | --- | --- | --- |
 | Data key | A random 256-bit key, wrapped with AES-256-GCM under a key derived from the password | Changing the derivation parameters later re-wraps one small key; it never re-encrypts the payload |
-| Password derivation | PBKDF2-HMAC-SHA256, 16-byte random salt, **600,000 iterations** (proposed, for owner confirmation) | PBKDF2 is the FIPS-approved password-based KDF (NIST SP 800-132), and 600,000 is OWASP's current floor for SHA-256. **Failure impact:** each password guess costs one derivation, so fewer iterations make a stolen archive cheaper to brute-force. More cost each legitimate `create`, `verify` and restore one derivation, about a second at most (to be measured on the box). Argon2id and scrypt resist GPUs better but are not FIPS-approved ([`req-fips-crypto-bom-source`](spec-fips.md)) |
+| Password derivation | PBKDF2-HMAC-SHA256, 16-byte random salt, **600,000 iterations** (confirmed: George, Q305, 2026-12-20) | PBKDF2 is the FIPS-approved password-based KDF (NIST SP 800-132), and 600,000 is OWASP's current floor for SHA-256. **Failure impact:** each password guess costs one derivation, so fewer iterations make a stolen archive cheaper to brute-force. More cost each legitimate `create`, `verify` and restore one derivation, about a second at most (to be measured on the box). Argon2id and scrypt resist GPUs better but are not FIPS-approved ([`req-fips-crypto-bom-source`](spec-fips.md)) |
 | Payload key | HKDF-SHA256 from the data key and a per-archive random salt | One data key never encrypts two archives' payloads directly |
 | Cipher | AES-256-GCM per segment | Authenticated: a tampered segment fails instead of producing garbage. `openssl enc` is not used because it has no authenticated mode |
-| Segment size | **1 MiB of plaintext** (proposed, for owner confirmation) | **Failure impact:** memory held while encrypting or decrypting is one segment, and each segment adds a 16-byte tag, about 0.0015%. A smaller segment adds overhead; a much larger one holds more memory. A tampered archive is detected at the first bad segment, and nothing already read is trusted ([`req-tap-backup-safe-read`](#safe-archive-reading)) |
+| Segment size | **1 MiB of plaintext** (confirmed: George, Q305, 2026-12-20) | **Failure impact:** memory held while encrypting or decrypting is one segment, and each segment adds a 16-byte tag, about 0.0015%. A smaller segment adds overhead; a much larger one holds more memory. A tampered archive is detected at the first bad segment, and nothing already read is trusted ([`req-tap-backup-safe-read`](#safe-archive-reading)) |
 | Nonce | A 7-byte random prefix from the header, a 4-byte segment counter, and a 1-byte last-segment flag | No nonce repeats under one payload key. Reordered, dropped or appended segments, and a truncated archive, all fail. The counter allows 2^32 segments of 1 MiB (4 PiB) per archive |
 | Header | Format id, KDF name, iterations, salt, wrapped data key, HKDF salt, nonce prefix, segment size; written in clear and bound as associated data on every segment | Self-describing, so parameters can change without breaking old archives, and editing the header breaks decryption |
 | Library | `cryptography` (`PBKDF2HMAC`, `HKDF`, `AESGCM`), built against the system OpenSSL and its FIPS provider (`pyproject.toml`) | Already a dependency and under the FIPS crypto guard. Before the archive is called FIPS-protected, a check in the process confirms that the FIPS provider is the one in use |
@@ -958,7 +964,7 @@ Status: `Proposed`
 and each carries its capture time in the manifest. The database and the files are not captured
 atomically together, and the manifest says so rather than implying otherwise. What makes `live` safe
 is that the file store is write-once ([`req-tap-backup-file-store`](#file-store)) and that a plugin's
-mutable `state` is taken only through its consistent-copy hook ([`req-tap-backup-plugin-data`](#plugin-data)).
+mutable `state` is taken only through its consistent-copy method ([`req-tap-backup-plugin-data`](#plugin-data)).
 
 **`maintenance`.** The instance stops serving for the capture. This uses the stack's containers, not
 a mode inside the application (owner ruling 2026-12-20). A process inside the web container cannot
@@ -1061,7 +1067,8 @@ In order, it:
    archive digest against the one the operator supplies ([`req-tap-backup-integrity`](#member-hashes)).
    Without a digest it refuses, unless the operator passes `--trust-unanchored`, which is recorded.
 2. Reads the archive only through the checked reader ([`req-tap-backup-safe-read`](#safe-archive-reading)).
-3. Writes `env/tap.env` to the deploy directory's `.env` ([`req-tap-backup-env`](#environment)). It
+3. Writes `env/tap.env`, merged with `env/secrets.env` when the archive carries it, to the deploy
+   directory's `.env`, mode `0600` ([`req-tap-backup-env`](#environment)). It
    shows every `wiring` variable and lets the operator change those with `--set NAME=VALUE`, because a
    new host may lay out its volumes differently. Any other variable, and any variable the registry of
    this TAP version does not know, refuses. An existing `.env` is refused unless `--replace` is given.
@@ -1071,13 +1078,18 @@ In order, it:
    `0600` and each directory `0700`. A pointer envelope is written as a pointer, with empty `data`;
    the secret-source seam regenerates pointers at each start anyway. An existing envelope of the same
    `scope:key` is refused unless `--replace` is given.
-6. Writes the installation volume's `identity.json` with status `restore-pending`. It carries the
-   archived grid id (a new one for `--as-clone`), the archive digest, the mode, whether `--replace`
-   and `--force` were given, and the secret key when it was included (never for a clone). It carries
-   no role password. It writes the included minted secrets to the volume's `secrets/`, except for a
-   clone, which mints its own.
-7. Puts the database dump and the file members into a restore inbox on the installation volume, for
-   the initializer's load and files phases.
+6. Puts the database dump and the file members into a restore inbox on the installation volume, for
+   the initializer's load and files phases, and writes the included minted secrets to the volume's
+   `secrets/`, except for a clone, which mints its own.
+7. Writes the installation volume's `identity.json` with status `restore-pending`, **last**: to a
+   temporary name, then renamed into place, so the initializer never finds a pending identity whose
+   inputs are incomplete. It carries the archived grid id (a new one for `--as-clone`), the archive
+   digest, the mode, whether `--replace` and `--force` were given, and the secret key when it was
+   included (never for a clone). It carries no role password.
+
+A restore prepare interrupted before step 7 leaves no pending identity, so no start acts on what it
+wrote. Running it again with `--replace` overwrites the `.env`, profile, envelopes and inbox it had
+written.
 
 **It writes no plaintext outside the target.** Decryption and extraction happen only in a staging
 directory it creates inside the deploy directory, mode `0700`. That directory is removed on success
@@ -1086,13 +1098,25 @@ and on failure, and nothing is written under `/tmp` or `TMPDIR`, as for `create`
 
 **A clone needs a record that lets it differ.** The boot profile is placed byte-identical, so a clone
 can have its own identity only where the record leaves identity to the installation:
-`grid_id: "mint"` and `secret_key: "mint"`. For a record that names a grid id, or points the key at a
-secret store, `--as-clone` refuses before writing anything. It names each such field, because that
-record would bind the clone to its source's grid id or key. Such a clone needs its own record.
+`grid_id: "mint"` and `secret_key: "mint"`. For any other declaration (a named grid id, a key pointer,
+or `environment` for either), `--as-clone` refuses before writing anything. It names each such field,
+because that record would bind the clone to its source's grid id or key through the record or the
+restored `.env`. Such a clone needs its own record.
+
+**A restore honours every declaration.** Under `--as-restore`:
+- `grid_id: "mint"` takes the grid id from the pending identity;
+- a named grid id must equal the archived one;
+- `grid_id: "environment"` takes `TAP_GRID_ID` from the restored `.env`, which must equal the archived
+  one;
+- `secret_key: "environment"` takes the key from `env/secrets.env` when the archive included it.
+  Otherwise restore prepare refuses unless `--secret-key-file PATH` supplies one, because that start
+  would have no key.
 
 An installation volume that already holds an identity is refused unless `--replace` is given. With
-it, the existing `identity.json` is renamed aside, never deleted, and its activation id is recorded
-in the pending identity. That lets the initializer recognise the database it is allowed to replace.
+it, the existing `identity.json` is renamed aside, never deleted, and its activation id and file name
+are recorded in the pending identity. That lets the initializer recognise the database it is allowed
+to replace, and connect to it with that identity's owner password. Activation re-keyed the role
+away from the bootstrap password, and the pending identity holds no password of its own.
 
 Nothing here touches the database. The initializer does all of that, under its lock.
 
@@ -1104,8 +1128,10 @@ Nothing here touches the database. The initializer does all of that, under its l
 | req-tap-backup-restore-prepare-2 | Env And Record Written | Proposed | After restore prepare, the deploy directory's `.env` holds the archive's variables (with any `--set` wiring changes), and the boot profile is byte-identical to the archived one. | |
 | req-tap-backup-restore-prepare-3 | Pending Identity | Proposed | After restore prepare, `identity.json` has status `restore-pending`, the archived grid id, and no role password. | |
 | req-tap-backup-restore-prepare-4 | Replace Is Explicit | Proposed | Restore prepare refuses an existing `.env` or identity without `--replace`; with it, the old identity is kept beside the new one, not deleted. | |
-| req-tap-backup-restore-prepare-5 | Clone Record Checked | Proposed | `--as-clone` with a record that names a grid id, or points `secret_key` at a secret store, refuses before writing anything, naming each field. | |
+| req-tap-backup-restore-prepare-5 | Clone Record Checked | Proposed | `--as-clone` with a record that declares anything but `mint` for `grid_id` or `secret_key` (a named id, a pointer, or `environment`) refuses before writing anything, naming each field. | |
+| req-tap-backup-restore-prepare-9 | Environment Declarations Restore | Proposed | `--as-restore` of a record declaring `environment` for both fields yields a `.env` whose `TAP_GRID_ID` is the archived grid id and whose `SECRET_KEY` comes from the archive or `--secret-key-file`; with neither key source it refuses before writing anything. | |
 | req-tap-backup-restore-prepare-6 | Envelopes Land Where Boot Reads | Proposed | On a fresh host, after restore prepare and a start, a disk envelope and a pointer envelope from the archive are each loaded by the secrets loader from the restored secrets root. | |
+| req-tap-backup-restore-prepare-8 | Identity Published Last | Proposed | Killing restore prepare at each step before the last leaves no `restore-pending` identity, and a start of the stack then refuses rather than restoring. | One case per step |
 | req-tap-backup-restore-prepare-7 | No Plaintext Left Behind | Proposed | Restore prepare of an encrypted archive writes nothing under `/tmp` or `TMPDIR`, and a run killed mid-decryption leaves plaintext only in its marked staging directory inside the deploy directory. | |
 
 ### Restore
@@ -1151,8 +1177,10 @@ A restore therefore has two halves:
 types or extensions beyond those the database image creates at initialisation. Having no rows is not
 enough: an empty table, a function or a trigger left in place would take part in the load. A restore
 never loads over live data. Replacing an existing installation is a declared act of restore prepare
-(`--replace`). The initializer replaces the database, and moves aside the contents of the file roots
-the archive carries, only after every check has passed. A root the archive omitted is never touched
+(`--replace`). Only after every check has passed does the initializer rename the old database aside
+and move aside the contents of the file roots the archive carries. It drops the old database only
+once the restored installation has finished its first start, so a load that fails leaves the old
+installation recoverable. A root the archive omitted is never touched
 ([`req-tap-bake-restore`](spec-tap-baked-instance.md#restoring-an-installation)).
 
 **The version gate** compares TAP's version and commit, each plugin's version and commit, each app's
@@ -1170,6 +1198,14 @@ Every refusal happens before anything from the archive is installed or loaded. V
 code, and building them runs it. The digest proves the archive is the one that was taken. It does not
 make the plugins' build hooks harmless, so nothing is built until every check that could still refuse
 has passed.
+
+**A database-only archive needs its files already present.** An archive taken with `--only db`, or
+with `--skip file-store`, carries no file bytes, and a graph whose files are missing would look valid
+and be broken. Such an archive restores only onto a target whose file store already holds them.
+Before Finish completes, the initializer checks that every file entity's object resolves with a
+matching digest. When any does not, it stops the start, naming how many are missing, and does not
+serve. Plugin data omitted from the archive is checked the same way against the plugins' declared
+`state` directories.
 
 **Restore is for a host that replaces the original.** If the original is still running, two live
 instances would share one grid id, which is the failure the required mode exists to prevent. A
@@ -1192,6 +1228,7 @@ restore report states the host name the backup was taken on.
 | req-tap-backup-restore-4 | Transient State Cleared | Proposed | After restore, the session table and claimed-execution table are empty, and the run record states how many rows were cleared. | |
 | req-tap-backup-restore-5 | Round Trip | Proposed | Back up an initialized instance, restore it on a fresh host from its byte-identical boot profile (declaring `grid_id: "mint"`), and every Gryphon count by entity type (live and retired) matches, every file entity's bytes resolve, and the instance serves. | The end-to-end acceptance test |
 | req-tap-backup-restore-8 | Minted Secrets Kept | Proposed | A restore from an archive taken with `--secrets include` keeps the source's minted secrets, so a token the source signed with its OIDC signing key still verifies. | |
+| req-tap-backup-restore-10 | Missing Files Stop The Start | Proposed | Restoring a `--only db` archive onto an empty file store stops before serving, naming the number of file entities whose objects are missing; onto a file store holding every object, it completes. | |
 | req-tap-backup-restore-9 | Planner Statistics | Proposed | After a restore, every restored table has planner statistics (`ANALYZE` has run). | |
 
 ### Clone
@@ -1285,7 +1322,8 @@ tap-backup-<grid_id>-<UTC stamp>.tar.zst[.tapenc]
 │   ├── profile.boot.json        active boot profile, byte-identical
 │   ├── derived/<name>.boot.json derived dev profile, when present
 │   └── runs/*.boot-record.json  run records (logs component)
-├── env/tap.env                  every registered variable, compose .env form
+├── env/tap.env                  every registered setting and wiring variable, compose .env form
+├── env/secrets.env              secret-class variables, only when declared (encrypted archive)
 ├── plugins/
 │   ├── inventory.json           every plugin, provenance, downloadable verdict
 │   ├── source/<slug>.tar        editable/path trees (pinned too with --vendor-all)
@@ -1305,8 +1343,8 @@ the archived `SHA256SUMS`) and `ciphertext_sha256` for an encrypted archive.
 
 | Phase | Delivers | Requirements |
 | --- | --- | --- |
-| 1 | The database floor, proven on an initialized installation: `create --only db` with the required declarations, the manifest, hashes and archive digest, packed as tar.zst without encryption; `verify` without `--restore`, through the checked reader; the shared dump primitive | `-tiers`, `-forensic-default`, `-command`, `-declarations`, `-output`, `-manifest`, `-integrity`, `-safe-read`, `-database`, `-boot`, `-app-logs`, `-consistency` |
-| 2 | The files phase and the environment: the file store, plugin data, the installation volume, plugins, file logs, the secret inventory, and the variable registry with its guard | `-file-store`, `-plugin-data`, `-installation`, `-env`, `-plugins`, `-logs`, `-secrets` |
+| 1 | The database floor, proven on an initialized installation: `create --only db` with the required declarations, the manifest, hashes and archive digest, packed as tar.zst without encryption; the environment member with the variable registry and its guard, because every archive carries it; `verify` without `--restore`, through the checked reader; the shared dump primitive | `-tiers`, `-forensic-default`, `-command`, `-declarations`, `-output`, `-manifest`, `-integrity`, `-safe-read`, `-database`, `-boot`, `-env`, `-app-logs`, `-consistency` |
+| 2 | The files phase: the file store, plugin data, the installation volume, plugins, file logs, and the secret inventory | `-file-store`, `-plugin-data`, `-installation`, `-plugins`, `-logs`, `-secrets` |
 | 3 | Restore prepare, the initializer's restore road, clone, and `verify --restore` | `-restore-prepare`, `-restore`, `-clone`, `-verify`, and `req-tap-bake-restore` |
 | 4 | Archive encryption and secret values | `-encryption`, `-secrets` (values) |
 | 5 | Scheduled backups, retention and restore drills | `-periodic` |
