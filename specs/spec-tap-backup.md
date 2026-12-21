@@ -1064,7 +1064,11 @@ Status: `Proposed`
 runs on the new host before its stack starts. It needs only Python 3.14 or later (for the standard
 library's `compression.zstd`) and `cryptography`, so it runs before any stack exists. Where the host
 has neither, it runs in a one-off container of the target image, with the deploy directory and the
-installation volume mounted. It exists because compose reads its `.env` before any container exists,
+installation volume mounted. Its last check (step 7) reads the resolved Compose configuration, and
+Compose runs on the host, which needs it to start the stack anyway: restore prepare runs
+`docker compose config --format json` itself when it runs on the host, and in the one-off container
+it reads that command's output, run on the host, from standard input (`--compose-config -`). It never
+reads it from a file, because the output holds credentials. It exists because compose reads its `.env` before any container exists,
 and the installation volume must hold the restore's identity before the initializer's first look.
 
 In order, it:
@@ -1087,7 +1091,26 @@ In order, it:
 6. Puts the database dump and the file members into a restore inbox on the installation volume, for
    the initializer's load and files phases, and writes the included minted secrets to the volume's
    `secrets/`, except for a clone, which mints its own.
-7. Writes the installation volume's `identity.json` with status `restore-pending`, **last**: to a
+7. Checks the effective Compose configuration of the deploy directory, as `docker compose config`
+   resolves it there, against what steps 3 to 6 wrote. Each variable written to `.env` that a
+   service's resolved environment carries must resolve to the written value. Each variable the
+   record's declarations make the initializer read (`TAP_GRID_ID` under `grid_id: "environment"`,
+   `SECRET_KEY` under `secret_key: "environment"`) must be present in the resolved environment of the
+   service that runs the initializer, with the written value. Each file root the archive carries
+   must be mounted at the destination the restored environment names for it, on the services that
+   read it. The stores restore prepare wrote must be the ones the stack mounts: the service that runs
+   the initializer must mount, at `TAP_INSTALLATION_DIR` and at `TAP_SECRETS_ROOT`, the same volume or
+   host directory (the mount's source) that steps 5 to 7 write to. Otherwise the initializer would
+   find an empty installation volume, with no marker and no pending identity, and initialize a new,
+   empty installation in place of the restore. A compose file can hardcode a variable or derive it from others (the
+   repository's own compose builds `DATABASE_URL` from `POSTGRES_PASSWORD`, and a reference
+   deployment hardcodes it and its mounts), and then the written value never reaches the stack. So
+   any written value or root the effective configuration would not honour refuses, naming the
+   service and the variable or mount, and the operator changes the compose file or the inputs it
+   derives from. A configuration that cannot be resolved refuses too. The resolved configuration
+   holds credentials: it is read in memory and never written or logged, and a refusal names
+   variables, never values.
+   Then it writes the installation volume's `identity.json` with status `restore-pending`, **last**: to a
    temporary name, then renamed into place, so the initializer never finds a pending identity whose
    inputs are incomplete. It carries the archived grid id (a new one for `--as-clone`), the archive
    digest, the mode, whether `--force` was given, and the secret key only when it was
@@ -1098,13 +1121,20 @@ In order, it:
    their directories `0700`.
 
 **An interrupted restore prepare never becomes a new installation.** Before step 3, restore prepare
-writes `restore-preparing.json` to the installation volume, naming the archive digest. It removes the
-marker only after step 7 has published the pending identity. The initializer refuses any start that
+writes `restore-preparing.json` to the installation volume, naming the archive digest, the mode, and
+a digest of every other input that changes what it writes: each `--set` value, the
+`--secret-key-file` contents, and `--force`. It removes the marker only after step 7 has published
+the pending identity. The initializer refuses any start that
 finds the marker, naming it ([`req-tap-bake-initializer`](spec-tap-baked-instance.md#one-initializer-per-installation)).
 So a pristine target left by an interrupted restore prepare is never seeded or initialized as a new
-installation. Running restore prepare again with the same archive resumes it: where the marker names
-that archive's digest, it overwrites the `.env`, profile, envelopes and inbox it had written, and
-nothing else. A marker naming another archive is refused.
+installation. Running restore prepare again with the same archive and the same inputs resumes it:
+where the marker names that archive's digest, the same mode and the same input digest, it rewrites
+the `.env`, profile, envelopes, inbox and the volume's `secrets/` it had written, and nothing else.
+A marker naming another archive, another mode or other inputs is refused, naming what differs: a
+restore interrupted after step 6 has already written the source's minted secrets, and resuming it as
+a clone would hand them to an installation on a new grid. To change the mode or the inputs, the
+operator removes the target's stores and starts again
+([wipe, then restore](#restore-prepare)).
 
 **It writes no plaintext outside the target.** Decryption and extraction happen only in a staging
 directory named `.tap-restore-staging/` inside the deploy directory, mode `0700`. A deploy directory
@@ -1139,8 +1169,9 @@ initializer whenever the installation volume holds a pending identity, which is 
 
 **The target is pristine; restoring in place is wipe, then restore.** Restore prepare refuses an
 installation volume that already holds an identity, an existing `.env`, and an existing envelope. The
-initializer refuses a database that is not pristine and a file root that holds anything the restore
-did not stage. Nothing on the restore road renames, moves aside or drops what an earlier installation
+initializer refuses a database that is not pristine and a file root the archive carries that holds
+anything the restore did not stage. A root the archive omits (`--only db`, `--skip`) is neither
+checked nor touched, and keeps its contents. Nothing on the restore road renames, moves aside or drops what an earlier installation
 left. To restore over an existing installation on the same host, the operator first keeps a copy of
 it (a full backup taken with `create`), removes its stores (`docker compose down -v`, or new volumes),
 and then restores. In-place replacement with automatic rollback is deferred
@@ -1155,12 +1186,14 @@ Nothing here touches the database. The initializer does all of that, under its l
 | req-tap-backup-restore-prepare-1 | Anchor First | Proposed | Without a matching archive digest, and without `--trust-unanchored`, restore prepare writes nothing to the deploy directory or the volume. | |
 | req-tap-backup-restore-prepare-2 | Env And Record Written | Proposed | After restore prepare, the deploy directory's `.env` holds the archive's variables (with any `--set` wiring changes), and the boot profile is byte-identical to the archived one. | |
 | req-tap-backup-restore-prepare-3 | Pending Identity | Proposed | After restore prepare, `identity.json` has status `restore-pending`, the archived grid id, and no role password. | |
-| req-tap-backup-restore-prepare-4 | Existing Target Refused | Proposed | Restore prepare refuses, before writing anything, a deploy directory holding a `.env`, a secrets root holding an envelope of an archived `scope:key`, and an installation volume holding an identity, unless its marker names the same archive (a resumed prepare). | One case per store |
+| req-tap-backup-restore-prepare-4 | Existing Target Refused | Proposed | Restore prepare refuses, before writing anything, a deploy directory holding a `.env`, a secrets root holding an envelope of an archived `scope:key`, and an installation volume holding an identity, unless its marker names the same archive, mode and inputs, which makes it a resumed prepare ([`req-tap-backup-restore-prepare-11`](#restore-prepare)); a marker that matches only the archive is refused. | One case per store |
 | req-tap-backup-restore-prepare-5 | Clone Record Checked | Proposed | `--as-clone` with a record that declares anything but `mint` for `grid_id` or `secret_key` (a named id, a pointer, or `environment`) refuses before writing anything, naming each field. | |
 | req-tap-backup-restore-prepare-9 | Environment Declarations Restore | Proposed | `--as-restore` of a record declaring `environment` for one field yields a `.env` whose `TAP_GRID_ID` (for `grid_id`) is the archived grid id, or whose `SECRET_KEY` (for `secret_key`) comes from the archive or `--secret-key-file`; with neither key source it refuses before writing anything. | One case per field |
 | req-tap-backup-restore-prepare-10 | Both Environment Refused | Proposed | `--as-restore` and `--as-clone` of a record declaring `environment` for both fields refuse before writing anything, naming both fields. | |
 | req-tap-backup-restore-prepare-6 | Envelopes Land Where Boot Reads | Proposed | On a fresh host, after restore prepare and a start, a disk envelope and a pointer envelope from the archive are each loaded by the secrets loader from the restored secrets root. | |
 | req-tap-backup-restore-prepare-8 | Identity Published Last | Proposed | Killing restore prepare at each step before the last leaves no `restore-pending` identity and leaves the in-progress marker, and a start of the stack then refuses on the marker: it neither restores nor initializes a new installation. | One case per step |
+| req-tap-backup-restore-prepare-11 | Resume Bound To Its Inputs | Proposed | Restore prepare `--as-restore` with minted secrets included, killed after step 6, then run again with the same archive and `--as-clone`, refuses before writing anything and names the mode; run again with a different `--set` value, it refuses and names the inputs; run again with the same mode and inputs, it completes, and no secret it wrote in the first run survives that it did not write in the second. | The scenario from a model review of PR# 2091 - tap; the clone must never hold the source's signing key (`req-tap-backup-clone-2`). |
+| req-tap-backup-restore-prepare-12 | Ignored Override Refused | Proposed | With a compose file that hardcodes `DATABASE_URL` to a value other than the one restore prepare wrote, that mounts a carried file root at another destination than the restored environment names, that mounts another volume or directory than the one restore prepare wrote at `TAP_INSTALLATION_DIR` or `TAP_SECRETS_ROOT`, or that leaves `TAP_GRID_ID` out of the initializer's environment for a record declaring `grid_id: "environment"`, restore prepare refuses before publishing the pending identity, naming the service and the variable or mount, and its output holds no credential value; with the repository's `docker-compose.yml` and a `--set DATABASE_URL` that differs from the one it derives from `POSTGRES_PASSWORD`, it refuses the same way; each case refuses the same way when restore prepare runs in the one-off container and reads the configuration from standard input. | Checked against `docker compose config` of the deploy directory. |
 | req-tap-backup-restore-prepare-7 | No Plaintext Left Behind | Proposed | Restore prepare of an encrypted archive writes nothing under `/tmp` or `TMPDIR`; a run killed mid-decryption leaves plaintext only in `.tap-restore-staging/` inside the deploy directory; and in a git work tree that does not ignore that name, it refuses before decrypting. | |
 
 ### Restore
@@ -1190,7 +1223,8 @@ A restore therefore has two halves:
 2. **In the stack, at its first start:** the initializer finds a `restore-pending` identity and takes
    the restore road ([`req-tap-bake-restore`](spec-tap-baked-instance.md#restoring-an-installation)):
    - **check:** the version gate below, before anything is installed or loaded;
-   - **load:** the dump, loaded into the pristine database; a load that fails part-way is discarded
+   - **load:** the dump, loaded into the pristine database with
+     `pg_restore --no-owner --no-privileges --exit-on-error`; a load that fails part-way is discarded
      by dropping and recreating the database, so it stays all-or-nothing;
    - **files:** the file store and plugin data, staged and renamed into place;
    - **activate as a restore:** keep the archived grid id; mint a new activation id and new role
@@ -1256,6 +1290,7 @@ restore report states the host name the backup was taken on.
 | req-tap-backup-restore-5 | Round Trip | Proposed | Back up an initialized instance, restore it on a fresh host from its byte-identical boot profile (declaring `grid_id: "mint"`), and every Gryphon count by entity type (live and retired) matches, every file entity's bytes resolve, and the instance serves. | The end-to-end acceptance test |
 | req-tap-backup-restore-8 | Minted Secrets Kept | Proposed | A restore from an archive taken with `--secrets include` keeps the source's minted secrets, so a token the source signed with its OIDC signing key still verifies. | |
 | req-tap-backup-restore-10 | Missing Files Stop The Start | Proposed | Restoring a `--only db` archive onto an empty file store stops before serving, naming the number of file entities whose objects are missing; onto a file store holding every object, it completes. | |
+| req-tap-backup-restore-11 | Omitted Roots Untouched | Proposed | A `--only db` restore onto a host whose file roots already hold files is not refused for them, and every file under those roots is byte-identical after the restore. | Fixes a fail-closed regression introduced by PR# 2091 - tap. |
 | req-tap-backup-restore-9 | Planner Statistics | Proposed | After a restore, every restored table has planner statistics (`ANALYZE` has run). | |
 
 ### Clone
