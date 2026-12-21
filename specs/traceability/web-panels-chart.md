@@ -4,7 +4,7 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 9 |
+| mapped | 10 |
 | excluded | 1 |
 | unaccounted | 1 |
 | 0-ACID (payable) | 0 |
@@ -30,3 +30,4 @@ Reasons verbatim from each `Trace:` line; ⚠ marks zero-ACID exempt.
 | `req-web-panels-chart-safety` | Implemented | Tested | — | `req-web-panels-chart-safety-1`, `req-web-panels-chart-safety-2`, `req-web-panels-chart-safety-3`, `req-web-panels-chart-safety-4`, `req-web-panels-chart-safety-5`, `req-web-panels-chart-safety-6`, `req-web-panels-chart-safety-7` |
 | `req-web-panels-chart-series-by` | Implemented | Tested | — | `req-web-panels-chart-series-by-1`, `req-web-panels-chart-series-by-2`, `req-web-panels-chart-series-by-3`, `req-web-panels-chart-series-by-4`, `req-web-panels-chart-series-by-5`, `req-web-panels-chart-series-by-6`, `req-web-panels-chart-series-by-7` |
 | `req-web-panels-chart-theme` | Implemented | Tested | — | `req-web-panels-chart-theme-1`, `req-web-panels-chart-theme-5` |
+| `req-web-panels-chart-value-labels` | Implemented | Tested | — | `req-web-panels-chart-value-labels-1`, `req-web-panels-chart-value-labels-2`, `req-web-panels-chart-value-labels-3`, `req-web-panels-chart-value-labels-4` |

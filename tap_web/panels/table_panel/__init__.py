@@ -95,6 +95,11 @@ TABLE_CONFIG_SCHEMA: dict[str, Any] = {
         # is one row of facts (an identity row) rather than a list to page
         # through; the heading and the refresh status stay (tap#356).
         "chrome": {"type": "string", "enum": ["full", "minimal"]},
+        # The template has always honoured this; the schema now accepts it (tap#2095).
+        "hide_header": {
+            "description": "When true, omit the panel's name heading above the table.",
+            "type": "boolean",
+        },
         # Projection mode only (a search that RETURNs aliases, tap#432): a
         # same-origin path template whose `{alias}` placeholders fill from the
         # row, each value URL-encoded; a placeholder with no value leaves the

@@ -104,6 +104,14 @@ STAT_CARD_CONFIG_SCHEMA: dict[str, Any] = {
                 "Only http(s) and same-origin paths link; otherwise the figure shows as plain text."
             ),
         },
+        "value_link_field": {
+            **_FIELD,
+            "description": (
+                "Alias of a row field holding the address the main figure links to, so each card can open a "
+                "different view. Only an http(s) URL or a same-origin path links; a row with no such value "
+                "shows its figure as plain text. Applies when the figure is not already a link."
+            ),
+        },
         "unit": {
             "type": "string",
             "maxLength": 40,
@@ -574,22 +582,27 @@ def build_cards(rows: list[dict[str, Any]], config: dict[str, Any]) -> list[dict
             header_line = next((line for line in lines if line["header"]), None)
             if header_line is not None:
                 lines = [line for line in lines if line is not header_line]
+        value = format_cell(
+            row,
+            config["value_field"],
+            config.get("value_formatter", "text"),
+            config,
+            {
+                "decimals": config.get("value_decimals", _DEFAULT_PERCENT_DECIMALS),
+                "link_template": config.get("value_link_template"),
+            },
+        )
+        # A per-row address (req-web-stdpanel-statcards-config): the figure keeps its formatted text and links there.
+        href = row.get(config["value_link_field"]) if config.get("value_link_field") else None
+        if value["kind"] == "text" and isinstance(href, str) and safe_href(href):
+            value = {**value, "kind": "link", "href": href, "same_origin": href.startswith("/")}
         cards.append(
             {
                 "index": index,
                 "title": title,
                 "layout": config.get("layout", "stacked"),
                 "title_bold": config.get("title_style") == "bold",
-                "value": format_cell(
-                    row,
-                    config["value_field"],
-                    config.get("value_formatter", "text"),
-                    config,
-                    {
-                        "decimals": config.get("value_decimals", _DEFAULT_PERCENT_DECIMALS),
-                        "link_template": config.get("value_link_template"),
-                    },
-                ),
+                "value": value,
                 "unit": config.get("unit", ""),
                 "header_line": header_line,
                 "lines": lines,

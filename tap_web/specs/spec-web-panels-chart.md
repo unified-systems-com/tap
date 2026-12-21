@@ -53,6 +53,7 @@ Reviewers may push back on the bundle size (ECharts full build is ~1MB minified)
 | req-web-panels-chart-render | [Chart Rendering](#chart-rendering) | Implemented | Server-rendered frame with data in attributes; empty, error and notice states; hidden data table; labelled mount |
 | req-web-panels-chart-theme | [Drawing, Theme And Resize](#drawing-theme-and-resize) | Implemented | `chart-panel.js`: design tokens into an ECharts theme, `color_map`, `aria`, redraw on theme change and resize |
 | req-web-panels-chart-click | [Chart Click-Through](#chart-click-through) | Implemented | `click.row_url_template`: clicking a bar or scatter item navigates to a same-origin URL filled from that item's row; pointer cursor; a real link per row in the hidden table for the keyboard |
+| req-web-panels-chart-value-labels | [Bar Value Labels](#bar-value-labels) | Implemented | Every bar carries its number by default: an unstacked bar its value, a stack its total; a series with its own `label` or `silent`, and `bar_value_labels: false`, opt out |
 | req-web-panels-chart-style | [Chart Styling](#chart-styling) | Implemented | Tokens with light and dark values, shared with the Stat Cards tones; frame, slot height, hidden table |
 
 ---
@@ -129,6 +130,7 @@ Status: `Implemented`
 - `color_map`: `{field?, map: {value: token}, default?}`. Tokens are design tokens: `critical`, `high`, `medium`, `low`, `info`, the Stat Cards tones `good`, `warn`, `bad`, `neutral`, `muted`, and the categorical `accent-1` to `accent-8`.
 - `height`: pixels (120-1200, default 320) or `slot` (fill the page slot, at least 240px). The width is always the container's.
 - `empty_text`, `null_text`, `blank_text`, `aria_label`, `hide_header`.
+- `bar_value_labels` (boolean, default true): see `req-web-panels-chart-value-labels`.
 
 #### Example (stacked bar, severity by state)
 ```json
@@ -337,6 +339,33 @@ Example (a bar per component; the page the bar opens is the consumer's data):
 | req-web-panels-chart-click-3 | Bar And Scatter Only, Pointer Cursor | Implemented | Bar and scatter series get the pointer cursor (a series' own cursor stays); `click` needs one; it excludes `hierarchy`; with `series_by` only the category may be a placeholder. | Without `click` nothing is added. |
 | req-web-panels-chart-click-4 | Keyboard Route | Implemented | A click-through chart's hidden data table has a `Link` column with a real link per clickable row; without `click` there is none. | Proven in a real browser: Tab and Enter navigate. |
 | req-web-panels-chart-click-5 | Click Navigates | Implemented | A click on a bar or scatter item opens its `_url`; a click on empty space does nothing; Ctrl or Cmd opens a new tab. | Proven in a real browser: the resulting URL read after the click. |
+
+### Bar Value Labels
+----
+RID: `req-web-panels-chart-value-labels`
+
+Status: `Implemented`
+
+A bar chart shows the number of every bar without the config asking for it (tap#2095). A reader should not need to hover, or to read a value off the axis.
+
+#### Implementation
+`add_bar_value_labels` in `transform.py` runs last in `build_option`, on both the plain and the `series_by` path, unless the config sets `bar_value_labels: false`. It is pure and adds only data:
+
+- A bar series is one of type `bar` whose `encode` names a field on the value axis.
+- An unstacked bar series, or the only member of a stack, gets `label: {show, position, formatter}`. The text is computed on the server into one more dataset dimension (`_label_<n>`) and read by the template `{@_label_<n>}`: digits grouped, at most two decimals, and empty for zero or no value, so an empty bar draws no label.
+- A stack of two or more series gets one more bar series on the same stack, of height zero (a `_zero` dimension), nameless, `silent`, out of the tooltip, whose label reads the stack's total from `_total_<n>`. The members get no label of their own.
+- `position` is `top`, or `right` when the category axis is the y axis.
+- A series that sets its own `label`, or is `silent`, is left alone, and so is every member of its stack. That is how a bar drawn as a band opts out.
+- Labels that would overlap are hidden by ECharts (`labelLayout.hideOverlap`).
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-web-panels-chart-value-labels-1 | Unstacked Bar Shows Its Value | Implemented | An unstacked bar series gets a shown label reading a dataset dimension that holds each row's number as text, empty for zero and for no value. | |
+| req-web-panels-chart-value-labels-2 | Stack Shows Its Total | Implemented | A stack of several series gets one nameless, silent series of height zero on the same stack whose label reads the stack's total; the members get no label. | |
+| req-web-panels-chart-value-labels-3 | Horizontal Bars | Implemented | When the category axis is the y axis the label sits at the right end of the bar. | |
+| req-web-panels-chart-value-labels-4 | Opting Out | Implemented | A series with its own `label` or `silent: true` is unchanged, as is its stack; `bar_value_labels: false` adds nothing; a non-bar series gets no label; the key is a boolean. | |
 
 ### Chart Styling
 ----

@@ -151,6 +151,12 @@ class TestTableConfigSchema:
     def test_chrome_accepts_its_two_values(self, chrome):
         _validate_table_config({"chrome": chrome})
 
+    @pytest.mark.spec("req-web-stdpanel-table-config-35")
+    def test_hide_header_is_a_declared_boolean(self):
+        _validate_table_config({"hide_header": True})
+        with pytest.raises(ValidationError):
+            _validate_table_config({"hide_header": "yes"})
+
     def test_chrome_rejects_anything_else(self):
         with pytest.raises(ValidationError):
             _validate_table_config({"chrome": "none"})

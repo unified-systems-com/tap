@@ -412,12 +412,12 @@ class TestSeriesBy:
     def test_one_series_per_value_over_a_shared_category_axis(self):
         built = build_option(_SEV, _cfg(series_by=self.SB, option={**BAR, "series": [{"type": "bar", "stack": "t"}]}))
         option = built.option
-        assert [s["name"] for s in option["series"]] == ["grype", "trivy"]
+        assert [s["name"] for s in option["series"]] == ["grype", "trivy", ""]  # the last carries the stack total
         assert all(s["type"] == "bar" and s["stack"] == "t" for s in option["series"])
         assert option["series"][0]["encode"] == {"x": "sev", "y": "series_0"}
-        assert option["dataset"]["dimensions"] == ["sev", "series_0", "series_1"]
+        assert option["dataset"]["dimensions"] == ["sev", "series_0", "series_1", "_total_0", "_zero"]
         by_cat = {r["sev"]: r for r in option["dataset"]["source"]}
-        assert by_cat["high"] == {"sev": "high", "series_0": 5, "series_1": 2}  # duplicates are summed
+        assert by_cat["high"] == {"sev": "high", "series_0": 5, "series_1": 2, "_total_0": "7", "_zero": 0}  # summed
 
     @pytest.mark.spec("req-web-panels-chart-series-by-2")
     def test_a_missing_combination_is_filled_with_zero_or_left_a_gap(self):
@@ -525,6 +525,62 @@ class TestSeriesBy:
             "overrides": {"Overall": {"lineStyle": {"width": 6}, "z": 10, "endLabel": {"formatter": "{a}"}}},
         }
         validate_config({"option": {"series": [{"type": "line"}]}, "series_by": sb})
+
+
+class TestBarValueLabels:
+    """req-web-panels-chart-value-labels: every bar carries its number unless the config says otherwise."""
+
+    ROWS = [{"k": "a", "n": 3}, {"k": "b", "n": 0}, {"k": "c", "n": 1234.5}, {"k": "d", "n": None}]
+    SB = {"category": "sev", "series": "tool", "value": "c"}
+
+    @pytest.mark.spec("req-web-panels-chart-value-labels-1")
+    def test_an_unstacked_bar_shows_its_own_value_and_nothing_for_zero_or_no_value(self):
+        option = build_option(self.ROWS, _cfg(option={**BAR, "series": {"type": "bar", "encode": {"x": "k", "y": "n"}}})).option
+        [series] = option["series"]
+        assert series["label"] == {"show": True, "position": "top", "formatter": "{@_label_0}"}
+        assert [r["_label_0"] for r in option["dataset"]["source"]] == ["3", "", "1,234.5", ""]
+        assert "_label_0" in option["dataset"]["dimensions"]
+
+    @pytest.mark.spec("req-web-panels-chart-value-labels-2")
+    def test_a_stack_shows_its_total_once_on_a_silent_nameless_series(self):
+        option = build_option(_SEV, _cfg(series_by=self.SB, option={**BAR, "series": [{"type": "bar", "stack": "t"}]})).option
+        *members, total = option["series"]
+        assert all("label" not in s for s in members)
+        assert total["name"] == "" and total["silent"] is True and total["tooltip"] == {"show": False}
+        assert total["stack"] == "t" and total["encode"] == {"x": "sev", "y": "_zero"}
+        assert total["label"]["formatter"] == "{@_total_0}"
+        by_cat = {r["sev"]: r for r in option["dataset"]["source"]}
+        assert by_cat["high"]["_total_0"] == "7" and by_cat["high"]["_zero"] == 0
+
+    @pytest.mark.spec("req-web-panels-chart-value-labels-3")
+    def test_a_horizontal_bar_is_labelled_at_its_right_end(self):
+        horizontal = {"xAxis": {"type": "value"}, "yAxis": {"type": "category"}, "series": [{"type": "bar"}]}
+        option = build_option(_SEV, _cfg(series_by=self.SB, option=horizontal)).option
+        labels = [s["label"] for s in option["series"]]
+        assert len(labels) == 2 and all(label["position"] == "right" for label in labels)
+
+    @pytest.mark.spec("req-web-panels-chart-value-labels-4")
+    def test_a_series_with_its_own_label_or_silent_is_left_alone_and_so_is_its_stack(self):
+        own = {"type": "bar", "encode": {"x": "k", "y": "n"}, "label": {"show": False}}
+        option = build_option(self.ROWS, _cfg(option={**BAR, "series": [own]})).option
+        assert option["series"] == [own] and "_label_0" not in option["dataset"]["dimensions"]
+        band = [
+            {"type": "bar", "stack": "s", "silent": True, "encode": {"x": "k", "y": "n"}},
+            {"type": "bar", "stack": "s", "encode": {"x": "k", "y": "n"}},
+        ]
+        option = build_option(self.ROWS, _cfg(option={**BAR, "series": band})).option
+        assert len(option["series"]) == 2 and all("label" not in s for s in option["series"])
+
+    @pytest.mark.spec("req-web-panels-chart-value-labels-4")
+    def test_the_config_switches_the_labels_off_and_other_series_types_get_none(self):
+        bar = {**BAR, "series": {"type": "bar", "encode": {"x": "k", "y": "n"}}}
+        off = build_option(self.ROWS, _cfg(option=bar, bar_value_labels=False)).option
+        assert "label" not in off["series"] and off["dataset"]["dimensions"] == ["k", "n"]
+        line = {**BAR, "series": {"type": "line", "encode": {"x": "k", "y": "n"}}}
+        assert "label" not in build_option(self.ROWS, _cfg(option=line)).option["series"]
+        validate_config(_cfg(option=bar, bar_value_labels=False))
+        with pytest.raises(ValidationError):
+            validate_config(_cfg(option=bar, bar_value_labels="no"))
 
 
 class TestHierarchy:
@@ -641,8 +697,11 @@ class TestRender:
         assert 'class="tap-panel tap-panel--chart"' in html
         assert f'id="tap-chart-{panel.entity_id}"' in html
         option = _option(html)
-        assert option["dataset"]["dimensions"] == ["source", "n"]
-        assert option["dataset"]["source"] == [{"source": "alpha", "n": 2}, {"source": "beta", "n": 1}]
+        assert option["dataset"]["dimensions"] == ["source", "n", "_label_0"]
+        assert option["dataset"]["source"] == [
+            {"source": "alpha", "n": 2, "_label_0": "2"},
+            {"source": "beta", "n": 1, "_label_0": "1"},
+        ]
         assert option["series"][0]["encode"] == {"x": "source", "y": "n"}
 
     @pytest.mark.spec("req-web-panels-chart-render-2")
@@ -785,7 +844,7 @@ class TestClickOption:
         option = build_option(self.ROWS, _cfg(option=CHART_OPTION, click=CLICK)).option
         urls = [r.get("_url") for r in option["dataset"]["source"]]
         assert urls == ["/components/a%20b?from=chart", "/components/c%26d?from=chart", None]
-        assert option["dataset"]["dimensions"] == ["source", "n"]  # _url is not a drawn dimension
+        assert option["dataset"]["dimensions"] == ["source", "n", "_label_0"]  # _url is not a drawn dimension
 
     @pytest.mark.spec("req-web-panels-chart-click-2")
     def test_an_unsafe_template_that_skipped_validation_yields_no_urls(self):
