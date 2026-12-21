@@ -27,7 +27,9 @@ The maintainer's later rulings on how it files and reads (2026-12-20, on tap#208
 - A report over GitHub's comment limit is split into parts ("c yes"); private repositories are skipped and counted
   ("a yes"); an issue closed as a duplicate is ignored when matching ("c yes").
 - Which plugins are products: "the only products we've got are git-serious and the fedramp playground and samsite".
-  Step 3 names those repositories, and replaces this list when a manifest field for it exists.
+  Step 3 names those repositories. The maintainer has since approved a required `kind` field in `tap-plugin.toml`
+  (unified-systems-com/tap#2087): once it lands, the routine slices by each repository's declared `kind` and this
+  list is removed. Until then the list holds.
 
 ## The rules that hold for the whole run
 
@@ -153,6 +155,8 @@ skill describes, over the tap clone and every fleet clone. In particular:
     `rampart-20x-playground-tap` and `samsite-tap`;
   - **slice 3, the substrates:** a name ending in `-core-tap`;
   - **slice 2:** every other fleet repository.
+
+  This name-based split is interim: it gives way to the declared `kind` when tap#2087 lands.
 
   A product named above that is not in the fleet (renamed, archived, made private or untagged) is reported in the
   summary by name, not searched for. A slice may be split across several reviewers when it is large; no repository is
