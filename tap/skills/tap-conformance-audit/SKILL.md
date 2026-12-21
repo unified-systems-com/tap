@@ -163,7 +163,9 @@ the same meaning.
 
 - For each large committed data file (GRIFT bundles, fixture JSON), ask where it came from:
   grep the repo for its filename in a script; check `git log --follow` on it for a generator
-  commit. No producer in the tree = finding.
+  commit. A bundle exported from a grid has a producer: its batch `source` is
+  `tap_grid.grift.exporter:captured-snapshot` (`manage.py export_grift`). Neither a generator in
+  the tree nor an export = finding.
 - Grep for `ids.txt`, `/Users/`, `/tmp/`, `scratchpad`, `readline()` over an id file.
 - Models or edges added in bulk in one commit, with near-identical docstrings, are a
   generator signal.
@@ -252,9 +254,11 @@ field), grep the code for that mechanism.
 
 ### AP-18: core names a plugin
 
-The `core-names-no-plugin` guard runs per commit; the audit covers what it cannot see (bare
-un-namespaced type names, `<owner>__<name>` in templates and JS, Python routes not bound as a
-URL, and plugins not installed in the stack the guard ran in).
+The `core-names-no-plugin` guard runs per commit, and against each product's real plugins in
+`product-health`; the audit covers what it cannot see (bare un-namespaced type names,
+`<owner>__<name>` in templates and JS, Python routes not bound as a URL, URL names such as
+`reverse("x:detail")` and `{% url 'x:y' %}`, a core Page at the path of a plugin not installed, and
+plugins not installed in the stack the guard ran in).
 
 1. **List the plugin slugs in scope** from the boot profiles and the plugin repos being audited.
    Core's fixture plugins (the ones `boot/core_ci.boot.json` installs) are exempt.
@@ -274,6 +278,16 @@ URL, and plugins not installed in the stack the guard ran in).
 4. **Route liveness.** For each behavioural route hit, check whether anything serves it: a
    Page slug in some plugin's bundle, a URL pattern. A dead route is reported as dead as well
    as misplaced (tap#2068's five routes pointed at types the grid no longer registered).
+5. **URL names.** Grep core for `reverse(`, `reverse_lazy(`, `redirect("<name>")` and
+   `{% url `; for each name, resolve its namespace (`x:` in `x:detail`) to the app that
+   registers it. A namespace a plugin registers is a finding: core names that plugin through its
+   URLconf. The guard does not read URL names.
+6. **Pages seeded by both core and a plugin.** List every Page slug core's bundles seed
+   (`tap_*/data/*.grift.json`, records whose `entity_type` is `page`), keeping the core-seeded
+   slugs that step 2's route filter discards, and list every plugin bundle's Page slugs for the
+   plugins in scope. A slug in both lists is a finding (a Page is keyed by its slug, so the two are
+   one node), whatever its first segment; it matters most for plugins not installed where the
+   guard ran.
 
 ### AP-19 to AP-24: rulings held at review
 

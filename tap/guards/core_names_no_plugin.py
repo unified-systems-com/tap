@@ -38,8 +38,9 @@ it asks the stack. `tap.plugin_testing.installed_plugin_slugs()` is the one read
 set, the same one `INSTALLED_APPS` uses; nothing in core lists a plugin to be found. In core CI only
 core's fixture plugins are installed, so the **type** and **route** checks are the ones that bite
 there: they need no slug knowledge, because the shape of an owner-namespaced type and the set of
-core routes are both derived from core itself. A developer stack with real plugins installed runs
-the **slug** check against those too.
+core routes are both derived from core itself. The **slug** check bites where real plugins are
+installed: a developer stack, and `product-health`, which runs `manage.py guards --only
+core-names-no-plugin` inside each product's real composition after it boots.
 
 Core fixture plugins are exempt: the plugins core's own CI profile (`boot/core_ci.boot.json`)
 installs to test itself. They are read from that committed profile, not from a list here.
@@ -48,11 +49,17 @@ Core routes are derived, never listed: the reserved prefixes core apps declare
 (`tap_web.reserved`), the top-level segments of the root URLconf (walking into its `""`
 includes, but never the Page catch-all), the static URL; and, as exact paths that clear
 themselves and nothing under them, the slugs of the Page records (and only Page records) core seeds
-from its own GRIFT bundles. Each source is itself held: the URLconf by
+from its own GRIFT bundles, less any path an installed plugin seeds as its own Page (there the core
+Page is the finding, so it cannot clear itself). A core literal at a path an installed plugin seeds as
+its own Page is a finding before any of these allowances is consulted, so a plugin Page under a core
+segment that is not a reserved Page prefix (`/panel/dashboard`) is not cleared by that segment. Each
+source is itself held: the URLconf by
 `tap_web/tests/test_core_names_no_plugin_route.py`, which pins `tap_web.urls` to its declared core
 prefixes and every top-level segment of the root URLconf to core's declared ones (so a plugin prefix
 added to any included urlconf fails there, rather than reading as core here); the bundles by this
-guard's own JSON route check, so a core bundle cannot both add a plugin route and make it core.
+guard's own JSON route check, so a core bundle cannot both add a plugin route and make it core; a
+core Page's own exact path is checked against the installed plugins' Pages, and in a stack without
+that plugin its claim to the path is held by review.
 
 There is no baseline. A finding is fixed in the same change, or the change does not land.
 """
@@ -200,13 +207,41 @@ def core_route_segments() -> frozenset[str]:
     return frozenset(s for s in segments if s)
 
 
-def core_page_paths() -> frozenset[str]:
-    """The exact paths of the Pages core seeds from its own bundles; each allows itself and nothing under it."""
+def core_page_paths(plugin_pages: frozenset[str] | None = None) -> frozenset[str]:
+    """The exact paths of the Pages core seeds from its own bundles; each allows itself and nothing under it.
+
+    A path an installed plugin seeds as its own Page is left out: a core Page there is the leak (a Page
+    is keyed by its slug, so the two are one node), and letting it in would let it clear itself when
+    its bundle is scanned. Without that plugin in the stack the claim is held by review.
+    """
+    if plugin_pages is None:
+        plugin_pages = plugin_page_paths()
     paths: set[str] = set()
     for bundle in _core_bundle_paths():
         for value in page_slugs(json.loads(bundle.read_text(encoding="utf-8"))):
             if value.startswith("/"):
                 paths.add(_page_path(value))
+    return frozenset(paths) - plugin_pages
+
+
+def plugin_page_paths(configs: list[Any] | None = None) -> frozenset[str]:
+    """The exact paths of the Pages the installed non-fixture plugins seed from their own bundles.
+
+    Read from each plugin's manifest (`[grift]`) in the stack running the guard; core lists none.
+    """
+    if configs is None:
+        from tap_plugins.seeding import all_tap_plugins
+
+        configs = all_tap_plugins()
+    fixtures = fixture_slugs()
+    paths: set[str] = set()
+    for config in configs:
+        manifest = config.manifest
+        if manifest is None or manifest.slug in fixtures:
+            continue
+        for bundle in manifest.grift:
+            document = json.loads((manifest.plugin_root / bundle.path).read_text(encoding="utf-8"))
+            paths.update(_page_path(v) for v in page_slugs(document) if v.startswith("/"))
     return frozenset(paths)
 
 
@@ -270,11 +305,13 @@ class Classifier:
         owners: frozenset[str],
         routes: frozenset[str],
         pages: frozenset[str] = frozenset(),
+        plugin_pages: frozenset[str] = frozenset(),
     ) -> None:
         self.slugs = slugs
         self.owners = owners
         self.routes = routes
         self.pages = pages  # exact core Page paths, never prefixes
+        self.plugin_pages = plugin_pages  # exact paths installed plugins seed as their own Pages
 
     def slug(self, value: str) -> bool:
         return any(value == s or value.startswith(f"{s}__") for s in self.slugs)
@@ -284,11 +321,18 @@ class Classifier:
         return match is not None and match.group(1) not in self.owners
 
     def foreign_route(self, value: str) -> bool:
+        """A path core does not serve, or one an installed plugin seeds as its own Page.
+
+        Page ownership is decided first: a plugin may seed a Page under a core segment that is not a
+        reserved Page prefix (`/panel/dashboard`), and no core prefix clears a core literal naming it.
+        """
         if not value.startswith("/") or value.startswith("//"):
             return False
         segment = _first_segment(value)
         if not segment or any(ch in segment for ch in "{<$%"):
             return False  # the landing page, or a path built from a variable
+        if _page_path(value) in self.plugin_pages:
+            return True
         path = _DYNAMIC_PART.sub("", value.split("?", 1)[0])  # a `{{ row.id }}` dot is not a file extension
         last = path.rsplit("/", 1)[-1]  # empty when the path ends in "/", which names no file
         if "." in last and "?" not in value:
@@ -333,6 +377,30 @@ def _blank(match: re.Match[str]) -> str:
 
 #: After one of these (or at the start), a `/` opens a regular-expression literal, not a division.
 _REGEX_PRECEDERS = frozenset("(,=:[!&|?{};+-*%<>~^")
+#: After one of these keywords, too: `return /[//]/.test(x)` is a regex, and reading its `//` as a
+#: comment would hide the rest of the line.
+_REGEX_KEYWORDS = frozenset(
+    {
+        "return",
+        "typeof",
+        "instanceof",
+        "in",
+        "of",
+        "new",
+        "delete",
+        "void",
+        "throw",
+        "case",
+        "do",
+        "else",
+        "yield",
+        "await",
+    }
+)
+
+
+def _is_word_char(ch: str) -> bool:
+    return ch.isalnum() or ch in "_$"
 
 
 def _skip_regex_literal(source: str, start: int) -> int:
@@ -365,6 +433,8 @@ def strip_js_comments(source: str) -> str:
     out: list[str] = []
     i, n = 0, len(source)
     previous = ""  # the last non-space code character, to tell a regex literal from a division
+    word = ""  # the last code token when it was a word (`return`), else empty
+    member = False  # that word followed `.` or `?.`: a property (`stats.return`), never a keyword
     while i < n:
         ch = source[i]
         if ch in "\"'`":
@@ -376,7 +446,7 @@ def strip_js_comments(source: str) -> str:
                     break  # an unterminated string ends at its line
                 j += 1
             out.append(source[i : j + 1])
-            i, previous = j + 1, ch
+            i, previous, word = j + 1, ch, ""
         elif source.startswith("//", i):
             j = source.find("\n", i)
             i = n if j < 0 else j
@@ -385,12 +455,19 @@ def strip_js_comments(source: str) -> str:
             end = n if j < 0 else j + 2
             out.append("\n" * source.count("\n", i, end))
             i = end
-        elif ch == "/" and (previous == "" or previous in _REGEX_PRECEDERS):
+        elif ch == "/" and (previous == "" or previous in _REGEX_PRECEDERS or (word in _REGEX_KEYWORDS and not member)):
             j = _skip_regex_literal(source, i)
             out.append(source[i:j])
-            i, previous = j, "/"
+            i, previous, word = j, "/", ""
         else:
             out.append(ch)
+            if _is_word_char(ch):
+                continues = i > 0 and source[i - 1] == previous and _is_word_char(previous)
+                if not continues:
+                    member = previous == "."  # `a.return`, `a?.return`, `a. return`
+                word = word + ch if continues else ch
+            elif not ch.isspace():
+                word = ""
             if not ch.isspace():
                 previous = ch
             i += 1
@@ -539,11 +616,21 @@ def _first_lines(text: str) -> dict[str, int]:
     return lines
 
 
+def default_classifier() -> Classifier:
+    """The classifier the guard runs with, built from the stack: the derived core sets and the installed plugins'."""
+    plugin_pages = plugin_page_paths()
+    return Classifier(
+        plugin_slugs(),
+        core_owner_labels() | fixture_slugs(),
+        core_route_segments(),
+        core_page_paths(plugin_pages),
+        plugin_pages,
+    )
+
+
 def findings(classifier: Classifier | None = None) -> list[str]:
     """Every place core names a plugin, as `kind: literal @ file:line`, sorted."""
-    classifier = classifier or Classifier(
-        plugin_slugs(), core_owner_labels() | fixture_slugs(), core_route_segments(), core_page_paths()
-    )
+    classifier = classifier or default_classifier()
     found: set[str] = set()
     roots = _core_roots()
     for parsed in iter_parsed_sources(roots, skip=lambda p: default_out_of_scope(p) or "fixtures" in p.parts):
@@ -580,7 +667,7 @@ class CoreNamesNoPluginGuard(Guard):
     def check(self) -> None:
         """Fail on any core literal that names a plugin.
 
-        TAP-IMPLEMENTS: req-tap-plugin-arch-core-names-no-plugin@fca9bc01ac16/7f0fadb0d5b4 (enforcement) — the guard
+        TAP-IMPLEMENTS: req-tap-plugin-arch-core-names-no-plugin@67f4e16fda6d/7f0fadb0d5b4 (enforcement) — the guard
             that fails a plugin's slug, type or route named in core.
         """
         found = findings()
