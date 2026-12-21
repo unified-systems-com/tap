@@ -344,11 +344,22 @@ class TestPerRowFigureLink:
         assert second["href"] == "https://example.com/x" and second["same_origin"] is False
 
     @pytest.mark.spec("req-web-stdpanel-statcards-format-10")
-    @pytest.mark.parametrize("url", [None, "", "//evil.example", "javascript:alert(1)", 7])
+    @pytest.mark.parametrize(
+        "url",
+        [None, "", "//evil.example", "javascript:alert(1)", 7, "/\\evil.example", "/\t/evil.example", "/\nevil.example",
+         " javascript:alert(1)", "/a b"],
+    )  # fmt: skip
     def test_no_address_or_an_unsafe_one_leaves_plain_text(self, url):
         [card] = build_cards([{"n": 5, "url": url}], self.CONFIG)
         assert card["value"] == {"kind": "text", "text": "5"}
         assert build_cards([{"n": 5}], self.CONFIG)[0]["value"]["kind"] == "text"
+
+    @pytest.mark.spec("req-web-stdpanel-statcards-format-10")
+    def test_a_date_time_or_age_figure_is_left_as_it_is(self):
+        for formatter in ("datetime", "age"):
+            config = {"value_field": "at", "value_formatter": formatter, "value_link_field": "url"}
+            [card] = build_cards([{"at": "2026-01-01T00:00:00Z", "url": "/reports"}], config)
+            assert card["value"]["kind"] in ("time", "age") and "href" not in card["value"]
 
     @pytest.mark.spec("req-web-stdpanel-statcards-format-10")
     def test_a_same_origin_link_opens_in_the_same_tab(self):

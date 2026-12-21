@@ -109,7 +109,8 @@ STAT_CARD_CONFIG_SCHEMA: dict[str, Any] = {
             "description": (
                 "Alias of a row field holding the address the main figure links to, so each card can open a "
                 "different view. Only an http(s) URL or a same-origin path links; a row with no such value "
-                "shows its figure as plain text. Applies when the figure is not already a link."
+                "shows its figure as plain text. Applies to a figure drawn as plain text (text, number, integer, "
+                "percent); a datetime or age figure, and one already a link, is unchanged."
             ),
         },
         "unit": {

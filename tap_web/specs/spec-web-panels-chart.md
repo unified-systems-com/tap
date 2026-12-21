@@ -357,6 +357,7 @@ A bar chart shows the number of every bar without the config asking for it (tap#
 - `position` is `top`, or `right` when the category axis is the y axis.
 - A series that sets its own `label`, or is `silent`, is left alone, and so is every member of its stack. That is how a bar drawn as a band opts out.
 - Labels that would overlap are hidden by ECharts (`labelLayout.hideOverlap`).
+- A dimension the panel adds never replaces a field of the rows: a name a row already uses is lengthened with underscores until it is free. The total's series takes `xAxisIndex`, `yAxisIndex` and the bar width and gap keys from its stack's first member, so it sits on the same axes and in the same slot.
 
 #### Acceptance Criteria
 
@@ -365,6 +366,7 @@ A bar chart shows the number of every bar without the config asking for it (tap#
 | req-web-panels-chart-value-labels-1 | Unstacked Bar Shows Its Value | Implemented | An unstacked bar series gets a shown label reading a dataset dimension that holds each row's number as text, empty for zero and for no value. | |
 | req-web-panels-chart-value-labels-2 | Stack Shows Its Total | Implemented | A stack of several series gets one nameless, silent series of height zero on the same stack whose label reads the stack's total; the members get no label. | |
 | req-web-panels-chart-value-labels-3 | Horizontal Bars | Implemented | When the category axis is the y axis the label sits at the right end of the bar. | |
+| req-web-panels-chart-value-labels-5 | Rows Keep Their Fields, Totals Keep Their Axes | Implemented | A row field named like a dimension the panel adds is left as it is and the panel's dimension takes a free name; the total's series carries its stack's axis indexes. | |
 | req-web-panels-chart-value-labels-4 | Opting Out | Implemented | A series with its own `label` or `silent: true` is unchanged, as is its stack; `bar_value_labels: false` adds nothing; a non-bar series gets no label; the key is a boolean. | |
 
 ### Chart Styling

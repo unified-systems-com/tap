@@ -571,6 +571,28 @@ class TestBarValueLabels:
         option = build_option(self.ROWS, _cfg(option={**BAR, "series": band})).option
         assert len(option["series"]) == 2 and all("label" not in s for s in option["series"])
 
+    @pytest.mark.spec("req-web-panels-chart-value-labels-5")
+    def test_a_row_field_named_like_an_added_dimension_is_kept(self):
+        rows: list[dict[str, Any]] = [{"k": "a", "x": 2, "y": 3, "_zero": 9, "_total_0": "mine"}]
+        stack = [
+            {"type": "bar", "stack": "s", "encode": {"x": "k", "y": "x"}},
+            {"type": "bar", "stack": "s", "encode": {"x": "k", "y": "y"}},
+        ]
+        option = build_option(rows, _cfg(option={**BAR, "series": stack})).option
+        [row] = option["dataset"]["source"]
+        assert row["_zero"] == 9 and row["_total_0"] == "mine"
+        total = option["series"][-1]
+        assert total["encode"]["y"] == "_zero_" and row["_zero_"] == 0
+        assert total["label"]["formatter"] == "{@_total_0_}" and row["_total_0_"] == "5"
+
+    @pytest.mark.spec("req-web-panels-chart-value-labels-5")
+    def test_the_total_sits_on_its_stacks_axes(self):
+        rows: list[dict[str, Any]] = [{"k": "a", "x": 2, "y": 3}]
+        on_second = {"type": "bar", "stack": "s", "xAxisIndex": 1, "yAxisIndex": 1, "barMaxWidth": 22}
+        stack = [{**on_second, "encode": {"x": "k", "y": "x"}}, {**on_second, "encode": {"x": "k", "y": "y"}}]
+        total = build_option(rows, _cfg(option={**BAR, "series": stack})).option["series"][-1]
+        assert (total["xAxisIndex"], total["yAxisIndex"], total["barMaxWidth"]) == (1, 1, 22)
+
     @pytest.mark.spec("req-web-panels-chart-value-labels-4")
     def test_the_config_switches_the_labels_off_and_other_series_types_get_none(self):
         bar = {**BAR, "series": {"type": "bar", "encode": {"x": "k", "y": "n"}}}

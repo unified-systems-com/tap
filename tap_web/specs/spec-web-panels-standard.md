@@ -211,7 +211,7 @@ All keys except `value_field` are optional.
 | `value_formatter` | `text` \| `number` \| `integer` \| `datetime` \| `age` \| `percent` \| `link` | Formatter of the figure; `text` when omitted. |
 | `value_decimals` | integer 0..6 | Decimal places of the figure under `percent`. Default 2. |
 | `value_link_template` | string (max 300) | URL template of the figure under `link` (`{value}`, `{number}`; see [Stat Cards Formatters](#stat-cards-formatters)). |
-| `value_link_field` | string | Alias of a row field holding the address the figure links to, so each card can open a different view (tap#2095). Only an http(s) URL or a same-origin path links, and a same-origin path opens in the same tab; a row with no such value shows plain text. Applies when the figure is not already a link. |
+| `value_link_field` | string | Alias of a row field holding the address the figure links to, so each card can open a different view (tap#2095). Only an http(s) URL or a same-origin path links, and a same-origin path opens in the same tab; a row with no such value shows plain text. Applies to a figure drawn as plain text (`text`, `number`, `integer`, `percent`); a `datetime` or `age` figure, and one already a link, is unchanged. |
 | `unit` | string | Fixed unit or label beside the figure (hidden when the figure is a stated state). |
 | `title_field` | string | Row alias shown as the card title. |
 | `title` | string | Fixed title, used when `title_field` is absent or the row has no value for it. |
@@ -300,7 +300,7 @@ A formatter turns one row value into a cell. Every cell is either a value or one
 | req-web-stdpanel-statcards-format-7 | Long Text | Implemented | `longtext` renders the whole value inside a `<details>` clamped to `max_lines` lines, expandable with no script; a null, missing or blank value is a stated state. | |
 | req-web-stdpanel-statcards-format-8 | Schema Bounds | Implemented | The new keys are described and bounded: `decimals` 0..6, `max_lines` 1..12, `link_template` at most 300 characters. | |
 | req-web-stdpanel-statcards-format-9 | Table | Implemented | A `table` line renders an array field as a borderless header-less table with one row per element and one cell per declared column; cell text is escaped, a zero is shown, an empty array shows `empty_text`, a non-array is shown as written and flagged, and `columns` is required by the schema. | |
-| req-web-stdpanel-statcards-format-10 | Per-Row Figure Link | Implemented | With `value_link_field`, a card whose row holds an http(s) URL or a same-origin path there shows its formatted figure as a link to it, in the same tab for a same-origin path; any other value, or none, leaves plain text. | |
+| req-web-stdpanel-statcards-format-10 | Per-Row Figure Link | Implemented | With `value_link_field`, a card whose row holds an http(s) URL or a same-origin path there shows its formatted figure as a link to it, in the same tab for a same-origin path; any other value, or none, leaves plain text. Only a figure drawn as plain text links: a `datetime` or `age` figure is unchanged. | |
 
 ### Stat Card Anatomy
 ----

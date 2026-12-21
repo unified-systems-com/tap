@@ -328,10 +328,21 @@ def build_tree(rows: list[dict[str, Any]], config: dict[str, Any]) -> tuple[list
     return render(root), unusable
 
 
-#: The value labels the panel adds to bar series (req-web-panels-chart-value-labels).
+#: The value labels the panel adds to bar series (req-web-panels-chart-value-labels). Each name is the base of a
+#: dataset dimension the panel adds; `_free_dim` lengthens one a row already uses, so a Search's own field is kept.
 LABEL_DIM = "_label_{n}"
 TOTAL_DIM = "_total_{n}"
 ZERO_DIM = "_zero"
+#: What the total's series takes from its stack's first member, so it sits on the same axes and in the same slot.
+_TOTAL_INHERITS = ("xAxisIndex", "yAxisIndex", "barWidth", "barMaxWidth", "barMinWidth", "barGap", "barCategoryGap")
+
+
+def _free_dim(base: str, dims: list[str], source: list[dict[str, Any]]) -> str:
+    """``base``, lengthened with underscores until no dimension and no row uses it."""
+    dim = base
+    while dim in dims or any(dim in row for row in source):
+        dim += "_"
+    return dim
 
 
 def _number_text(n: float | int | None) -> str:
@@ -385,11 +396,12 @@ def add_bar_value_labels(option: dict[str, Any]) -> None:
             groups.append([one])
     source, dims = dataset["source"], dataset.setdefault("dimensions", [])
     added: list[dict[str, Any]] = []
+    zero_dim: str | None = None
     for n, members in enumerate(groups):
         if any("label" in one or one.get("silent") is True for one in members):
             continue
         fields = [value_field(one) for one in members]
-        dim = (LABEL_DIM if len(members) == 1 else TOTAL_DIM).format(n=n)
+        dim = _free_dim((LABEL_DIM if len(members) == 1 else TOTAL_DIM).format(n=n), dims, source)
         for row in source:
             values = [to_number(row.get(f)) for f in fields]
             present = [v for v in values if v is not None]
@@ -400,13 +412,15 @@ def add_bar_value_labels(option: dict[str, Any]) -> None:
             members[0]["label"] = label
             members[0].setdefault("labelLayout", {"hideOverlap": True})
             continue
-        if ZERO_DIM not in dims:
-            dims.append(ZERO_DIM)
+        if zero_dim is None:
+            zero_dim = _free_dim(ZERO_DIM, dims, source)
+            dims.append(zero_dim)
             for row in source:
-                row[ZERO_DIM] = 0
+                row[zero_dim] = 0
         first_encode = members[0]["encode"]
         added.append(
             {
+                **{key: copy.deepcopy(members[0][key]) for key in _TOTAL_INHERITS if key in members[0]},
                 "type": "bar",
                 "stack": members[0]["stack"],
                 "name": "",
@@ -414,7 +428,7 @@ def add_bar_value_labels(option: dict[str, Any]) -> None:
                 "legendHoverLink": False,
                 "tooltip": {"show": False},
                 "emphasis": {"disabled": True},
-                "encode": {cat_axis: first_encode.get(cat_axis), val_axis: ZERO_DIM},
+                "encode": {cat_axis: first_encode.get(cat_axis), val_axis: zero_dim},
                 "label": label,
                 "labelLayout": {"hideOverlap": True},
             }
