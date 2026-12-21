@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 
 from tap import boot_settings, git_pin, plugin_deps, product_image
 from tap.boot_naming import profile_not_found_message, profile_path, step_enabled
@@ -1421,58 +1421,27 @@ def _snapshot_dir() -> Path:
     return Path(os.environ.get("TAP_SNAPSHOT_DIR", str(REPO_ROOT / ".tap-snapshots")))
 
 
-def _pg_conn_args() -> tuple[list[str], dict[str, str]]:
-    """Parse DATABASE_URL into pg_dump connection flags + a PGPASSWORD env overlay."""
-    url = os.environ.get("DATABASE_URL")
-    if not url:
-        raise PrebootError("snapshot: DATABASE_URL is not set")
-    parsed = urlparse(url)
-    if not parsed.path or parsed.path == "/":
-        raise PrebootError(f"snapshot: DATABASE_URL has no database name: {url}")
-    flags = [
-        "--host",
-        parsed.hostname or "localhost",
-        "--port",
-        str(parsed.port or 5432),
-        "--username",
-        unquote(parsed.username or "postgres"),
-        "--dbname",
-        parsed.path.lstrip("/"),
-    ]
-    env_overlay = {"PGPASSWORD": unquote(parsed.password)} if parsed.password else {}
-    return flags, env_overlay
-
-
 def _take_snapshot() -> Path:
     """Take a verified full-DB snapshot (`pg_dump -Fc`) and return its path.
 
     Callable primitive (`req-boot-snapshot-6`): a future periodic snapshot system
     reuses this. The snapshot is verified restorable (`pg_restore --list`) before the
     caller proceeds to migrate (`req-boot-snapshot-3`). Restore is a deliberate human
-    action, never automatic (`req-boot-snapshot-4`).
+    action, never automatic (`req-boot-snapshot-4`). The dump itself is the shared
+    primitive the full backup uses too (`tap.pgdump`, `req-tap-backup-database-1`).
     """
-    flags, env_overlay = _pg_conn_args()
-    out_dir = _snapshot_dir()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    out_path = out_dir / f"pre-migrate-{stamp}.dump"
+    from tap import pgdump
 
-    env = {**os.environ, **env_overlay}
-    dump = subprocess.run(
-        ["pg_dump", "--format=custom", "--file", str(out_path), *flags],
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    if dump.returncode != 0:
-        raise PrebootError(f"snapshot: pg_dump failed (exit {dump.returncode}): {dump.stderr.strip()}")
-
-    # Verify: file exists, non-empty, and pg_restore can read its table of contents.
-    if not out_path.exists() or out_path.stat().st_size == 0:
-        raise PrebootError(f"snapshot: pg_dump produced no/empty file at {out_path}")
-    listing = subprocess.run(["pg_restore", "--list", str(out_path)], capture_output=True, text=True)
-    if listing.returncode != 0:
-        raise PrebootError(f"snapshot: verification failed — {out_path} not restorable: {listing.stderr.strip()}")
+    url = os.environ.get("DATABASE_URL")
+    try:
+        pgdump.connection(url)  # refuse a missing or nameless URL before creating the directory
+        out_dir = _snapshot_dir()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        out_path = out_dir / f"pre-migrate-{stamp}.dump"
+        pgdump.dump_custom(url, out_path)
+    except pgdump.DumpError as exc:
+        raise PrebootError(f"snapshot: {exc}") from None
 
     logger.info("[409c] pre-boot snapshot written + verified: %s (%d bytes)", out_path, out_path.stat().st_size)
     return out_path

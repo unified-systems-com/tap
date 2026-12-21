@@ -480,9 +480,10 @@ The database is captured with `pg_dump --format=custom` into `db/tap.dump`, with
 `pg_restore --list` beside it as `db/toc.txt` for inspection without Postgres tools.
 
 The dump and its table-of-contents check are **one function shared with the pre-migrate snapshot**
-(`_take_snapshot()`, `tap/preboot.py:1446`, [`req-boot-snapshot`](spec-tap-boot-v0.md#pre-migrate-snapshot)).
-The implementation extracts that function's dump-and-list core into a primitive both callers use, so
-connection handling, `PGPASSWORD` treatment and failure reporting cannot drift apart.
+(`_take_snapshot()` in `tap/preboot.py`, [`req-boot-snapshot`](spec-tap-boot-v0.md#pre-migrate-snapshot)).
+That function's dump-and-list core is the primitive `tap/pgdump.py`, which both callers and the
+schema-parity tooling use, so connection handling, `PGPASSWORD` treatment and failure reporting cannot
+drift apart.
 
 A logical dump is the right tool for this tier: it is MVCC-consistent without an application lock,
 covers the one database TAP uses, and loads into the same or a newer Postgres. Physical base
