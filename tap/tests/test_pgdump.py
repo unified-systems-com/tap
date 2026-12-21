@@ -81,28 +81,44 @@ def test_one_pg_dump_invocation_site() -> None:
     assert sites == []
 
 
+def _flags(host: str = "db", port: str = "5432", user: str = "tap", db: str = "tap") -> tuple[str, ...]:
+    return ("--host", host, "--port", port, "--username", user, "--dbname", db)
+
+
 @pytest.mark.parametrize(
-    ("url", "dsn"),
+    ("url", "flags", "env"),
     [
+        # The snapshot's flags, unchanged: the password only in PGPASSWORD.
+        ("postgres://tap:leak-canary@db:5432/tap", _flags(), {"PGPASSWORD": "leak-canary"}),
+        # The snapshot's defaults, kept: no host, user or port meant localhost, postgres, 5432.
+        ("postgresql:///tap", _flags(host="localhost", user="postgres"), {}),
+        # Query options travel in libpq's environment, never on argv; a query password wins, as in libpq.
         (
-            "postgres://tap:leak-canary@db:5432/tap?sslmode=verify-full",
-            "postgres://tap@db:5432/tap?sslmode=verify-full",
+            "postgres://tap:other@db:5432/tap?password=leak-canary&sslmode=verify-full&sslrootcert=/ca.pem",
+            _flags(),
+            {"PGPASSWORD": "leak-canary", "PGSSLMODE": "verify-full", "PGSSLROOTCERT": "/ca.pem"},
         ),
-        ("postgres://tap@db/tap", "postgres://tap@db:5432/tap"),
-        ("postgres://u@db:5432/tap?host=/var/run/postgresql", "postgres://u@db:5432/tap?host=/var/run/postgresql"),
-        # The snapshot's defaults, kept: a URL naming no host, user or port meant localhost, postgres, 5432.
-        ("postgresql:///tap", "postgresql://postgres@localhost:5432/tap"),
-        # A password given as a query option overrides the userinfo one in libpq, and never reaches argv.
+        # A literal "+" stays a "+", as libpq decodes a URI; "%2B" decodes to "+" too.
+        ("postgres://tap@db/tap?password=a+b%2Bc", _flags(), {"PGPASSWORD": "a+b+c"}),
+        # A query option naming the endpoint wins over the URL's own, as in libpq.
         (
-            "postgres://tap:other@db:5432/tap?password=leak-canary&sslmode=require",
-            "postgres://tap@db:5432/tap?sslmode=require",
+            "postgresql:///tap?user=svc&host=/var/run/postgresql",
+            _flags(host="/var/run/postgresql", user="svc"),
+            {},
         ),
     ],
 )
-def test_connection_keeps_options_and_moves_the_password(url: str, dsn: str) -> None:
+def test_connection_puts_only_the_endpoint_on_argv(url: str, flags: tuple[str, ...], env: dict[str, str]) -> None:
     from tap.pgdump import connection
 
     conn = connection(url)
-    assert conn.flags == ("--dbname", dsn)
-    assert all("leak-canary" not in flag for flag in conn.flags)
-    assert conn.env == ({"PGPASSWORD": "leak-canary"} if "leak-canary" in url else {})
+    assert conn.flags == flags
+    assert conn.env == env
+
+
+def test_an_option_pg_dump_takes_only_on_argv_is_refused_without_its_value() -> None:
+    from tap.pgdump import DumpError, connection
+
+    with pytest.raises(DumpError, match="'sslpassword'") as caught:
+        connection("postgres://tap@db/tap?sslpassword=leak-canary")
+    assert "leak-canary" not in str(caught.value)

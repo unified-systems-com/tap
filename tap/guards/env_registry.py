@@ -78,10 +78,22 @@ def _compose_environment_names(path: Path) -> list[tuple[int, str]]:
     """
     import yaml
 
+    class _ComposeLoader(yaml.SafeLoader):
+        """Safe YAML that reads Compose's own tags (``!reset``, ``!override``) as their plain values."""
+
+    def _untagged(loader: yaml.SafeLoader, _suffix: str, node: yaml.Node) -> object:
+        if isinstance(node, yaml.MappingNode):
+            return loader.construct_mapping(node)
+        if isinstance(node, yaml.SequenceNode):
+            return loader.construct_sequence(node)
+        return loader.construct_scalar(node)  # type: ignore[arg-type]
+
+    _ComposeLoader.add_multi_constructor("!", _untagged)
     try:
-        document = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError:
-        return []
+        document = yaml.load(path.read_text(encoding="utf-8"), Loader=_ComposeLoader) or {}  # nosec B506 — a SafeLoader subclass
+    except yaml.YAMLError as exc:
+        # A file the guard cannot read is a failure, never a silent pass: its environment is unchecked.
+        return [(0, f"<unreadable compose file: {type(exc).__name__}>")]
     services = document.get("services") if isinstance(document, dict) else None
     names: list[tuple[int, str]] = []
     for service in (services or {}).values():
@@ -106,7 +118,7 @@ def unregistered_references() -> list[str]:
         f"{path.relative_to(REPO_ROOT).as_posix()}:{lineno}: {name}"
         for path, names in sources
         for lineno, name in names
-        if classify(name) is None and name not in NOT_ENVIRONMENT
+        if name.startswith("<unreadable") or (classify(name) is None and name not in NOT_ENVIRONMENT)
     ]
 
 

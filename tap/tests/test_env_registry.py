@@ -77,8 +77,9 @@ def test_guard_names_a_compose_pass_through(monkeypatch: pytest.MonkeyPatch, tmp
         "      - TAP_PASSTHROUGH_CANARY\n"
         "      - TAP_BASE_URL=http://x\n"
         "  worker:\n"
-        "    environment:\n"
-        "      TAP_MAPPING_CANARY: '1'\n",
+        "    environment: !override\n"
+        "      TAP_MAPPING_CANARY: '1'\n"
+        "    ports: !reset []\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(guard, "REPO_ROOT", root)
@@ -86,3 +87,12 @@ def test_guard_names_a_compose_pass_through(monkeypatch: pytest.MonkeyPatch, tmp
         "docker-compose.yml:0: TAP_PASSTHROUGH_CANARY",
         "docker-compose.yml:0: TAP_MAPPING_CANARY",
     ]
+
+
+@pytest.mark.spec("req-tap-backup-env-3")
+def test_guard_fails_on_a_compose_file_it_cannot_read(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    (root / "tap").mkdir(parents=True)
+    (root / "docker-compose.yml").write_text("services: [unclosed\n", encoding="utf-8")
+    monkeypatch.setattr(guard, "REPO_ROOT", root)
+    assert guard.unregistered_references() == ["docker-compose.yml:0: <unreadable compose file: ParserError>"]

@@ -16,7 +16,7 @@ import subprocess  # nosec B404 — fixed argv: the resolved pg_dump / pg_restor
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit
 
 
 class DumpError(RuntimeError):
@@ -31,38 +31,102 @@ class Connection:
     env: dict[str, str] = field(repr=False)
 
 
-def connection(database_url: str | None) -> Connection:
-    """``database_url`` as a ``--dbname`` connection URI without any password, and a ``PGPASSWORD`` overlay.
+#: libpq connection options a URL may carry as query parameters, and the environment variable libpq
+#: reads for each (PostgreSQL docs, "Environment Variables"). An option travels to pg_dump in its
+#: environment variable, never on the command line, so a credential among them (the password) is never
+#: in process arguments. An option with no environment variable is refused, by name and never by value.
+LIBPQ_ENVIRONMENT: dict[str, str] = {
+    "application_name": "PGAPPNAME",
+    "channel_binding": "PGCHANNELBINDING",
+    "client_encoding": "PGCLIENTENCODING",
+    "connect_timeout": "PGCONNECT_TIMEOUT",
+    "gssdelegation": "PGGSSDELEGATION",
+    "gssencmode": "PGGSSENCMODE",
+    "gsslib": "PGGSSLIB",
+    "hostaddr": "PGHOSTADDR",
+    "krbsrvname": "PGKRBSRVNAME",
+    "load_balance_hosts": "PGLOADBALANCEHOSTS",
+    "options": "PGOPTIONS",
+    "passfile": "PGPASSFILE",
+    "password": "PGPASSWORD",
+    "require_auth": "PGREQUIREAUTH",
+    "requirepeer": "PGREQUIREPEER",
+    "service": "PGSERVICE",
+    "ssl_max_protocol_version": "PGSSLMAXPROTOCOLVERSION",
+    "ssl_min_protocol_version": "PGSSLMINPROTOCOLVERSION",
+    "sslcert": "PGSSLCERT",
+    "sslcertmode": "PGSSLCERTMODE",
+    "sslcompression": "PGSSLCOMPRESSION",
+    "sslcrl": "PGSSLCRL",
+    "sslcrldir": "PGSSLCRLDIR",
+    "sslkey": "PGSSLKEY",
+    "sslmode": "PGSSLMODE",
+    "sslnegotiation": "PGSSLNEGOTIATION",
+    "sslrootcert": "PGSSLROOTCERT",
+    "sslsni": "PGSSLSNI",
+    "target_session_attrs": "PGTARGETSESSIONATTRS",
+}
+#: Options that name the connection's endpoint: they become the explicit flags, as libpq lets a query
+#: option override the URL's own component.
+_ENDPOINT_OPTIONS = frozenset({"host", "port", "user", "dbname"})
 
-    The URI keeps the database and every query option (``sslmode``, a socket directory), so libpq honours
-    them as it would the full URL. A password moves to the environment wherever the URL carries it: in
-    the userinfo or as a ``password`` query option, which libpq lets override the userinfo, so that one
-    wins here too. Where the URL names no host, user or port (and no query option does), the snapshot's
-    long-standing defaults are kept explicitly: ``localhost``, ``postgres``, ``5432``.
+
+def _query_options(query: str) -> list[tuple[str, str]]:
+    """``key=value`` pairs, percent-decoded as libpq decodes a URI (a ``+`` stays a ``+``)."""
+    pairs: list[tuple[str, str]] = []
+    for item in filter(None, query.split("&")):
+        key, _, value = item.partition("=")
+        pairs.append((unquote(key), unquote(value)))
+    return pairs
+
+
+def connection(database_url: str | None) -> Connection:
+    """Connection flags for ``pg_dump`` and the environment overlay carrying everything else.
+
+    The command line holds only ``--host``, ``--port``, ``--username`` and ``--dbname``, with the
+    pre-migrate snapshot's long-standing defaults (``localhost``, ``5432``, ``postgres``) where the URL
+    names none; a query option naming one of them wins, as in libpq. The password, from the userinfo
+    or from a ``password`` query option (which wins, as in libpq), and every other query option travel
+    in libpq's environment variables. An option libpq cannot read from the environment
+    (``sslpassword``, the keepalive settings) is refused, naming the option and never its value.
     """
     if not database_url:
         raise DumpError("DATABASE_URL is not set")
     parsed = urlsplit(database_url)
     if not parsed.path or parsed.path == "/":
         raise DumpError("DATABASE_URL has no database name")
-    options = parse_qsl(parsed.query, keep_blank_values=True)
-    query_passwords = [value for key, value in options if key == "password"]
-    kept = [(key, value) for key, value in options if key != "password"]
-    keys = {key for key, _ in kept}
-    userinfo, _, hostport = parsed.netloc.rpartition("@")
-    user = userinfo.partition(":")[0] or ("" if "user" in keys else "postgres")
-    if not hostport and "host" not in keys and "hostaddr" not in keys:
-        hostport = "localhost"
-    if hostport and parsed.port is None and "port" not in keys:
-        hostport = f"{hostport}:5432"
-    netloc = f"{user}@{hostport}" if user else hostport
-    query = urlencode(kept, safe="/:", quote_via=quote)
-    dsn = urlunsplit((parsed.scheme, netloc, parsed.path, query, parsed.fragment))
-    if query_passwords:
-        password: str | None = query_passwords[-1]
-    else:
-        password = unquote(parsed.password) if parsed.password else None
-    return Connection(("--dbname", dsn), {"PGPASSWORD": password} if password else {})
+    endpoint = {
+        "host": parsed.hostname or "localhost",
+        "port": str(parsed.port or 5432),
+        "user": unquote(parsed.username or "postgres"),
+        "dbname": parsed.path.lstrip("/"),
+    }
+    env = {"PGPASSWORD": unquote(parsed.password)} if parsed.password else {}
+    unsupported: list[str] = []
+    for key, value in _query_options(parsed.query):
+        if key in _ENDPOINT_OPTIONS:
+            endpoint[key] = value
+        elif key in LIBPQ_ENVIRONMENT:
+            env[LIBPQ_ENVIRONMENT[key]] = value
+        else:
+            unsupported.append(key)
+    if unsupported:
+        names = ", ".join(sorted({repr(k) for k in unsupported}))
+        raise DumpError(
+            f"DATABASE_URL carries connection option(s) {names} that pg_dump can only take on its command line, "
+            "where any process can read it; set it another way (a libpq service file, PGSERVICE)"
+        )
+    flags = (
+        "--host",
+        endpoint["host"],
+        "--port",
+        endpoint["port"],
+        "--username",
+        endpoint["user"],
+        "--dbname",
+        endpoint["dbname"],
+    )
+    return Connection(flags, env)
 
 
 def _binary(name: str) -> str:
