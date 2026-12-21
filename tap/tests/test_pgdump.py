@@ -122,3 +122,20 @@ def test_an_option_pg_dump_takes_only_on_argv_is_refused_without_its_value() -> 
     with pytest.raises(DumpError, match="'sslpassword'") as caught:
         connection("postgres://tap@db/tap?sslpassword=leak-canary")
     assert "leak-canary" not in str(caught.value)
+
+
+@pytest.mark.spec("req-boot-snapshot-3")
+def test_snapshot_drops_and_names_an_option_pg_dump_takes_only_on_argv(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Q312a: the snapshot always dumped without the URL's options, so such an option never stops a boot."""
+    monkeypatch.setenv("DATABASE_URL", _test_database_url() + "?keepalives_idle=30&sslpassword=leak-canary")
+    monkeypatch.setenv("TAP_SNAPSHOT_DIR", str(tmp_path))
+    with caplog.at_level("WARNING", logger=preboot.logger.name):
+        path = preboot._take_snapshot()
+    assert path.read_bytes()[:5] == b"PGDMP"
+    warned = [r.getMessage() for r in caplog.records if "[3b1e]" in r.getMessage()]
+    assert len(warned) == 2
+    assert any("'keepalives_idle'" in m for m in warned)
+    assert any("'sslpassword'" in m for m in warned)
+    assert all("leak-canary" not in r.getMessage() for r in caplog.records)

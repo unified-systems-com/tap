@@ -29,6 +29,8 @@ class Connection:
 
     flags: tuple[str, ...]
     env: dict[str, str] = field(repr=False)
+    #: Query options left out under ``drop_unsupported`` (names only; never values).
+    dropped: tuple[str, ...] = ()
 
 
 #: libpq connection options a URL may carry as query parameters, and the environment variable libpq
@@ -48,7 +50,7 @@ LIBPQ_ENVIRONMENT: dict[str, str] = {
     "load_balance_hosts": "PGLOADBALANCEHOSTS",
     "options": "PGOPTIONS",
     "passfile": "PGPASSFILE",
-    "password": "PGPASSWORD",
+    "password": "PGPASSWORD",  # nosec B105 — the name of libpq's environment variable, not a password
     "require_auth": "PGREQUIREAUTH",
     "requirepeer": "PGREQUIREPEER",
     "service": "PGSERVICE",
@@ -80,7 +82,7 @@ def _query_options(query: str) -> list[tuple[str, str]]:
     return pairs
 
 
-def connection(database_url: str | None) -> Connection:
+def connection(database_url: str | None, *, drop_unsupported: bool = False) -> Connection:
     """Connection flags for ``pg_dump`` and the environment overlay carrying everything else.
 
     The command line holds only ``--host``, ``--port``, ``--username`` and ``--dbname``, with the
@@ -88,7 +90,10 @@ def connection(database_url: str | None) -> Connection:
     names none; a query option naming one of them wins, as in libpq. The password, from the userinfo
     or from a ``password`` query option (which wins, as in libpq), and every other query option travel
     in libpq's environment variables. An option libpq cannot read from the environment
-    (``sslpassword``, the keepalive settings) is refused, naming the option and never its value.
+    (``sslpassword``, the keepalive settings) is refused, naming the option and never its value; under
+    ``drop_unsupported`` it is left out instead and named in ``Connection.dropped``, for the pre-migrate
+    snapshot, which always dumped without the URL's options and must not stop a boot that worked
+    (owner ruling Q312a, 2026-12-21).
     """
     if not database_url:
         raise DumpError("DATABASE_URL is not set")
@@ -110,7 +115,7 @@ def connection(database_url: str | None) -> Connection:
             env[LIBPQ_ENVIRONMENT[key]] = value
         else:
             unsupported.append(key)
-    if unsupported:
+    if unsupported and not drop_unsupported:
         names = ", ".join(sorted({repr(k) for k in unsupported}))
         raise DumpError(
             f"DATABASE_URL carries connection option(s) {names} that pg_dump can only take on its command line, "
@@ -126,7 +131,7 @@ def connection(database_url: str | None) -> Connection:
         "--dbname",
         endpoint["dbname"],
     )
-    return Connection(flags, env)
+    return Connection(flags, env, tuple(sorted(set(unsupported))))
 
 
 def _binary(name: str) -> str:
@@ -136,13 +141,15 @@ def _binary(name: str) -> str:
     return path
 
 
-def run_pg_dump(database_url: str | None, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+def run_pg_dump(
+    database_url: str | None, args: Sequence[str], *, drop_unsupported: bool = False
+) -> subprocess.CompletedProcess[str]:
     """Run ``pg_dump <args> <connection flags>`` and return it; a non-zero exit raises ``DumpError``.
 
-    TAP-IMPLEMENTS: req-tap-backup-database@0bd4d31b1e12/404bfae90fcd (derivation) — the one pg_dump invocation
+    TAP-IMPLEMENTS: req-tap-backup-database@0bd4d31b1e12/9894be5e95df (derivation) — the one pg_dump invocation
         site in tap/: the pre-migrate snapshot, the backup and the parity tooling all dump here.
     """
-    conn = connection(database_url)
+    conn = connection(database_url, drop_unsupported=drop_unsupported)
     result = subprocess.run(  # nosec B603  # nosemgrep — fixed argv: the resolved pg_dump binary
         [_binary("pg_dump"), *args, *conn.flags],
         capture_output=True,
@@ -172,6 +179,7 @@ def dump_custom(
     *,
     snapshot: str | None = None,
     exclude_table_data: Iterable[str] = (),
+    drop_unsupported: bool = False,
 ) -> str:
     """Dump the database in custom format to ``out_path``, check it, and return its table of contents.
 
@@ -183,7 +191,7 @@ def dump_custom(
         args += ["--snapshot", snapshot]
     for table in exclude_table_data:
         args += ["--exclude-table-data", table]
-    run_pg_dump(database_url, args)
+    run_pg_dump(database_url, args, drop_unsupported=drop_unsupported)
     if not out_path.exists() or out_path.stat().st_size == 0:
         raise DumpError(f"pg_dump produced no/empty file at {out_path}")
     return table_of_contents(out_path)

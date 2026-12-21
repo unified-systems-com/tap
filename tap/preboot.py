@@ -1434,12 +1434,21 @@ def _take_snapshot() -> Path:
 
     url = os.environ.get("DATABASE_URL")
     try:
-        pgdump.connection(url)  # refuse a missing or nameless URL before creating the directory
+        # Refuse a missing or nameless URL before creating the directory. An option pg_dump could take only
+        # on its command line is left out, as the snapshot always left the URL's options out, and named
+        # (Q312a): a boot that worked must not stop here.
+        dropped = pgdump.connection(url, drop_unsupported=True).dropped
+        for option in dropped:
+            logger.warning(
+                "[3b1e] pre-boot snapshot: DATABASE_URL option %r left out; pg_dump could take it only on its "
+                "command line, where any process can read it",
+                option,
+            )
         out_dir = _snapshot_dir()
         out_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         out_path = out_dir / f"pre-migrate-{stamp}.dump"
-        pgdump.dump_custom(url, out_path)
+        pgdump.dump_custom(url, out_path, drop_unsupported=True)
     except pgdump.DumpError as exc:
         raise PrebootError(f"snapshot: {exc}") from None
 
