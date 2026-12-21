@@ -456,8 +456,8 @@ restore can never be taken for a seed load or a new installation:
 
 | The stores hold | Road |
 | --- | --- |
-| A restore-prepare marker (`restore-preparing.json`) in the installation volume | Refuse, writing nothing, and name the marker: a restore prepare was interrupted, and the operator finishes it or rolls it back |
-| A `restore-pending` identity written by the backup spec's restore prepare | Restore ([`req-tap-bake-restore`](#restoring-an-installation)), which resumes from its own progress record. The database must be pristine, the declared `--replace` target, or this restore's own interrupted load; anything else is refused |
+| A restore-prepare marker (`restore-preparing.json`) in the installation volume | Refuse, writing nothing, and name the marker: a restore prepare was interrupted, and the operator runs it again with the same archive |
+| A `restore-pending` identity written by the backup spec's restore prepare | Restore ([`req-tap-bake-restore`](#restoring-an-installation)), which resumes from its own progress record. The database must be pristine or this restore's own interrupted load; anything else is refused |
 | Nothing (pristine, as the backup spec defines the word) | Seed load, or the full initialization if the seed is declined |
 | A declared clone not yet activated | Activation, then Finish |
 | Whatever the progress record names as `started` but not `done` | Discard that phase's partial writes and repeat it, on the road the progress record names (`seed`, `restore` or `clone`): for `load`, drop and recreate the database, then load again from that road's source (the seed, or the restore inbox); for `files`, remove the staging directories, then stage again ([`req-tap-bake-initializer-2`](#one-initializer-per-installation)). A repeated restore keeps the archived grid id |
@@ -535,7 +535,7 @@ got an identity and stopped at migrate with `SECRET_KEY is not set`.
 | req-tap-bake-initializer-1 | One At A Time | In Development | Two initializers started together against one installation complete as one: one does the work, the other waits and then finds it done, including while the first drops and recreates the installation's database. | The lock is in the maintenance database; Two concurrent `tap.initialize run`s on one installation: one activated, one waited and took Finish (tap#1328); the drop-and-recreate case waits for the seed |
 | req-tap-bake-initializer-8 | In-Flight Recorded First | Proposed | Killing the initializer after `pg_restore` has created some tables but before it finished, then restarting it, drops and reloads the database instead of refusing it, because the progress record names `load` as started. | The crash the classification would otherwise refuse |
 | req-tap-bake-initializer-2 | Interrupted Anywhere | Proposed | Killing the initializer during each phase in turn (load, file staging, activation, Finish), then restarting it, yields an installation equal to an uninterrupted one. | One case per phase; the parity check of -4 |
-| req-tap-bake-initializer-11 | Roots Are Mount Points | Proposed | With the file store and plugin data on separate compose named volumes, a seed or restore publishes every root, and killing it at each entry's rename then restarting leaves each root holding exactly the archive's contents once; under `--replace`, a rollback leaves each root exactly as it was. | Real volumes, not one disk |
+| req-tap-bake-initializer-11 | Roots Are Mount Points | Proposed | With the file store and plugin data on separate compose named volumes, a seed or restore publishes every root, and killing it at each entry's rename then restarting leaves each root holding exactly the archive's contents once. | Real volumes, not one disk |
 | req-tap-bake-initializer-9 | Roots Commit Separately | Proposed | Killing the initializer after the first of several file roots is renamed into place, then restarting it, leaves every root holding exactly the seed's contents once; a root holding files without a `.tap-seed` marker is refused, not emptied. | |
 | req-tap-bake-initializer-3 | Files Atomic | Proposed | After an interruption during file staging, each file root holds either nothing from the seed or all of it, verified against the manifest. | |
 | req-tap-bake-initializer-4 | Same Installation Either Road | Proposed | A seeded and a full initialization of the same record produce the same Gryphon counts by entity type, the same schema (`tap.schema_parity`), the same recorded migrations, and the same file-store inventory and plugin-data hashes. | |
@@ -625,10 +625,8 @@ built so far refuses a restored database: with no identity, as a TAP schema made
 initializer; with a copied identity, as relations with no stamp from this installation.
 
 **The pending identity.** Restore prepare writes `identity.json` with status `restore-pending`. It
-holds the archived grid id, the archive digest, the mode, whether `--replace` and `--force` were
-declared, the activation id and file name of any identity it moved aside under `--replace` (the initializer
-connects with that identity's owner password to replace the database it served, because the
-bootstrap password no longer works there), and the secret key only when the archive included one and
+holds the archived grid id, the archive digest, the mode, whether `--force` was declared, and the
+secret key only when the archive included one and
 the record declares `secret_key: "mint"`: a pointer's or the environment's key is never on the volume.
 Restore prepare writes the file mode `0600`. It holds no role password, and no activation id of its own. Included minted
 secrets are already in the volume's `secrets/`. The dump and the file members wait in a restore inbox
@@ -640,36 +638,26 @@ seed ([`req-tap-bake-initializer`](#one-initializer-per-installation)):
 1. **Check.** Re-verify the inbox against the archive digest in the pending identity, and run the
    backup spec's version gate. Nothing has been written yet, so a refusal leaves every store as
    restore prepare left it.
-2. **Replace, only when declared.** Under `--replace`, the database is accepted only if its stamp
-   names the activation id restore prepare moved aside. The initializer renames it aside
-   (`<database>_replaced_<old activation id>`) and creates an empty database under the name. A refusal
-   or failure at any phase before Finish completes renames it back and, if activation had already
-   re-keyed the owner role, re-keys it to the moved-aside identity's password. The operator then runs
-   `restore-prepare --rollback`, which restores the host files and the identity, and the old
-   installation starts as it was. The old database is dropped only after Finish has completed, so a
-   replace never leaves the operator with neither installation.
-   A file root is touched only when the archive carries that component, and only at the path the
-   restored environment names for it. Its existing top-level entries are renamed into
-   `.tap-replaced-<activation id>/` inside the root (the same filesystem, so each move is atomic),
-   never deleted, before the archive's files are staged inside the root as for a seed. A rollback
-   removes what was published and renames those entries back; Finish removes the directory only after
-   it has completed. A root the archive
-   omitted (`--only db`, `--skip`) is left exactly as it is. Any other non-pristine database is
-   refused, as in the classification table.
-3. **Load** the dump into the pristine database, as a seed is loaded: parallel jobs are allowed, and a
+   The database must be pristine, and each file root the archive carries must hold nothing but this
+   restore's own staging. Anything else is refused: a restore never replaces an existing
+   installation, and restoring in place is wipe, then restore (owner ruling Q306, 2026-12-20; in-place
+   replacement is deferred to unified-systems-com/tap#2093). A root the archive omitted (`--only db`,
+   `--skip`) is left exactly as it is.
+2. **Load** the dump into the pristine database, as a seed is loaded: parallel jobs are allowed, and a
    failed load is discarded by dropping and recreating the database.
-4. **Files.** Stage the file store and plugin data from the inbox and rename them into place, with the
+3. **Files.** Stage the file store and plugin data from the inbox and rename them into place, with the
    same markers and per-root commits as a seed.
-5. **Activate as a restore.** Mint a new activation id and new owner and search role passwords, and
-   store them as `pending` before applying them. Keep the archived grid id; the record's grid-id
-   declaration is checked against it exactly as `check_grid_id` checks a named id, so a `mint`
+4. **Activate as a restore.** Mint a new activation id and new owner and search role passwords, and
+   store them as `pending` before applying them. Keep the pending identity's grid id: the archived
+   one for a restore, and for a clone the new one restore prepare minted, never the source's. The
+   record's grid-id declaration is checked against it exactly as `check_grid_id` checks a named id, so a `mint`
    declaration adopts it, a named id must equal it, and an `environment` declaration's `TAP_GRID_ID`
    must equal it. Mint a secret key only where the record
    declares `mint` and none was carried. Leave carried minted secrets as they are, and mint any the
    record declares that were not carried. Re-key the owner role and write the stamp
-   (`tap-installation:<new activation id> grid:<archived grid id>`). Mark the identity `active` and
+   (`tap-installation:<new activation id> grid:<pending identity's grid id>`). Mark the identity `active` and
    record `restored_from` (archive digest, source grid id, time) in the identity and the run record.
-6. **Finish**, as today, plus the restore's own steps
+5. **Finish**, as today, plus the restore's own steps
    ([`req-tap-backup-restore`](spec-tap-backup.md#restore)): clear sessions and claimed executions,
    and run `ANALYZE`. Then remove the restore inbox.
 
@@ -679,8 +667,10 @@ would become a different, empty installation in place of the one the operator as
 refusal anywhere on the restore road stops the start, names why, and leaves the pending identity and
 the inbox in place for the operator.
 
-A clone takes the same road with a new grid id, and activates as a declared clone
-([`req-tap-bake-activate`](#activating-a-new-installation)).
+A clone takes the same road with the new grid id its pending identity carries, and activates as a
+declared clone ([`req-tap-bake-activate`](#activating-a-new-installation)). Nothing on the road
+substitutes the archive's grid id for it, because a clone holding its source's grid id is the two
+live instances on one grid that the required mode exists to prevent.
 
 The boot profile is never edited. A record declaring `grid_id: "mint"` restores correctly, because
 under `mint` the initializer reads the grid id from the volume, and the restore put it there.
@@ -690,12 +680,13 @@ under `mint` the initializer reads the grid id from the volume, and the restore 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-bake-restore-1 | Restored Database Accepted | Proposed | A `restore-pending` identity and a pristine database complete the restore road, and the result is an active identity whose stamp names the archived grid id and a new activation id. | |
-| req-tap-bake-restore-2 | Grid Id Kept, Roles Re-keyed | Proposed | After the restore road, the grid id equals the archive's, and the owner and search role passwords differ from the source's and match the new identity. | |
+| req-tap-bake-restore-2 | Grid Id Kept, Roles Re-keyed | Proposed | After the restore road under `--as-restore`, the grid id equals the archive's, and the owner and search role passwords differ from the source's and match the new identity. | |
+| req-tap-bake-restore-11 | Clone Gets Its Own Grid Id | Proposed | After the road under `--as-clone`, with a record declaring `grid_id: "mint"`, the grid id and the stamp's grid id equal the pending identity's new one and differ from the archive's. | |
 | req-tap-bake-restore-3 | Interrupted Restore Resumes | Proposed | Killing the initializer during each phase of the restore road in turn, then restarting it, yields the same installation as an uninterrupted restore, with no value minted twice. | One case per phase |
-| req-tap-bake-restore-4 | Replace Only Its Own | Proposed | Under `--replace`, a database stamped by the identity restore prepare moved aside is replaced; a database stamped by any other activation is refused, and nothing is dropped. A file root the archive omitted keeps its contents, and a replaced root's old contents are kept in `.tap-replaced-<activation id>/`. | |
-| req-tap-bake-restore-8 | Replace Keeps The Old Database | Proposed | Under `--replace`, a failure at each phase before Finish completes (including after activation has re-keyed the owner role), followed by `restore-prepare --rollback`, leaves the old installation starting with its own database, stamp, grid id, key and owner password. | One case per phase |
+| req-tap-bake-restore-4 | Existing Installation Refused | Proposed | A `restore-pending` identity with a database stamped by any activation, or with a file root the archive carries holding files the restore did not stage, is refused and nothing is dropped, moved or overwritten; a file root the archive omitted keeps its contents. | |
+| req-tap-bake-restore-8 | Replace Keeps The Old Database | Retired | Deferred with in-place replacement to unified-systems-com/tap#2093 (owner ruling Q306, 2026-12-20). | |
 | req-tap-bake-restore-10 | Interrupted Prepare Refused | Proposed | A start that finds a restore-prepare marker refuses, naming it, and neither loads a seed nor initializes a new installation, even when the database is pristine. | |
-| req-tap-bake-restore-9 | Replace Authenticates | Proposed | On an activated installation whose owner role no longer accepts the bootstrap password, the restore road under `--replace` connects with the moved-aside identity's owner password, and never prints it. | |
+| req-tap-bake-restore-9 | Replace Authenticates | Retired | Deferred with in-place replacement to unified-systems-com/tap#2093 (owner ruling Q306, 2026-12-20). | |
 | req-tap-bake-restore-7 | No Fallback | Proposed | A restore refused at any phase, or interrupted after its load began and then restarted, never runs the full initialization: the start stops, naming why, or resumes as a restore with the archived grid id. | |
 | req-tap-bake-restore-5 | Gate Before Writes | Proposed | A version-gate refusal leaves the database, the file roots and the pending identity exactly as restore prepare left them. | |
 | req-tap-bake-restore-6 | Mint Record Restores | Proposed | A byte-identical record declaring `grid_id: "mint"` and `secret_key: "mint"` restores to the archived grid id, and to the archived key when it was included. | |

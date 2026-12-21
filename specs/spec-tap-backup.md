@@ -1077,20 +1077,20 @@ In order, it:
    directory's `.env`, mode `0600` ([`req-tap-backup-env`](#environment)). It
    shows every `wiring` variable and lets the operator change those with `--set NAME=VALUE`, because a
    new host may lay out its volumes differently. Any other variable, and any variable the registry of
-   this TAP version does not know, refuses. An existing `.env` is refused unless `--replace` is given.
+   this TAP version does not know, refuses. An existing `.env` is refused.
 4. Places the boot profile byte-identical under `boot/`.
 5. Writes the archived secret envelopes, when the archive carries them, into the host directory the
    restored environment mounts as the secrets root (`TAP_SECRETS_ROOT`). Each file is written mode
    `0600` and each directory `0700`. A pointer envelope is written as a pointer, with empty `data`;
    the secret-source seam regenerates pointers at each start anyway. An existing envelope of the same
-   `scope:key` is refused unless `--replace` is given.
+   `scope:key` is refused.
 6. Puts the database dump and the file members into a restore inbox on the installation volume, for
    the initializer's load and files phases, and writes the included minted secrets to the volume's
    `secrets/`, except for a clone, which mints its own.
 7. Writes the installation volume's `identity.json` with status `restore-pending`, **last**: to a
    temporary name, then renamed into place, so the initializer never finds a pending identity whose
    inputs are incomplete. It carries the archived grid id (a new one for `--as-clone`), the archive
-   digest, the mode, whether `--replace` and `--force` were given, and the secret key only when it was
+   digest, the mode, whether `--force` was given, and the secret key only when it was
    included and the record declares `secret_key: "mint"` (never for a clone). A pointer's key stays in
    its store, and an environment key goes only into `.env` (step 3): neither is ever kept on the volume
    ([`req-tap-bake-identity-declared`](spec-tap-baked-instance.md#the-record-declares-the-identity)). It
@@ -1102,8 +1102,9 @@ writes `restore-preparing.json` to the installation volume, naming the archive d
 marker only after step 7 has published the pending identity. The initializer refuses any start that
 finds the marker, naming it ([`req-tap-bake-initializer`](spec-tap-baked-instance.md#one-initializer-per-installation)).
 So a pristine target left by an interrupted restore prepare is never seeded or initialized as a new
-installation. Running restore prepare again with `--replace` overwrites the `.env`, profile, envelopes,
-inbox and marker it had written.
+installation. Running restore prepare again with the same archive resumes it: where the marker names
+that archive's digest, it overwrites the `.env`, profile, envelopes and inbox it had written, and
+nothing else. A marker naming another archive is refused.
 
 **It writes no plaintext outside the target.** Decryption and extraction happen only in a staging
 directory named `.tap-restore-staging/` inside the deploy directory, mode `0700`. A deploy directory
@@ -1136,19 +1137,14 @@ initializer whenever the installation volume holds a pending identity, which is 
   Otherwise restore prepare refuses unless `--secret-key-file PATH` supplies one, because that start
   would have no key.
 
-An installation volume that already holds an identity is refused unless `--replace` is given. With
-it, the existing `identity.json` is renamed aside, never deleted, and its activation id and file name
-are recorded in the pending identity. That lets the initializer recognise the database it is allowed
-to replace, and connect to it with that identity's owner password. Activation re-keyed the role
-away from the bootstrap password, and the pending identity holds no password of its own.
-
-Every host file restore prepare replaces (`.env`, the boot profile, secret envelopes and minted
-secrets) is kept beside the original as `<name>.replaced-<old activation id>`, never deleted.
-`restore-prepare --rollback` puts every one of them back, with the moved-aside identity. Together with
-the initializer's rollback of the database and the owner role
-([`req-tap-bake-restore`](spec-tap-baked-instance.md#restoring-an-installation)), a replace that fails
-at any phase before Finish leaves the old installation able to start as it was. After Finish
-completes, the replace is done, and the old database is dropped.
+**The target is pristine; restoring in place is wipe, then restore.** Restore prepare refuses an
+installation volume that already holds an identity, an existing `.env`, and an existing envelope. The
+initializer refuses a database that is not pristine and a file root that holds anything the restore
+did not stage. Nothing on the restore road renames, moves aside or drops what an earlier installation
+left. To restore over an existing installation on the same host, the operator first keeps a copy of
+it (a full backup taken with `create`), removes its stores (`docker compose down -v`, or new volumes),
+and then restores. In-place replacement with automatic rollback is deferred
+(unified-systems-com/tap#2093, owner ruling Q306, 2026-12-20).
 
 Nothing here touches the database. The initializer does all of that, under its lock.
 
@@ -1159,7 +1155,7 @@ Nothing here touches the database. The initializer does all of that, under its l
 | req-tap-backup-restore-prepare-1 | Anchor First | Proposed | Without a matching archive digest, and without `--trust-unanchored`, restore prepare writes nothing to the deploy directory or the volume. | |
 | req-tap-backup-restore-prepare-2 | Env And Record Written | Proposed | After restore prepare, the deploy directory's `.env` holds the archive's variables (with any `--set` wiring changes), and the boot profile is byte-identical to the archived one. | |
 | req-tap-backup-restore-prepare-3 | Pending Identity | Proposed | After restore prepare, `identity.json` has status `restore-pending`, the archived grid id, and no role password. | |
-| req-tap-backup-restore-prepare-4 | Replace Is Explicit | Proposed | Restore prepare refuses an existing `.env` or identity without `--replace`; with it, the old identity is kept beside the new one, not deleted. | |
+| req-tap-backup-restore-prepare-4 | Existing Target Refused | Proposed | Restore prepare refuses, before writing anything, a deploy directory holding a `.env`, a secrets root holding an envelope of an archived `scope:key`, and an installation volume holding an identity, unless its marker names the same archive (a resumed prepare). | One case per store |
 | req-tap-backup-restore-prepare-5 | Clone Record Checked | Proposed | `--as-clone` with a record that declares anything but `mint` for `grid_id` or `secret_key` (a named id, a pointer, or `environment`) refuses before writing anything, naming each field. | |
 | req-tap-backup-restore-prepare-9 | Environment Declarations Restore | Proposed | `--as-restore` of a record declaring `environment` for one field yields a `.env` whose `TAP_GRID_ID` (for `grid_id`) is the archived grid id, or whose `SECRET_KEY` (for `secret_key`) comes from the archive or `--secret-key-file`; with neither key source it refuses before writing anything. | One case per field |
 | req-tap-backup-restore-prepare-10 | Both Environment Refused | Proposed | `--as-restore` and `--as-clone` of a record declaring `environment` for both fields refuse before writing anything, naming both fields. | |
@@ -1209,11 +1205,9 @@ A restore therefore has two halves:
 **The target is pristine.** It has no user-defined tables, views, sequences, functions, triggers,
 types or extensions beyond those the database image creates at initialisation. Having no rows is not
 enough: an empty table, a function or a trigger left in place would take part in the load. A restore
-never loads over live data. Replacing an existing installation is a declared act of restore prepare
-(`--replace`). Only after every check has passed does the initializer rename the old database aside
-and move aside the contents of the file roots the archive carries. It drops the old database only
-once the restored installation has finished its first start, so a load that fails leaves the old
-installation recoverable. A root the archive omitted is never touched
+never loads over live data, and never replaces an existing installation: restoring in place is wipe,
+then restore ([`req-tap-backup-restore-prepare`](#restore-prepare), owner ruling Q306, 2026-12-20). A
+root the archive omitted is never touched
 ([`req-tap-bake-restore`](spec-tap-baked-instance.md#restoring-an-installation)).
 
 **The version gate** compares TAP's version and commit, each plugin's version and commit, each app's
