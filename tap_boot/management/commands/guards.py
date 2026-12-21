@@ -210,6 +210,10 @@ class Command(BaseCommand):
             "# A NEW error bumps a count -> ratchet fails. Regenerate ONLY for a reviewed change:",
             "#   manage.py guards --sync-mypy",
         ]
+        # A sync keeps the `# Baseline-owner:` line it found and never invents one
+        # (req-dev-validation-baseline-owner); a missing one fails the baseline-owners guard.
+        previous = BASELINE_PATH.read_text(encoding="utf-8").splitlines() if BASELINE_PATH.exists() else []
+        header += [line for line in previous if line.startswith("# Baseline-owner:")]
         BASELINE_PATH.write_text("\n".join(header + lines) + "\n", encoding="utf-8")
         self.stdout.write(
             self.style.SUCCESS(f"Wrote {len(lines)} baseline line(s), {sum(counts.values())} total mypy error(s).")

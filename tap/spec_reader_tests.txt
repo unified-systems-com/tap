@@ -1,6 +1,7 @@
 # The core test files that read the specs (tap/spec_read_audit.py). GENERATED, do not hand-edit:
 #   python -m tap.spec_read_audit --write <dir of a recorded full core walk>
 # On the specs tier the core_ci line runs exactly these (req-dev-validation-product-line-lanes-7).
+tap/tests/test_baseline_owners.py
 tap/tests/test_compose_ports.py
 tap/tests/test_core_names_no_plugin_guard.py
 tap/tests/test_crypto_bom.py

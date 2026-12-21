@@ -1,4 +1,5 @@
 # JSON filename-convention baseline (req-tap-json-scanner).
+# Baseline-owner: unified-systems-com/tap#2075  (the open issue that owns every entry below; req-dev-validation-baseline-owner)
 #
 # Repo-relative paths of TAP-owned `.json` files that do NOT yet satisfy the
 # typed filename convention (spec-tap-json-files.md req-tap-json-naming) and are

@@ -1,4 +1,5 @@
 # Unaccounted-requirements baseline (req-tap-traceability-accounting). One RID per line.
+# Baseline-owner: unified-systems-com/tap#2072  (file-wide: one tracked drain; req-dev-validation-baseline-owner)
 # GRANDFATHERED DEBT, not license: every entry still needs a mapping (claim or
 # test-cited ACID) or a documented exclusion (a Trace: line beside its Status:).
 # Entries only leave; a NEW requirement without a disposition fails the ratchet

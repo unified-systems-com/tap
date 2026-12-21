@@ -1,4 +1,5 @@
 # Zero-ACID built-requirements baseline (req-tap-traceability-acid-floor). One RID per line.
+# Baseline-owner: unified-systems-com/tap#2073  (file-wide: one tracked drain; req-dev-validation-baseline-owner)
 # GRANDFATHERED DEBT, shrink-only: each entry is a built requirement with no acceptance
 # criteria — Verified-unreachable until its ACID table is authored (the requirements own
 # tests usually name the criteria). A NEW built requirement without an ACID fails the

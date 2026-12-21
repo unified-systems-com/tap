@@ -32,6 +32,9 @@ REPO = Path(__file__).resolve().parents[2]
 
 # Today's bare default accessors for tap-shipped models (the 29 that existed on main when this guard landed,
 # including the validation_sample fixtures, which ship in this repo). Frozen: a new core model may not add one.
+# Its owner is the open issue that drains it (req-dev-validation-baseline-owner); the nightly baseline-owner
+# check fails if that issue closes while this set still stands.
+FROZEN_BARE_OWNER = "unified-systems-com/tap#1946"
 FROZEN_BARE = frozenset(
     {
         "action",

@@ -1,4 +1,5 @@
 # Direct-write scanner baseline — req-tap-auth-policy-9 Rule B (write half).
+# Baseline-owner: none  (empty, the strict state; a frozen entry needs its open issue here, req-dev-validation-baseline-owner)
 #
 # Drift-proof occurrence keys `path::qualname::Model.op#<disc>` of class-level direct
 # writes to TAP-managed models (BaseModel subclasses + Entity) that do NOT route
