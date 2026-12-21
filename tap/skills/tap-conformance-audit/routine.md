@@ -45,7 +45,16 @@ The maintainer's later rulings on how it files and reads (2026-12-20, on tap#208
    reported; it is never guessed.
 4. **No arbitrary limits.** No cap on findings, issues, comments or repositories, no timeout and no retry count. The
    limits that exist are GitHub's own, and each is handled where it applies below.
-5. **Name the evidence** (`AGENTS.md` § Best practices for TAP, item 12): every claim in a posted body is `read`,
+5. **No read value ever enters a shell word.** A title, body, path, symbol, key or SHA that came from an audited
+   repository, a reviewer or GitHub is written to a file with the file-writing tool and passed by file
+   (`--body-file`, `--input`), never interpolated into a command line. The `<...>` placeholders in the commands below
+   stand only for values this file fixes or the routine computed itself: an issue number or numeric id read back from
+   GitHub's JSON, a repository name from the Step 2b listing, and a SHA that has passed the Step 2e check. A file name
+   in a plugin repository is attacker-controllable, and a quoted shell word does not contain it.
+6. **Markers are the routine's own.** Before anything is posted, every `<!-- conformance-` sequence in text copied
+   from audited content or a reviewer is broken (`<!-- conformance-` → `&lt;!-- conformance-`), so a quoted line can
+   never become a marker the next run trusts.
+7. **Name the evidence** (`AGENTS.md` § Best practices for TAP, item 12): every claim in a posted body is `read`,
    `grepped`, `ran` or `inferred`, as the skill defines them.
 
 ## Step 0: read the mode
@@ -105,12 +114,13 @@ gh api --paginate 'orgs/unified-systems-com/repos?type=all&per_page=100' --jq '.
 ```
 
 `per_page=100` is GitHub's maximum page size, not a cap: `--paginate` follows every page. The last column says whether
-the repository also carries the `tap-product` topic; Step 3 slices by it. For each row:
+the repository also carries the `tap-product` topic; Step 3 slices by it. For each row, in this order:
 
-- **archived:** skip it, and name it in the run summary as skipped because archived.
-- **not public:** skip it, and count it in the summary without naming it. tap's issues are public, and a private
-  repository's name and contents must not reach them.
-- **otherwise:** in the fleet.
+1. **not public** (archived or not): skip it, and count it in the summary without naming it. tap's issues are public,
+   and a private repository's name and contents must not reach them. This rule governs every posted body: a
+   non-public repository is never named anywhere.
+2. **archived:** skip it, and name it in the run summary as skipped because archived.
+3. **otherwise:** in the fleet.
 
 An empty fleet is a stop: a topic that finds nothing means the listing failed, not that there are no plugins.
 
@@ -140,8 +150,10 @@ error, and the run carries on with the rest. Never audit a checkout that was alr
 
 Read the comments on tap#2069 and take the newest one written by the Step 1 login that carries a marker of the form
 `<!-- conformance-run: <mode> tap@<sha> <date> -->`. Its tap SHA bounds "recent tap core changes" for slice 3: the
-merged commits in `git -C "$RUN_DIR/tap" log --merges <previous-sha>..HEAD`. With no previous marker, use the last
-four weeks of merged pull requests (the skill's "last few weeks"), and say which window was used.
+merged commits in `git -C "$RUN_DIR/tap" log --merges <previous-sha>..HEAD`. The SHA is used only if it is exactly 40
+lowercase hex characters and `git -C "$RUN_DIR/tap" cat-file -e <previous-sha>^{commit}` succeeds; otherwise it is
+treated as no previous marker, and the summary says so. With no previous marker, use the last four weeks of merged
+pull requests (the skill's "last few weeks"), and say which window was used.
 
 ## Step 3: run the skill as written
 
@@ -201,22 +213,30 @@ search can find it (search does not reliably index the inside of an HTML comment
 ### Build the match index
 
 Matching is done on the exact marker, read locally from issue bodies, never on search relevance (a search for the
-marker text also returns unrelated issues). First list tap#2069's sub-issues and take each child epic: a sub-issue
-written by the Step 1 login whose body carries `<!-- conformance-epic: <ap> -->`. Then collect candidate finding
-issues from every child epic's sub-issues, tap#2069's own sub-issues, and the search, paging each to the end:
+marker text also returns unrelated issues). **Only issues written by the Step 1 login count**, for epics and findings
+alike: anyone can open an issue on tap and paste a marker into it, and an untrusted marker must never choose where the
+routine posts or suppress a finding. An issue by any other author is dropped from the index, whatever it carries.
+
+Collect candidates from every source, paging each to the end and keeping each issue's author:
 
 ```bash
 gh api --paginate repos/unified-systems-com/tap/issues/2069/sub_issues --jq '.[] | [.number, .state, (.state_reason // ""), .user.login, .body] | @json'
-gh api --paginate repos/unified-systems-com/tap/issues/<epic-number>/sub_issues --jq '.[] | [.number, .state, (.state_reason // ""), .body] | @json'
-gh api --paginate -X GET search/issues -f q='repo:unified-systems-com/tap is:issue "conformance-finding" in:body' --jq '.items[] | [.number, .state, (.state_reason // ""), .body] | @json'
+gh api --paginate repos/unified-systems-com/tap/issues/<epic-number>/sub_issues --jq '.[] | [.number, .state, (.state_reason // ""), .user.login, .body] | @json'
+gh api --paginate -X GET search/issues -f q='repo:unified-systems-com/tap is:issue "conformance-epic" in:body' --jq '{total_count, incomplete_results, items: [.items[] | [.number, .state, (.state_reason // ""), .user.login, .body]]} | @json'
+gh api --paginate -X GET search/issues -f q='repo:unified-systems-com/tap is:issue "conformance-finding" in:body' --jq '{total_count, incomplete_results, items: [.items[] | [.number, .state, (.state_reason // ""), .user.login, .body]]} | @json'
 ```
 
-Index each child epic under its `<ap>`; two open epics for one `<ap>` is a stop for file mode (say which), since a
-finding would have no single home. From each finding body take every `<!-- conformance-finding: (.+?) -->` and index
-the issue under that exact key. GitHub's
-search returns at most 1,000 results per query: if the search's `total_count` is above the number of items read, the
-index is incomplete, so **file mode files nothing new** (it would duplicate) and says so in the summary; dry-run still
-reports.
+- **Child epics** are the trusted issues whose body carries `<!-- conformance-epic: <ap> -->`, from tap#2069's
+  sub-issues and from the epic search. An open epic the search finds that is not attached to tap#2069 (an earlier
+  attach was refused) is reused, and file mode attaches it before filing under it. Two open epics for one `<ap>` is a
+  stop for file mode (say which), since a finding would have no single home.
+- **Finding issues** are the trusted issues, from every epic's sub-issues, tap#2069's sub-issues and the finding
+  search. From each body take every `<!-- conformance-finding: (.+?) -->` and index the issue under that exact key.
+- **Search completeness.** Each search page carries `total_count` and `incomplete_results`. A search is complete only
+  when every page reports `incomplete_results: false` and the items read equal `total_count` (GitHub returns at most
+  1,000 results per query). If either search is incomplete, or its metadata is missing, the index is incomplete, so
+  **file mode files nothing new** and creates no epic (either would duplicate) and says so in the summary; comments on
+  issues already matched still go out, and dry-run still reports.
 
 For a key with several matches: any open issue wins; otherwise the most recently closed one decides. An issue closed
 as a duplicate (`state_reason: duplicate`) is ignored for the decision.
@@ -234,9 +254,10 @@ after #n), and the child epic it would go under (existing #n, or new). Then the 
 gh issue comment 2069 --repo unified-systems-com/tap --body-file "$RUN_DIR/dry-run-comment.md"
 ```
 
-GitHub refuses a comment over 65,536 characters. If the body is longer, post it as consecutive comments, each headed
-`Part k of n` and the first saying the report was split for that reason; that is the only case with more than one
-comment.
+GitHub refuses a comment over 65,536 characters. **In both modes**, any comment or issue body longer than that (this
+report, the Step 7 summary, a long `Still present` comment) is posted as consecutive comments, each headed `Part k of n`
+and the first saying it was split for that reason. For a new issue, the first part is its body and the rest are its
+first comments. Splitting is the only case where dry-run posts more than one comment.
 
 ## Step 6: file mode
 
@@ -244,7 +265,7 @@ For each finding, by its match-index result:
 
 | Match | Action |
 | --- | --- |
-| an open issue | comment on it: `Still present at <repo>@<sha>`, with the `path:line` permalinks and the run's date |
+| an open issue | comment on it, from a file (`gh issue comment <number> --repo unified-systems-com/tap --body-file <file>`): `Still present at <repo>@<sha>`, with the `path:line` permalinks and the run's date |
 | closed as not planned | skip: an accepted exception. Count it; post nothing on it |
 | closed as completed, and found again | a new issue linking the old one (`Reappeared after #<old>`), attached to its AP's child epic |
 | none | a new issue, attached to its AP's child epic |
@@ -292,11 +313,13 @@ Finding key: `<key>`
 
 Create it, then attach it as a sub-issue of its child epic through the sub-issues endpoint,
 `POST /repos/{owner}/{repo}/issues/{issue_number}/sub_issues`, which takes the new issue's numeric `id` (not its
-number). A new child epic is attached to tap#2069 the same way.
+number). A new child epic is attached to tap#2069 the same way. The title and body carry paths and symbols from
+audited repositories, so neither is ever put on a command line (rule 5): write `$RUN_DIR/issue-<n>.json` as a JSON
+object `{"title": ..., "body": ...}` with the file-writing tool, and create the issue from that file. `<n>` is the
+routine's own counter; `<new-number>`, `<id>` and `<epic-number>` are integers read back from GitHub's JSON.
 
 ```bash
-gh issue create --repo unified-systems-com/tap --title "<title>" --body-file "$RUN_DIR/issue-<n>.md"
-gh api repos/unified-systems-com/tap/issues/<new-number> --jq .id
+gh api -X POST repos/unified-systems-com/tap/issues --input "$RUN_DIR/issue-<n>.json" --jq '.number, .id'
 gh api -X POST repos/unified-systems-com/tap/issues/<epic-number>/sub_issues -F sub_issue_id=<id>
 ```
 
