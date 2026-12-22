@@ -37,7 +37,7 @@ appliance; a host requirement it does not list applies to the appliance unchange
 | TAP's code is a checkout on the data volume (`req-tap-aws-runtime`) | TAP is a product image; nothing installs at start | [`req-tap-aws-appliance`](#a-standalone-appliance) |
 | A customer record is fetched from git (`req-tap-aws-boot-record`) | The generic core record is baked into the image | [`req-tap-aws-appliance`](#a-standalone-appliance) |
 | Terraform creates every AWS object (`req-tap-aws-provision`) | The buyer launches the AMI; the image declares its own volumes | [`req-tap-aws-appliance-first-boot`](#first-boot-on-the-appliance) |
-| The data volumes are encrypted by the module with the installation's key (`req-tap-aws-data-volume-3`) | The AMI's snapshots are unencrypted, as Marketplace requires; the buyer encrypts at launch | [`req-tap-aws-appliance-build`](#one-command-builds-the-image) |
+| The data volumes are encrypted by the module with the installation's key (`req-tap-aws-data-volume-3`) | The AMI's snapshots are unencrypted, as Marketplace requires; encrypting the volumes at launch is the buyer's stated duty, which the appliance does not check (Q14) | [`req-tap-aws-appliance-build`](#one-command-builds-the-image) |
 | Secrets come from Secrets Manager, and the record's `secret_key` points at an entry (`req-tap-aws-secrets`, `req-tap-aws-first-boot`) | No Secrets Manager: the record's `secret_key` is `mint`, and everything is minted into `installation/` | [`req-tap-aws-appliance-first-boot`](#first-boot-on-the-appliance) |
 | Access channels are declared, and sessions are open only to the pipeline's apply role and the break-glass role (`req-tap-aws-access-2`, `-6`) | No declaration and no pipeline: SSM is the only channel, reached through whatever instance role the buyer attaches, and no sshd runs | [`req-tap-aws-appliance-access`](#ssm-only-access) |
 | The playbook sets host FIPS mode (`req-tap-aws-fips`) | Host FIPS is not set in the first image, and the listing does not claim it | [Future](#future) |
@@ -90,6 +90,7 @@ instance.
 | req-tap-aws-marketplace-2 | Instructions Complete | Proposed | The usage instructions cover every topic the version form asks for, put SSM access first, and describe a backup and restore that has been run on the appliance; the external dependency list names every destination the running appliance reaches. | Reopened 2026-12-22 |
 | req-tap-aws-marketplace-3 | Same Build, Both Partitions | Proposed | The build and the image contain no partition-specific endpoint, ARN or Region name, so the same build runs in a commercial Region and in GovCloud. | Reopened 2026-12-22; a search over the image's configuration |
 | req-tap-aws-marketplace-4 | Outward Steps Are Approved | Proposed | No version is submitted and no listing changes visibility without a recorded go-ahead from George. | |
+| req-tap-aws-marketplace-5 | Encryption Is The Buyer's Duty | Proposed | The usage instructions state, before any launch step, that the buyer must turn on EBS encryption by default or choose encrypted volumes, and that the appliance does not check it. | Q14, 2026-12-22 |
 
 ### A Standalone Appliance
 ----
@@ -140,9 +141,20 @@ TAP, so the image holds no database, identity, secret or `.env` file.
 The image's block device mapping declares two blank volumes: the data volume and the plugin data volume
 (George, Q10, 2026-12-22), so the host layout and its mount gate
 ([`req-tap-aws-data-volume-4`](spec-tap-deploy-aws-host.md#the-data-volume)) are the same on both routes. Marketplace requires unencrypted snapshots, so the build leaves
-them unencrypted, and the usage instructions tell the buyer how to encrypt at launch. The image is
+them unencrypted. Encrypting the launched volumes is the buyer's duty (George, Q14, 2026-12-22): the
+usage instructions say, before any launch step, to turn on EBS encryption by default in the Region or to
+choose encrypted volumes at launch, and that the appliance does not check it, because it cannot see a
+volume's encryption without an instance role it otherwise does not need. The image is
 registered with IMDSv2 required (`--imds-support v2.0`) and with a name and description that match the
 listing.
+
+The build runs end to end in a GitHub Actions workflow in `tap-deploy-aws`, beside the playbook it runs
+(George, Q11, 2026-12-22). It reaches AWS only through GitHub's OIDC tokens, assuming a role that highbar's
+infrastructure pipelines create, `tap-ami-builder-gha`. That role trusts `tap-deploy-aws` only from a
+protected `ami-build` environment with the maintainer as required reviewer (George, Q12, 2026-12-22),
+because the repository is public and trust on it alone would let a pull request assume the role. Its
+rights are scoped to `tap-ami-*`. No AWS secret is stored in the repository, the workflow or the build
+host.
 
 Clean-up runs last, following AWS's
 [shared AMI guidance](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/building-shared-amis.html):
@@ -157,6 +169,7 @@ machine ID and any SSM registration reset; no registry login left behind.
 | req-tap-aws-appliance-build-2 | Nothing Of TAP's State | Proposed | A mounted snapshot of the built image holds no Postgres data directory, installation state, `.env` file, SSH host key, `authorized_keys` content, shell history or registry credential, and its machine ID is empty. | |
 | req-tap-aws-appliance-build-3 | Registered As Marketplace Needs | Proposed | The image is EBS-backed, HVM, x86_64, with unencrypted snapshots and IMDSv2 required. | |
 | req-tap-aws-appliance-build-4 | Two Blank Volumes | Proposed | The image's block device mapping declares the data volume and the plugin data volume, both blank, and a launch with neither changed mounts each at its host-layout path. | Q10, 2026-12-22 |
+| req-tap-aws-appliance-build-5 | Built On GitHub, No Stored Secret | Proposed | The image is built by the `tap-deploy-aws` workflow through OIDC from the protected `ami-build` environment; the repository, its secrets and the build host hold no AWS access key; a run from a fork or an unapproved environment cannot assume the role. | X3; Q11 and Q12, 2026-12-22 |
 
 ### First Boot On The Appliance
 ----
@@ -226,7 +239,9 @@ The initializer issues no link (`TAP_FIRST_ADMIN_LINK=none`,
 [`req-tap-bake-initializer-10`](spec-tap-baked-instance.md#one-initializer-per-installation)). An operator,
 in a Session Manager shell, runs one short command that wraps
 `manage.py enroll_admin --if-admin-exists refuse --print-token` in `web`, and opens the one-time link
-through the port forward. The command needs no email address: AWS forbids
+through the port forward. If the buyer records Session Manager sessions, the transcript holds the link; that
+is accepted on the conditions Q65b set for the Terraform box (George, Q15, 2026-12-22): the operator
+redeems it at once and confirms it is spent. The command needs no email address: AWS forbids
 [requiring personal information](https://docs.aws.amazon.com/marketplace/latest/userguide/aws-marketplace-listing-checklist.html)
 to use the product, so `enroll_admin` must accept no `--email`.
 
@@ -244,10 +259,11 @@ gains one. TAP requires secure cookies when debug is off; the browsers whose beh
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-aws-appliance-first-admin-1 | One Link, Once | Proposed | The operator command prints a link that enrols an admin once; a second use is refused; with an admin present the command refuses. | |
-| req-tap-aws-appliance-first-admin-2 | No Link In A Log | Proposed | After first boot and the operator command, no container log or journal entry contains the link or its token. | The operator's own session transcript is the exception, as on the Terraform box |
+| req-tap-aws-appliance-first-admin-2 | No Link In A Log | Proposed | After first boot and the operator command, no container log or journal entry contains the link or its token. | The operator's own Session Manager transcript is the one exception, extended to the appliance under the same conditions (George, Q15, 2026-12-22; see `-6`) |
 | req-tap-aws-appliance-first-admin-3 | No Email Required | Proposed | The operator command succeeds with no email address supplied. | |
 | req-tap-aws-appliance-first-admin-4 | Browsers Named | Proposed | The first admin enrols and signs in through the port forward in each browser the usage instructions name. | |
 | req-tap-aws-appliance-first-admin-5 | One Origin | Proposed | The port in the image's `TAP_PASSKEY_ORIGIN`, the port in the forwarding command the operator command prints, and the port in the printed link are the same, and enrolment through that tunnel succeeds. | |
+| req-tap-aws-appliance-first-admin-6 | Redeemed At Once, Then Spent | Proposed | The usage instructions tell the operator to open the printed link at once and then confirm it is spent; in the end-to-end test the link is redeemed within the same session that printed it, and a second use is refused. | Q15 extends Q65b's transcript exception to the appliance on these conditions |
 
 ### The Image Is Scanned
 ----
