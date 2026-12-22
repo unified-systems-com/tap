@@ -133,8 +133,9 @@ digest. The build runs the host spec's playbook in its bake phase: the operating
 container engine, every container image, the compose definition and the systemd unit. It never starts
 TAP, so the image holds no database, identity, secret or `.env` file.
 
-The image's block device mapping declares the data volume, and the plugin data volume when
-[decision M1](#open-decisions) keeps it. Marketplace requires unencrypted snapshots, so the build leaves
+The image's block device mapping declares two blank volumes: the data volume and the plugin data volume
+(George, Q10, 2026-12-22), so the host layout and its mount gate
+([`req-tap-aws-data-volume-4`](spec-tap-deploy-aws-host.md#the-data-volume)) are the same on both routes. Marketplace requires unencrypted snapshots, so the build leaves
 them unencrypted, and the usage instructions tell the buyer how to encrypt at launch. The image is
 registered with IMDSv2 required (`--imds-support v2.0`) and with a name and description that match the
 listing.
@@ -151,6 +152,7 @@ machine ID and any SSM registration reset; no registry login left behind.
 | req-tap-aws-appliance-build-1 | One Command, Pinned | Proposed | One command builds the image; its log names the base AMI ID, the deploy commit and every image digest, and a second build from the same inputs uses the same ones. | |
 | req-tap-aws-appliance-build-2 | Nothing Of TAP's State | Proposed | A mounted snapshot of the built image holds no Postgres data directory, installation state, `.env` file, SSH host key, `authorized_keys` content, shell history or registry credential, and its machine ID is empty. | |
 | req-tap-aws-appliance-build-3 | Registered As Marketplace Needs | Proposed | The image is EBS-backed, HVM, x86_64, with unencrypted snapshots and IMDSv2 required. | |
+| req-tap-aws-appliance-build-4 | Two Blank Volumes | Proposed | The image's block device mapping declares the data volume and the plugin data volume, both blank, and a launch with neither changed mounts each at its host-layout path. | Q10, 2026-12-22 |
 
 ### First Boot On The Appliance
 ----
@@ -281,7 +283,7 @@ automated checks; host FIPS is not claimed in the listing.
 
 | # | Decision | Recommendation | Failure impact |
 | --- | --- | --- | --- |
-| M1 | One data volume or two in the image (the host layout has a separate plugin data volume, `req-tap-aws-data-volume-4`) | Two blank volumes in the block device mapping, so the host layout and its mount gate stay identical on both routes; test both early with "Test this version" | One volume means the appliance diverges from the host layout; two may fail an AWS check nobody has tried |
+| M1 | One data volume or two in the image (the host layout has a separate plugin data volume, `req-tap-aws-data-volume-4`) | Ruled 2026-12-22 (George, Q10): two blank volumes in the block device mapping. The first "Test this version" run checks that AWS accepts a two-volume image | Ruled |
 | M2 | Whether an image with no SSH passes AWS's check | Run "Test this version" on an early build as soon as the seller account exists; if AWS rejects it for lacking SSH, bring that result to George rather than adding SSH | Building the whole route before learning it is rejected |
 | M3 | Whether plain hourly pricing needs metering code | None: AWS bills hourly by instance type; recheck the
 [pricing page](https://docs.aws.amazon.com/marketplace/latest/userguide/pricing-ami-products.html) before submission, against D15 in the parent spec | A missing metering call found at review |
