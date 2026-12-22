@@ -20,7 +20,7 @@ identifiers are unchanged.
 | req-tap-aws-first-boot | [First Boot Mints Everything](#first-boot-mints-everything) | Proposed | No credential in anything the box is built from; bootstrap DB password per box; identity declared by the record (`grid_id: mint`, `secret_key` a Secrets Manager pointer) and kept by the initializer |
 | req-tap-aws-first-admin | [The First Admin Comes From The Identity Provider](#the-first-admin-comes-from-the-identity-provider) | Proposed | `TAP_FIRST_ADMIN_LINK=none`; the first admin comes from the IdP; break-glass is `enroll_admin` in a native Session Manager shell |
 | req-tap-aws-idp | [Identity Provider At First Boot](#identity-provider-at-first-boot) | Proposed | The record's `auth` section declares an `openid_connect` provider; the box boots ready to sign in through it; proved on Okta first |
-| req-tap-aws-access | [Declared Access Channels](#declared-access-channels) | Proposed | `access.channels` from `ssm`, `ssh`, `teleport`, no default; all are SSH with short-lived keys; nothing on 22 from outside unless `ssh` is declared |
+| req-tap-aws-access | [Declared Access Channels](#declared-access-channels) | Proposed | `access.channels` from `ssm`, `ssh`, `teleport`, no default; `ssm` is Run Command with no pushed key, `ssh` and `teleport` are SSH with short-lived keys; nothing on 22 from outside unless `ssh` is declared |
 | req-tap-aws-tls-edge | [The TLS Edge (`tap-nginx`)](#the-tls-edge-tap-nginx) | Proposed | `tap-nginx`, a buffering terminator in front of gunicorn, inside the crypto-BOM; FIPS cipher policy |
 | req-tap-aws-tls-renewal | [Renewal Is Watched](#renewal-is-watched) | Backlog | Deferred 2026-12-03 to Issue# 1522 - tap |
 | req-tap-aws-logs | [Structured Logs Leave The Box](#structured-logs-leave-the-box) | Backlog | Deferred 2026-12-03 to Issue# 1521 - tap |
@@ -879,7 +879,9 @@ KMS session encryption. A deployment that needs audited interactive sessions bey
 which ships with the host's logs.
 
 **Port forwarding** to the TLS edge, for a box with no route from the user's network, is a diagnostic
-road: a passkey enrolled through it is bound to `localhost`, not to the declared hostname.
+road: a passkey enrolled through it is bound to `localhost`, not to the declared hostname. On the
+Marketplace appliance it is the supported road to TAP
+([`req-tap-aws-appliance-access`](spec-tap-deploy-aws-marketplace.md#ssm-only-access)).
 
 #### Acceptance Criteria
 
