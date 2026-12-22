@@ -782,10 +782,12 @@ else
   # happened for 16 days and surfaced as a uv required-version crash loop
   # (2026-12-22). So refuse anything but branch `main`, and afterwards prove the
   # ref itself matches origin/main rather than trusting the pull's exit code.
-  _main_branch="$(git -C "$MAIN_WORKTREE" symbolic-ref -q --short HEAD || true)"
-  if [[ "$_main_branch" != "main" ]]; then
+  # Full ref, not --short: --short can print `heads/main` when a tag named main
+  # also exists, and that would refuse a worktree that is correctly on main.
+  _main_ref="$(git -C "$MAIN_WORKTREE" symbolic-ref -q HEAD || true)"
+  if [[ "$_main_ref" != "refs/heads/main" ]]; then
     _main_state="on a detached HEAD"
-    [[ -n "$_main_branch" ]] && _main_state="on branch '$_main_branch'"
+    [[ -n "$_main_ref" ]] && _main_state="on branch '${_main_ref#refs/heads/}'"
     fail "The main worktree at $MAIN_WORKTREE is $_main_state, not on branch main.
     A pull there would not advance the local main ref, and this session would branch from stale code.
     Fix: git -C $MAIN_WORKTREE checkout main && git -C $MAIN_WORKTREE pull --ff-only origin main"
