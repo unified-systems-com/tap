@@ -531,7 +531,21 @@ fi
 bold "Syncing primary worktree"
 MAIN_WORKTREE="$HOME/tap-sessions/main"
 if [[ -d "$MAIN_WORKTREE/.git" || -f "$MAIN_WORKTREE/.git" ]]; then
+  # Same guard as spawn Step 1.5 (tap#2106): on a detached HEAD or another branch
+  # the pull moves only HEAD and refs/heads/main stays behind while this step
+  # reports success. Refuse, and afterwards prove the ref matches origin/main.
+  # Full ref, not --short, which can print `heads/main` beside a tag named main.
+  _main_ref="$(git -C "$MAIN_WORKTREE" symbolic-ref -q HEAD || true)"
+  if [[ "$_main_ref" != "refs/heads/main" ]]; then
+    _main_state="on a detached HEAD"
+    [[ -n "$_main_ref" ]] && _main_state="on branch '${_main_ref#refs/heads/}'"
+    fail "Origin/main has the promoted work, but the main worktree at $MAIN_WORKTREE is $_main_state, so the local main ref was NOT synced and the next spawn would branch from stale code.
+    Fix: git -C $MAIN_WORKTREE checkout main && git -C $MAIN_WORKTREE pull --ff-only origin main"
+  fi
   dry git -C "$MAIN_WORKTREE" pull --ff-only origin main
+  if [[ "$DRY_RUN" -eq 0 && "$(git -C "$MAIN_WORKTREE" rev-parse refs/heads/main)" != "$(git -C "$MAIN_WORKTREE" rev-parse refs/remotes/origin/main)" ]]; then
+    fail "Local main does not match origin/main after the sync pull. Resolve manually in $MAIN_WORKTREE before the next spawn."
+  fi
 else
   warn "Main worktree at $MAIN_WORKTREE not found; skipped."
   warn "If this is a non-standard checkout, advance local main manually before the next spawn."
