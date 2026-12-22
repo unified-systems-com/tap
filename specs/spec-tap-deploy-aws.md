@@ -4,14 +4,15 @@
 build order, sources, conflicts, future and open decisions, and the requirements of the Terraform launch.
 What the Ansible playbook does on the host, and the host-level requirements every launch route shares,
 are in [`spec-tap-deploy-aws-host.md`](spec-tap-deploy-aws-host.md). The AWS Marketplace launch is in
-[`spec-tap-deploy-aws-marketplace.md`](spec-tap-deploy-aws-marketplace.md). Requirements moved
-unchanged and kept their identifiers.
+[`spec-tap-deploy-aws-marketplace.md`](spec-tap-deploy-aws-marketplace.md): a standalone appliance image,
+reached over SSM only. Requirements moved unchanged and kept their identifiers.
 
 ## Philosophy
 
 **Bottom line.** The first way a customer runs TAP in their own AWS account is one EC2 instance,
 in a commercial region or GovCloud, launched from a **stock Amazon Linux image** (AL2027, with AL2023
-supported) and configured on the instance itself. No TAP image of an operating system is baked. A
+supported) and configured on the instance itself. No TAP image of an operating system is baked for this
+launch; the Marketplace launch bakes one ([`spec-tap-deploy-aws-marketplace.md`](spec-tap-deploy-aws-marketplace.md)). A
 Terraform module creates the AWS objects (the instance, an internal load balancer, roles, encrypted
 volumes, empty secret entries, the backup plan), and an Ansible playbook, run on the instance at first
 boot and again for every later change, installs the container engine and starts TAP in its published
@@ -19,8 +20,8 @@ container images, pinned by digest, with every byte of state on a separate encry
 customer's boot record lives in its own git repository and is a pinned input to the deployment. The
 box's declared shape is driven from a CI pipeline (GitHub Actions first, Jenkins too) and from git;
 nobody runs it from a laptop, and no S3 bucket is involved. Nobody logs in with a standing credential:
-the pipeline and people reach the box over a declared access channel (SSM, SSH or Teleport), all of
-which are SSH with short-lived keys. Every choice the box makes, from how it gets a TLS certificate to
+the pipeline and people reach the box over a declared access channel: SSM Run Command, which pushes
+no key, or SSH or Teleport with short-lived keys. Every choice the box makes, from how it gets a TLS certificate to
 how long it keeps a backup, is written in one validated declaration and is never inferred. A later
 high-availability tier (ALB, ECS on Fargate, RDS) implements the same deployment contract and is out of
 scope here except where the two share it.
@@ -32,7 +33,8 @@ restart the stack, commit and push fixes, and update packages. The hardened read
 a later phase.
 
 The plan changed on 2026-12-03 from a baked Marketplace AMI with a CloudFormation template to this
-one (rulings recorded in PR# 1500 - tap). Requirements that only the AMI plan needed are kept with the
+one (rulings recorded in PR# 1500 - tap). On 2026-12-22 a baked Marketplace AMI returned as a second
+launch route beside this one, in its own spec (Issue# 2109 - tap). Requirements that only the AMI plan needed are kept with the
 status `Retired` and a note, so their history stays readable. The file was `spec-tap-deploy-ami.md`
 with `req-tap-ami-*` identifiers until the rename to this name and `req-tap-aws-*` (decision D18, Issue# 1515 - tap).
 
@@ -1124,6 +1126,7 @@ the box that would contradict a row is a change to this requirement.
 | 3 | Recoverable: the dump and locked snapshots, retention and copies | `-backup`, `-backup-retention`, `-failure-model` |
 | 4 | Updatable: release manifest, `db` update, host updates, Postgres major; AL2023 alongside AL2027 in the matrix | `-release`, `-db-update`, `-os-update`, `-pg-major` |
 | 5 | The rest: the `ssh` and `teleport` channels (Teleport built from its documentation and proved in the field), the Jenkinsfile, the other TLS modes, FIPS hosts, cost tables | the rest |
+| Marketplace | The standalone appliance image and its listing ([`spec-tap-deploy-aws-marketplace.md`](spec-tap-deploy-aws-marketplace.md)), built beside phases 1 to 5: buildable and testable before the seller account exists, submitted only after it does (Issue# 2109 - tap) | `-marketplace`, `-appliance`, `-appliance-build`, `-appliance-first-boot`, `-appliance-access`, `-appliance-first-admin`, `-appliance-scan` |
 | Later (hardened) | The read-only product-image shape, after phase 1's staging box (aws-box Q96b): the declared writable package layer (Issue# 1661 - tap), baking from a record with no plugins (Issue# 1665 - tap), and the box running the image's own environment with a read-only root. The likelier production path, the managed-service shape toward ECS and RDS (Issue# 1516 - tap, Issue# 1613 - tap), may come first | `-image-only`, `-runtime-1`, [`req-tap-bake-immutable-env`](spec-tap-baked-instance.md#the-deployed-environment-is-the-images) on the box |
 | Backlog | Deferred 2026-12-03, each with its own issue under the housekeeping epic: structured logs (Issue# 1521 - tap), renewal watching (Issue# 1522 - tap), SIEM ingestion (Issue# 1523 - tap), health metrics and alarms (Issue# 1524 - tap), restore testing (Issue# 1525 - tap), instance replacement (Issue# 1526 - tap), the boundary document (Issue# 1527 - tap), per-plugin egress and strict egress (Issue# 1528 - tap) | `-logs`, `-tls-renewal`, `-siem`, `-health-metrics`, `-restore-test`, `-replacement`, `-boundary`, `-network-2`, `-network-3` |
 
@@ -1356,9 +1359,10 @@ releases by instance replacement ([`req-tap-aws-replacement`](#replacing-the-ins
 where the host changes under the installation; AL2023 leaves the end-to-end matrix by ruling, once
 AL2027 is generally available with validated FIPS modules.
 
-**A Marketplace listing.** If it returns, it wraps the same bootstrap: an AMI that is the stock image
-plus nothing of TAP's, or a listing of the Terraform module, whichever the listing type allows. The
-retired [`req-tap-aws-marketplace`](spec-tap-deploy-aws-marketplace.md#marketplace-listing) records what was checked.
+**The Marketplace image as this launch's AMI.** The Marketplace launch
+([`spec-tap-deploy-aws-marketplace.md`](spec-tap-deploy-aws-marketplace.md)) builds a standalone appliance
+image. This module could later offer that image as the instance's AMI, in place of stock Amazon Linux
+plus first-boot configuration (George, 2026-12-22), so that both routes run one image.
 
 **Support bundles.** Backlogged as Issue# 1510 - tap.
 
@@ -1389,7 +1393,7 @@ at all.
 | D12 | ~~The Postgres memory formula~~ | Withdrawn 2026-12-03: the box uses the shipped `tap-db` configuration with no box-specific tuning ([`req-tap-aws-postgres`](spec-tap-deploy-aws-host.md#postgres-in-the-shipped-container)) | |
 | D13 | Instance families, architectures and the number of presets | x86_64 first (FIPS and GovCloud coverage are simplest to state there), two presets, each measured; arm64 later | Too many presets multiplies the measurement and test matrix; arm64 first risks a FIPS or GovCloud gap found late |
 | D14 | The RPO and RTO the usage instructions promise | Promise only what restore tests measure, per preset; recommend a Layer 1 cadence that gives an RPO you are willing to state | A promised RTO without a measurement is a claim a buyer's assessor will test |
-| D15 | Pricing: free or BYOL with a support offer, hourly, or a contract | Free or BYOL with a professional-services listing, which needs no metering code; any metering later goes in a plugin, never core | Hourly pricing needs a metering call from the box, which is a transport and has to live outside core |
+| D15 | Pricing: free or BYOL with a support offer, hourly, or a contract | Ruled 2026-12-22 for the Marketplace listing: hourly, with a free trial of about 30 days; the rate is not set. Whether plain hourly pricing needs any metering call is [decision M3](spec-tap-deploy-aws-marketplace.md#open-decisions); any metering later goes in a plugin, never core | Ruled |
 | D16 | Whether strict egress is the default the module presents | Deferred 2026-12-03 with strict egress (Issue# 1528 - tap) | |
 | D17 | Whether the box refuses a data volume whose grid id differs from one the declaration names | Yes, once the declaration can carry the grid id; it stops a box attaching another installation's volume by mistake | Without it, a wrong attachment serves someone else's installation under this hostname |
 | D18 | Spec name and home, now that there is no AMI | Ruled 2026-12-03 (Q52): renamed to `spec-tap-deploy-aws.md` with `req-tap-aws-*` in one mechanical PR (Issue# 1515 - tap), after the AMI-era `spec-tap-deploy-ami.md` and `req-tap-ami-*` | Renaming mid-build breaks claims and fragments in flight; keeping it leaves a name that says AMI on a deployment that builds none |
