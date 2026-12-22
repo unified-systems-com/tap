@@ -883,7 +883,10 @@ def publish(out: Output, *, replace: bool, digest_doc: bytes, fail_at: str | Non
         _step(fail_at, "archive-rename")
         archive_partial.rename(out.archive)
     except BaseException:
-        if out.sidecar.exists() and not out.archive.exists():
+        # The sidecar under the final name is the new one only once the old one was moved aside; stopped
+        # between the two moves, it is still the old sidecar, and is kept.
+        replaced_sidecar = not replace or out.previous(out.sidecar).exists()
+        if replaced_sidecar and out.sidecar.exists() and not out.archive.exists():
             out.sidecar.unlink()
         for kept, original in moved:
             kept.rename(original)
