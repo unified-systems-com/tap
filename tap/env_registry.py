@@ -151,6 +151,8 @@ REGISTRY: Final[dict[str, VariableClass]] = {
     "TAP_BACKUP_IMAGE_WEB": RUNTIME,
     "TAP_BACKUP_OPERATOR": RUNTIME,
     "TAP_BACKUP_SERVICES_STOPPED_AT": RUNTIME,
+    # Set by scripts/tap-backup on itself once it holds its per-project lock; never reaches the tool.
+    "TAP_BACKUP_WRAPPER_LOCKED": RUNTIME,
     # Set by the entrypoint for the processes it starts (the initializer's hand-off and stage flags).
     "TAP_CODESPACE_DERIVED": RUNTIME,
     "TAP_IDENTITY_GRID": RUNTIME,

@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import IO, Any, Final, NoReturn
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from tap import env_registry, installation_identity, pgdump
 from tap.credential_patterns import scan_text
@@ -353,8 +353,12 @@ def without_password(url: str) -> str:
     if parts.password is not None:
         userinfo, host = netloc.rsplit("@", 1)
         netloc = f"{userinfo.split(':', 1)[0]}@{host}"
+    # libpq percent-decodes a query key before reading it, so the key is compared decoded; every option
+    # kept is kept byte for byte.
     query = "&".join(
-        option for option in parts.query.split("&") if option and option.split("=", 1)[0] not in CREDENTIAL_OPTIONS
+        option
+        for option in parts.query.split("&")
+        if option and unquote(option.split("=", 1)[0]) not in CREDENTIAL_OPTIONS
     )
     return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
 
@@ -840,8 +844,10 @@ def prepare_output(directory: Path) -> list[str]:
                     if kept.exists():
                         kept.unlink()
                         done.append(f"removed the superseded {kept.name}")
-            else:  # the new archive never arrived: its sidecar goes, and the old pair comes back
-                if out.sidecar.exists():
+            else:  # the new archive never arrived: the old pair comes back
+                # A sidecar under the final name is the new one only once the old one was moved aside;
+                # killed between the two renames, the final name still holds the old sidecar, kept.
+                if old_sidecar.exists() and out.sidecar.exists():
                     out.sidecar.unlink()
                     done.append(f"removed {out.sidecar.name}, whose archive never arrived")
                 for kept, path in ((old_archive, out.archive), (old_sidecar, out.sidecar)):
@@ -1222,6 +1228,13 @@ def verify(archive: Path, *, expected_digest: str | None, staging_parent: Path |
                 for member in members:
                     if member not in present or member not in manifest["contents"][component]["members"]:
                         raise BackupError(f"component {component!r} is included but lacks {member!r}")
+        described = {MANIFEST, SUMS}
+        for entry in manifest["contents"].values():
+            if entry["state"] == "included":
+                described.update(entry["members"])
+        stray = sorted(present - described)
+        if stray:
+            raise BackupError(f"member {stray[0]!r} is in the archive, but no component the manifest includes names it")
         for component, entry in manifest["contents"].items():
             if entry["state"] == "included":
                 for member in entry["members"]:

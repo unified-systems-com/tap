@@ -3,6 +3,8 @@
 #
 #   scripts/tap-backup [--output DIR] -- <python -m tap.backup create arguments>
 #
+# One run at a time per compose project: /tmp/tap-backup-<project>.lock is held for the whole run.
+#
 # A thin wrapper over compose (req-tap-backup-consistency). It runs `python -m tap.backup create` in a
 # one-off container of the web service (same image, environment and volumes), with the host's output
 # directory mounted, and passes the facts only the host can read: the TAP commit, whether the tree is
@@ -21,6 +23,36 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 DC=("$ROOT/scripts/dc")
+
+# One run at a time per compose project: a second maintenance run could otherwise see web already
+# stopped, record a still capture, and have the first run restart web in the middle of it. The lock is
+# keyed on the project name compose resolves (two checkouts naming one project share it), held from
+# before the services are listed until after they are started again, and released by the kernel on any
+# exit. A second run is refused at once; it never waits. fcntl through scripts/py, because flock(1) is
+# not on every host.
+if [[ -z "${TAP_BACKUP_WRAPPER_LOCKED:-}" ]]; then
+  if ! PROJECT="$("${DC[@]}" config --format json | "$ROOT/scripts/py" -c 'import json, sys; print(json.load(sys.stdin)["name"])')" \
+    || ! [[ "$PROJECT" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+    echo "scripts/tap-backup: cannot read the compose project's name; nothing was stopped and no capture was taken" >&2
+    exit 1
+  fi
+  exec "$ROOT/scripts/py" - "/tmp/tap-backup-$PROJECT.lock" "${BASH_SOURCE[0]}" "$@" <<'PY'
+import fcntl, os, sys
+lock, script, *args = sys.argv[1:]
+held = f"another scripts/tap-backup is running on this stack: it holds {lock}. `fuser {lock}` (or `lsof {lock}`) names it"
+try:
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+except PermissionError:
+    sys.exit(f"scripts/tap-backup: {held}, or another user does; nothing was stopped")
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(f"scripts/tap-backup: {held}; wait for it to finish. Nothing was stopped")
+os.set_inheritable(fd, True)
+os.environ["TAP_BACKUP_WRAPPER_LOCKED"] = lock
+os.execvp("bash", ["bash", script, *args])
+PY
+fi
 
 OUTPUT="$ROOT/.tap-backups"
 while [[ $# -gt 0 ]]; do

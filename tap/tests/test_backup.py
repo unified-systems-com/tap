@@ -14,6 +14,7 @@ import secrets
 import subprocess
 import sys
 import tarfile
+import time
 import uuid
 from collections.abc import Iterator
 from compression import zstd
@@ -757,7 +758,9 @@ def test_no_password_reaches_the_environment_member() -> None:
 # --- scripts/tap-backup ---------------------------------------------------------------------------
 
 
-def _wrapper(tmp_path: Path, *, services: str, run_output: str, run_status: int = 0) -> tuple[Path, Path]:
+def _wrapper(
+    tmp_path: Path, *, services: str, run_output: str, run_status: int = 0, hold: Path | None = None
+) -> tuple[Path, Path]:
     """A copy of scripts/tap-backup beside a fake scripts/dc that logs every call."""
     root = tmp_path / "root"
     (root / "scripts").mkdir(parents=True)
@@ -767,12 +770,15 @@ def _wrapper(tmp_path: Path, *, services: str, run_output: str, run_status: int 
     (root / "scripts" / "py").symlink_to(REPO_ROOT / "scripts" / "py")
     calls = tmp_path / "calls.log"
     services_cmd = "exit 1" if services == "FAIL" else f"printf '%s\\n' {services}"
+    project = f"tapbackuptest-{secrets.token_hex(6)}"
+    wait = f"while [ ! -e {hold} ]; do sleep 0.1; done; " if hold else ""
     fake = f"""#!/usr/bin/env bash
 echo "$*" >> {calls}
 case "$1 $2" in
   "ps --services") {services_cmd} ;;
   "ps -a") ;;
-  "run "*) printf '%s\\n' {json.dumps(run_output)}; exit {run_status} ;;
+  "config --format") echo '{{"name": "{project}"}}' ;;
+  "run "*) {wait}printf '%s\\n' {json.dumps(run_output)}; exit {run_status} ;;
 esac
 """
     (root / "scripts" / "dc").write_text(fake)
@@ -824,3 +830,76 @@ def test_a_failing_service_list_stops_nothing_and_takes_nothing(tmp_path: Path) 
     assert "cannot list the running services" in done.stderr
     logged = calls.read_text()
     assert "stop" not in logged and "run " not in logged
+
+
+@pytest.mark.spec("req-tap-backup-consistency-4")
+def test_a_second_run_on_the_same_stack_is_refused_and_the_lock_is_released(tmp_path: Path) -> None:
+    hold = tmp_path / "release"
+    name = f"tap-backup-{GRID_ID}-20261222T000000Z.tar.zst"
+    wrapper, calls = _wrapper(tmp_path, services="web db", run_output=f"archive: /tap-backups/{name}", hold=hold)
+    argv = [str(wrapper), "--output", str(tmp_path / "one"), "--", "--mode", "maintenance"]
+    first = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — the wrapper under test
+    try:
+        while "run " not in (calls.read_text() if calls.exists() else ""):
+            assert first.poll() is None, first.communicate()
+            time.sleep(0.05)
+        second = _run_wrapper(wrapper, tmp_path / "two")
+        assert second.returncode == 1
+        assert "another scripts/tap-backup is running on this stack" in second.stderr
+        assert "/tmp/tap-backup-tapbackuptest-" in second.stderr and "fuser" in second.stderr
+    finally:
+        hold.touch()
+        first.communicate(timeout=60)
+    assert first.returncode == 0
+    assert calls.read_text().splitlines().count("stop web") == 1
+    again = _run_wrapper(wrapper, tmp_path / "three")  # released on exit
+    assert again.returncode == 0, again.stderr
+
+
+@pytest.mark.spec("req-tap-backup-consistency-2")
+def test_the_lock_is_released_when_a_run_fails(tmp_path: Path) -> None:
+    wrapper, _calls = _wrapper(tmp_path, services="web db", run_output="boom", run_status=3)
+    assert _run_wrapper(wrapper, tmp_path / "one").returncode == 3
+    assert _run_wrapper(wrapper, tmp_path / "two").returncode == 3  # not "another run holds the lock"
+
+
+@pytest.mark.spec("req-tap-backup-output-4")
+def test_a_replace_killed_between_the_two_moves_keeps_the_old_digest(tmp_path: Path) -> None:
+    """Killed after the old archive moved aside but before its sidecar did: the old pair comes back whole."""
+    name = f"tap-backup-{GRID_ID}-20261222T000000Z"
+    out = backup.Output(tmp_path, name)
+    out.staging.mkdir()
+    (out.staging / backup.STAGING_MARKER).write_text(name)
+    out.previous(out.archive).write_bytes(b"old archive")
+    out.sidecar.write_bytes(b"old digest")
+    out.partial(out.sidecar).write_bytes(b"new digest, never published")
+    out.partial(out.archive).write_bytes(b"new archive, never published")
+    backup.prepare_output(tmp_path)
+    assert (out.archive.read_bytes(), out.sidecar.read_bytes()) == (b"old archive", b"old digest")
+    assert _left(tmp_path) == sorted([out.archive.name, out.sidecar.name])
+
+
+@pytest.mark.spec("req-tap-backup-env-7")
+def test_an_encoded_password_key_is_stripped_as_libpq_reads_it() -> None:
+    url = "postgresql://svc@db/tap?pass%77ord=lower-canary&ssl%70assword=key-canary&pass%57ord=kept&sslmode=require"
+    stripped = backup.without_password(url)
+    # libpq decodes keys and matches them case-sensitively: pass%77ord is password, pass%57ord is not a key.
+    assert stripped == "postgresql://svc@db/tap?pass%57ord=kept&sslmode=require"
+    assert "canary" not in backup.environment_member(_environ(DATABASE_URL=url))
+
+
+@pytest.mark.spec("req-tap-backup-verify-1")
+def test_verify_refuses_a_member_no_included_component_names(taken: tuple[Path, list[str]], tmp_path: Path) -> None:
+    """The database marked omitted while its files are still in the archive: manifest and tar disagree."""
+    members = _members(taken[0])
+    manifest = json.loads(members[backup.MANIFEST])
+    manifest["contents"]["db"] = {"state": "omitted", "by": "request", "note": "--only files"}
+    for part in ("db-history-data", "db-transient-data"):
+        manifest["contents"][part] = {"state": "omitted", "by": "request", "note": "--only files"}
+    members[backup.MANIFEST] = (json.dumps(manifest) + "\n").encode()
+    members[backup.SUMS] = "".join(
+        f"{hashlib.sha256(body).hexdigest()}  {name}\n" for name, body in sorted(members.items()) if name != backup.SUMS
+    ).encode()
+    lying = _repack(tmp_path / "lying.tar.zst", [_file(n, b) for n, b in members.items()])
+    with pytest.raises(backup.BackupError, match="no component the manifest includes names it"):
+        backup.verify(lying, expected_digest=None)
