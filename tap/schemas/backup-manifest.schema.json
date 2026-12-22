@@ -1,0 +1,1925 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/unified-systems-com/tap/tap/schemas/backup-manifest.schema.json",
+  "title": "TAP full backup manifest",
+  "description": "MANIFEST.json, the first member of a TAP full backup archive (specs/spec-tap-backup.md, req-tap-backup-manifest): who took it, when, how and why (acquisition); what the instance was (instance); and what the archive holds, leaves out, and why (contents). verify checks the archive against it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "acquisition",
+    "instance",
+    "contents"
+  ],
+  "properties": {
+    "schema": {
+      "description": "This document's schema id.",
+      "const": "tap.backup-manifest/1"
+    },
+    "acquisition": {
+      "description": "Who took the archive, when, where, with what tool and declarations, and why.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reason",
+        "operator",
+        "host",
+        "tool",
+        "mode",
+        "services_stopped_at",
+        "services_stopped_by",
+        "declarations",
+        "started_at",
+        "db_snapshot_at",
+        "finished_at",
+        "command_line",
+        "consistency"
+      ],
+      "properties": {
+        "reason": {
+          "description": "Why the archive exists, from --reason; never blank.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "operator": {
+          "description": "Who ran the capture, as the host reports it; unverified, because every source is locally mutable.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "source",
+            "verified"
+          ],
+          "properties": {
+            "name": {
+              "description": "The operator's name, or null when no source named one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "description": "The environment variable the name came from.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "verified": {
+              "description": "Always false: the name is not authenticated.",
+              "const": false
+            }
+          }
+        },
+        "host": {
+          "description": "The host name of the machine (or container) that ran the capture.",
+          "type": "string"
+        },
+        "tool": {
+          "description": "The tool that took the archive.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "tap_version",
+            "tap_commit"
+          ],
+          "properties": {
+            "name": {
+              "description": "The tool's module.",
+              "const": "tap.backup"
+            },
+            "tap_version": {
+              "description": "The TAP version of the tool; null when unreadable (see instance.unknown).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tap_commit": {
+              "description": "The TAP commit of the tool; null when unreadable (see instance.unknown).",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "mode": {
+          "description": "live: the instance kept serving; maintenance: web and workers were stopped for the capture.",
+          "enum": [
+            "live",
+            "maintenance"
+          ]
+        },
+        "services_stopped_at": {
+          "description": "When scripts/tap-backup stopped the web and worker services (maintenance mode); null in live mode.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+        },
+        "services_stopped_by": {
+          "description": "What stopped the services: scripts/tap-backup in maintenance mode; null in live mode.",
+          "enum": [
+            "scripts/tap-backup",
+            null
+          ]
+        },
+        "declarations": {
+          "description": "The value of every declaration; whether a password was given, never the password.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "secret_key",
+            "secrets",
+            "password_given",
+            "only",
+            "skip",
+            "exclude_history",
+            "exclude_transient"
+          ],
+          "properties": {
+            "secret_key": {
+              "description": "--secret-key.",
+              "enum": [
+                "include",
+                "exclude"
+              ]
+            },
+            "secrets": {
+              "description": "--secrets.",
+              "enum": [
+                "include",
+                "exclude"
+              ]
+            },
+            "password_given": {
+              "description": "Whether the archive was given a password (encrypted); never the password.",
+              "type": "boolean"
+            },
+            "only": {
+              "description": "The phase taken with --only, or null for both phases.",
+              "enum": [
+                "db",
+                "files",
+                null
+              ]
+            },
+            "skip": {
+              "description": "The components named with --skip.",
+              "type": "array",
+              "items": {
+                "description": "A component name.",
+                "type": "string"
+              }
+            },
+            "exclude_history": {
+              "description": "--exclude-history: history tables' rows left out, schema kept.",
+              "type": "boolean"
+            },
+            "exclude_transient": {
+              "description": "--exclude-transient: session and task-queue rows left out, schema kept.",
+              "type": "boolean"
+            }
+          }
+        },
+        "started_at": {
+          "description": "When the capture started (UTC).",
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+        },
+        "db_snapshot_at": {
+          "description": "When the database snapshot was exported (UTC); null when the database is not in the archive.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+        },
+        "finished_at": {
+          "description": "When the capture finished, before the archive was sealed (UTC).",
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+        },
+        "command_line": {
+          "description": "The exact command line; it never holds a password, which is never an argument.",
+          "type": "array",
+          "items": {
+            "description": "One argument.",
+            "type": "string"
+          }
+        },
+        "consistency": {
+          "description": "What the archive's consistency point is, stated so nobody reads more into it.",
+          "type": "string"
+        }
+      }
+    },
+    "instance": {
+      "description": "What the instance was: the facts a restore gates on, and the facts that identify it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "grid_id",
+        "boot_profile",
+        "identity_source",
+        "tap_version",
+        "tap_commit",
+        "tap_dirty",
+        "images",
+        "postgres",
+        "extensions",
+        "migrations",
+        "tables",
+        "plugins",
+        "keystones",
+        "unknown"
+      ],
+      "properties": {
+        "grid_id": {
+          "description": "The instance's grid id (UUIDv7).",
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "boot_profile": {
+          "description": "The active boot profile id (TAP_BOOT_PROFILE, as the entrypoint resolves it).",
+          "type": "string"
+        },
+        "identity_source": {
+          "description": "Where the grid id and secret key are declared to live (the boot record's identity block).",
+          "type": "string"
+        },
+        "tap_version": {
+          "description": "The TAP version; null when unreadable (see unknown).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tap_commit": {
+          "description": "The TAP commit; null when unreadable (see unknown).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tap_dirty": {
+          "description": "Whether the TAP tree had uncommitted changes; null when unreadable (see unknown).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "images": {
+          "description": "The digest of each image the stack runs; null when unreadable (see unknown).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "web",
+            "db"
+          ],
+          "properties": {
+            "web": {
+              "description": "The web image's digest.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "db": {
+              "description": "The database image's digest.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "postgres": {
+          "description": "Postgres versions.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "server",
+            "pg_dump"
+          ],
+          "properties": {
+            "server": {
+              "description": "The server's version.",
+              "type": "string"
+            },
+            "pg_dump": {
+              "description": "The pg_dump client's version line.",
+              "type": "string"
+            }
+          }
+        },
+        "extensions": {
+          "description": "Installed Postgres extensions and their versions.",
+          "type": "object",
+          "additionalProperties": {
+            "description": "The extension's version.",
+            "type": "string"
+          }
+        },
+        "migrations": {
+          "description": "The latest applied migration per Django app, read inside the dump's snapshot.",
+          "type": "object",
+          "additionalProperties": {
+            "description": "The migration name.",
+            "type": "string"
+          }
+        },
+        "tables": {
+          "description": "Every table (schema.table), with its row count inside the dump's snapshot.",
+          "type": "object",
+          "additionalProperties": {
+            "description": "One table.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "rows"
+            ],
+            "properties": {
+              "rows": {
+                "description": "The source row count.",
+                "type": "integer",
+                "minimum": 0
+              },
+              "data_excluded": {
+                "description": "True when an exclusion flag left the table's rows out of the dump; the expected restored count is then zero.",
+                "const": true
+              }
+            }
+          }
+        },
+        "plugins": {
+          "description": "The plugin inventory summary; null until the files phase takes it.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "keystones": {
+          "description": "Every keystone, oldest first, read inside the dump's snapshot.",
+          "type": "array",
+          "items": {
+            "description": "One keystone.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "description"
+            ],
+            "properties": {
+              "name": {
+                "description": "The keystone's name.",
+                "type": "string"
+              },
+              "description": {
+                "description": "The keystone's description.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "unknown": {
+          "description": "Facts this capture could not read, each with why.",
+          "type": "object",
+          "additionalProperties": {
+            "description": "Why the fact is unknown.",
+            "type": "string"
+          }
+        }
+      }
+    },
+    "contents": {
+      "description": "One entry per component, in exactly one of four states.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "db",
+        "db-history-data",
+        "db-transient-data",
+        "db-roles",
+        "boot-profile",
+        "environment",
+        "file-store",
+        "plugin-data",
+        "plugin-caches",
+        "installation",
+        "local-plugins",
+        "logs",
+        "secrets-inventory",
+        "secret-values",
+        "secret-key",
+        "dev-credentials",
+        "app-logs"
+      ],
+      "properties": {
+        "db": {
+          "description": "The database dump (db/tap.dump) and its table of contents (db/toc.txt).",
+          "oneOf": [
+            {
+              "description": "Present in the archive.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "members"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "included"
+                },
+                "members": {
+                  "description": "The archive members that hold this component.",
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "description": "An archive member path.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "description": "Deliberately left out.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "by"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "omitted"
+                },
+                "by": {
+                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
+                  "enum": [
+                    "default",
+                    "request"
+                  ]
+                },
+                "note": {
+                  "description": "The flag or declaration that left it out, or why no flag includes it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "Wanted, but the tool cannot reach it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "why"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "not-captured"
+                },
+                "why": {
+                  "description": "Why the tool cannot capture it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "This instance has none of it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "none-exists"
+                }
+              }
+            }
+          ]
+        },
+        "db-history-data": {
+          "description": "The rows of the history tables, inside the dump; --exclude-history leaves them out and keeps the schema.",
+          "oneOf": [
+            {
+              "description": "Present in the archive.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "members"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "included"
+                },
+                "members": {
+                  "description": "The archive members that hold this component.",
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "description": "An archive member path.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "description": "Deliberately left out.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "by"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "omitted"
+                },
+                "by": {
+                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
+                  "enum": [
+                    "default",
+                    "request"
+                  ]
+                },
+                "note": {
+                  "description": "The flag or declaration that left it out, or why no flag includes it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "Wanted, but the tool cannot reach it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "why"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "not-captured"
+                },
+                "why": {
+                  "description": "Why the tool cannot capture it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "This instance has none of it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "none-exists"
+                }
+              }
+            }
+          ]
+        },
+        "db-transient-data": {
+          "description": "The rows of session and task-queue tables, inside the dump; --exclude-transient leaves them out and keeps the schema.",
+          "oneOf": [
+            {
+              "description": "Present in the archive.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "members"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "included"
+                },
+                "members": {
+                  "description": "The archive members that hold this component.",
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "description": "An archive member path.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "description": "Deliberately left out.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "by"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "omitted"
+                },
+                "by": {
+                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
+                  "enum": [
+                    "default",
+                    "request"
+                  ]
+                },
+                "note": {
+                  "description": "The flag or declaration that left it out, or why no flag includes it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "Wanted, but the tool cannot reach it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "why"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "not-captured"
+                },
+                "why": {
+                  "description": "Why the tool cannot capture it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "This instance has none of it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "none-exists"
+                }
+              }
+            }
+          ]
+        },
+        "db-roles": {
+          "description": "Cluster roles; never dumped (the initializer re-keys the roles it needs).",
+          "oneOf": [
+            {
+              "description": "Present in the archive.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "members"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "included"
+                },
+                "members": {
+                  "description": "The archive members that hold this component.",
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "description": "An archive member path.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "description": "Deliberately left out.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "by"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "omitted"
+                },
+                "by": {
+                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
+                  "enum": [
+                    "default",
+                    "request"
+                  ]
+                },
+                "note": {
+                  "description": "The flag or declaration that left it out, or why no flag includes it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "Wanted, but the tool cannot reach it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "why"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "not-captured"
+                },
+                "why": {
+                  "description": "Why the tool cannot capture it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "This instance has none of it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "none-exists"
+                }
+              }
+            }
+          ]
+        },
+        "boot-profile": {
+          "description": "The active boot profile, byte-identical, and a derived development profile when present.",
+          "oneOf": [
+            {
+              "description": "Present in the archive.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "members"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "included"
+                },
+                "members": {
+                  "description": "The archive members that hold this component.",
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "description": "An archive member path.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "description": "Deliberately left out.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "by"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "omitted"
+                },
+                "by": {
+                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
+                  "enum": [
+                    "default",
+                    "request"
+                  ]
+                },
+                "note": {
+                  "description": "The flag or declaration that left it out, or why no flag includes it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "Wanted, but the tool cannot reach it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "why"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "not-captured"
+                },
+                "why": {
+                  "description": "Why the tool cannot capture it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "This instance has none of it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "none-exists"
+                }
+              }
+            }
+          ]
+        },
+        "environment": {
+          "description": "Every registered setting and wiring variable, as a compose .env (env/tap.env).",
+          "oneOf": [
+            {
+              "description": "Present in the archive.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "members"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "included"
+                },
+                "members": {
+                  "description": "The archive members that hold this component.",
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "description": "An archive member path.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "description": "Deliberately left out.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "by"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "omitted"
+                },
+                "by": {
+                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
+                  "enum": [
+                    "default",
+                    "request"
+                  ]
+                },
+                "note": {
+                  "description": "The flag or declaration that left it out, or why no flag includes it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "Wanted, but the tool cannot reach it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "why"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "not-captured"
+                },
+                "why": {
+                  "description": "Why the tool cannot capture it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "This instance has none of it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "none-exists"
+                }
+              }
+            }
+          ]
+        },
+        "file-store": {
+          "description": "The OCFL storage root (files phase).",
+          "oneOf": [
+            {
+              "description": "Present in the archive.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "members"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "included"
+                },
+                "members": {
+                  "description": "The archive members that hold this component.",
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "description": "An archive member path.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "description": "Deliberately left out.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "by"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "omitted"
+                },
+                "by": {
+                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
+                  "enum": [
+                    "default",
+                    "request"
+                  ]
+                },
+                "note": {
+                  "description": "The flag or declaration that left it out, or why no flag includes it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "Wanted, but the tool cannot reach it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "why"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "not-captured"
+                },
+                "why": {
+                  "description": "Why the tool cannot capture it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "This instance has none of it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "none-exists"
+                }
+              }
+            }
+          ]
+        },
+        "plugin-data": {
+          "description": "Plugins' state directories (files phase).",
+          "oneOf": [
+            {
+              "description": "Present in the archive.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "members"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "included"
+                },
+                "members": {
+                  "description": "The archive members that hold this component.",
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "description": "An archive member path.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "description": "Deliberately left out.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "by"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "omitted"
+                },
+                "by": {
+                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
+                  "enum": [
+                    "default",
+                    "request"
+                  ]
+                },
+                "note": {
+                  "description": "The flag or declaration that left it out, or why no flag includes it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "Wanted, but the tool cannot reach it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "why"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "not-captured"
+                },
+                "why": {
+                  "description": "Why the tool cannot capture it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "This instance has none of it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "none-exists"
+                }
+              }
+            }
+          ]
+        },
+        "plugin-caches": {
+          "description": "Plugins' cache directories; taken only with --include-caches (files phase).",
+          "oneOf": [
+            {
+              "description": "Present in the archive.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "members"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "included"
+                },
+                "members": {
+                  "description": "The archive members that hold this component.",
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "description": "An archive member path.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "description": "Deliberately left out.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "by"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "omitted"
+                },
+                "by": {
+                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
+                  "enum": [
+                    "default",
+                    "request"
+                  ]
+                },
+                "note": {
+                  "description": "The flag or declaration that left it out, or why no flag includes it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "Wanted, but the tool cannot reach it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "why"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "not-captured"
+                },
+                "why": {
+                  "description": "Why the tool cannot capture it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "This instance has none of it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "none-exists"
+                }
+              }
+            }
+          ]
+        },
+        "installation": {
+          "description": "The installation volume's identity facts (files phase).",
+          "oneOf": [
+            {
+              "description": "Present in the archive.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "members"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "included"
+                },
+                "members": {
+                  "description": "The archive members that hold this component.",
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "description": "An archive member path.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "description": "Deliberately left out.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "by"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "omitted"
+                },
+                "by": {
+                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
+                  "enum": [
+                    "default",
+                    "request"
+                  ]
+                },
+                "note": {
+                  "description": "The flag or declaration that left it out, or why no flag includes it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "Wanted, but the tool cannot reach it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "why"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "not-captured"
+                },
+                "why": {
+                  "description": "Why the tool cannot capture it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "This instance has none of it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "none-exists"
+                }
+              }
+            }
+          ]
+        },
+        "local-plugins": {
+          "description": "Source, wheels and forensics for plugins that cannot be downloaded again (files phase).",
+          "oneOf": [
+            {
+              "description": "Present in the archive.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "members"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "included"
+                },
+                "members": {
+                  "description": "The archive members that hold this component.",
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "description": "An archive member path.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "description": "Deliberately left out.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "by"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "omitted"
+                },
+                "by": {
+                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
+                  "enum": [
+                    "default",
+                    "request"
+                  ]
+                },
+                "note": {
+                  "description": "The flag or declaration that left it out, or why no flag includes it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "Wanted, but the tool cannot reach it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "why"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "not-captured"
+                },
+                "why": {
+                  "description": "Why the tool cannot capture it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "This instance has none of it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "none-exists"
+                }
+              }
+            }
+          ]
+        },
+        "logs": {
+          "description": "File logs under logs/, including run records (files phase).",
+          "oneOf": [
+            {
+              "description": "Present in the archive.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "members"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "included"
+                },
+                "members": {
+                  "description": "The archive members that hold this component.",
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "description": "An archive member path.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "description": "Deliberately left out.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "by"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "omitted"
+                },
+                "by": {
+                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
+                  "enum": [
+                    "default",
+                    "request"
+                  ]
+                },
+                "note": {
+                  "description": "The flag or declaration that left it out, or why no flag includes it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "Wanted, but the tool cannot reach it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "why"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "not-captured"
+                },
+                "why": {
+                  "description": "Why the tool cannot capture it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "This instance has none of it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "none-exists"
+                }
+              }
+            }
+          ]
+        },
+        "secrets-inventory": {
+          "description": "The secrets inventory: scope, key, kind and source of each envelope, never a value (files phase).",
+          "oneOf": [
+            {
+              "description": "Present in the archive.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "members"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "included"
+                },
+                "members": {
+                  "description": "The archive members that hold this component.",
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "description": "An archive member path.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "description": "Deliberately left out.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "by"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "omitted"
+                },
+                "by": {
+                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
+                  "enum": [
+                    "default",
+                    "request"
+                  ]
+                },
+                "note": {
+                  "description": "The flag or declaration that left it out, or why no flag includes it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "Wanted, but the tool cannot reach it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "why"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "not-captured"
+                },
+                "why": {
+                  "description": "Why the tool cannot capture it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "This instance has none of it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "none-exists"
+                }
+              }
+            }
+          ]
+        },
+        "secret-values": {
+          "description": "Secret values: the secrets root's envelopes and the installation volume's minted secrets; only under --secrets include.",
+          "oneOf": [
+            {
+              "description": "Present in the archive.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "members"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "included"
+                },
+                "members": {
+                  "description": "The archive members that hold this component.",
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "description": "An archive member path.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "description": "Deliberately left out.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "by"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "omitted"
+                },
+                "by": {
+                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
+                  "enum": [
+                    "default",
+                    "request"
+                  ]
+                },
+                "note": {
+                  "description": "The flag or declaration that left it out, or why no flag includes it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "Wanted, but the tool cannot reach it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "why"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "not-captured"
+                },
+                "why": {
+                  "description": "Why the tool cannot capture it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "This instance has none of it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "none-exists"
+                }
+              }
+            }
+          ]
+        },
+        "secret-key": {
+          "description": "The Django secret key; only under --secret-key include.",
+          "oneOf": [
+            {
+              "description": "Present in the archive.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "members"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "included"
+                },
+                "members": {
+                  "description": "The archive members that hold this component.",
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "description": "An archive member path.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "description": "Deliberately left out.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "by"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "omitted"
+                },
+                "by": {
+                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
+                  "enum": [
+                    "default",
+                    "request"
+                  ]
+                },
+                "note": {
+                  "description": "The flag or declaration that left it out, or why no flag includes it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "Wanted, but the tool cannot reach it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "why"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "not-captured"
+                },
+                "why": {
+                  "description": "Why the tool cannot capture it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "This instance has none of it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "none-exists"
+                }
+              }
+            }
+          ]
+        },
+        "dev-credentials": {
+          "description": "The .dev-credentials file; never included by any flag.",
+          "oneOf": [
+            {
+              "description": "Present in the archive.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "members"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "included"
+                },
+                "members": {
+                  "description": "The archive members that hold this component.",
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "description": "An archive member path.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "description": "Deliberately left out.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "by"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "omitted"
+                },
+                "by": {
+                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
+                  "enum": [
+                    "default",
+                    "request"
+                  ]
+                },
+                "note": {
+                  "description": "The flag or declaration that left it out, or why no flag includes it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "Wanted, but the tool cannot reach it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "why"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "not-captured"
+                },
+                "why": {
+                  "description": "Why the tool cannot capture it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "This instance has none of it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "none-exists"
+                }
+              }
+            }
+          ]
+        },
+        "app-logs": {
+          "description": "Stderr application logs; not gathered (Backlog).",
+          "oneOf": [
+            {
+              "description": "Present in the archive.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "members"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "included"
+                },
+                "members": {
+                  "description": "The archive members that hold this component.",
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "description": "An archive member path.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "description": "Deliberately left out.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "by"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "omitted"
+                },
+                "by": {
+                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
+                  "enum": [
+                    "default",
+                    "request"
+                  ]
+                },
+                "note": {
+                  "description": "The flag or declaration that left it out, or why no flag includes it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "Wanted, but the tool cannot reach it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "why"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "not-captured"
+                },
+                "why": {
+                  "description": "Why the tool cannot capture it.",
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "This instance has none of it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "description": "The component's state.",
+                  "const": "none-exists"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -143,6 +143,14 @@ REGISTRY: Final[dict[str, VariableClass]] = {
     # The backup tool's own inputs: an archive never holds the password that opens it.
     "TAP_BACKUP_DIR": RUNTIME,
     "TAP_BACKUP_PASSWORD": RUNTIME,
+    # Set by scripts/tap-backup for the run it starts: the time it stopped the services (maintenance),
+    # and the facts only the host can read (the TAP commit, whether the tree is dirty, image digests).
+    "TAP_BACKUP_HOST_COMMIT": RUNTIME,
+    "TAP_BACKUP_HOST_DIRTY": RUNTIME,
+    "TAP_BACKUP_IMAGE_DB": RUNTIME,
+    "TAP_BACKUP_IMAGE_WEB": RUNTIME,
+    "TAP_BACKUP_OPERATOR": RUNTIME,
+    "TAP_BACKUP_SERVICES_STOPPED_AT": RUNTIME,
     # Set by the entrypoint for the processes it starts (the initializer's hand-off and stage flags).
     "TAP_CODESPACE_DERIVED": RUNTIME,
     "TAP_IDENTITY_GRID": RUNTIME,

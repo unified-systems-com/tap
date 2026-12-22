@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# scripts/tap-backup — take a TAP full backup from the host (specs/spec-tap-backup.md).
+#
+#   scripts/tap-backup [--output DIR] -- <python -m tap.backup create arguments>
+#
+# A thin wrapper over compose (req-tap-backup-consistency). It runs `python -m tap.backup create` in a
+# one-off container of the web service (same image, environment and volumes), with the host's output
+# directory mounted, and passes the facts only the host can read: the TAP commit, whether the tree is
+# dirty, the image digests and the operator's name.
+#
+# Under `--mode maintenance` it first stops every service but the database, marks the run with the
+# time it stopped them (the tool refuses maintenance without that mark), and starts them again whether
+# the capture succeeded or failed. The restart's outcome is written to <archive>.maintenance.json beside
+# the archive, outside its hashes, and printed as the last line. A failure to restart names the
+# services and exits non-zero.
+#
+# The one-off container runs as the stack's TAP_USER when it is set, and otherwise as your uid with
+# group 0 (the image's writable group), so the archive is written into your output directory as you.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+DC=("$ROOT/scripts/dc")
+
+OUTPUT="$ROOT/.tap-backups"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --output) OUTPUT="$2"; shift 2 ;;
+    --) shift; break ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+    *) echo "scripts/tap-backup: put the tool's arguments after --; unknown option $1" >&2; exit 2 ;;
+  esac
+done
+ARGS=("$@")
+for arg in "${ARGS[@]}"; do
+  if [[ "$arg" == --output || "$arg" == --output=* ]]; then
+    echo "scripts/tap-backup: give --output before --, as a host directory; it is mounted for the tool" >&2
+    exit 2
+  fi
+done
+MODE=""
+for ((i = 0; i < ${#ARGS[@]}; i++)); do
+  case "${ARGS[$i]}" in
+    --mode) MODE="${ARGS[$((i + 1))]:-}" ;;
+    --mode=*) MODE="${ARGS[$i]#--mode=}" ;;
+  esac
+done
+
+mkdir -p -m 0700 "$OUTPUT"
+OUTPUT="$(cd "$OUTPUT" && pwd)"
+
+USER_SPEC="$(sed -n 's/^[[:space:]]*TAP_USER=//p' .env.local 2>/dev/null | tail -1 | tr -d "\"' ")"
+USER_SPEC="${TAP_USER:-${USER_SPEC:-$(id -u):0}}"
+
+COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
+DIRTY=""
+if [[ -n "$COMMIT" ]]; then
+  if [[ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]]; then DIRTY=true; else DIRTY=false; fi
+fi
+image_of() {
+  local cid
+  cid="$("${DC[@]}" ps -a -q "$1" 2>/dev/null | head -1)"
+  [[ -n "$cid" ]] && docker inspect --format '{{.Image}}' "$cid" 2>/dev/null || true
+}
+IMAGE_WEB="$(image_of web)"
+IMAGE_DB="$(image_of db)"
+OPERATOR="$(git -C "$ROOT" config user.name 2>/dev/null || true)"
+OPERATOR="${OPERATOR:-${USER:-}}"
+
+STOPPED=()
+STOPPED_AT=""
+if [[ "$MODE" == maintenance ]]; then
+  mapfile -t STOPPED < <("${DC[@]}" ps --services --status running | grep -vx db || true)
+  if [[ ${#STOPPED[@]} -gt 0 ]]; then
+    "${DC[@]}" stop "${STOPPED[@]}"
+  fi
+  STOPPED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "scripts/tap-backup: stopped ${STOPPED[*]:-no running services} at $STOPPED_AT"
+fi
+
+LOG="$(mktemp -p "$OUTPUT" .tap-backup-run.XXXXXX)"
+set +e
+"${DC[@]}" run --rm --no-deps -T \
+  -u "$USER_SPEC" \
+  -v "$OUTPUT:/tap-backups" \
+  -e TAP_BACKUP_SERVICES_STOPPED_AT="$STOPPED_AT" \
+  -e TAP_BACKUP_HOST_COMMIT="$COMMIT" \
+  -e TAP_BACKUP_HOST_DIRTY="$DIRTY" \
+  -e TAP_BACKUP_IMAGE_WEB="$IMAGE_WEB" \
+  -e TAP_BACKUP_IMAGE_DB="$IMAGE_DB" \
+  -e TAP_BACKUP_OPERATOR="$OPERATOR" \
+  --entrypoint /app/.venv/bin/python \
+  web -m tap.backup create --output /tap-backups "${ARGS[@]}" 2>&1 | tee "$LOG"
+STATUS=${PIPESTATUS[0]}
+set -e
+ARCHIVE="$(sed -n 's|^archive: /tap-backups/||p' "$LOG" | tail -1)"
+rm -f "$LOG"
+
+if [[ "$MODE" != maintenance ]]; then
+  exit "$STATUS"
+fi
+
+RESTART=ok
+if [[ ${#STOPPED[@]} -gt 0 ]] && ! "${DC[@]}" start "${STOPPED[@]}"; then
+  RESTART=failed
+fi
+STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+if [[ "$RESTART" == failed ]]; then
+  echo "scripts/tap-backup: FAILED TO START ${STOPPED[*]} again after the capture; the instance is not serving" >&2
+fi
+if [[ -n "$ARCHIVE" ]]; then
+  REPORT="$OUTPUT/$ARCHIVE.maintenance.json"
+  python3 - "$REPORT" "$STOPPED_AT" "$STARTED_AT" "$RESTART" "${STOPPED[@]}" <<'EOF'
+import json, os, sys
+path, stopped_at, started_at, outcome, *services = sys.argv[1:]
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as handle:
+    json.dump({"schema": "tap.backup-maintenance/1", "services": services, "stopped_at": stopped_at,
+               "started_at": started_at, "restart": outcome}, handle, indent=2)
+    handle.write("\n")
+EOF
+fi
+echo "scripts/tap-backup: maintenance: stopped ${STOPPED[*]:-nothing} at $STOPPED_AT; restart $RESTART at $STARTED_AT"
+if [[ "$RESTART" == failed ]]; then exit 1; fi
+exit "$STATUS"
