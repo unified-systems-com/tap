@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -57,6 +58,9 @@ ENV_FILE: Final = "env/tap.env"
 #: Written into a staging directory the moment it is created. A later ``create`` removes a leftover
 #: staging directory, and the ``.partial`` files of the same name, only when this marker names it.
 STAGING_MARKER: Final = ".tap-backup-staging"
+#: Held (``flock``, exclusive) by a ``create`` for its whole run, in its own output directory only, so a
+#: second ``create`` into that directory never mistakes the first one's staging for a killed run's.
+LOCK_FILE: Final = ".tap-backup.lock"
 ARCHIVE_SUFFIX: Final = ".tar.zst"
 _NAME: Final = re.compile(r"^tap-backup-[0-9a-f-]{36}-\d{8}T\d{6}Z$")
 
@@ -184,7 +188,9 @@ class Plan:
     mode: str
     secret_key: str
     secrets: str
-    password: str  # "prompt", "file", "environment" or "none"; never the password
+    #: Where the archive password comes from ("prompt", "file", "environment"), or None under
+    #: --no-password. Never the password itself.
+    password_source: str | None
     only: str
     skips: tuple[str, ...]
     exclude_history: bool
@@ -200,7 +206,7 @@ def plan_create(args: argparse.Namespace, environ: Mapping[str, str]) -> Plan:
     hold in every phase (secrets need a password; the core cannot be skipped), then the options a later
     phase of the Build Order delivers, each naming its phase.
 
-    TAP-IMPLEMENTS: req-tap-backup-declarations@e83ba60585fe/be4d7f14ce53 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-declarations@e83ba60585fe/e87a0d698e3b (derivation) —
         every declaration is checked here, before anything is touched.
     """
     password_sources = [
@@ -263,7 +269,7 @@ def plan_create(args: argparse.Namespace, environ: Mapping[str, str]) -> Plan:
         mode=args.mode,
         secret_key=args.secret_key,
         secrets=args.secrets,
-        password=password_sources[0] if password_sources else "none",
+        password_source=password_sources[0] if password_sources else None,
         only=args.only,
         skips=tuple(args.skip),
         exclude_history=args.exclude_history,
@@ -334,14 +340,23 @@ def resolve_source(environ: Mapping[str, str]) -> Source:
     return Source(identity.grid_id, profile_id, url, identity.source)
 
 
+#: libpq connection options that carry a credential, removed from a URL's query along with its userinfo
+#: password.
+CREDENTIAL_OPTIONS: Final = frozenset({"password", "sslpassword"})
+
+
 def without_password(url: str) -> str:
-    """``url`` with its password removed; user, host, port, database and query kept."""
+    """``url`` with every password removed: the userinfo password, and the ``password`` and
+    ``sslpassword`` query options. User, host, port, database and the other query options are kept."""
     parts = urlsplit(url)
-    if parts.password is None:
-        return url
-    netloc = parts.netloc.rsplit("@", 1)[1]
-    user = parts.netloc.rsplit("@", 1)[0].split(":", 1)[0]
-    return urlunsplit((parts.scheme, f"{user}@{netloc}", parts.path, parts.query, parts.fragment))
+    netloc = parts.netloc
+    if parts.password is not None:
+        userinfo, host = netloc.rsplit("@", 1)
+        netloc = f"{userinfo.split(':', 1)[0]}@{host}"
+    query = "&".join(
+        option for option in parts.query.split("&") if option and option.split("=", 1)[0] not in CREDENTIAL_OPTIONS
+    )
+    return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
 
 
 def check_environment(environ: Mapping[str, str]) -> None:
@@ -516,7 +531,9 @@ def capture_database(
             excluded: list[str] = []
             for schema, table in cur.fetchall():
                 qualified = f"{schema}.{table}"
-                cur.execute(sql.SQL("SELECT count(*) FROM {}.{}").format(sql.Identifier(schema), sql.Identifier(table)))
+                # Composed with psycopg.sql.Identifier, which quotes each name: no string concatenation.
+                count = sql.SQL("SELECT count(*) FROM {}.{}").format(sql.Identifier(schema), sql.Identifier(table))
+                cur.execute(count)  # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query — names quoted by psycopg.sql.Identifier  # fmt: skip
                 entry: dict[str, Any] = {"rows": _row(cur)[0]}
                 if (exclude_history and qualified in history) or (exclude_transient and TRANSIENT.match(qualified)):
                     entry["data_excluded"] = True
@@ -636,7 +653,7 @@ def build_manifest(
     """MANIFEST.json: acquisition, instance and contents. Facts that cannot be read are null, and
     ``instance.unknown`` says why for each.
 
-    TAP-IMPLEMENTS: req-tap-backup-manifest@273a28556e84/ce674154b662 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-manifest@273a28556e84/acb3e901501c (derivation) —
         the one place MANIFEST.json is built.
     """
     unknown: dict[str, str] = {}
@@ -671,7 +688,7 @@ def build_manifest(
             "declarations": {
                 "secret_key": plan.secret_key,
                 "secrets": plan.secrets,
-                "password_given": plan.password != "none",
+                "password_given": plan.password_source is not None,
                 "only": plan.only,
                 "skip": list(plan.skips),
                 "exclude_history": plan.exclude_history,
@@ -815,14 +832,22 @@ def prepare_output(directory: Path) -> list[str]:
             if path.exists():
                 path.unlink()
                 done.append(f"removed the leftover {path.name}")
-        for path in (out.archive, out.sidecar):
-            kept = out.previous(path)
-            if kept.exists() and not path.exists():
-                kept.rename(path)
-                done.append(f"put {path.name} back from {kept.name}")
-            elif kept.exists():
-                kept.unlink()
-                done.append(f"removed the superseded {kept.name}")
+        # The archive's rename is the commit point, so the pair is recovered together, keyed on it.
+        old_archive, old_sidecar = out.previous(out.archive), out.previous(out.sidecar)
+        if old_archive.exists() or old_sidecar.exists():
+            if out.archive.exists():  # the new pair was published: the old one is superseded
+                for kept in (old_archive, old_sidecar):
+                    if kept.exists():
+                        kept.unlink()
+                        done.append(f"removed the superseded {kept.name}")
+            else:  # the new archive never arrived: its sidecar goes, and the old pair comes back
+                if out.sidecar.exists():
+                    out.sidecar.unlink()
+                    done.append(f"removed {out.sidecar.name}, whose archive never arrived")
+                for kept, path in ((old_archive, out.archive), (old_sidecar, out.sidecar)):
+                    if kept.exists():
+                        kept.rename(path)
+                        done.append(f"put {path.name} back from {kept.name}")
         shutil.rmtree(staging)
         done.append(f"removed the leftover {staging.name}")
     return done
@@ -874,7 +899,7 @@ def create(
 ) -> Path:
     """Take the archive the plan describes and return its path. Leaves nothing behind on failure.
 
-    TAP-IMPLEMENTS: req-tap-backup-output@bc586e65972a/2d1cae5e1d64 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-output@bc586e65972a/dbcb179e0ceb (derivation) —
         staging inside the output directory, packing and publishing, and the clean-up on failure.
     """
     services_stopped_at = check_maintenance(plan, environ)
@@ -888,6 +913,49 @@ def create(
 
     started_at = now()
     stamp = _stamp()
+    with output_lock(plan.output):
+        return _create_locked(
+            plan, environ, argv, source, env_text, profiles, started_at, stamp, services_stopped_at, fail_at, print_
+        )
+
+
+@contextlib.contextmanager
+def output_lock(directory: Path) -> Iterator[None]:
+    """Hold the output directory's lock for one ``create``; refuse at once if another run holds it.
+
+    No waiting and no timeout: a second ``create`` into the same directory is refused and told how to
+    see who holds the lock. The lock is released when the process exits, however it exits.
+    """
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = directory / LOCK_FILE
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused(
+                f"another create is running in {directory}: it holds {path}. `fuser {path}` (or "
+                f"`lsof {path}`) names the process; wait for it to finish, or use another --output"
+            ) from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def _create_locked(
+    plan: Plan,
+    environ: Mapping[str, str],
+    argv: Sequence[str],
+    source: Source,
+    env_text: str,
+    profiles: list[tuple[str, Path]],
+    started_at: str,
+    stamp: str,
+    services_stopped_at: str | None,
+    fail_at: str | None,
+    print_: Callable[[str], None],
+) -> Path:
+    """``create``'s writing half, under the output directory's lock."""
     for line in prepare_output(plan.output):
         print_(line)
     out = Output(plan.output, f"tap-backup-{source.grid_id}-{stamp}")
@@ -1028,7 +1096,10 @@ def open_archive(archive: Path) -> Iterator[IO[bytes]]:
     """The archive's tar stream: zstd-decompressed. An encrypted archive is phase 4."""
     if archive.name.endswith(".tapenc"):
         raise phase_refusal("an encrypted archive", 4, "archive encryption")
-    with archive.open("rb") as raw, zstd.ZstdFile(raw, "r") as stream:
+    # NOSONAR (S8707) — reading the archive the operator names is this command's job, and it crosses no
+    # privilege boundary (the operator can read the file already). What it holds reaches the disk only
+    # through check_member and the resolved-inside-staging check in extract_checked.
+    with archive.open("rb") as raw, zstd.ZstdFile(raw, "r") as stream:  # NOSONAR (S8707) — operator-named archive; read through the checked reader  # fmt: skip
         yield stream  # type: ignore[misc]  # ZstdFile is a binary stream; typeshed does not say IO[bytes]
 
 
@@ -1038,7 +1109,7 @@ def extract_checked(archive: Path, staging: Path) -> list[str]:
     Nothing is written until every member has passed (`req-tap-backup-safe-read`); every extracted path
     is resolved and must lie inside ``staging``. ``tarfile.extractall`` is never used.
 
-    TAP-IMPLEMENTS: req-tap-backup-safe-read@7d375804abe8/a71914b6b0e4 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-safe-read@7d375804abe8/ccb908aacaa4 (derivation) —
         the one checked reader every archive read goes through.
     """
     seen: set[str] = set()
@@ -1052,10 +1123,18 @@ def extract_checked(archive: Path, staging: Path) -> list[str]:
     except (tarfile.TarError, zstd.ZstdError, EOFError) as exc:
         raise BackupError(f"{archive.name} is not a readable archive: {type(exc).__name__}: {exc}") from None
     root = staging.resolve()
+    # The file is opened again to extract, so every check runs again on the stream written from: what
+    # is extracted is exactly what passed, even if the file changed between the passes.
+    again: set[str] = set()
+    extracted: list[str] = []
     with open_archive(archive) as stream, tarfile.open(fileobj=stream, mode="r|") as tar:
         for info in tar:
+            name = check_member(info, again)
             if not info.isreg():
                 continue
+            extracted.append(name)
+            if extracted != files[: len(extracted)]:
+                raise BackupError(f"{archive.name} changed while it was read (member {name!r}); nothing is trusted")
             target = (root / info.name).resolve()
             if not target.is_relative_to(root):
                 raise BackupError(f"member {info.name!r} resolves outside the staging directory")
@@ -1066,7 +1145,19 @@ def extract_checked(archive: Path, staging: Path) -> list[str]:
             fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as handle:
                 shutil.copyfileobj(source, handle)
+    if extracted != files:
+        raise BackupError(f"{archive.name} changed while it was read; nothing is trusted")
     return files
+
+
+#: Components every archive carries (`req-tap-backup-forensic-default-4`), and the files a component
+#: must hold when it is included, whatever its manifest entry lists.
+CORE_REQUIRED: Final = ("boot-profile", "environment")
+REQUIRED_MEMBERS: Final[dict[str, tuple[str, ...]]] = {
+    "db": (DUMP, TOC),
+    "boot-profile": (PROFILE,),
+    "environment": (ENV_FILE,),
+}
 
 
 def parse_sums(text: str) -> dict[str, str]:
@@ -1095,8 +1186,8 @@ def verify(archive: Path, *, expected_digest: str | None, staging_parent: Path |
     if not archive.is_file():
         raise BackupError(f"{archive} is not a file")
     parent = staging_parent or archive.resolve().parent
+    # mkdtemp creates the directory 0700 (owner only), as the checked reader requires.
     staging = Path(tempfile.mkdtemp(prefix=".tap-backup-verify-", dir=parent))
-    os.chmod(staging, 0o700)
     try:
         files = extract_checked(archive, staging)
         if SUMS not in files:
@@ -1123,6 +1214,14 @@ def verify(archive: Path, *, expected_digest: str | None, staging_parent: Path |
         except (OSError, ValueError) as exc:
             raise BackupError(f"MANIFEST.json is unreadable: {type(exc).__name__}") from None
         validate_manifest(manifest)
+        for component in CORE_REQUIRED:
+            if manifest["contents"][component]["state"] != "included":
+                raise BackupError(f"component {component!r} is not included; every archive must carry it")
+        for component, members in REQUIRED_MEMBERS.items():
+            if manifest["contents"][component]["state"] == "included":
+                for member in members:
+                    if member not in present or member not in manifest["contents"][component]["members"]:
+                        raise BackupError(f"component {component!r} is included but lacks {member!r}")
         for component, entry in manifest["contents"].items():
             if entry["state"] == "included":
                 for member in entry["members"]:

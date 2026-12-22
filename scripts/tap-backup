@@ -49,7 +49,10 @@ done
 mkdir -p -m 0700 "$OUTPUT"
 OUTPUT="$(cd "$OUTPUT" && pwd)"
 
-USER_SPEC="$(sed -n 's/^[[:space:]]*TAP_USER=//p' .env.local 2>/dev/null | tail -1 | tr -d "\"' ")"
+USER_SPEC=""
+if [[ -f .env.local ]]; then
+  USER_SPEC="$(sed -n 's/^[[:space:]]*TAP_USER=//p' .env.local | tail -1 | tr -d "\"' ")"
+fi
 USER_SPEC="${TAP_USER:-${USER_SPEC:-$(id -u):0}}"
 
 COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
@@ -69,8 +72,37 @@ OPERATOR="${OPERATOR:-${USER:-}}"
 
 STOPPED=()
 STOPPED_AT=""
+STARTED_AT=""
+RESTART=none
+RESTARTED=0
+# Restart whatever this run stopped, exactly once, however the script leaves: a failed capture, a
+# failure of the wrapper's own steps, or an interrupt (req-tap-backup-consistency-2).
+restart_services() {
+  [[ "$RESTARTED" == 1 ]] && return 0
+  RESTARTED=1
+  [[ ${#STOPPED[@]} -gt 0 ]] || return 0
+  RESTART=ok
+  if ! "${DC[@]}" start "${STOPPED[@]}"; then
+    RESTART=failed
+    echo "scripts/tap-backup: FAILED TO START ${STOPPED[*]} again after the capture; the instance is not serving" >&2
+  fi
+  STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+on_exit() {
+  local status=$?
+  restart_services
+  if [[ "$RESTART" == failed && "$status" == 0 ]]; then status=1; fi
+  exit "$status"
+}
+trap on_exit EXIT
+trap 'exit 130' INT TERM
+
 if [[ "$MODE" == maintenance ]]; then
-  mapfile -t STOPPED < <("${DC[@]}" ps --services --status running | grep -vx db || true)
+  if ! RUNNING="$("${DC[@]}" ps --services --status running)"; then
+    echo "scripts/tap-backup: cannot list the running services; nothing was stopped and no capture was taken" >&2
+    exit 1
+  fi
+  mapfile -t STOPPED < <(printf '%s\n' "$RUNNING" | grep -vx -e db -e '' || true)
   if [[ ${#STOPPED[@]} -gt 0 ]]; then
     "${DC[@]}" stop "${STOPPED[@]}"
   fi
@@ -93,33 +125,36 @@ set +e
   web -m tap.backup create --output /tap-backups "${ARGS[@]}" 2>&1 | tee "$LOG"
 STATUS=${PIPESTATUS[0]}
 set -e
-ARCHIVE="$(sed -n 's|^archive: /tap-backups/||p' "$LOG" | tail -1)"
+# The archive's name, only from a run that succeeded, and only when it is exactly the tool's name form:
+# container output never chooses a host path.
+ARCHIVE=""
+if [[ "$STATUS" == 0 ]]; then
+  ARCHIVE="$(sed -n 's|^archive: /tap-backups/||p' "$LOG" | tail -1)"
+  if ! [[ "$ARCHIVE" =~ ^tap-backup-[0-9a-f-]{36}-[0-9]{8}T[0-9]{6}Z\.tar\.zst$ ]]; then
+    echo "scripts/tap-backup: the capture reported no archive name of the tool's form; no maintenance report is written" >&2
+    ARCHIVE=""
+  fi
+fi
 rm -f "$LOG"
 
 if [[ "$MODE" != maintenance ]]; then
   exit "$STATUS"
 fi
 
-RESTART=ok
-if [[ ${#STOPPED[@]} -gt 0 ]] && ! "${DC[@]}" start "${STOPPED[@]}"; then
-  RESTART=failed
-fi
-STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-if [[ "$RESTART" == failed ]]; then
-  echo "scripts/tap-backup: FAILED TO START ${STOPPED[*]} again after the capture; the instance is not serving" >&2
-fi
+restart_services
 if [[ -n "$ARCHIVE" ]]; then
   REPORT="$OUTPUT/$ARCHIVE.maintenance.json"
-  python3 - "$REPORT" "$STOPPED_AT" "$STARTED_AT" "$RESTART" "${STOPPED[@]}" <<'EOF'
+  "$ROOT/scripts/py" - "$REPORT" "$STOPPED_AT" "$STARTED_AT" "$RESTART" "${STOPPED[@]}" <<'EOF'
 import json, os, sys
 path, stopped_at, started_at, outcome, *services = sys.argv[1:]
-fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+# A new file only, never through a link: an existing name is refused rather than truncated.
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
 with os.fdopen(fd, "w") as handle:
     json.dump({"schema": "tap.backup-maintenance/1", "services": services, "stopped_at": stopped_at,
                "started_at": started_at, "restart": outcome}, handle, indent=2)
     handle.write("\n")
 EOF
 fi
-echo "scripts/tap-backup: maintenance: stopped ${STOPPED[*]:-nothing} at $STOPPED_AT; restart $RESTART at $STARTED_AT"
+echo "scripts/tap-backup: maintenance: stopped ${STOPPED[*]:-nothing} at $STOPPED_AT; restart $RESTART at ${STARTED_AT:-never}"
 if [[ "$RESTART" == failed ]]; then exit 1; fi
 exit "$STATUS"

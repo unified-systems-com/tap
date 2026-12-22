@@ -15,7 +15,7 @@
 | --- | --- | --- | --- | --- |
 | `req-tap-backup-boot` | Proposed | Verified | `boot_profiles` | `req-tap-backup-boot-1` |
 | `req-tap-backup-command` | Proposed | Verified | `main` | `req-tap-backup-command-1`, `req-tap-backup-command-2`, `req-tap-backup-command-3`, `req-tap-backup-command-4`, `req-tap-backup-command-5` |
-| `req-tap-backup-consistency` | Proposed | Verified | `check_maintenance` | `req-tap-backup-consistency-1`, `req-tap-backup-consistency-3` |
+| `req-tap-backup-consistency` | Proposed | Verified | `check_maintenance` | `req-tap-backup-consistency-1`, `req-tap-backup-consistency-2`, `req-tap-backup-consistency-3`, `req-tap-backup-consistency-4` |
 | `req-tap-backup-database` | Proposed | Verified | `run_pg_dump` | `req-tap-backup-database-1`, `req-tap-backup-database-2`, `req-tap-backup-database-3`, `req-tap-backup-database-4` |
 | `req-tap-backup-declarations` | Proposed | Verified | `plan_create` | `req-tap-backup-declarations-1`, `req-tap-backup-declarations-2`, `req-tap-backup-declarations-3` |
 | `req-tap-backup-env` | Proposed | Verified | `environment_member`, `EnvRegistryGuard.check` | `req-tap-backup-env-1`, `req-tap-backup-env-2`, `req-tap-backup-env-3`, `req-tap-backup-env-4`, `req-tap-backup-env-6`, `req-tap-backup-env-7` |

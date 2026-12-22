@@ -776,180 +776,52 @@
           ]
         },
         "boot-profile": {
-          "description": "The active boot profile, byte-identical, and a derived development profile when present.",
-          "oneOf": [
-            {
-              "description": "Present in the archive.",
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "state",
-                "members"
-              ],
-              "properties": {
-                "state": {
-                  "description": "The component's state.",
-                  "const": "included"
-                },
-                "members": {
-                  "description": "The archive members that hold this component.",
-                  "type": "array",
-                  "minItems": 1,
-                  "items": {
-                    "description": "An archive member path.",
-                    "type": "string"
-                  }
-                }
-              }
+          "description": "The active boot profile, byte-identical, and a derived development profile when present. Every archive carries it (req-tap-backup-forensic-default-4), so it is always included.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "members"
+          ],
+          "properties": {
+            "state": {
+              "description": "The component's state.",
+              "const": "included"
             },
-            {
-              "description": "Deliberately left out.",
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "state",
-                "by"
-              ],
-              "properties": {
-                "state": {
-                  "description": "The component's state.",
-                  "const": "omitted"
-                },
-                "by": {
-                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
-                  "enum": [
-                    "default",
-                    "request"
-                  ]
-                },
-                "note": {
-                  "description": "The flag or declaration that left it out, or why no flag includes it.",
-                  "type": "string"
-                }
-              }
-            },
-            {
-              "description": "Wanted, but the tool cannot reach it.",
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "state",
-                "why"
-              ],
-              "properties": {
-                "state": {
-                  "description": "The component's state.",
-                  "const": "not-captured"
-                },
-                "why": {
-                  "description": "Why the tool cannot capture it.",
-                  "type": "string"
-                }
-              }
-            },
-            {
-              "description": "This instance has none of it.",
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "state"
-              ],
-              "properties": {
-                "state": {
-                  "description": "The component's state.",
-                  "const": "none-exists"
-                }
+            "members": {
+              "description": "The archive members that hold this component.",
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "description": "An archive member path.",
+                "type": "string"
               }
             }
-          ]
+          }
         },
         "environment": {
-          "description": "Every registered setting and wiring variable, as a compose .env (env/tap.env).",
-          "oneOf": [
-            {
-              "description": "Present in the archive.",
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "state",
-                "members"
-              ],
-              "properties": {
-                "state": {
-                  "description": "The component's state.",
-                  "const": "included"
-                },
-                "members": {
-                  "description": "The archive members that hold this component.",
-                  "type": "array",
-                  "minItems": 1,
-                  "items": {
-                    "description": "An archive member path.",
-                    "type": "string"
-                  }
-                }
-              }
+          "description": "Every registered setting and wiring variable, as a compose .env (env/tap.env). Every archive carries it (req-tap-backup-forensic-default-4), so it is always included.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "members"
+          ],
+          "properties": {
+            "state": {
+              "description": "The component's state.",
+              "const": "included"
             },
-            {
-              "description": "Deliberately left out.",
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "state",
-                "by"
-              ],
-              "properties": {
-                "state": {
-                  "description": "The component's state.",
-                  "const": "omitted"
-                },
-                "by": {
-                  "description": "Who left it out: the spec's default, or the operator's request (a flag or a declaration).",
-                  "enum": [
-                    "default",
-                    "request"
-                  ]
-                },
-                "note": {
-                  "description": "The flag or declaration that left it out, or why no flag includes it.",
-                  "type": "string"
-                }
-              }
-            },
-            {
-              "description": "Wanted, but the tool cannot reach it.",
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "state",
-                "why"
-              ],
-              "properties": {
-                "state": {
-                  "description": "The component's state.",
-                  "const": "not-captured"
-                },
-                "why": {
-                  "description": "Why the tool cannot capture it.",
-                  "type": "string"
-                }
-              }
-            },
-            {
-              "description": "This instance has none of it.",
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "state"
-              ],
-              "properties": {
-                "state": {
-                  "description": "The component's state.",
-                  "const": "none-exists"
-                }
+            "members": {
+              "description": "The archive members that hold this component.",
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "description": "An archive member path.",
+                "type": "string"
               }
             }
-          ]
+          }
         },
         "file-store": {
           "description": "The OCFL storage root (files phase).",
