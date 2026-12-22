@@ -22,11 +22,12 @@ a Launch from Website AMI
 The Terraform launch ([`spec-tap-deploy-aws.md`](spec-tap-deploy-aws.md)) stays beside it for
 deployments that want the declared, pipeline-driven box.
 
-**What it shares and where it differs.** The appliance runs the host spec's data layout, initializer
-and access model ([`spec-tap-deploy-aws-host.md`](spec-tap-deploy-aws-host.md)), and its image is built
+**What it shares and where it differs.** The appliance runs the host spec's data layout and initializer
+([`spec-tap-deploy-aws-host.md`](spec-tap-deploy-aws-host.md)), and its image is built
 by the same playbook roles, split into a bake phase and a first-boot phase. It differs from the
-Terraform launch in seven places, each stated in the requirement that owns it here rather than as an
-exception in the other specs:
+Terraform launch in the places below, each stated in the requirement that owns it here rather than as an
+exception in the other specs. Where this table and a host requirement disagree, this table wins for the
+appliance; a host requirement it does not list applies to the appliance unchanged:
 
 | The Terraform launch | The Marketplace launch | Owned here by |
 | --- | --- | --- |
@@ -37,6 +38,9 @@ exception in the other specs:
 | A customer record is fetched from git (`req-tap-aws-boot-record`) | The generic core record is baked into the image | [`req-tap-aws-appliance`](#a-standalone-appliance) |
 | Terraform creates every AWS object (`req-tap-aws-provision`) | The buyer launches the AMI; the image declares its own volumes | [`req-tap-aws-appliance-first-boot`](#first-boot-on-the-appliance) |
 | The data volumes are encrypted by the module with the installation's key (`req-tap-aws-data-volume-3`) | The AMI's snapshots are unencrypted, as Marketplace requires; the buyer encrypts at launch | [`req-tap-aws-appliance-build`](#one-command-builds-the-image) |
+| Secrets come from Secrets Manager, and the record's `secret_key` points at an entry (`req-tap-aws-secrets`, `req-tap-aws-first-boot`) | No Secrets Manager: the record's `secret_key` is `mint`, and everything is minted into `installation/` | [`req-tap-aws-appliance-first-boot`](#first-boot-on-the-appliance) |
+| Access channels are declared, and sessions are open only to the pipeline's apply role and the break-glass role (`req-tap-aws-access-2`, `-6`) | No declaration and no pipeline: SSM is the only channel, reached through whatever instance role the buyer attaches, and no sshd runs | [`req-tap-aws-appliance-access`](#ssm-only-access) |
+| The playbook sets host FIPS mode (`req-tap-aws-fips`) | Host FIPS is not set in the first image, and the listing does not claim it | [Future](#future) |
 
 ## Requirements
 
@@ -228,7 +232,9 @@ to use the product, so `enroll_admin` must accept no `--email`.
 
 Passkeys work on `http://localhost` because browsers treat it as a secure context
 ([Chromium's rule](https://chromium.googlesource.com/chromium/src/+/main/content/browser/webauth/origins.md)). The image sets
-`TAP_PASSKEY_RP_ID=localhost` and `TAP_PASSKEY_ORIGIN` to the exact scheme, host and port. A passkey made
+`TAP_PASSKEY_RP_ID=localhost` and `TAP_PASSKEY_ORIGIN` to the exact scheme, host and port. The port is one
+fixed local port chosen at build time: the operator command prints the port-forwarding command for that
+port beside the link, so the origin, the tunnel and the link always agree. A passkey made
 on `localhost` does not work at a later real hostname, so an admin re-enrols if the installation later
 gains one. TAP requires secure cookies when debug is off; the browsers whose behaviour over
 `http://localhost` has been tested are named in the usage instructions.
@@ -241,6 +247,7 @@ gains one. TAP requires secure cookies when debug is off; the browsers whose beh
 | req-tap-aws-appliance-first-admin-2 | No Link In A Log | Proposed | After first boot and the operator command, no container log or journal entry contains the link or its token. | The operator's own session transcript is the exception, as on the Terraform box |
 | req-tap-aws-appliance-first-admin-3 | No Email Required | Proposed | The operator command succeeds with no email address supplied. | |
 | req-tap-aws-appliance-first-admin-4 | Browsers Named | Proposed | The first admin enrols and signs in through the port forward in each browser the usage instructions name. | |
+| req-tap-aws-appliance-first-admin-5 | One Origin | Proposed | The port in the image's `TAP_PASSKEY_ORIGIN`, the port in the forwarding command the operator command prints, and the port in the printed link are the same, and enrolment through that tunnel succeeds. | |
 
 ### The Image Is Scanned
 ----
@@ -285,5 +292,4 @@ automated checks; host FIPS is not claimed in the listing.
 | --- | --- | --- | --- |
 | M1 | One data volume or two in the image (the host layout has a separate plugin data volume, `req-tap-aws-data-volume-4`) | Ruled 2026-12-22 (George, Q10): two blank volumes in the block device mapping. The first "Test this version" run checks that AWS accepts a two-volume image | Ruled |
 | M2 | Whether an image with no SSH passes AWS's check | Run "Test this version" on an early build as soon as the seller account exists; if AWS rejects it for lacking SSH, bring that result to George rather than adding SSH | Building the whole route before learning it is rejected |
-| M3 | Whether plain hourly pricing needs metering code | None: AWS bills hourly by instance type; recheck the
-[pricing page](https://docs.aws.amazon.com/marketplace/latest/userguide/pricing-ami-products.html) before submission, against D15 in the parent spec | A missing metering call found at review |
+| M3 | Whether plain hourly pricing needs metering code | None: AWS bills hourly by instance type; recheck the [pricing page](https://docs.aws.amazon.com/marketplace/latest/userguide/pricing-ami-products.html) before submission, against D15 in the parent spec | A missing metering call found at review |

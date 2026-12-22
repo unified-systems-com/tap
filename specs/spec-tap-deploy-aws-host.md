@@ -2,7 +2,9 @@
 
 Part of the single-instance AWS deployment. The deployment's philosophy, goals, build order, sources,
 conflicts, future and open decisions live in [`spec-tap-deploy-aws.md`](spec-tap-deploy-aws.md); this spec holds what the
-Ansible playbook does on the host, and the host-level requirements every launch route shares.
+Ansible playbook does on the host. The Terraform launch runs all of it. The Marketplace appliance runs it
+too, except where its own spec's difference table
+([`spec-tap-deploy-aws-marketplace.md`](spec-tap-deploy-aws-marketplace.md#philosophy)) says otherwise.
 Its requirements moved here unchanged from that spec on 2026-12-22 (Issue# 2109 - tap); their
 identifiers are unchanged.
 
