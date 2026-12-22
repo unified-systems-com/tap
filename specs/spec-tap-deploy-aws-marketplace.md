@@ -20,7 +20,7 @@ Status: `Retired`
 Retired 2026-12-03: this deployment builds no AMI, so there is nothing to list. If a Marketplace
 listing returns, it wraps the same stock-image bootstrap and playbook ([Future](spec-tap-deploy-aws.md#future)), and its
 policies (no credentials in the AMI, the "Test this version" scan, usage instructions, GovCloud seller
-enablement) are re-checked then. The sources consulted for the earlier draft stay in Development.
+enablement) are re-checked then. The sources consulted for the earlier draft stay in [Development](spec-tap-deploy-aws.md#development).
 
 #### Acceptance Criteria
 

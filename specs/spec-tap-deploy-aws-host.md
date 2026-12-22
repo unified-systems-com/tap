@@ -463,7 +463,7 @@ reference compose, and it updates one service while the other keeps running (`do
 --no-deps db` leaves `web` alone), which [`req-tap-aws-db-update`](#updating-the-database-container)
 relies on.
 
-Compose is not packaged in the AL2023 repositories (see Development), so the playbook installs one
+Compose is not packaged in the AL2023 repositories (see [Development](spec-tap-deploy-aws.md#development)), so the playbook installs one
 pinned release of the plugin, checks it against that release's published checksum, and lists it in the
 host SBOM. Every service sets `pull_policy: never` and names its image by digest, so Compose makes no
 network connection on the box: images reach the engine only through the playbook's pull, and Compose
@@ -914,7 +914,7 @@ documented by AWS. `tap-nginx` buffers the whole request by default. It also ser
 page while an update has the app containers stopped (an ALB with no healthy target answers 502), is
 the HTTPS endpoint the ALB re-encrypts to, answers the ALB's health check, and keeps one shape for boxes
 with and without an ALB. `req-tap-aws-tls-edge-3` is run through the ALB with and without `tap-nginx`,
-and the result recorded in Development, so the slow-body question is settled by measurement.
+and the result recorded in [Development](spec-tap-deploy-aws.md#development), so the slow-body question is settled by measurement.
 
 The edge is a crypto provider, so it falls under the FIPS standing filter: every provider that can
 execute in the artifact is the validated module, a validated equivalent, proven unreached, or
@@ -1045,7 +1045,7 @@ Status: `Proposed`
 
 The box takes two kinds of backup, because they answer different failures, and keeps both without an
 S3 bucket (ruled 2026-12-03). This is GitLab's own pattern for a single server: a local backup archive,
-uploading it optional, and EBS snapshots documented as the alternative (see Development).
+uploading it optional, and EBS snapshots documented as the alternative (see [Development](spec-tap-deploy-aws.md#development)).
 
 **Layer 2: a nightly application-consistent dump, on the data volume.** On a declared cadence a host
 timer (a systemd unit the playbook installs) produces the full-backup archive of
@@ -1063,7 +1063,7 @@ Vault Lock and the installation's KMS key. The plugin data volume is included be
 use it declare their data `durability=state` (grype and vuln_mosaic), and nothing on it is excluded
 from backup. Each snapshot is point-in-time for its own volume. The two volumes are not one point in
 time, so plugin data restores as of its own snapshot, and nothing newer than that snapshot is promised
-(see the failure model). The data volume's snapshot carries Postgres's data directory, the file store, the
+(see [the failure model](spec-tap-deploy-aws.md#the-single-host-failure-model)). The data volume's snapshot carries Postgres's data directory, the file store, the
 installation's identity and the latest dump, all at once:
 the live database crash-consistent, and the dump application-consistent. Postgres with `fsync` on (which
 [`req-tap-aws-runtime`](#the-staging-runtime) guarantees) recovers from a crash-consistent copy the
@@ -1093,7 +1093,7 @@ them rather than inventing its own.
 
 **Who triggers it.** The backup spec puts scheduled backups on the grid as a TAP schedule
 ([`req-tap-backup-periodic`](spec-tap-backup.md#scheduled-backups)). On the box the trigger is the host
-timer, so the dump and the snapshot run in one known order. See Conflicts.
+timer, so the dump and the snapshot run in one known order. See [Conflicts](spec-tap-deploy-aws.md#conflicts-and-gaps-with-existing-specs).
 
 **Before every update** both layers run, and the update waits for both
 ([`req-tap-aws-app-update`](#updating-tap-on-the-box)).
@@ -1351,7 +1351,7 @@ A major-version move is a declared, separate act: Layer 2 dump, new empty data d
 the dump through the backup spec's restore, health gate, with the old data directory kept until the
 customer removes it. The backup spec's restore refuses any Postgres major mismatch without `--force`
 ([`req-tap-backup-restore-2`](spec-tap-backup.md#restore)); a dump loads into a newer major, so that gate
-needs a forward-major exception for this act rather than a `--force`. See Conflicts.
+needs a forward-major exception for this act rather than a `--force`. See [Conflicts](spec-tap-deploy-aws.md#conflicts-and-gaps-with-existing-specs).
 
 #### Acceptance Criteria
 
