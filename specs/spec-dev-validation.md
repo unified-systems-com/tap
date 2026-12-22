@@ -119,6 +119,7 @@ whatever stage it runs in.
 | Direct-write coverage | `req-tap-auth-policy-9` | Per-commit (`pytest`) | CI-guarded | `tap.guards.direct_write` (via `tap/tests/test_guards.py`) |
 | Direct-write exemption freshness | `req-tap-auth-policy-9-unused-exemption` | Per-commit (`pytest`) | CI-guarded | `tap.guards.direct_write` (via `tap/tests/test_guards.py`) |
 | Domain-article coverage | `req-domain-articles-coverage` | Per-commit (`pytest`) | CI-guarded | `tap.guards.domain_articles` (via `tap/tests/test_guards.py`) |
+| Environment variable registry | `req-tap-backup-env` | Per-commit (`pytest`) | CI-guarded | `tap.guards.env_registry` (via `tap/tests/test_guards.py`) |
 | Family-B public surface (pre-boot/boot) | `req-service-boundary-family-b-surface` | Per-commit (`pytest`) | CI-guarded | `tap.guards.public_surface` (via `tap/tests/test_guards.py`) |
 | File and directory nodes written only by tap_files | `req-tap-files-node` | Per-commit (`pytest`) | CI-guarded | `tap_files.guards.files_internal_writers` (via `tap/tests/test_guards.py`) |
 | File store backend reached only through its gateway | `req-tap-files-gateway` | Per-commit (`pytest`) | CI-guarded | `tap_files.guards.files_backend_reach` (via `tap/tests/test_guards.py`) |

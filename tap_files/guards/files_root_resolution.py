@@ -20,6 +20,9 @@ _MOUNT_LITERAL = "/var/lib/tap/" + "files"
 _ALLOWED: dict[str, tuple[str, ...]] = {
     "tap/settings.py": (*_ENV_READS, f'"{_NAME}"'),
     "tap_files/config.py": _SETTING_READS,
+    # The environment registry names the variable to class it for a backup (req-tap-backup-env); it reads
+    # nothing, and its own guard (env-registry) holds every reader to the registry.
+    "tap/env_registry.py": (f'"{_NAME}"',),
 }
 _OWN_PATH = "tap_files/guards/files_root_resolution.py"
 

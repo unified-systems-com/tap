@@ -1,7 +1,7 @@
 """Prove a model-built database equals a migrated one (req-boot-schema-from-models-5, tap#1258), and a
 shallow-reload migrated one equals a stock-migrated one (req-boot-shallow-reload-5, tap#1275).
 
-TAP-IMPLEMENTS: req-boot-schema-from-models@caf1aaca1278/e6a17581616d (enforcement) — the CI
+TAP-IMPLEMENTS: req-boot-schema-from-models@caf1aaca1278/7d6e59bb3efb (enforcement) — the CI
     check, on every from-zero trigger and every release, that the real migrations still run from
     zero and still produce exactly the schema the models build.
 
@@ -232,17 +232,9 @@ def _table_of(statement: str) -> str | None:
 
 
 def _dump_schema(database: str) -> str:
-    pg_dump = shutil.which("pg_dump")
-    if pg_dump is None:
-        raise RuntimeError("pg_dump is not on PATH; the schema comparison needs it")
-    argv = [pg_dump, "--schema-only", "--no-owner", "--no-privileges", "--dbname", _url_for(database)]
-    result = subprocess.run(  # nosec B603  # nosemgrep — fixed argv: the resolved pg_dump + a scratch database URL
-        argv,  # nosemgrep
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return result.stdout
+    from tap.pgdump import run_pg_dump
+
+    return run_pg_dump(_url_for(database), ["--schema-only", "--no-owner", "--no-privileges"]).stdout
 
 
 def _table_rows(cursor: Any, table: str) -> tuple[int, str]:
@@ -722,11 +714,9 @@ def mint(prefix: str, out: Path, *, env: dict[str, str] | None = None) -> int:
         # NOSONAR (S8707) — main() admits only a DIR inside the checkout or the temp directory (contained_dir).
         out.mkdir(parents=True, exist_ok=True)  # NOSONAR (S8707)
         dump = out / f"upgrade-fixture-v{FIXTURE_VERSION}.dump"
-        pg_dump = shutil.which("pg_dump")
-        if pg_dump is None:
-            raise RuntimeError("pg_dump is not on PATH; minting a fixture needs it")
-        argv = [pg_dump, "-Fc", "--no-owner", "--no-privileges", "--file", str(dump), "--dbname", _url_for(database)]
-        subprocess.run(argv, check=True)  # nosec B603  # nosemgrep — fixed argv: the resolved pg_dump + a scratch database URL
+        from tap.pgdump import run_pg_dump
+
+        run_pg_dump(_url_for(database), ["-Fc", "--no-owner", "--no-privileges", "--file", str(dump)])
         held = meaning(database)
     finally:
         _recreate(database, drop_only=True)
