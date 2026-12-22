@@ -850,7 +850,9 @@ def prepare_output(directory: Path) -> list[str]:
                 if old_sidecar.exists() and out.sidecar.exists():
                     out.sidecar.unlink()
                     done.append(f"removed {out.sidecar.name}, whose archive never arrived")
-                for kept, path in ((old_archive, out.archive), (old_sidecar, out.sidecar)):
+                # The sidecar goes back first and the archive last, so a kill between the two leaves the
+                # state this branch already handles, never a final archive beside a .previous digest.
+                for kept, path in ((old_sidecar, out.sidecar), (old_archive, out.archive)):
                     if kept.exists():
                         kept.rename(path)
                         done.append(f"put {path.name} back from {kept.name}")
@@ -905,7 +907,7 @@ def create(
 ) -> Path:
     """Take the archive the plan describes and return its path. Leaves nothing behind on failure.
 
-    TAP-IMPLEMENTS: req-tap-backup-output@bc586e65972a/dbcb179e0ceb (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-output@bc586e65972a/81f0f1a99d7a (derivation) —
         staging inside the output directory, packing and publishing, and the clean-up on failure.
     """
     services_stopped_at = check_maintenance(plan, environ)
@@ -913,9 +915,10 @@ def create(
     source = resolve_source(environ)
     env_text = environment_member(environ)
     leak_check(ENV_FILE, env_text)
-    profiles = boot_profiles(source.profile_id)
-    for member, path in profiles:
-        leak_check(member, path.read_text(encoding="utf-8"))
+    # Each profile is read once: the bytes scanned are the bytes archived, whatever edits the file later.
+    profiles = [(member, path.read_bytes()) for member, path in boot_profiles(source.profile_id)]
+    for member, body in profiles:
+        leak_check(member, body.decode("utf-8"))
 
     started_at = now()
     stamp = _stamp()
@@ -954,7 +957,7 @@ def _create_locked(
     argv: Sequence[str],
     source: Source,
     env_text: str,
-    profiles: list[tuple[str, Path]],
+    profiles: list[tuple[str, bytes]],
     started_at: str,
     stamp: str,
     services_stopped_at: str | None,
@@ -989,8 +992,8 @@ def _create_locked(
             members["db-history-data"] = [DUMP]
         if not plan.exclude_transient:
             members["db-transient-data"] = [DUMP]
-        for member, path in profiles:
-            _write_private(out.staging / member, path.read_bytes())
+        for member, body in profiles:
+            _write_private(out.staging / member, body)
             names.append(member)
         members["boot-profile"] = [m for m, _ in profiles]
         _write_private(out.staging / ENV_FILE, env_text.encode("utf-8"))
@@ -1224,10 +1227,16 @@ def verify(archive: Path, *, expected_digest: str | None, staging_parent: Path |
             if manifest["contents"][component]["state"] != "included":
                 raise BackupError(f"component {component!r} is not included; every archive must carry it")
         for component, members in REQUIRED_MEMBERS.items():
-            if manifest["contents"][component]["state"] == "included":
-                for member in members:
-                    if member not in present or member not in manifest["contents"][component]["members"]:
-                        raise BackupError(f"component {component!r} is included but lacks {member!r}")
+            entry = manifest["contents"][component]
+            included = entry["state"] == "included"
+            for member in members:
+                listed = included and member in entry["members"]
+                if included and (member not in present or not listed):
+                    raise BackupError(f"component {component!r} is included but lacks {member!r}")
+                if member in present and not listed:  # each file belongs to its own component, never another
+                    raise BackupError(
+                        f"member {member!r} is in the archive, but component {component!r} does not include it"
+                    )
         described = {MANIFEST, SUMS}
         for entry in manifest["contents"].values():
             if entry["state"] == "included":

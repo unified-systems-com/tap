@@ -97,7 +97,22 @@ image_of() {
   cid="$("${DC[@]}" ps -a -q "$1" 2>/dev/null | head -1)"
   [[ -n "$cid" ]] && docker inspect --format '{{.Image}}' "$cid" 2>/dev/null || true
 }
-IMAGE_WEB="$(image_of web)"
+# The capture runs in `compose run web`, which starts the image compose is configured with now; the
+# manifest records that image. A web container still running an older build would mean the capture's
+# image is not the one the stack runs (req-tap-backup-maintenance), so that is refused before anything
+# is stopped.
+# `config --images web` also lists web's dependencies' images, so the reference is read from web's own entry.
+if ! WEB_REF="$("${DC[@]}" config --format json | "$ROOT/scripts/py" -c 'import json, sys; print(json.load(sys.stdin)["services"]["web"]["image"])')" \
+  || [[ -z "$WEB_REF" ]] \
+  || ! IMAGE_WEB="$(docker image inspect --format '{{.Id}}' "$WEB_REF")" || [[ -z "$IMAGE_WEB" ]]; then
+  echo "scripts/tap-backup: cannot resolve the image web is configured with; nothing was stopped and no capture was taken" >&2
+  exit 1
+fi
+RUNNING_WEB="$(image_of web)"
+if [[ -n "$RUNNING_WEB" && "$RUNNING_WEB" != "$IMAGE_WEB" ]]; then
+  echo "scripts/tap-backup: web is running image $RUNNING_WEB, but the capture would run in $IMAGE_WEB ($WEB_REF): web was rebuilt since it started. Restart it (scripts/dc up -d web) and run again; nothing was stopped and no capture was taken" >&2
+  exit 1
+fi
 IMAGE_DB="$(image_of db)"
 OPERATOR="$(git -C "$ROOT" config user.name 2>/dev/null || true)"
 OPERATOR="${OPERATOR:-${USER:-}}"
