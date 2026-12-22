@@ -713,7 +713,7 @@ so on such a box a person gets an account only from a one-time passkey invitatio
 
 The first admin's road is then a declared choice, never inferred from the record: when this is built,
 the declaration gains a required `first_admin`, with no default (it is not in the first-pass schema and
-not in the field table above until then), which is `idp` (the first admin comes from the identity
+not in [the declaration's field table](spec-tap-deploy-aws.md#the-box-declaration) until then), which is `idp` (the first admin comes from the identity
 provider, as above) or `operator-link`. With `operator-link`, the box still declares
 `TAP_FIRST_ADMIN_LINK=none`, so no link is ever printed to a log. After first boot an operator opens a
 native Session Manager shell and runs `manage.py enroll_admin --email <them> --if-admin-exists refuse
