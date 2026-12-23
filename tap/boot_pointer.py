@@ -320,17 +320,19 @@ def _stage0_auth_hint(url: str, secrets_root: Path | None) -> str:
     to use — the operator knows which credential belongs to which source better than a heuristic
     match on ``data.host`` could.
     """
-    store = str(secrets_root) if secrets_root is not None else "$TAP_SECRETS_ROOT or ~/tap-secrets"
+    store = str(secrets_root) if secrets_root is not None else "~/tap-secrets (or $TAP_SECRETS_ROOT)"
     return (
-        f"stage-0 fetch of {url} failed authentication and no `--credential` was passed. The "
-        f"source appears to be private. Either:\n\n"
-        f"  1. If PRIVATE: pass `--credential <ref>` where <ref> is either a bare envelope name "
-        f"resolved under {store} (e.g. `--credential my_pat` → {store}/my_pat{SECRET_SUFFIX}) or "
-        f"a full path to a `*{SECRET_SUFFIX}` file (e.g. `--credential /tmp/my-pat{SECRET_SUFFIX}`). "
-        f"The envelope must declare scope `tap_plugins.source`, key `<name>`, kind "
-        f"`{GITHUB_PAT_KIND}`, and a non-empty `data.token`.\n\n"
-        f"  2. If PUBLIC: the URL is wrong or the repository was renamed/deleted. Confirm with:\n"
-        f"       GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git ls-remote {url}"
+        f"stage-0 fetch of {url} failed authentication and no `--credential` was passed.\n"
+        f"The source appears to be private. Either:\n\n"
+        f"1. If PRIVATE: pass `--credential <ref>`. <ref> is either:\n"
+        f"   - a bare envelope name resolved under {store}, e.g.\n"
+        f"     --credential my_pat\n"
+        f"   - a full path to a `*{SECRET_SUFFIX}` file, e.g.\n"
+        f"     --credential /tmp/my-pat{SECRET_SUFFIX}\n"
+        f"   The envelope must declare scope `tap_plugins.source`, key `<name>`, "
+        f"kind `{GITHUB_PAT_KIND}`, and a non-empty `data.token`.\n\n"
+        f"2. If PUBLIC: the URL is wrong or the repository was renamed/deleted. Confirm with:\n"
+        f"   GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git ls-remote {url}\n"
     )
 
 
@@ -557,7 +559,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             raise BootPointerError("a pointer, or all of --repo, --path, --commit and --sha256, is required")
     except BootPointerError as exc:
-        print(f"boot-pointer: {exc}", file=sys.stderr)
+        # 4-space indent on every line so the error aligns with the ``info`` / ``fail`` output
+        # of ``scripts/spawn-session.sh`` (the main caller): a one-line error stays readable, a
+        # multi-line one (tap#2115's actionable hints) reads as one block instead of a prefixed
+        # first line hanging off a left-aligned continuation.
+        first, *rest = str(exc).split("\n")
+        print(f"    boot-pointer: {first}", file=sys.stderr)
+        for line in rest:
+            print(f"    {line}" if line else "", file=sys.stderr)
         return 1
 
     print(staged)  # stdout carries ONLY the staged record path (for spawn-session to capture)
