@@ -253,6 +253,13 @@ CHART_CONFIG_SCHEMA: dict[str, Any] = {
             "type": "boolean",
             "description": "When true, omit the panel's name heading above the chart.",
         },
+        "bar_value_labels": {
+            "type": "boolean",
+            "description": (
+                "Whether the panel writes each bar's number on it: its own value on an unstacked bar, the stack's "
+                "total above a stack. Default true. A series that sets its own `label`, or is `silent`, is left alone."
+            ),
+        },
     },
 }
 
