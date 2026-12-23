@@ -363,7 +363,7 @@ contributor_road() {
   # that is not a fast-forward is refused, and nothing on the fork is overwritten. The recovery line quotes the new name
   # (git allows $ and ; in branch names), so a pasted line cannot run anything it did not name.
   info "Pushing $BRANCH to your fork ($FORK) ..."
-  PUSH_OUT="$(git push "$FORK_URL" "$BRANCH:$BRANCH" 2>&1)" || {
+  PUSH_OUT="$(git push --no-follow-tags "$FORK_URL" "$BRANCH:$BRANCH" 2>&1)" || {
     printf '%s\n' "$PUSH_OUT" >&2
     RECOVER_NAME="$BRANCH-$(git rev-parse --short HEAD)"
     printf -v RECOVER_QUOTED '%q' "$RECOVER_NAME"

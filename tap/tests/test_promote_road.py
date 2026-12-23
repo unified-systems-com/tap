@@ -96,7 +96,7 @@ def test_the_contributor_road_never_pushes_to_the_repository_or_merges(tmp_path:
     assert "gh pr merge" not in road
     assert "--disable-auto" not in road
     assert "git push --atomic" not in road
-    assert 'git push "$FORK_URL"' in road
+    assert 'git push --no-follow-tags "$FORK_URL"' in road
     assert '--head "$LOGIN:$BRANCH"' in road
 
 
@@ -150,7 +150,7 @@ def test_a_rerun_that_is_not_a_fast_forward_is_refused_with_a_one_step_recovery(
     """Round 1 (tap#2120): a refused push overwrites nothing and names one copy-pasteable step for a robot to take."""
     start = PROMOTE.index("contributor_road() {")
     road = PROMOTE[start : PROMOTE.index("\n}\n", start)]
-    assert 'git push "$FORK_URL"' in road and "--force" not in road
+    assert 'git push --no-follow-tags "$FORK_URL"' in road and "--force" not in road
     assert 'git branch -m $RECOVER_QUOTED && scripts/promote-to-main.sh' in road
 
 
@@ -159,7 +159,7 @@ def test_the_fork_must_be_a_fork_of_this_repository_before_anything_is_pushed() 
     start = PROMOTE.index("contributor_road() {")
     road = PROMOTE[start : PROMOTE.index("\n}\n", start)]
     assert "isFork,parent" in road and "not a fork of" in road
-    assert road.index("isFork,parent") < road.index('git push "$FORK_URL"')
+    assert road.index("isFork,parent") < road.index('git push --no-follow-tags "$FORK_URL"')
 
 
 @pytest.mark.spec("req-dev-multisession-promote-script-4b")
@@ -198,7 +198,7 @@ def test_the_recovery_line_quotes_the_new_branch_name() -> None:
 def test_the_contributor_road_pushes_to_the_verified_url_with_no_named_remote() -> None:
     start = PROMOTE.index("contributor_road() {")
     road = PROMOTE[start : PROMOTE.index("\n}\n", start)]
-    assert 'git push "$FORK_URL" "$BRANCH:$BRANCH"' in road
+    assert 'git push --no-follow-tags "$FORK_URL" "$BRANCH:$BRANCH"' in road
     assert "git remote set-url tap-fork" not in road
 
 
@@ -219,15 +219,37 @@ def test_a_remote_with_a_pushurl_is_not_used_by_the_push(tmp_path: Path) -> None
         subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
     clone = tmp_path / "clone"
     subprocess.run(["git", "init", "-q", str(clone)], check=True)
-    git = ["git", "-C", str(clone)]
-    subprocess.run([*git, "config", "user.email", "t@example.invalid"], check=True)
-    subprocess.run([*git, "config", "user.name", "t"], check=True)
-    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
-    subprocess.run([*git, "remote", "add", "tap-fork", str(verified)], check=True)
-    subprocess.run([*git, "config", "remote.tap-fork.pushurl", str(elsewhere)], check=True)
+    subprocess.run(["git", "-C", str(clone), "config", "user.email", "t@example.invalid"], check=True)
+    subprocess.run(["git", "-C", str(clone), "config", "user.name", "t"], check=True)
+    subprocess.run(["git", "-C", str(clone), "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    subprocess.run(["git", "-C", str(clone), "remote", "add", "tap-fork", str(verified)], check=True)
+    subprocess.run(["git", "-C", str(clone), "config", "remote.tap-fork.pushurl", str(elsewhere)], check=True)
     # The road's push: the verified URL, not the named remote.
-    subprocess.run([*git, "push", "-q", str(verified), "HEAD:session/x"], check=True)
+    subprocess.run(["git", "-C", str(clone), "push", "-q", str(verified), "HEAD:session/x"], check=True)
     head_in_verified = subprocess.run(["git", "-C", str(verified), "rev-parse", "--verify", "-q", "session/x"], capture_output=True, text=True)
     head_in_elsewhere = subprocess.run(["git", "-C", str(elsewhere), "rev-parse", "--verify", "-q", "session/x"], capture_output=True, text=True)
     assert head_in_verified.returncode == 0
     assert head_in_elsewhere.returncode != 0, "a pushurl on a named remote must not receive the road's push"
+
+
+@pytest.mark.spec("req-dev-multisession-promote-script-4b")
+def test_the_fork_push_sends_the_branch_and_no_tags_even_when_follow_tags_is_set(tmp_path: Path) -> None:
+    """Round 3 (tap#2120): the advertised push scope is the branch. With push.followTags set, a reachable annotated tag
+    must not ride along, so the road's push uses --no-follow-tags. Runs the road's push shape against real repositories."""
+    start = PROMOTE.index("contributor_road() {")
+    road = PROMOTE[start : PROMOTE.index("\n}\n", start)]
+    assert 'git push --no-follow-tags "$FORK_URL" "$BRANCH:$BRANCH"' in road
+    fork = tmp_path / "fork.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(fork)], check=True)
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    subprocess.run(["git", "-C", str(clone), "config", "user.email", "t@example.invalid"], check=True)
+    subprocess.run(["git", "-C", str(clone), "config", "user.name", "t"], check=True)
+    subprocess.run(["git", "-C", str(clone), "config", "push.followTags", "true"], check=True)
+    subprocess.run(["git", "-C", str(clone), "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    subprocess.run(["git", "-C", str(clone), "tag", "-a", "v-test", "-m", "annotated"], check=True)
+    subprocess.run(["git", "-C", str(clone), "push", "--no-follow-tags", str(fork), "HEAD:session/x"], check=True)
+    tags = subprocess.run(["git", "-C", str(fork), "tag", "--list", "v-test"], capture_output=True, text=True, check=True)
+    branch = subprocess.run(["git", "-C", str(fork), "rev-parse", "--verify", "-q", "session/x"], capture_output=True, text=True)
+    assert branch.returncode == 0, "the branch is pushed"
+    assert tags.stdout.strip() == "", "no tag rides along with the branch"
