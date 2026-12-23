@@ -76,6 +76,15 @@ case "$BRANCH" in
   *)         SESSION="${BRANCH//\//-}"; OTHER_BRANCH=1 ;;   # refused below unless the contributor road allows it
 esac
 
+# The repository this clone pushes to, owner/repo, read from origin (tap#2120 round 1: every GitHub call names it).
+origin_slug() {
+  local url slug
+  url="$(git remote get-url origin 2>/dev/null)" || return 1
+  slug="$(printf '%s' "$url" | sed -E 's#^.*github\.com[:/]##; s#\.git$##')"
+  [[ "$slug" == */* && "$slug" != *" "* ]] || return 1
+  printf '%s\n' "$slug"
+}
+
 # The road (tap#2118): the caller's GitHub permission decides. Read-only, and it fails closed (no guessing).
 ROAD="$(scripts/promote-road)" || fail "Could not choose the promote road (see the line above). Nothing was pushed."
 if [[ "$OTHER_BRANCH" -eq 1 ]]; then
@@ -335,26 +344,43 @@ contributor_road() {
   # The same two checks as the maintainer road (Q318a): the issue-link trailer is required on this road too.
   run_cheap_gates || fail "Cheap gates RED (DCO sign-off / issue-link trailer). The refusal above names the line to add. Fix the commits and re-run; nothing was pushed."
 
-  UPSTREAM="$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null)" || fail "gh could not resolve the repository (auth?)."
+  UPSTREAM="$(origin_slug)" || fail "Could not read the repository from origin (a GitHub remote is required)."
   LOGIN="$(gh api user -q .login 2>/dev/null)" || fail "gh could not resolve your login (auth?)."
   FORK="$LOGIN/${UPSTREAM#*/}"
   if ! gh repo view "$FORK" >/dev/null 2>&1; then
     info "Creating your fork $FORK ..."
     gh repo fork "$UPSTREAM" --clone=false --remote=false >/dev/null 2>&1 || fail "Could not create your fork $FORK."
   fi
+  # The fork must be a fork of THIS repository before anything is pushed to it: a same-named repository of the
+  # caller's that is not a fork of it is refused, not used (tap#2120 round 1).
+  FORK_INFO="$(gh repo view "$FORK" --json isFork,parent -q '(.isFork | tostring) + " " + (.parent.nameWithOwner // "")' 2>/dev/null)" \
+    || fail "gh could not read $FORK. Nothing was pushed."
+  [[ "$FORK_INFO" == "true $UPSTREAM" ]] \
+    || fail "$FORK exists but is not a fork of $UPSTREAM ($FORK_INFO). Nothing was pushed. Rename or remove that repository, then re-run."
   FORK_URL="https://github.com/$FORK.git"
   if git remote get-url tap-fork >/dev/null 2>&1; then
     git remote set-url tap-fork "$FORK_URL"
   else
     git remote add tap-fork "$FORK_URL"
   fi
-  # Refresh the lease's expected value for this branch on the fork, so --force-with-lease has a tracking ref.
-  git fetch -q tap-fork "+refs/heads/$BRANCH:refs/remotes/tap-fork/$BRANCH" >/dev/null 2>&1 || true
 
+  # A plain push, never a force: a rerun that is not a fast-forward is refused, and nothing on the fork is overwritten.
   info "Pushing $BRANCH to your fork ($FORK) ..."
-  PUSH_OUT="$(git push --force-with-lease tap-fork "$BRANCH:$BRANCH" 2>&1)" \
-    || { printf '%s\n' "$PUSH_OUT" >&2; fail "Could not push $BRANCH to $FORK (push output above). If the fork was just created, GitHub may still be preparing it: re-run."; }
-  git fetch -q tap-fork "+refs/heads/$BRANCH:refs/remotes/tap-fork/$BRANCH" >/dev/null 2>&1 || true
+  PUSH_OUT="$(git push tap-fork "$BRANCH:$BRANCH" 2>&1)" || {
+    printf '%s\n' "$PUSH_OUT" >&2
+    fail "The push of $BRANCH to $FORK was refused (not a fast-forward, or the branch already differs there). Nothing was overwritten. To recover in one step, push this commit under a new branch name and run the promote from it: git branch -m \"$BRANCH-$(git rev-parse --short HEAD)\" && scripts/promote-to-main.sh"
+  }
+
+  # The derived body, with the fork marker, published now and again once the advisory lane has reported.
+  publish_fork_body() {
+    local tmp
+    tmp="$(mktemp "${TMPDIR:-/tmp}/promote-fork-body.XXXXXX")" || fail "mktemp failed."
+    PROMOTE_ROAD=contributor PROMOTE_LOCAL_LANE="$1" scripts/py scripts/promote-pr-body origin/main > "$tmp" \
+      || { rm -f "$tmp"; fail "PR body derivation failed — fix scripts/promote-pr-body."; }
+    gh pr edit "$PR_NUM" --repo "$UPSTREAM" --body-file "$tmp" >/dev/null \
+      || { rm -f "$tmp"; fail "PR body publication failed. Re-run to retry."; }
+    rm -f "$tmp"
+  }
 
   # Our own fork's PR for this branch, never another fork's branch of the same name (the tap#934 rule, per owner).
   fork_pr_number() {
@@ -386,6 +412,8 @@ Contributor promote via scripts/promote-to-main.sh (fork road). Tip: $TIP. The b
     info "Opened PR #$PR_NUM from $FORK."
   fi
 
+  publish_fork_body "pending (the advisory local lane runs next)"
+
   # The local lane, advisory: recorded in the body, never gating. A stack is usually absent on this road.
   if [[ "$SKIP_LOCAL" -eq 1 ]]; then
     LANE="skipped (--skip-local)"
@@ -396,13 +424,7 @@ Contributor promote via scripts/promote-to-main.sh (fork road). Tip: $TIP. The b
     warn "Local lane is advisory on this road: not gating the PR. Recorded in the PR body."
   fi
 
-  # The derived body, regenerated on every run, with the fork marker and the lane's result.
-  FORK_BODY_TMP="$(mktemp "${TMPDIR:-/tmp}/promote-fork-body.XXXXXX")" || fail "mktemp failed."
-  trap 'rm -f "${FORK_BODY_TMP:-}"' EXIT
-  PROMOTE_ROAD=contributor PROMOTE_LOCAL_LANE="$LANE" scripts/py scripts/promote-pr-body origin/main > "$FORK_BODY_TMP" \
-    || fail "PR body derivation failed — fix scripts/promote-pr-body."
-  gh pr edit "$PR_NUM" --repo "$UPSTREAM" --body-file "$FORK_BODY_TMP" >/dev/null \
-    || fail "PR body publication failed. Re-run to retry."
+  publish_fork_body "$LANE"
 
   # Nothing is armed. Checks on a fork PR wait for a maintainer's approve-and-run, then a maintainer merges.
   bold "AI-review triage for PR #$PR_NUM"
@@ -417,7 +439,11 @@ Contributor promote via scripts/promote-to-main.sh (fork road). Tip: $TIP. The b
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
   info "[dry-run] road: $ROAD (from your GitHub permission; no write)"
-  info "[dry-run] would: push $BRANCH, open/update the promote PR, run the local fast lane in the shadow of the server checks (product-lines: core_ci lane + cold-boot + lean-boot + api-fuzz), then arm auto-merge and wait for the server to land it. Bootstrap/skip-hatch would run the FULL local lane and direct-push (admin bypass, loud)."
+  if [[ "$ROAD" == "contributor" ]]; then
+    info "[dry-run] would: push $BRANCH to your fork, open the PR from it, publish the derived body, run the advisory local lane and the review triage; nothing is pushed to this repository and no auto-merge is armed"
+  else
+    info "[dry-run] would: push $BRANCH, open/update the promote PR, run the local fast lane in the shadow of the server checks (product-lines: core_ci lane + cold-boot + lean-boot + api-fuzz), then arm auto-merge and wait for the server to land it. Bootstrap/skip-hatch would run the FULL local lane and direct-push (admin bypass, loud)."
+  fi
 else
   if [[ "$SKIP_LOCAL" -eq 1 && "$ROAD" != "contributor" ]]; then
     fail "--skip-local is for the contributor road only. This account has push access, so the local lane gates the maintainer road as before."

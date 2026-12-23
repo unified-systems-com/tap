@@ -53,8 +53,9 @@ MAX_COMMIT_LOG_CHARS = 12000
 
 #: Must equal MARKER in scripts/check-pr-opened-by (tap/tests/test_check_pr_opened_by.py pins both).
 OPENED_BY_MARKER = "<!-- tap:opened-by=promote-to-main -->"
-#: A contributor's PR (the fork road, tap#2118). Presence-only, like the maintainer marker, and a different string, so
-#: check-pr-opened-by (which looks for the maintainer marker, on maintainer session accounts only) never matches it.
+#: A contributor's PR (the fork road, tap#2118). Presence-only, like the maintainer marker. check-pr-opened-by accepts
+#: either marker as the promote's mark (req-dev-multisession-session-author-scope-3); the maintainer marker stays the one it
+#: requires of session accounts' session/ branches.
 FORK_OPENED_BY_MARKER = "<!-- tap:opened-by=promote-to-main/fork -->"
 
 def _git(*args: str) -> str:

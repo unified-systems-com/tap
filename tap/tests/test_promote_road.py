@@ -30,12 +30,29 @@ def _fake_gh(bin_dir: Path, *, permission: str | None, fail: bool = False) -> No
     gh.chmod(0o755)
 
 
-def _road(tmp_path: Path, *, permission: str | None, fail: bool = False) -> subprocess.CompletedProcess[str]:
+def _origin_repo(tmp_path: Path, url: str | None) -> Path:
+    """A throwaway repository whose origin is `url` (or none), so the road reads its repository from origin."""
+    repo = tmp_path / "clone"
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    if url is not None:
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", url], check=True)
+    return repo
+
+
+def _road(tmp_path: Path, *, permission: str | None, fail: bool = False, url: str | None = "https://github.com/unified-systems-com/tap.git") -> subprocess.CompletedProcess[str]:
     bin_dir = tmp_path / "bin"
     _fake_gh(bin_dir, permission=permission, fail=fail)
     env = dict(os.environ)
     env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
-    return subprocess.run(["bash", str(ROAD)], capture_output=True, text=True, env=env, check=False)
+    return subprocess.run(["bash", str(ROAD)], capture_output=True, text=True, env=env, check=False, cwd=_origin_repo(tmp_path, url))
+
+
+@pytest.mark.spec("req-dev-multisession-promote-script-4b")
+def test_a_clone_with_no_github_origin_stops_the_road(tmp_path: Path) -> None:
+    result = _road(tmp_path, permission="ADMIN", url=None)
+    assert result.returncode == 2
+    assert result.stdout.strip() == ""
 
 
 @pytest.mark.spec("req-dev-multisession-promote-script-4b")
@@ -126,3 +143,43 @@ def test_the_contributor_road_title_has_no_attribution_suffix_and_the_maintainer
     assert '_via=""' in road
     assert "scripts/pr-via" not in road
     assert "scripts/pr-via" in PROMOTE and "[via %s]" in PROMOTE
+
+
+@pytest.mark.spec("req-dev-multisession-promote-script-4b")
+def test_a_rerun_that_is_not_a_fast_forward_is_refused_with_a_one_step_recovery() -> None:
+    """Round 1 (tap#2120): a refused push overwrites nothing and names one copy-pasteable step for a robot to take."""
+    start = PROMOTE.index("contributor_road() {")
+    road = PROMOTE[start : PROMOTE.index("\n}\n", start)]
+    assert "git push tap-fork" in road and "--force" not in road
+    assert 'git branch -m \\"$BRANCH-$(git rev-parse --short HEAD)\\" && scripts/promote-to-main.sh' in road
+
+
+@pytest.mark.spec("req-dev-multisession-promote-script-4b")
+def test_the_fork_must_be_a_fork_of_this_repository_before_anything_is_pushed() -> None:
+    start = PROMOTE.index("contributor_road() {")
+    road = PROMOTE[start : PROMOTE.index("\n}\n", start)]
+    assert "isFork,parent" in road and "not a fork of" in road
+    assert road.index("isFork,parent") < road.index("git push tap-fork")
+
+
+@pytest.mark.spec("req-dev-multisession-promote-script-4b")
+def test_every_github_call_on_the_road_names_origin_s_repository() -> None:
+    assert 'gh repo view "$slug" --json viewerPermission' in ROAD.read_text(encoding="utf-8")
+    start = PROMOTE.index("contributor_road() {")
+    road = PROMOTE[start : PROMOTE.index("\n}\n", start)]
+    assert 'UPSTREAM="$(origin_slug)"' in road
+    assert "gh repo view --json nameWithOwner" not in road
+
+
+@pytest.mark.spec("req-dev-multisession-promote-script-4b")
+def test_the_derived_body_is_published_before_the_advisory_lane_runs() -> None:
+    start = PROMOTE.index("contributor_road() {")
+    road = PROMOTE[start : PROMOTE.index("\n}\n", start)]
+    assert road.index('publish_fork_body "pending') < road.index("run_local_gates fast skip-cheap")
+    assert road.count("publish_fork_body") >= 3
+
+
+@pytest.mark.spec("req-dev-multisession-promote-script-4b")
+def test_the_contributor_dry_run_names_the_contributor_steps_not_the_maintainers() -> None:
+    assert 'if [[ "$ROAD" == "contributor" ]]; then' in PROMOTE
+    assert "nothing is pushed to this repository and no auto-merge is armed" in PROMOTE
