@@ -62,15 +62,24 @@ from tap.secrets_root import host_default as host_default_secrets_root  # re-exp
 DISK_SOURCE = "disk"
 _COMMIT_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 
-#: Stage-0's git runs with system and global configuration ignored and HTTP redirects refused,
-#: so the host the token is bound to (``_bind_token_to_host``) is the host git actually talks
-#: to: no ``url.*.insteadOf`` rewrite, credential helper or redirect can move the request.
+#: Stage-0's git runs with system and global configuration ignored, HTTP redirects refused, and
+#: terminal credential prompts disabled, so the host the token is bound to
+#: (``_bind_token_to_host``) is the host git actually talks to: no ``url.*.insteadOf`` rewrite,
+#: credential helper or redirect can move the request, and no missing credential can block spawn
+#: on an interactive prompt that the ``spawn-session.sh`` flow never asked for (tap#2115).
 _GIT_HARDENING = {
     "GIT_CONFIG_NOSYSTEM": "1",
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_COUNT": "1",
     "GIT_CONFIG_KEY_0": "http.followRedirects",
     "GIT_CONFIG_VALUE_0": "false",
+    # Stage-0 is non-interactive by contract (``scripts/spawn-session.sh`` is a one-shot CLI, not a
+    # TUI). Without this, git falls back to its ``Username:`` / ``Password:`` prompt on a private
+    # source the caller gave no credential for, blocking the spawn indefinitely on a TTY and timing
+    # out opaquely in CI. With it, the same source fails fast with ``could not read Username ...
+    # terminal prompts disabled``, which stage-0's own callers can turn into a message that names
+    # ``--credential`` (tap#2115).
+    "GIT_TERMINAL_PROMPT": "0",
 }
 
 #: The only variables stage-0's git inherits from its caller (Issue# 1576 - tap). An allowlist,

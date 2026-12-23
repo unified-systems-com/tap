@@ -457,7 +457,25 @@ def test_stage0_git_ignores_system_and_global_config_and_redirects(tmp_path: Pat
     env = seen[0]
     assert env["GIT_CONFIG_NOSYSTEM"] == "1" and env["GIT_CONFIG_GLOBAL"] == os.devnull
     assert (env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]) == ("http.followRedirects", "false")
+    assert env["GIT_TERMINAL_PROMPT"] == "0"  # tap#2115: non-interactive spawn never prompts
     assert not set(hostile) & set(env), "no caller variable outside the allowlist reaches git"
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-7")
+def test_stage0_git_never_prompts_for_credentials_interactively(tmp_path: Path, monkeypatch) -> None:
+    """tap#2115: stage-0 is non-interactive by contract, so git must fail fast on a missing
+    credential rather than falling back to its ``Username:`` / ``Password:`` prompt and
+    blocking spawn indefinitely on a TTY (or timing out opaquely in CI)."""
+    seen: list[dict[str, str]] = []
+
+    def fake_git(args: list[str], env: dict[str, str]) -> Any:
+        seen.append(env)
+        raise BootPointerError("stop after the first git call")
+
+    monkeypatch.setattr(boot_pointer, "_git", fake_git)
+    with pytest.raises(BootPointerError, match="stop after"):
+        boot_pointer.standalone_fetch("https://github.com/acme/r", "r.boot.json", "a" * 40, "b" * 64, tmp_path / "o")
+    assert seen[0]["GIT_TERMINAL_PROMPT"] == "0"
 
 
 @pytest.mark.spec("req-boot-bootstrap-stage0-8")
