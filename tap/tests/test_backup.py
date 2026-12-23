@@ -1154,3 +1154,104 @@ def test_recovery_removes_the_digest_of_a_first_capture_that_never_arrived(tmp_p
     out.partial(out.archive).write_bytes(b"new archive")
     backup.prepare_output(tmp_path)
     assert _left(tmp_path) == []
+
+
+@pytest.mark.spec("req-tap-backup-output-4")
+@pytest.mark.parametrize("restores_before_the_kill", [1, 2])
+def test_a_kill_during_publish_rollback_keeps_the_old_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restores_before_the_kill: int
+) -> None:
+    """publish() fails at the archive, and is killed while its rollback puts the old pair back."""
+    out = _replace_scene(tmp_path)
+    real_rename = Path.rename
+    restores: list[Path] = []
+
+    class Killed(BaseException):
+        pass
+
+    def killed_while_restoring(self: Path, target: Any) -> Any:
+        done = real_rename(self, target)
+        if self.name.endswith(".previous"):
+            restores.append(self)
+            if len(restores) == restores_before_the_kill:
+                raise Killed
+        return done
+
+    monkeypatch.setattr(Path, "rename", killed_while_restoring)
+    with pytest.raises(Killed):
+        backup.publish(out, replace=True, digest_doc=b"new digest", fail_at="archive-rename")
+    monkeypatch.undo()
+    backup.prepare_output(tmp_path)
+    assert (out.archive.read_bytes(), out.sidecar.read_bytes()) == (b"old archive", b"old digest")
+    assert _left(tmp_path) == sorted([out.archive.name, out.sidecar.name])
+
+
+def _killed_mid_publish(directory: Path) -> backup.Output:
+    """The on-disk state of a --replace killed once its new sidecar was under the final name."""
+    name = f"tap-backup-{GRID_ID}-20261222T000000Z"
+    out = backup.Output(directory, name)
+    out.staging.mkdir(parents=True)
+    (out.staging / backup.STAGING_MARKER).write_text(f"{name}\n{backup.PHASE_SIDECAR}\n")
+    out.previous(out.archive).write_bytes(b"old archive")
+    out.previous(out.sidecar).write_bytes(b"old digest")
+    out.sidecar.write_bytes(b"new digest")
+    out.partial(out.archive).write_bytes(b"new archive, never published")
+    return out
+
+
+class _Killed(BaseException):
+    pass
+
+
+def _recover_killed_after(directory: Path, monkeypatch: pytest.MonkeyPatch, step: int) -> bool:
+    """Run recovery, killing it just after its ``step``-th file operation. True when it was killed."""
+    count = [0]
+    originals = {name: getattr(Path, name) for name in ("rename", "replace", "unlink")}
+
+    def counted(name: str) -> Any:
+        def operation(self: Path, *args: Any, **kwargs: Any) -> Any:
+            done = originals[name](self, *args, **kwargs)
+            count[0] += 1
+            if count[0] == step:
+                raise _Killed
+            return done
+
+        return operation
+
+    for name in originals:
+        monkeypatch.setattr(Path, name, counted(name))
+    try:
+        backup.prepare_output(directory)
+    except _Killed:
+        return True
+    finally:
+        monkeypatch.undo()
+    return False
+
+
+@pytest.mark.spec("req-tap-backup-output-4")
+def test_recovery_killed_at_every_step_twice_over_ends_with_the_old_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shared rollback is idempotent: kill recovery after any step, then the next one after any step."""
+    first = 1
+    while True:
+        second = 1
+        while True:
+            directory = tmp_path / f"k{first}-{second}"
+            out = _killed_mid_publish(directory)
+            killed_first = _recover_killed_after(directory, monkeypatch, first)
+            killed_second = killed_first and _recover_killed_after(directory, monkeypatch, second)
+            backup.prepare_output(directory)
+            assert (out.archive.read_bytes(), out.sidecar.read_bytes()) == (b"old archive", b"old digest"), (
+                first,
+                second,
+            )
+            assert _left(directory) == sorted([out.archive.name, out.sidecar.name]), (first, second)
+            if not killed_second:
+                break
+            second += 1
+        if not killed_first:
+            break
+        first += 1
+    assert first > 3  # the scene really exercised several steps

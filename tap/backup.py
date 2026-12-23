@@ -850,24 +850,41 @@ def prepare_output(directory: Path) -> list[str]:
                     kept.unlink()
                     done.append(f"removed the superseded {kept.name}")
         else:  # the new archive never arrived: its sidecar goes, and any old pair comes back
-            if sidecar_published:
-                if out.sidecar.exists():
-                    out.sidecar.unlink()
-                    done.append(f"removed {out.sidecar.name}, whose archive never arrived")
-                # The phase is withdrawn before any old file comes back, atomically, so a recovery killed
-                # part-way never reads the restored old digest as the new one.
-                fresh = staging / (STAGING_MARKER + ".new")
-                fresh.write_text(name + "\n", encoding="utf-8")
-                fresh.replace(marker)
-            # The sidecar goes back first and the archive last, so a kill between the two leaves a state
-            # this branch handles again, never a final archive beside a .previous digest.
-            for kept, path in ((old_sidecar, out.sidecar), (old_archive, out.archive)):
-                if kept.exists() and not path.exists():
-                    kept.rename(path)
-                    done.append(f"put {path.name} back from {kept.name}")
+            done += _roll_back(out, drop_sidecar=sidecar_published)
         shutil.rmtree(staging)
         done.append(f"removed the leftover {staging.name}")
     return done
+
+
+def _roll_back(out: Output, *, drop_sidecar: bool) -> list[str]:
+    """Put the old pair back: the one sequence ``publish()``'s rollback and recovery both run.
+
+    Our sidecar goes (when the caller knows the final one is ours), the phase is withdrawn, then the old
+    sidecar comes back, then the old archive. Each step is safe to repeat, so a kill at any point leaves
+    a state the next recovery settles the same way. Returns what it did, for the operator to read.
+    """
+    done = []
+    if drop_sidecar and out.sidecar.exists():
+        out.sidecar.unlink()
+        done.append(f"removed {out.sidecar.name}, whose archive never arrived")
+    _withdraw_phase(out.staging, out.name)
+    for kept, path in ((out.previous(out.sidecar), out.sidecar), (out.previous(out.archive), out.archive)):
+        if kept.exists() and not path.exists():
+            kept.rename(path)
+            done.append(f"put {path.name} back from {kept.name}")
+    return done
+
+
+def _withdraw_phase(staging: Path, name: str) -> None:
+    """Take the sidecar phase off the staging marker, atomically, before any old file comes back.
+
+    A recovery or rollback killed part-way then never reads a restored old digest as the new one.
+    """
+    if not staging.is_dir():
+        return
+    fresh = staging / (STAGING_MARKER + ".new")
+    fresh.write_text(name + "\n", encoding="utf-8")
+    fresh.replace(staging / STAGING_MARKER)
 
 
 def publish(out: Output, *, replace: bool, digest_doc: bytes, fail_at: str | None = None) -> None:
@@ -896,11 +913,8 @@ def publish(out: Output, *, replace: bool, digest_doc: bytes, fail_at: str | Non
     except BaseException:
         # The sidecar under the final name is this call's exactly when it holds this call's digest
         # document: a stop between any two steps leaves either that or the old sidecar, never in doubt.
-        if not out.archive.exists() and out.sidecar.exists() and out.sidecar.read_bytes() == digest_doc:
-            out.sidecar.unlink()
-        for kept, original in moved:
-            if kept.exists() and not original.exists():
-                kept.rename(original)
+        ours = not out.archive.exists() and out.sidecar.exists() and out.sidecar.read_bytes() == digest_doc
+        _roll_back(out, drop_sidecar=ours)
         raise
     for kept, _original in moved:
         kept.unlink(missing_ok=True)
