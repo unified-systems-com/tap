@@ -79,3 +79,24 @@ def test_the_workflow_reads_the_current_body_through_the_environment() -> None:
     assert 'gh api "repos/$REPO/pulls/$PR_NUMBER"' in step
     assert "scripts/check-pr-opened-by" in step
     assert "${{ github.event.pull_request.body" not in step
+
+
+FORK_MARKER = "<!-- tap:opened-by=promote-to-main/fork -->"
+
+
+@pytest.mark.spec("req-dev-multisession-session-author-scope-3")
+@pytest.mark.parametrize("head", ["session/idea-factory", "feature/any-name", "fix"])
+def test_an_outside_contributors_fork_pr_passes_on_any_branch_name(head: str) -> None:
+    """Q317b: a contributor may use any branch name; the outside author is never held to the check."""
+    assert _run(head, f"body\n{FORK_MARKER}\n", "octocat", "583231").returncode == 0
+
+
+@pytest.mark.spec("req-dev-multisession-session-author-scope-3")
+def test_a_session_account_fork_road_pr_on_a_session_branch_passes_with_the_fork_marker() -> None:
+    """The fork marker means the promote opened it, so a session account's branch passes with it, as with the maintainer marker."""
+    assert _run("session/idea-factory", f"body\n{FORK_MARKER}\n", "notgeorge", "286052").returncode == 0
+
+
+@pytest.mark.spec("req-dev-multisession-session-author-scope-3")
+def test_a_session_branch_with_no_marker_still_fails_with_either_marker_present_or_not() -> None:
+    assert _run("session/idea-factory", "no marker here", "notgeorge", "286052").returncode == 1

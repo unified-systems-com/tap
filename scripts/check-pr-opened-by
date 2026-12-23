@@ -39,6 +39,9 @@ from pr_session_identity import decide as session_scope  # noqa: E402
 
 #: The fixed line scripts/promote-to-main.sh and scripts/promote-pr-body write into the body.
 MARKER = "<!-- tap:opened-by=promote-to-main -->"
+#: The contributor road's marker (tap#2118): written by the promote's fork road, for a PR from a contributor's own fork.
+#: Either marker means the promote opened the PR; the fork marker identifies a contributor road PR.
+FORK_MARKER = "<!-- tap:opened-by=promote-to-main/fork -->"
 SESSION_PREFIX = "session/"
 
 
@@ -53,7 +56,7 @@ def check(head_ref: str, body: str, identity_argv: list[str]) -> tuple[int, str]
         return 0, f"check-pr-opened-by: OK — {reason}"
     if not head_ref.startswith(SESSION_PREFIX):
         return 0, f"check-pr-opened-by: OK — head {head_ref!r} is not a session/<name> branch; the promote opens only those"
-    if MARKER in body:
+    if MARKER in body or FORK_MARKER in body:
         return 0, f"check-pr-opened-by: OK — {head_ref} was opened through scripts/promote-to-main.sh"
     return 1, (
         f"check-pr-opened-by: {head_ref} is a session branch whose PR was opened outside the promote "

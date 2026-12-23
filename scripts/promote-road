@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# scripts/promote-road — print which road a promote takes for this repository: `maintainer` or `contributor`.
+#
+# The road follows the caller's GitHub permission on the repository, read from GitHub and never from a file:
+# a push-capable account (ADMIN, MAINTAIN, WRITE) takes the maintainer road (push the session branch, the
+# promote PR on this repository); a read or triage account takes the contributor road (push to the caller's
+# fork, the PR from that fork). Anything else, or a failed read, exits 2 and the promote stops: it never
+# guesses a road (tap#2118).
+set -euo pipefail
+
+command -v gh >/dev/null 2>&1 || { echo "promote-road: gh is required to choose the road" >&2; exit 2; }
+url="$(git remote get-url origin 2>/dev/null)" || { echo "promote-road: no origin remote to read the repository from" >&2; exit 2; }
+slug="$(printf '%s' "$url" | sed -E 's#^.*github\.com[:/]##; s#\.git$##')"
+[[ "$slug" == */* && "$slug" != *" "* ]] || { echo "promote-road: origin is not a GitHub repository ($url)" >&2; exit 2; }
+perm="$(gh repo view "$slug" --json viewerPermission -q .viewerPermission 2>/dev/null)" \
+  || { echo "promote-road: could not read your permission on this repository (gh auth?)" >&2; exit 2; }
+case "$perm" in
+  ADMIN|MAINTAIN|WRITE) echo maintainer ;;
+  READ|TRIAGE)          echo contributor ;;
+  *) echo "promote-road: unrecognised permission '$perm'; refusing to choose a road" >&2; exit 2 ;;
+esac

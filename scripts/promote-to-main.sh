@@ -22,6 +22,11 @@
 # Usage:
 #   scripts/promote-to-main.sh           # promote this session
 #   scripts/promote-to-main.sh --dry-run # report what would happen; no writes
+#   scripts/promote-to-main.sh --skip-local  # contributor road only: skip the advisory local lane
+#
+# The road follows the caller's GitHub permission (scripts/promote-road): a push-capable account takes the
+# maintainer road below; a read or triage account takes the contributor road (push to the caller's fork, the PR
+# from that fork, no auto-merge; tap#2118).
 #
 
 set -euo pipefail
@@ -32,9 +37,11 @@ warn() { printf "\033[33m    %s\033[0m\n" "$1"; }
 fail() { printf "\033[31m    ERROR: %s\033[0m\n" "$1" >&2; exit 1; }
 
 DRY_RUN=0
+SKIP_LOCAL=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -n|--dry-run) DRY_RUN=1; shift ;;
+    --skip-local) SKIP_LOCAL=1; shift ;;
     -h|--help)
       sed -n '/^# Usage:/,/^# *$/p' "$0" | sed 's/^# //; s/^#//'
       exit 0
@@ -61,12 +68,30 @@ cd "$REPO"
 # Sanity: must be on a session/<name> branch
 # (req-dev-multisession-push-workflow-1 — never edit on main).
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+OTHER_BRANCH=0
 case "$BRANCH" in
   session/*) SESSION="${BRANCH#session/}" ;;
   main)      fail "On 'main' — promote from a session worktree, not the main worktree." ;;
   HEAD)      fail "Detached HEAD. Checkout the session branch first." ;;
-  *)         fail "Unexpected branch '$BRANCH'. Expected 'session/<name>'." ;;
+  *)         SESSION="${BRANCH//\//-}"; OTHER_BRANCH=1 ;;   # refused below unless the contributor road allows it
 esac
+
+# The repository this clone pushes to, owner/repo, read from origin (tap#2120 round 1: every GitHub call names it).
+origin_slug() {
+  local url slug
+  url="$(git remote get-url origin 2>/dev/null)" || return 1
+  slug="$(printf '%s' "$url" | sed -E 's#^.*github\.com[:/]##; s#\.git$##')"
+  [[ "$slug" == */* && "$slug" != *" "* ]] || return 1
+  printf '%s\n' "$slug"
+}
+
+# The road (tap#2118): the caller's GitHub permission decides. Read-only, and it fails closed (no guessing).
+ROAD="$(scripts/promote-road)" || fail "Could not choose the promote road (see the line above). Nothing was pushed."
+if [[ "$OTHER_BRANCH" -eq 1 ]]; then
+  if [[ "$ROAD" == "maintainer" ]]; then
+    fail "Unexpected branch '$BRANCH'. The maintainer road expects 'session/<name>'."
+  fi
+fi
 
 # Sanity: clean working tree. Merge would refuse anyway, but a clear message
 # is friendlier than git's default. Untracked files are fine (e.g. .env.local,
@@ -302,9 +327,131 @@ run_local_gates() {
   return 0
 }
 
+# ---------------------------------------------------------------------------
+# The contributor road (tap#2118): for an account WITHOUT push access to this repository. It pushes the session
+# branch to the caller's own fork and opens the PR from that fork. It never pushes to this repository, never arms
+# auto-merge, never polls to merge, and never takes the bootstrap direct push (the admin-bypass path). Its local
+# lane is advisory: a red there is recorded in the PR body and does not stop the PR. --skip-local skips it.
+# ---------------------------------------------------------------------------
+contributor_road() {
+  bold "Contributor road: $BRANCH → your fork → PR against main (no push access to this repository)"
+  command -v gh >/dev/null 2>&1 || fail "The contributor road requires gh."
+  # Never a direct push. Without the gate workflow on main there is no PR road to take, and the bootstrap
+  # path rides the admin bypass, which a contributor does not have.
+  git cat-file -e "origin/main:.github/workflows/$CI_WORKFLOW" 2>/dev/null \
+    || fail "Gate workflow ($CI_WORKFLOW) is not on origin/main yet. The contributor road never pushes directly; re-run once it lands."
+  # The host-side checks run before anything is pushed.
+  # The same two checks as the maintainer road (Q318a): the issue-link trailer is required on this road too.
+  run_cheap_gates || fail "Cheap gates RED (DCO sign-off / issue-link trailer). The refusal above names the line to add. Fix the commits and re-run; nothing was pushed."
+
+  UPSTREAM="$(origin_slug)" || fail "Could not read the repository from origin (a GitHub remote is required)."
+  LOGIN="$(gh api user -q .login 2>/dev/null)" || fail "gh could not resolve your login (auth?)."
+  FORK="$LOGIN/${UPSTREAM#*/}"
+  if ! gh repo view "$FORK" >/dev/null 2>&1; then
+    info "Creating your fork $FORK ..."
+    gh repo fork "$UPSTREAM" --clone=false --remote=false >/dev/null 2>&1 || fail "Could not create your fork $FORK."
+  fi
+  # The fork must be a fork of THIS repository before anything is pushed to it: a same-named repository of the
+  # caller's that is not a fork of it is refused, not used (tap#2120 round 1).
+  FORK_INFO="$(gh repo view "$FORK" --json isFork,parent -q '(.isFork | tostring) + " " + (.parent.nameWithOwner // "")' 2>/dev/null)" \
+    || fail "gh could not read $FORK. Nothing was pushed."
+  [[ "$FORK_INFO" == "true $UPSTREAM" ]] \
+    || fail "$FORK exists but is not a fork of $UPSTREAM ($FORK_INFO). Nothing was pushed. Rename or remove that repository, then re-run."
+  FORK_URL="https://github.com/$FORK.git"
+
+  # A plain push, never a force, straight to the verified URL (no named remote, so no pushurl can redirect it): a rerun
+  # that is not a fast-forward is refused, and nothing on the fork is overwritten. The recovery line quotes the new name
+  # (git allows $ and ; in branch names), so a pasted line cannot run anything it did not name.
+  info "Pushing $BRANCH to your fork ($FORK) ..."
+  PUSH_OUT="$(git push --no-follow-tags "$FORK_URL" "$BRANCH:$BRANCH" 2>&1)" || {
+    printf '%s\n' "$PUSH_OUT" >&2
+    RECOVER_NAME="$BRANCH-$(git rev-parse --short HEAD)"
+    printf -v RECOVER_QUOTED '%q' "$RECOVER_NAME"
+    fail "The push of $BRANCH to $FORK was refused (not a fast-forward, or the branch already differs there). Nothing was overwritten. To recover in one step, push this commit under a new branch name and run the promote from it: git branch -m $RECOVER_QUOTED && scripts/promote-to-main.sh"
+  }
+
+  # The derived body, with the fork marker, published now and again once the advisory lane has reported.
+  publish_fork_body() {
+    local tmp
+    tmp="$(mktemp "${TMPDIR:-/tmp}/promote-fork-body.XXXXXX")" || fail "mktemp failed."
+    PROMOTE_ROAD=contributor PROMOTE_LOCAL_LANE="$1" scripts/py scripts/promote-pr-body origin/main > "$tmp" \
+      || { rm -f "$tmp"; fail "PR body derivation failed — fix scripts/promote-pr-body."; }
+    gh pr edit "$PR_NUM" --repo "$UPSTREAM" --body-file "$tmp" >/dev/null \
+      || { rm -f "$tmp"; fail "PR body publication failed. Re-run to retry."; }
+    rm -f "$tmp"
+  }
+
+  # Our own fork's PR for this branch, never another fork's branch of the same name (the tap#934 rule, per owner).
+  fork_pr_number() {
+    gh pr list --repo "$UPSTREAM" --head "$BRANCH" --base main --state open --json number,isCrossRepository,headRepositoryOwner \
+      -q "[.[] | select(.isCrossRepository == true and .headRepositoryOwner.login == \"$LOGIN\")][0].number" 2>/dev/null || true
+  }
+  PR_NUM="$(fork_pr_number)"
+  if [[ -z "$PR_NUM" || "$PR_NUM" == "null" ]]; then
+    # The title rule matches the maintainer road: the oldest subject, the commit count, and the attribution.
+    _n="$(git log --no-merges --oneline "origin/main..$BRANCH" | wc -l | tr -d ' ')"
+    # Q317b: the contributor's branch can have any name and the title is the contributor's, with no [via] suffix.
+    _via=""
+    if [[ -n "${PROMOTE_TITLE:-}" ]]; then
+      PR_TITLE="$PROMOTE_TITLE"
+      [[ -z "$_via" || "$PR_TITLE" == *"[via "* ]] || PR_TITLE="$PR_TITLE $_via"
+    elif [[ "$_n" -eq 1 ]]; then
+      PR_TITLE="$(git log --no-merges --format=%s -1 "origin/main..$BRANCH")${_via:+ $_via}"
+    else
+      _head_subject="$(git log --no-merges --format=%s "origin/main..$BRANCH" | tail -1)"
+      PR_TITLE="$_head_subject (+$((_n - 1)) more)${_via:+ $_via}"
+    fi
+    TIP="$(git rev-parse --short HEAD)"
+    gh pr create --repo "$UPSTREAM" --head "$LOGIN:$BRANCH" --base main \
+      --title "$PR_TITLE" \
+      --body "<!-- tap:opened-by=promote-to-main/fork -->
+Contributor promote via scripts/promote-to-main.sh (fork road). Tip: $TIP. The body is derived on each run." >/dev/null 2>&1 || true
+    PR_NUM="$(fork_pr_number)"
+    [[ -n "$PR_NUM" && "$PR_NUM" != "null" ]] || fail "Could not create the PR from $FORK. Check gh and the fork, then re-run."
+    info "Opened PR #$PR_NUM from $FORK."
+  fi
+
+  publish_fork_body "pending (the advisory local lane runs next)"
+
+  # The local lane, advisory: recorded in the body, never gating. A stack is usually absent on this road.
+  if [[ "$SKIP_LOCAL" -eq 1 ]]; then
+    LANE="skipped (--skip-local)"
+  elif run_local_gates fast skip-cheap; then
+    LANE="green"
+  else
+    LANE="red or not runnable here (advisory; the run output above says which)"
+    warn "Local lane is advisory on this road: not gating the PR. Recorded in the PR body."
+  fi
+
+  publish_fork_body "$LANE"
+
+  # Nothing is armed. Checks on a fork PR wait for a maintainer's approve-and-run, then a maintainer merges.
+  bold "AI-review triage for PR #$PR_NUM"
+  if scripts/pr-review-triage "$PR_NUM" --wait; then
+    info "AI review arrived: read the findings printed above, and the review summaries."
+  else
+    warn "No AI review arrived within the wait window. Triage later: scripts/pr-review-triage $PR_NUM"
+  fi
+  info "PR #$PR_NUM is open from $FORK: $(gh pr view "$PR_NUM" --repo "$UPSTREAM" --json url -q .url 2>/dev/null || echo "see gh pr view $PR_NUM")"
+  info "Auto-merge is not armed on this road. Checks wait for a maintainer's approve-and-run; a maintainer approves and merges."
+}
+
 if [[ "$DRY_RUN" -eq 1 ]]; then
-  info "[dry-run] would: push $BRANCH, open/update the promote PR, run the local fast lane in the shadow of the server checks (product-lines: core_ci lane + cold-boot + lean-boot + api-fuzz), then arm auto-merge and wait for the server to land it. Bootstrap/skip-hatch would run the FULL local lane and direct-push (admin bypass, loud)."
+  info "[dry-run] road: $ROAD (from your GitHub permission; no write)"
+  if [[ "$ROAD" == "contributor" ]]; then
+    info "[dry-run] would: push $BRANCH to your fork, open the PR from it, publish the derived body, run the advisory local lane and the review triage; nothing is pushed to this repository and no auto-merge is armed"
+  else
+    info "[dry-run] would: push $BRANCH, open/update the promote PR, run the local fast lane in the shadow of the server checks (product-lines: core_ci lane + cold-boot + lean-boot + api-fuzz), then arm auto-merge and wait for the server to land it. Bootstrap/skip-hatch would run the FULL local lane and direct-push (admin bypass, loud)."
+  fi
 else
+  if [[ "$SKIP_LOCAL" -eq 1 && "$ROAD" != "contributor" ]]; then
+    fail "--skip-local is for the contributor road only. This account has push access, so the local lane gates the maintainer road as before."
+  fi
+  if [[ "$ROAD" == "contributor" ]]; then
+    contributor_road
+    exit 0
+  fi
+
   # --- Decide the disposition: PR flow (default) vs direct (bootstrap/skip). ---
   CLOUD_ACTIVE=0
   if ! git cat-file -e "origin/main:.github/workflows/$CI_WORKFLOW" 2>/dev/null; then
