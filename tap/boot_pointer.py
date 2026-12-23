@@ -53,6 +53,7 @@ from urllib.parse import urlparse
 from tap.boot_naming import RECORD_SUFFIX
 from tap.boot_records import BootRecordManifestError, canonical_digest_bytes, declared_record_digests
 from tap.git_invocation import DEFAULT_HOST, DEFAULT_USERNAME, GITHUB_PAT_KIND, askpass_env, run_git
+from tap.git_pin import detail_looks_like_auth_failure
 from tap.secret_naming import SECRET_SUFFIX
 from tap.secrets_root import for_host_tool as host_tool_secrets_root
 from tap.secrets_root import host_default as host_default_secrets_root  # re-exported below
@@ -62,15 +63,24 @@ from tap.secrets_root import host_default as host_default_secrets_root  # re-exp
 DISK_SOURCE = "disk"
 _COMMIT_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 
-#: Stage-0's git runs with system and global configuration ignored and HTTP redirects refused,
-#: so the host the token is bound to (``_bind_token_to_host``) is the host git actually talks
-#: to: no ``url.*.insteadOf`` rewrite, credential helper or redirect can move the request.
+#: Stage-0's git runs with system and global configuration ignored, HTTP redirects refused, and
+#: terminal credential prompts disabled, so the host the token is bound to
+#: (``_bind_token_to_host``) is the host git actually talks to: no ``url.*.insteadOf`` rewrite,
+#: credential helper or redirect can move the request, and no missing credential can block spawn
+#: on an interactive prompt that the ``spawn-session.sh`` flow never asked for (tap#2115).
 _GIT_HARDENING = {
     "GIT_CONFIG_NOSYSTEM": "1",
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_COUNT": "1",
     "GIT_CONFIG_KEY_0": "http.followRedirects",
     "GIT_CONFIG_VALUE_0": "false",
+    # Stage-0 is non-interactive by contract (``scripts/spawn-session.sh`` is a one-shot CLI, not a
+    # TUI). Without this, git falls back to its ``Username:`` / ``Password:`` prompt on a private
+    # source the caller gave no credential for, blocking the spawn indefinitely on a TTY and timing
+    # out opaquely in CI. With it, the same source fails fast with ``could not read Username ...
+    # terminal prompts disabled``, which stage-0's own callers can turn into a message that names
+    # ``--credential`` (tap#2115).
+    "GIT_TERMINAL_PROMPT": "0",
 }
 
 #: The only variables stage-0's git inherits from its caller (Issue# 1576 - tap). An allowlist,
@@ -302,6 +312,30 @@ def _git(args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[by
     return run_git(args, env, error_cls=BootPointerError)
 
 
+def _stage0_auth_hint(url: str, secrets_root: Path | None) -> str:
+    """The actionable message for an auth-shaped stage-0 clone failure (tap#2115).
+
+    Names the URL, the two edits an operator makes, and the envelope schema a new credential must
+    carry. Deliberately does NOT scan ``secrets_root`` for candidate envelopes or guess which one
+    to use — the operator knows which credential belongs to which source better than a heuristic
+    match on ``data.host`` could.
+    """
+    store = str(secrets_root) if secrets_root is not None else "~/tap-secrets (or $TAP_SECRETS_ROOT)"
+    return (
+        f"stage-0 fetch of {url} failed authentication and no `--credential` was passed.\n"
+        f"The source appears to be private. Either:\n\n"
+        f"1. If PRIVATE: pass `--credential <ref>`. <ref> is either:\n"
+        f"   - a bare envelope name resolved under {store}, e.g.\n"
+        f"     --credential my_pat\n"
+        f"   - a full path to a `*{SECRET_SUFFIX}` file, e.g.\n"
+        f"     --credential /tmp/my-pat{SECRET_SUFFIX}\n"
+        f"   The envelope must declare scope `tap_plugins.source`, key `<name>`, "
+        f"kind `{GITHUB_PAT_KIND}`, and a non-empty `data.token`.\n\n"
+        f"2. If PUBLIC: the URL is wrong or the repository was renamed/deleted. Confirm with:\n"
+        f"   GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git ls-remote {url}\n"
+    )
+
+
 def stage0_fetch(
     pointer: Pointer,
     out_dir: Path,
@@ -311,7 +345,7 @@ def stage0_fetch(
 ) -> Path:
     """Fetch the pointer's boot record into ``out_dir`` and return the staged record path.
 
-    TAP-IMPLEMENTS: req-boot-bootstrap-stage0@c11e8f01bb11/db67102f8899 (derivation) — the pointer
+    TAP-IMPLEMENTS: req-boot-bootstrap-stage0@c11e8f01bb11/a250055a8cde (derivation) — the pointer
         fetch: the git arm pulls only the record out of the artifact without installing it, and the
         local-path arm returns the file as-is; every pointer resolution routes through here (the
         deployment-pinned standalone mode is ``standalone_fetch``, which shares its token handling).
@@ -345,22 +379,36 @@ def stage0_fetch(
         env = _hardened_env(overlay)
         with tempfile.TemporaryDirectory(prefix="tap-stage0-", dir=str(out_dir)) as tmp:
             clone = Path(tmp) / "repo"
-            _git(
-                [
-                    "clone",
-                    "--quiet",
-                    "--template=",  # no template: its config would land in the clone as local config
-                    "--depth",
-                    "1",
-                    "--branch",
-                    git_ref.rev,
-                    "--filter=blob:none",
-                    "--no-checkout",
-                    git_ref.url,
-                    str(clone),
-                ],
-                env,
-            )
+            try:
+                _git(
+                    [
+                        "clone",
+                        "--quiet",
+                        "--template=",  # no template: its config would land in the clone as local config
+                        "--depth",
+                        "1",
+                        "--branch",
+                        git_ref.rev,
+                        "--filter=blob:none",
+                        "--no-checkout",
+                        git_ref.url,
+                        str(clone),
+                    ],
+                    env,
+                )
+            except BootPointerError as exc:
+                # tap#2115: turn an auth-shaped clone failure on a source the caller gave no
+                # credential for into an actionable message that names --credential. The bare
+                # "git clone ... failed (exit 128): fatal: could not read Username ..." from
+                # run_git is accurate but unhelpful, and masks that the two edits — pass the
+                # flag, or make the source public — are what the operator actually does. An
+                # auth-shaped fail WITH a token already resolved is a different class ("the
+                # credential itself is invalid/revoked"), handled by its own call site.
+                if token is None and detail_looks_like_auth_failure(str(exc)):
+                    raise BootPointerError(
+                        _stage0_auth_hint(git_ref.url, secrets_root)
+                    ) from exc
+                raise
             listing = _git(["-C", str(clone), "ls-tree", "-r", "--name-only", "HEAD"], env)
             boot_paths = [line for line in listing.stdout.decode().splitlines() if _RECORD_IN_ARTIFACT.match(line)]
             available = sorted(_RECORD_IN_ARTIFACT.match(p).group("name") for p in boot_paths)  # type: ignore[union-attr]
@@ -511,7 +559,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             raise BootPointerError("a pointer, or all of --repo, --path, --commit and --sha256, is required")
     except BootPointerError as exc:
-        print(f"boot-pointer: {exc}", file=sys.stderr)
+        # 4-space indent on every line so the error aligns with the ``info`` / ``fail`` output
+        # of ``scripts/spawn-session.sh`` (the main caller): a one-line error stays readable, a
+        # multi-line one (tap#2115's actionable hints) reads as one block instead of a prefixed
+        # first line hanging off a left-aligned continuation.
+        first, *rest = str(exc).split("\n")
+        print(f"    boot-pointer: {first}", file=sys.stderr)
+        for line in rest:
+            print(f"    {line}" if line else "", file=sys.stderr)
         return 1
 
     print(staged)  # stdout carries ONLY the staged record path (for spawn-session to capture)

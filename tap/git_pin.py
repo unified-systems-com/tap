@@ -118,6 +118,38 @@ def is_commit_sha(value: object) -> bool:
     return isinstance(value, str) and bool(_COMMIT_SHA_RE.match(value))
 
 
+#: Substrings that identify a git ``ls-remote`` / ``clone`` / ``fetch`` failure as
+#: authentication-shaped rather than network/DNS/forge-down (tap#2115). Lowercased, matched
+#: case-insensitively against the forge-supplied stderr already one-line-sanitized by
+#: :func:`_one_line`. Deliberately narrow: a network timeout or a DNS failure must still log as
+#: a warning so a forge outage does not turn into a hard abort, and a bare 404 ("Not Found") is
+#: excluded because github also returns 404 on successful-auth-but-no-access — a different class
+#: of problem than a missing credential.
+_AUTH_FAILURE_SIGNATURES: tuple[str, ...] = (
+    "could not read username",            # terminal prompts disabled + no credential bound
+    "authentication failed",              # fatal: Authentication failed for ...
+    "invalid username or token",          # github's PAT-rejected banner
+    "http 401",                           # http error class
+    "401 unauthorized",                   # http error class spelled out
+    "password authentication is not supported for git operations",  # github's removed-password banner
+)
+
+
+def detail_looks_like_auth_failure(detail: str | None) -> bool:
+    """True when a git subprocess's error text looks like an auth failure (tap#2115).
+
+    Used by :mod:`tap.preboot` to escalate an auth-shaped :data:`TAG_NOT_OBSERVABLE` into a
+    :class:`PrebootError` when the install entry declared no ``credential``, and by
+    :mod:`tap.boot_pointer` to turn a stage-0 clone that failed auth into an actionable
+    :class:`BootPointerError` naming ``--credential``. Lives here so both callers hash against
+    one list and a new signature lands in one place.
+    """
+    if not isinstance(detail, str):
+        return False
+    low = detail.lower()
+    return any(sig in low for sig in _AUTH_FAILURE_SIGNATURES)
+
+
 def peeled_commit(ls_remote_output: str, tag: str) -> str | None:
     """The commit ``tag`` names in ``git ls-remote`` output: peeled line first, else the direct one.
 

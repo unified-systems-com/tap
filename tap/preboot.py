@@ -42,7 +42,14 @@ from urllib.parse import urlparse
 from tap import boot_settings, git_pin, plugin_deps, product_image
 from tap.boot_naming import profile_not_found_message, profile_path, step_enabled
 from tap.flaws import HANDLING_OBSERVE_CONTINUE, AppFlaw, InstanceFlaw
-from tap.git_pin import COMMIT_SHA_PATTERN, TAG_MATCHES, TAG_NOT_OBSERVABLE, TagCheck, check_pin
+from tap.git_pin import (
+    COMMIT_SHA_PATTERN,
+    TAG_MATCHES,
+    TAG_NOT_OBSERVABLE,
+    TagCheck,
+    check_pin,
+    detail_looks_like_auth_failure,
+)
 from tap.install_credentials import check as check_install_credentials
 from tap.install_credentials import unsatisfied_message
 from tap.logging import abort, configure_script_logging
@@ -884,6 +891,22 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
         )
         return
     if result.state == TAG_NOT_OBSERVABLE:
+        # Escalate when the pin-check failed with an auth-shaped error AND the record declared no
+        # credential (tap#2115): the install step would die the same way a moment later with the
+        # same bare uv/git stderr, by which point the record is harder to blame. Doing it here
+        # names the slug, the URL, and the two edits an author/operator makes, so the message is
+        # actionable instead of two layers of "could not read Username".
+        if cred is None and detail_looks_like_auth_failure(result.detail):
+            raise PrebootError(
+                f"plugin '{slug}' at {source['url']} appears to require authentication "
+                f"(git fetch failed: {result.detail}), but its install entry declares no `credential` "
+                f"key. Either (1) if the source is PRIVATE: add `\"credential\": \"<name>\"` to the "
+                f"install entry for '{slug}' in the boot record and place the matching envelope at "
+                f"~/tap-secrets/<name>.secret.json (scope `tap_plugins.source`, key `<name>`, kind "
+                f"`github_pat`, non-empty `data.token`); or (2) if the source is PUBLIC: the URL is "
+                f"wrong. Confirm with: GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git "
+                f"ls-remote {source['url']} {rev}"
+            )
         logger.warning(
             "[2e67] pre-boot install: '%s' could not verify tag %s against commit %s (installing by the "
             "commit regardless): %s",
