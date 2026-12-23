@@ -28,6 +28,7 @@ Edges are the connective tissue of the grid. They model directed, typed relation
 | req-grid-edge-schema-required | [Properties Require A Schema](#properties-require-a-schema) | Proposed | **Corrected semantics (2026-08-10).** Properties are optional; carrying them is not: writing non-empty `properties` to an edge type with no registered schema becomes a fail-closed error. Narrows the exception in `req-grid-edge-properties-6/-7`, which inadvertently allowed schema-less payloads. Transition: burn down the 9 known offenders, then flip — the write-path check needs no ratchet |
 | req-grid-edge-produced-batch | [PRODUCED_BATCH Standard Edge](#produced_batch-standard-edge) | Implemented | Canonical edge from any batch producer to a `Batch` entity; replaces embedded batch-ID lists |
 | req-grid-edge-identity-declaration | [Edge Identity Declaration](#edge-identity-declaration) | Proposed | Every edge type declares, on its edge definition, how a relationship of that type is found again: declared discriminators (objects with a path and a description) or keyless with a reason |
+| req-grid-edge-one-live-per-source | [One Live Edge Per Source](#one-live-edge-per-source) | Proposed | Every edge type declares `at_most_one_live_per_source`, required, rolled out in three steps; a declaring type gets a second-live-edge refusal from one generic partial unique index, with a named error. No plugin type is named in core. |
 | req-grid-edge-identity | [Edge Identity](#edge-identity) | Implemented | A live edge is found by (type, source id, target id, discriminator values) under the identity lock; ambiguity fails the batch; an incomplete key is rejected; no unique index; a returning edge gets a new id |
 | req-grid-edge-produced-batch-claims | [PRODUCED_BATCH Claims](#produced_batch-claims) | Implemented | `PRODUCED_BATCH` is a plain key (job, batch); at most one `imported` edge per batch; a violation is a loud error recorded on the job |
 | req-grid-edge-internal | [Internal-Only Edge Types](#internal-only-edge-types) | Implemented | An edge type may be declared internal-only: the generic edge verbs and GRIFT import refuse it, subsystem code writes it through a trusted-internal path, and GRIFT export leaves it out. The node rule (`req-grid-entity-internal`) applied to edges |
@@ -657,6 +658,63 @@ A repeat submission of one batch within one job collapses to one edge, and `impo
 | req-grid-edge-produced-batch-claims-4 | A Conflicting Claim Is Refused | Implemented | A job's `imported` claim on a batch another job already holds as `imported` is checked and written atomically, with the batch row locked: it writes no edge, and it is a loud error recorded on the job; the job's status is unchanged. | The batch row is locked and `imported_by` read in one savepoint per `imported` claim, in batch-id order so two jobs never wait on each other; a refused claim logs `[d812]` and is recorded in the job's `results.error` as `PRODUCED_BATCH_CONFLICT` by the terminal write (a claim that fails otherwise is `PRODUCED_BATCH_LINK_FAILED`). `::test_a_second_imported_claim_is_refused_and_recorded_on_the_job`, `::test_a_failed_run_records_a_refused_claim_too`, `::test_two_jobs_claiming_the_same_batches_in_opposite_orders_do_not_deadlock`. |
 | req-grid-edge-produced-batch-claims-5 | No Writer Adds A Second Imported Holder | Implemented | At most one job holds an `imported` edge to one batch, whatever writes it: a generic edge write or a GRIFT import that would add a second `imported` holder is refused. | Issue# 948 - tap: `PRODUCED_BATCH` is internal-only (`req-grid-edge-internal`), so the generic verbs and GRIFT refuse every write of it, and the claims path (criterion 4) is the one writer. `tap_grid/tests/test_edge_internal.py::TestTheGenericVerbsRefuse`, `::TestGriftRefuses`. |
 
+
+### One Live Edge Per Source
+----
+RID: `req-grid-edge-one-live-per-source`
+
+Status: `Proposed`
+
+A pointer is an edge that says "this source currently points at that target", and a source may hold only one such edge at a time. Today core cannot enforce that: an edge's identity is `(type, source, target)` plus declared discriminators, so two writers that each create the first pointer both succeed (`req-grid-edge-identity`). This requirement adds a declaration an edge type makes once, and a core mechanism that enforces it for any type that makes it, with no plugin type named in core.
+
+#### Status Details
+Proposed. Decided by the owner on 2026-12-23: Q328a "a yes" to the generic declaration, enforced by core; Q329a "a yes" to a required key, rolled out in three steps; Q329b "no" to an optional key. Q330 "yes" sets the floor rule below. No code is written yet.
+
+#### Implementation
+**Declaration.** The edge definition carries one top-level boolean, `at_most_one_live_per_source`. `true` declares the constraint for that edge type; `false` declares it unconstrained. The value is registered once per type, alongside the identity declaration, and every consumer reads it from that one registry entry.
+
+The key is **required** on every edge definition. A definition without it fails to load, loudly, naming the type. No absence is ever read as a choice (`explicit over silent defaults`, the owner's standing rule Q85c). An optional key, where absence means unconstrained, was considered and rejected.
+
+**Rollout, in three steps.** The required key reaches the fleet in this order, and no step is skipped:
+
+1. **Tap accepts the key.** `edge-definition.schema.json` admits `at_most_one_live_per_source`; a definition that omits it still loads during this step.
+2. **Every plugin adds the key.** The fleet update is batched on the housekeeping epic (tap#1760), each plugin declaring `true` or `false` explicitly for every edge type it defines.
+3. **Tap requires the key.** Only after step 2, a definition without the key fails to load.
+
+**Mechanism.** Two additions to the edge table, both generic:
+
+1. A boolean column `one_live_per_source`, default false. The service and the GRIFT importer stamp it from the registry when they create an edge of a declaring type. No payload may name it; the write guard refuses one that does.
+2. One partial unique index, `uq_tap_edge_one_live_per_source`, on `(from_entity_id, edge_type)` where `spine_deleted_at IS NULL` and `one_live_per_source`. `spine_deleted_at` is the database-kept copy of the source-independent liveness of the edge (`BaseModel`, the spine copies), so the index needs no join and the database enforces it under concurrency.
+
+Because the index is restricted to rows the flag marks, it constrains only the types that declare it. Types that do not declare it are unaffected, and core names none of them.
+
+**Violation.** A write that would create a second live flagged edge from a source fails with the error code `edge_one_live_per_source_violated`, naming the edge type and the source. The batch is refused as a whole: no part of it is applied (`req-grid-service-batch-occ`, the atomic batch). A violation is never silently ignored or converted into an update.
+
+**Adoption.** When a type first declares the constraint, its existing live edges may already hold duplicates. Adoption is a data step, run before the flag is set on existing rows: it first lists every source with more than one live edge of that type, and if any exist it refuses, naming each source and its edges, and sets nothing. Only when none exist does it set the flag on the type's live rows. Retiring a duplicate is an operator's act; core does not choose which one to keep.
+
+**Transitions.** The stamp on a row is the declaration as it stood when the row was written, so a declaration that later changes must be carried onto the rows. The step that does this runs at boot, after migrate and before any write is served, and it runs again on every plugin upgrade that changes a declaration. It compares each registered type's declared value with what its rows carry, and runs only the transition that differs; when they agree it does nothing, so it is idempotent.
+
+- **false to true:** the adoption step above runs. If duplicates exist, boot refuses, naming each source; no flag is set and nothing is cleared.
+- **true to false:** in the same deploy step, the stamp is cleared on that type's rows (`one_live_per_source` set false). The constraint then no longer applies to them. The count of rows cleared is written to the boot log, so the change is visible, never silent.
+- **A plugin upgrade that flips the value** re-runs whichever of the two applies, at the boot that loads the new definition.
+- **Rows of a type no loaded definition declares** are not cleared and not adopted: boot refuses, naming the type and its row count, until the declaration is restored or the rows are retired. A type is never unflagged by disappearing.
+
+**Floor.** `edge-definition.schema.json` is closed (`additionalProperties: false`), so a tap without this key rejects a definition that uses it. A plugin that declares the constraint therefore raises its `requires_tap` floor to the tap release that ships the declaration. That is a breaking minor by the fleet's convention, ruled by the owner under Q330 ("yes").
+
+#### Development
+The constraint is on the relationship *from a source*, not on the pair (source, target). Two different targets from one source are refused, which is the point: a pointer has one target at a time. Moving a pointer is a compare-and-swap of its live edge in one batch (`req-grid-service-batch-occ`), never two live edges briefly. The flag lives on the row, not in the type registry, so the index needs no list of plugin types and a migration never has to be re-run when a plugin adds the declaration.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-grid-edge-one-live-per-source-1 | Declared On The Edge Definition | Proposed | `at_most_one_live_per_source` is a boolean on every edge definition, required. `false` means unconstrained. A definition without it fails to load, naming the type, once step 3 of the rollout has run. | Schema change in `edge-definition.schema.json`. Three-step rollout (accept, plugins add, require); Q329a. |
+| req-grid-edge-one-live-per-source-2 | Stamped From The Declaration | Proposed | An edge created of a declaring type has `one_live_per_source` true; of a non-declaring type, false. A payload naming the column is refused. | Service and GRIFT importer both stamp from the one registry entry. |
+| req-grid-edge-one-live-per-source-3 | One Partial Unique Index | Proposed | `uq_tap_edge_one_live_per_source` is unique on `(from_entity_id, edge_type)` where `spine_deleted_at IS NULL` and `one_live_per_source`. No plugin type appears in core. | Generic; new types need no migration. |
+| req-grid-edge-one-live-per-source-4 | A Second Live Edge Is Refused Loudly | Proposed | A second live flagged edge from one source fails the batch with `edge_one_live_per_source_violated`, naming type and source; nothing in the batch is applied. | Atomic batch, as `req-grid-service-batch-occ`. |
+| req-grid-edge-one-live-per-source-5 | Adoption Refuses Existing Duplicates | Proposed | Adopting the declaration for a type with existing duplicates refuses, naming every duplicated source, and sets no flag. Only a duplicate-free type is flagged. | Never chooses which edge to keep. |
+| req-grid-edge-one-live-per-source-6 | Retired Edges Do Not Count | Proposed | A tombstoned flagged edge does not occupy the source's slot; a new live edge may then be created from that source. | The index's `spine_deleted_at IS NULL` term. |
+| req-grid-edge-one-live-per-source-7 | Declaration Transitions Are Carried At Boot | Proposed | At boot, each registered type's declared value is compared with its rows' stamp and only the differing transition runs: false to true adopts (refusing duplicates), true to false clears the stamp and logs the count, and rows of an undeclared type refuse boot. Idempotent. | Runs after migrate, before any write is served; re-runs on a plugin upgrade that flips a value. |
 
 ### Internal-Only Edge Types
 ----
