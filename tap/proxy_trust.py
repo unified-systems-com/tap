@@ -46,7 +46,7 @@ def _forwarded_for_believed(request: HttpRequest) -> bool:
 def client_ip(request: HttpRequest) -> str:
     """The client's address, normalised; ``PermissionDenied`` when it cannot be known.
 
-    TAP-IMPLEMENTS: req-tap-serving-proxy@fbc7d555460a/443e08f438f0 (enforcement) — believes X-Forwarded-For only
+    TAP-IMPLEMENTS: req-tap-serving-proxy@ce4ec05639f4/443e08f438f0 (enforcement) — believes X-Forwarded-For only
         from a peer the one trusted-proxy declaration names, at the declared count; the client
         address every per-address throttle keys on (allauth through TapAccountAdapter.get_client_ip).
 

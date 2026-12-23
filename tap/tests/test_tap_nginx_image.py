@@ -1,7 +1,7 @@
 """The `tap-nginx` edge image is built like `tap-web`, renders a hardened configuration, and refuses to start on
 an undeclared setting.
 
-Spec: `specs/spec-tap-deploy-aws.md` § "The TLS Edge (`tap-nginx`)" (`req-tap-aws-tls-edge`), ruling D2
+Spec: `specs/spec-tap-deploy-aws-core.md` § "The TLS Edge (`tap-nginx`)" (`req-tap-aws-tls-edge`), ruling D2
 (2026-12-02): open-source nginx on the same digest-pinned Wolfi base, the same `ossl-builder` stage and the
 same activation script as `tap-web`, with nginx and nothing else. Hardening ruled in aws-box Q87, Q89a and Q89b
 (2026-12-04).

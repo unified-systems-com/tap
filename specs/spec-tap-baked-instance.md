@@ -507,7 +507,7 @@ got an identity and stopped at migrate with `SECRET_KEY is not set`.
   ([`req-boot-snapshot`](spec-tap-boot-v0.md#pre-migrate-snapshot)) does not qualify, because the
   entrypoint runs the initializer before boot. On the AWS box the qualifying snapshot is the update's
   step 4 backup, taken with the app containers stopped and before the new image starts
-  ([`req-tap-aws-app-update`](spec-tap-deploy-aws-host.md#updating-tap-on-the-box)). No second stamp format
+  ([Updating TAP On The Box](https://github.com/unified-systems-com/tap-deploy-aws/blob/main/specs/spec-tap-deploy-aws-host.md#updating-tap-on-the-box)). No second stamp format
   is carried for compatibility.
 - **The grid id.** Checked against both stores before anything is written
   ([`req-tap-bake-identity-declared-3`](#the-record-declares-the-identity)): a declared grid id that the
