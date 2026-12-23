@@ -254,7 +254,7 @@ database, and names every missing one at once:
 | `--mode` | `live` or `maintenance` | Whether the instance keeps serving during the capture ([`req-tap-backup-consistency`](#consistency-point)) |
 | `--secret-key` | `include` or `exclude` | Whether the Django secret key travels |
 | `--secrets` | `include` or `exclude` | Whether secret values travel: the secrets root's envelopes and the installation volume's minted secrets ([`req-tap-backup-secrets`](#secrets)) |
-| A password | an interactive prompt, `--password-file PATH`, or `TAP_BACKUP_PASSWORD`; or `--no-password` | Whether the archive is encrypted ([`req-tap-backup-encryption`](#archive-encryption)) |
+| A password | an interactive prompt (`--password-prompt`), `--password-file PATH`, or `TAP_BACKUP_PASSWORD`; or `--no-password` | Whether the archive is encrypted ([`req-tap-backup-encryption`](#archive-encryption)) |
 
 A password is never a command-line argument: arguments show in `ps` and in shell history, and the
 manifest records the command line.
@@ -978,9 +978,9 @@ a mode inside the application (owner ruling 2026-12-20). A process inside the we
 stop its own container, so `maintenance` is driven from the host by `scripts/tap-backup`, a thin
 wrapper over compose. It stops the web and worker services, leaving the database running. It then
 runs `python -m tap.backup create` in a one-off container of the same image, with the database, the
-installation volume and the data volumes mounted, and starts the services again. Inside a container,
+installation volume and the data volumes mounted, and starts the services again.
 `create --mode maintenance` refuses unless the wrapper has marked the run as one it stopped the
-services for. Nothing writes during the capture, so the database and the
+services for, inside a container or not, because only the wrapper knows the services are stopped. Nothing writes during the capture, so the database and the
 files describe one moment. The manifest records when the services stopped and that the wrapper
 stopped them. They restart only after `create` has sealed the archive, so the wrapper writes the
 restart's outcome and time to `<name>.maintenance.json` beside the archive, outside the hashes, and

@@ -11,6 +11,7 @@ Stdlib-only and settings-free: pre-boot and the backup tool call it before Djang
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess  # nosec B404 — fixed argv: the resolved pg_dump / pg_restore binaries
 from collections.abc import Iterable, Sequence
@@ -159,6 +160,19 @@ def run_pg_dump(
     if result.returncode != 0:
         raise DumpError(f"pg_dump failed (exit {result.returncode}): {result.stderr.strip()}")
     return result
+
+
+def client_version() -> tuple[str, int]:
+    """``pg_dump --version``, and the client's major version (a backup refuses a client older than the server)."""
+    out = subprocess.run(  # nosec B603  # nosemgrep — fixed argv: the resolved pg_dump binary
+        [_binary("pg_dump"), "--version"],
+        capture_output=True,
+        text=True,
+    )
+    match = re.search(r"(\d+)(?:\.\d+)?", out.stdout)
+    if out.returncode != 0 or match is None:
+        raise DumpError(f"pg_dump --version failed: {out.stderr.strip() or out.stdout.strip()}")
+    return out.stdout.strip(), int(match.group(1))
 
 
 def table_of_contents(dump: Path) -> str:

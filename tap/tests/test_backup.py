@@ -1,0 +1,1020 @@
+"""The full backup, phase 1: ``create --only db`` and ``verify`` (specs/spec-tap-backup.md).
+
+One archive is taken per module from the test run's own database and read by many tests; the
+tests that need a failure, a refusal or a crafted archive build their own.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tarfile
+import time
+import uuid
+from collections.abc import Iterator
+from compression import zstd
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit, urlunsplit
+
+import pytest
+from django.db import connection
+
+from tap import backup, env_registry, installation_identity
+from tap.credential_patterns import scan_text
+from tap.guards.base import REPO_ROOT
+
+GRID_ID = str(uuid.uuid7())
+
+
+def _test_database_url() -> str:
+    """``DATABASE_URL`` pointed at the test run's own database, never the dev database."""
+    parts = urlsplit(os.environ["DATABASE_URL"])
+    return urlunsplit(parts._replace(path="/" + connection.settings_dict["NAME"]))
+
+
+def _environ(**extra: str) -> dict[str, str]:
+    environ = {
+        "DATABASE_URL": _test_database_url(),
+        "TAP_BOOT_PROFILE": "core_dev",
+        "TAP_GRID_ID": GRID_ID,
+        "SECRET_KEY": "test-only-key-not-a-secret",
+        "TAP_BASE_URL": "https://tap.example.test",
+        "TAP_FILES_ROOT": "/srv/tap/files",
+        "PATH": os.environ.get("PATH", ""),
+    }
+    environ.update(extra)
+    return environ
+
+
+DECLARED = ["--reason", "phase 1 test", "--mode", "live", "--secret-key", "exclude", "--secrets", "exclude",
+            "--no-password"]  # fmt: skip
+
+
+def _create(tmp_path: Path, *extra: str, environ: dict[str, str] | None = None, **kw: Any) -> Path:
+    args = backup.build_parser().parse_args(["create", *DECLARED, "--only", "db", "--output", str(tmp_path), *extra])
+    environ = environ or _environ()
+    return backup.create(backup.plan_create(args, environ), environ, ["test"], print_=lambda _l: None, **kw)
+
+
+def _left(directory: Path) -> list[str]:
+    """What a ``create`` left in its output directory, besides the lock file every run holds."""
+    return sorted(p.name for p in directory.iterdir() if p.name != backup.LOCK_FILE)
+
+
+def _members(archive: Path) -> dict[str, bytes]:
+    with archive.open("rb") as raw, zstd.ZstdFile(raw) as stream, tarfile.open(fileobj=stream, mode="r|") as tar:
+        out = {}
+        for info in tar:
+            body = tar.extractfile(info)
+            out[info.name] = body.read() if body else b""
+        return out
+
+
+def _repack(path: Path, members: list[tuple[tarfile.TarInfo, bytes]]) -> Path:
+    with path.open("wb") as raw, zstd.ZstdFile(raw, "w") as stream, tarfile.open(fileobj=stream, mode="w") as tar:
+        for info, body in members:
+            tar.addfile(info, io.BytesIO(body) if info.isreg() else None)
+    return path
+
+
+def _file(name: str, body: bytes) -> tuple[tarfile.TarInfo, bytes]:
+    info = tarfile.TarInfo(name)
+    info.size = len(body)
+    return info, body
+
+
+def _rewritten(archive: Path, target: Path, changes: dict[str, bytes], *, resum: bool = False) -> Path:
+    members = _members(archive)
+    members.update(changes)
+    if resum:
+        members[backup.SUMS] = "".join(
+            f"{hashlib.sha256(body).hexdigest()}  {name}\n"
+            for name, body in sorted(members.items())
+            if name != backup.SUMS
+        ).encode()
+    return _repack(target, [_file(name, body) for name, body in members.items()])
+
+
+@pytest.fixture(scope="module")
+def taken(
+    django_db_setup: None, django_db_blocker: Any, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[tuple[Path, list[str]]]:
+    """One archive of the test database, and what ``create`` printed."""
+    out = tmp_path_factory.mktemp("taken")
+    printed: list[str] = []
+    with django_db_blocker.unblock():
+        args = backup.build_parser().parse_args(["create", *DECLARED, "--only", "db", "--output", str(out)])
+        environ = _environ()
+        archive = backup.create(backup.plan_create(args, environ), environ, ["test"], print_=printed.append)
+    yield archive, printed
+
+
+@pytest.fixture
+def manifest(taken: tuple[Path, list[str]]) -> dict[str, Any]:
+    loaded: dict[str, Any] = json.loads(_members(taken[0])[backup.MANIFEST])
+    return loaded
+
+
+# --- declarations and phases ------------------------------------------------------------------------
+
+
+def _refusal(argv: list[str], environ: dict[str, str] | None = None) -> str:
+    args = backup.build_parser().parse_args(argv)
+    with pytest.raises(backup.Refused) as caught:
+        backup.plan_create(args, environ or {})
+    return str(caught.value)
+
+
+@pytest.mark.spec("req-tap-backup-declarations-1")
+@pytest.mark.spec("req-tap-backup-consistency-3")
+@pytest.mark.spec("req-tap-backup-manifest-2")
+def test_every_missing_declaration_is_named_at_once(capsys: pytest.CaptureFixture[str]) -> None:
+    status = backup.main(["create", "--only", "db"], {"DATABASE_URL": "postgresql://u:p@unreachable.invalid/x"})
+    err = capsys.readouterr().err
+    assert status == backup.EXIT_REFUSED
+    for needed in ("--reason", "--mode", "--secret-key", "--secrets", "--no-password"):
+        assert needed in err
+    assert "connect" not in err
+
+
+@pytest.mark.spec("req-tap-backup-manifest-2")
+def test_a_blank_reason_is_missing() -> None:
+    argv = ["create", "--reason", "  ", *DECLARED[2:], "--only", "db"]
+    assert "--reason" in _refusal(argv)
+
+
+@pytest.mark.spec("req-tap-backup-declarations-2")
+@pytest.mark.parametrize("flag", ["--secrets", "--secret-key"])
+def test_secrets_without_a_password_are_refused(flag: str) -> None:
+    argv = ["create", "--reason", "r", "--mode", "live", "--secret-key", "exclude", "--secrets", "exclude",
+            flag, "include", "--no-password", "--only", "db"]  # fmt: skip
+    assert "unencrypted archive" in _refusal(argv)
+
+
+@pytest.mark.spec("req-tap-backup-forensic-default-4")
+@pytest.mark.parametrize("name", sorted(backup.UNSKIPPABLE))
+def test_the_core_cannot_be_skipped(name: str) -> None:
+    message = _refusal(["create", *DECLARED, "--only", "db", "--skip", name])
+    assert f"--skip {name} is refused: " in message
+    assert backup.UNSKIPPABLE[name] in message
+
+
+@pytest.mark.parametrize(
+    ("extra", "environ", "phase"),
+    [
+        ([], {}, 2),
+        (["--only", "files"], {}, 2),
+        (["--only", "db", "--skip", "logs"], {}, 2),
+        (["--only", "db", "--skip", "file-store"], {}, 2),
+        (["--only", "db", "--vendor-all"], {}, 2),
+        (["--only", "db", "--include-caches"], {}, 2),
+    ],
+)
+def test_later_phase_options_are_refused_naming_the_phase(
+    extra: list[str], environ: dict[str, str], phase: int
+) -> None:
+    assert f"arrives in phase {phase} of the Build Order" in _refusal(["create", *DECLARED, *extra], environ)
+
+
+@pytest.mark.parametrize(
+    ("password", "environ"),
+    [(["--password-prompt"], {}), (["--password-file", "/nonexistent"], {}), ([], {"TAP_BACKUP_PASSWORD": "x"})],
+)
+def test_a_password_is_refused_naming_phase_4(password: list[str], environ: dict[str, str]) -> None:
+    argv = ["create", *DECLARED[:8], *password, "--only", "db"]
+    assert "arrives in phase 4 of the Build Order" in _refusal(argv, environ)
+
+
+@pytest.mark.parametrize(
+    ("argv", "phase"),
+    [(["verify", "x.tar.zst", "--restore"], "phase 3"), (["restore-prepare"], "phase 3"), (["inspect"], "no phase")],
+)
+def test_later_commands_are_refused_naming_the_phase(
+    argv: list[str], phase: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert backup.main(argv, {}) == backup.EXIT_REFUSED
+    assert phase in capsys.readouterr().err
+
+
+@pytest.mark.spec("req-tap-backup-consistency-3")
+def test_maintenance_runs_only_under_the_wrapper() -> None:
+    args = backup.build_parser().parse_args(["create", *DECLARED[:2], "--mode", "maintenance", *DECLARED[4:],
+                                             "--only", "db"])  # fmt: skip
+    plan = backup.plan_create(args, {})
+    with pytest.raises(backup.Refused, match="scripts/tap-backup"):
+        backup.check_maintenance(plan, {})
+    assert backup.check_maintenance(plan, {"TAP_BACKUP_SERVICES_STOPPED_AT": "2026-12-22T00:00:00Z"})
+
+
+# --- the components -------------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-backup-forensic-default-3")
+def test_the_component_registry_has_no_default_off_state() -> None:
+    assert set(backup.COMPONENTS.values()) <= {backup.DB_PHASE, backup.FILES_PHASE, backup.CORE}
+    args = backup.build_parser().parse_args(["create", *DECLARED, "--only", "db"])
+    plan = backup.plan_create(args, {})
+    every = {name: [f"x/{name}"] for name in backup.COMPONENTS}
+    states = backup.contents(plan, every)
+    # Captured, every component is included: nothing is off unless a request or a named state says so.
+    assert {n for n, e in states.items() if e["state"] != "included"} == set()
+    fixed = {"db-roles", "app-logs", "dev-credentials", "secret-key", "secret-values"}
+    uncaptured = backup.contents(plan, {n: m for n, m in every.items() if n not in fixed})
+    assert {n for n, e in uncaptured.items() if e["state"] != "included"} == fixed
+
+
+@pytest.mark.spec("req-tap-backup-forensic-default-5")
+@pytest.mark.spec("req-tap-backup-manifest-3")
+@pytest.mark.spec("req-tap-backup-forensic-default-1")
+def test_only_db_holds_the_database_and_the_core(taken: tuple[Path, list[str]], manifest: dict[str, Any]) -> None:
+    names = set(_members(taken[0]))
+    assert {backup.MANIFEST, backup.SUMS, backup.DUMP, backup.TOC, backup.PROFILE, backup.ENV_FILE} <= names
+    contents = manifest["contents"]
+    assert set(contents) == set(backup.COMPONENTS)
+    for name, phase in backup.COMPONENTS.items():
+        if phase == backup.FILES_PHASE:
+            assert contents[name]["state"] == "omitted" and contents[name]["by"] == "request", name
+    assert contents["db"] == {"state": "included", "members": [backup.DUMP, backup.TOC]}
+    assert contents["db-roles"]["state"] == "not-captured"
+    assert contents["app-logs"]["state"] == "not-captured"
+    assert contents["dev-credentials"] == {"state": "omitted", "by": "default", "note": backup.DEV_CREDENTIALS_NOTE}
+    assert contents["secret-key"]["by"] == contents["secret-values"]["by"] == "request"
+
+
+# --- the manifest ---------------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-backup-manifest-1")
+@pytest.mark.spec("req-tap-backup-declarations-3")
+def test_the_manifest_is_valid_and_records_every_declaration(manifest: dict[str, Any]) -> None:
+    backup.validate_manifest(manifest)
+    declared = manifest["acquisition"]["declarations"]
+    assert declared["secret_key"] == declared["secrets"] == "exclude"
+    assert declared["password_given"] is False
+    assert declared["only"] == "db"
+    assert manifest["acquisition"]["reason"] == "phase 1 test"
+    assert manifest["acquisition"]["mode"] == "live"
+    assert manifest["instance"]["grid_id"] == GRID_ID
+
+
+@pytest.mark.spec("req-tap-backup-consistency-1")
+def test_the_snapshot_time_falls_inside_the_capture(manifest: dict[str, Any]) -> None:
+    acquisition = manifest["acquisition"]
+    assert acquisition["started_at"] <= acquisition["db_snapshot_at"] <= acquisition["finished_at"]
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-backup-manifest-4")
+def test_the_migration_heads_are_the_dumped_databases(manifest: dict[str, Any]) -> None:
+    with connection.cursor() as cur:
+        cur.execute("SELECT DISTINCT ON (app) app, name FROM django_migrations ORDER BY app, applied DESC, id DESC")
+        assert manifest["instance"]["migrations"] == dict(cur.fetchall())
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-backup-manifest-5")
+def test_the_keystones_are_described_oldest_first(manifest: dict[str, Any]) -> None:
+    with connection.cursor() as cur:
+        cur.execute("SELECT name, description FROM grid_keystone ORDER BY id")
+        expected = [{"name": n, "description": d} for n, d in cur.fetchall()]
+    assert manifest["instance"]["keystones"] == expected
+
+
+# --- the database ---------------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-backup-database-2")
+def test_every_table_has_its_data_in_the_dump(taken: tuple[Path, list[str]], manifest: dict[str, Any]) -> None:
+    toc = _members(taken[0])[backup.TOC].decode()
+    for qualified in manifest["instance"]["tables"]:
+        schema, table = qualified.split(".", 1)
+        assert f"TABLE DATA {schema} {table} " in toc, qualified
+
+
+@pytest.mark.spec("req-tap-backup-database-3")
+@pytest.mark.spec("req-tap-backup-forensic-default-2")
+def test_excluded_history_keeps_its_schema_and_source_counts(django_db_blocker: Any, tmp_path: Path) -> None:
+    with django_db_blocker.unblock():
+        archive = _create(tmp_path, "--exclude-history", "--exclude-transient")
+    members = _members(archive)
+    manifest = json.loads(members[backup.MANIFEST])
+    toc = members[backup.TOC].decode()
+    excluded = [name for name, entry in manifest["instance"]["tables"].items() if entry.get("data_excluded")]
+    assert any("historical" in name for name in excluded)
+    assert "public.django_session" in excluded
+    for qualified in excluded:
+        schema, table = qualified.split(".", 1)
+        assert f"TABLE {schema} {table} " in toc
+        assert f"TABLE DATA {schema} {table} " not in toc
+        assert manifest["instance"]["tables"][qualified]["rows"] >= 0
+    assert manifest["contents"]["db-history-data"]["by"] == "request"
+    assert manifest["contents"]["db-transient-data"]["by"] == "request"
+
+
+@pytest.mark.spec("req-tap-backup-database-4")
+def test_an_older_pg_dump_is_refused_before_any_member(
+    django_db_blocker: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(backup, "pg_dump_version", lambda: ("pg_dump (PostgreSQL) 9.6", 9))
+    with (
+        django_db_blocker.unblock(),
+        pytest.raises(backup.BackupError, match=r"pg_dump 9 is older than .*Postgres \d+"),
+    ):
+        _create(tmp_path)
+    assert _left(tmp_path) == []
+
+
+# --- the command ----------------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-backup-command-1")
+def test_the_tool_runs_where_django_setup_would_fail(django_db_blocker: Any, tmp_path: Path) -> None:
+    environ = {**_environ(), "DJANGO_SETTINGS_MODULE": "tap_no_such_settings", "PYTHONPATH": str(REPO_ROOT)}
+    with django_db_blocker.unblock():
+        environ["DATABASE_URL"] = _test_database_url()
+        done = subprocess.run(  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — fixed argv: this interpreter and the tool
+            [sys.executable, "-m", "tap.backup", "create", *DECLARED, "--only", "db", "--output", str(tmp_path)],
+            capture_output=True, text=True, env=environ, cwd=REPO_ROOT, check=False,
+        )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    probe = "import sys, tap.backup; print('django.conf' in sys.modules)"
+    imported = subprocess.run(  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — fixed argv: this interpreter and a fixed probe
+        [sys.executable, "-c", probe], capture_output=True, text=True, cwd=REPO_ROOT, check=True
+    )
+    assert imported.stdout.strip() == "False"
+
+
+@pytest.mark.spec("req-tap-backup-command-2")
+def test_manage_py_backup_hands_its_arguments_over(monkeypatch: pytest.MonkeyPatch) -> None:
+    from django.core.management import ManagementUtility
+
+    seen: list[list[str]] = []
+
+    def main(argv: list[str]) -> int:
+        seen.append(list(argv))
+        return 7
+
+    monkeypatch.setattr(backup, "main", main)
+    with pytest.raises(SystemExit) as caught:
+        ManagementUtility(["manage.py", "backup", "verify", "a.tar.zst", "--expected-digest", "ab"]).execute()
+    assert caught.value.code == 7
+    assert seen == [["verify", "a.tar.zst", "--expected-digest", "ab"]]
+
+
+@pytest.mark.spec("req-tap-backup-command-3")
+def test_the_output_is_private(taken: tuple[Path, list[str]]) -> None:
+    archive = taken[0]
+    assert archive.stat().st_mode & 0o777 == 0o600
+    assert Path(str(archive) + ".digest").stat().st_mode & 0o777 == 0o600
+    assert archive.parent.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.spec("req-tap-backup-command-4")
+def test_backup_directories_are_ignored_by_git() -> None:
+    lines = (REPO_ROOT / ".gitignore").read_text().splitlines()
+    assert ".tap-backups/" in lines and ".tap-restore-staging/" in lines
+
+
+@pytest.mark.spec("req-tap-backup-command-5")
+def test_the_owner_password_comes_from_the_installation_volume(django_db_blocker: Any, tmp_path: Path) -> None:
+    """An installation whose owning role was re-keyed: the deploy config's password is dead."""
+    import psycopg
+    from psycopg import sql
+
+    role = f"tap_backup_n1_{secrets.token_hex(4)}"
+    live = secrets.token_urlsafe(24)
+    with django_db_blocker.unblock():
+        admin_url = _test_database_url()
+        parts = urlsplit(admin_url)
+        with psycopg.connect(admin_url, autocommit=True) as admin:
+            admin.execute(  # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query — psycopg.sql quotes the name and the literal
+                sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} IN ROLE pg_read_all_data").format(
+                    sql.Identifier(role), sql.Literal(live)
+                )
+            )
+        try:
+            volume = tmp_path / "installation"
+            volume.mkdir()
+            (volume / installation_identity.IDENTITY_FILE).write_text(json.dumps({
+                "schema": installation_identity.STATE_SCHEMA, "status": "active", "grid_id": GRID_ID,
+                "secret_key": "minted-test-key", "owner_password": live, "search_password": "unused",
+            }))  # fmt: skip
+            dead = urlunsplit(parts._replace(netloc=f"{role}:bootstrap-dead@{parts.hostname}:{parts.port or 5432}"))
+            environ = _environ(DATABASE_URL=dead, TAP_BOOT_PROFILE="operator_sso", TAP_INSTALLATION_DIR=str(volume))
+            printed: list[str] = []
+            args = backup.build_parser().parse_args(
+                ["create", *DECLARED, "--only", "db", "--output", str(tmp_path / "out")]
+            )
+            archive = backup.create(backup.plan_create(args, environ), environ, ["test"], print_=printed.append)
+        finally:
+            with psycopg.connect(admin_url, autocommit=True) as admin:
+                drop = sql.SQL("DROP ROLE {}").format(sql.Identifier(role))
+                admin.execute(drop)  # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query — psycopg.sql.Identifier quotes the name  # fmt: skip
+    members = _members(archive)
+    assert all(live.encode() not in body for body in members.values())
+    assert all(live not in line for line in printed)
+    env = members[backup.ENV_FILE].decode()
+    assert f"DATABASE_URL='postgresql://{role}@" in env or f"DATABASE_URL='postgres://{role}@" in env
+
+
+# --- output ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-backup-output-1")
+def test_nothing_is_written_outside_the_output_directory(
+    django_db_blocker: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scratch = tmp_path / "tmpdir"
+    scratch.mkdir()
+    monkeypatch.setenv("TMPDIR", str(scratch))
+    with django_db_blocker.unblock():
+        _create(tmp_path / "out")
+    assert list(scratch.iterdir()) == []
+
+
+@pytest.mark.spec("req-tap-backup-output-2")
+@pytest.mark.parametrize("step", ["dump", "pack", "sidecar-write", "sidecar-rename", "archive-rename"])
+def test_a_failed_create_leaves_nothing(django_db_blocker: Any, tmp_path: Path, step: str) -> None:
+    with django_db_blocker.unblock(), pytest.raises(backup.BackupError, match=f"injected failure at {step}"):
+        _create(tmp_path, fail_at=step)
+    assert _left(tmp_path) == []
+
+
+@pytest.mark.spec("req-tap-backup-output-4")
+@pytest.mark.spec("req-tap-backup-output-6")
+@pytest.mark.parametrize("step", ["sidecar-write", "sidecar-rename", "archive-rename"])
+def test_replace_keeps_the_previous_pair_on_failure(
+    django_db_blocker: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    monkeypatch.setattr(backup, "_stamp", lambda: "20261222T000000Z")
+    with django_db_blocker.unblock():
+        first = _create(tmp_path)
+        before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+        with pytest.raises(backup.Refused, match="--replace"):
+            _create(tmp_path)
+        with pytest.raises(backup.BackupError, match=f"injected failure at {step}"):
+            _create(tmp_path, "--replace", fail_at=step)
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+    assert first.exists()
+
+
+@pytest.mark.spec("req-tap-backup-output-4")
+def test_replace_publishes_the_new_pair(
+    django_db_blocker: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(backup, "_stamp", lambda: "20261222T000000Z")
+    with django_db_blocker.unblock():
+        _create(tmp_path)
+        archive = _create(tmp_path, "--replace")
+    assert _left(tmp_path) == sorted([archive.name, archive.name + ".digest"])
+
+
+def test_a_killed_creates_leftovers_are_cleared_only_with_the_marker(tmp_path: Path) -> None:
+    name = f"tap-backup-{GRID_ID}-20261222T000000Z"
+    marked = tmp_path / f"{name}.staging"
+    marked.mkdir()
+    (marked / backup.STAGING_MARKER).write_text(name)
+    (tmp_path / f"{name}.tar.zst.partial").write_bytes(b"x")
+    other = f"tap-backup-{GRID_ID}-20261222T000001Z"
+    (tmp_path / f"{other}.staging").mkdir()
+    (tmp_path / f"{other}.tar.zst.partial").write_bytes(b"x")
+    done = backup.prepare_output(tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == [f"{other}.staging", f"{other}.tar.zst.partial"]
+    assert any("removed the leftover" in line for line in done)
+
+
+# --- hashes and the digest ------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-backup-integrity-1")
+def test_sha256sum_checks_the_extracted_archive(taken: tuple[Path, list[str]], tmp_path: Path) -> None:
+    for name, body in _members(taken[0]).items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(body)
+    listed = {line.split("  ", 1)[1] for line in (tmp_path / backup.SUMS).read_text().splitlines()}
+    assert listed == set(_members(taken[0])) - {backup.SUMS}
+    subprocess.run(["sha256sum", "-c", backup.SUMS], cwd=tmp_path, check=True, capture_output=True)  # nosec B603 B607  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — fixed argv
+
+
+@pytest.mark.spec("req-tap-backup-integrity-5")
+def test_the_digest_is_printed_and_kept_beside_the_archive(taken: tuple[Path, list[str]]) -> None:
+    archive, printed = taken
+    expected = hashlib.sha256(_members(archive)[backup.SUMS]).hexdigest()
+    assert printed[-1] == expected
+    sidecar = json.loads(Path(str(archive) + ".digest").read_text())
+    assert sidecar == {"schema": backup.DIGEST_SCHEMA_ID, "archive_digest": expected}
+
+
+@pytest.mark.spec("req-tap-backup-verify-1")
+def test_verify_passes_a_fresh_archive(taken: tuple[Path, list[str]]) -> None:
+    report = backup.verify(taken[0], expected_digest=taken[1][-1])
+    assert report.anchored and report.database_included
+
+
+@pytest.mark.spec("req-tap-backup-integrity-2")
+@pytest.mark.spec("req-tap-backup-verify-1")
+@pytest.mark.parametrize("member", [backup.ENV_FILE, backup.PROFILE, backup.MANIFEST])
+def test_one_changed_byte_is_named(taken: tuple[Path, list[str]], tmp_path: Path, member: str) -> None:
+    body = bytearray(_members(taken[0])[member])
+    body[-2] ^= 0x01
+    damaged = _rewritten(taken[0], tmp_path / "damaged.tar.zst", {member: bytes(body)})
+    with pytest.raises(backup.BackupError, match=f"member '{member}' does not match its hash"):
+        backup.verify(damaged, expected_digest=None)
+
+
+@pytest.mark.spec("req-tap-backup-integrity-3")
+def test_an_added_member_is_caught(taken: tuple[Path, list[str]], tmp_path: Path) -> None:
+    extra = _rewritten(taken[0], tmp_path / "extra.tar.zst", {"logs/added.log": b"x"})
+    with pytest.raises(backup.BackupError, match="'logs/added.log' is in the archive but not listed"):
+        backup.verify(extra, expected_digest=None)
+
+
+@pytest.mark.spec("req-tap-backup-integrity-4")
+def test_the_anchor_catches_a_consistent_rewrite(taken: tuple[Path, list[str]], tmp_path: Path) -> None:
+    forged = _rewritten(taken[0], tmp_path / "forged.tar.zst", {backup.ENV_FILE: b"TAP_BASE_URL='x'\n"}, resum=True)
+    assert backup.verify(forged, expected_digest=None).anchored is False
+    with pytest.raises(backup.BackupError, match="does not match the expected digest"):
+        backup.verify(forged, expected_digest=taken[1][-1])
+
+
+# --- the checked reader ---------------------------------------------------------------------------
+
+
+def _link(name: str, kind: bytes) -> tuple[tarfile.TarInfo, bytes]:
+    info = tarfile.TarInfo(name)
+    info.type = kind
+    info.linkname = "/etc/passwd"
+    return info, b""
+
+
+@pytest.mark.parametrize(
+    ("members", "match"),
+    [
+        pytest.param([_file("../x", b"x")], "escapes the archive", marks=pytest.mark.spec("req-tap-backup-safe-read-1")),
+        pytest.param([_file("/x", b"x")], "absolute path", marks=pytest.mark.spec("req-tap-backup-safe-read-1")),
+        pytest.param([_file("logs/../../x", b"x")], "escapes", marks=pytest.mark.spec("req-tap-backup-safe-read-1")),
+        pytest.param([_link("logs/l", tarfile.SYMTYPE)], "symbolic link", marks=pytest.mark.spec("req-tap-backup-safe-read-2")),
+        pytest.param([_link("logs/h", tarfile.LNKTYPE)], "hard link", marks=pytest.mark.spec("req-tap-backup-safe-read-2")),
+        pytest.param([_file("logs/a", b"1"), _file("logs/a", b"2")], "appears twice", marks=pytest.mark.spec("req-tap-backup-safe-read-3")),
+        pytest.param([_file("stray.txt", b"x")], "outside the archive layout", marks=pytest.mark.spec("req-tap-backup-safe-read-4")),
+    ],
+)  # fmt: skip
+def test_the_reader_refuses_before_writing(
+    tmp_path: Path, members: list[tuple[tarfile.TarInfo, bytes]], match: str
+) -> None:
+    archive = _repack(tmp_path / "bad.tar.zst", members)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    with pytest.raises(backup.BackupError, match=match):
+        backup.extract_checked(archive, staging)
+    assert list(staging.iterdir()) == []
+    assert not (tmp_path.parent / "x").exists()
+
+
+# --- boot profile and environment ----------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-backup-boot-1")
+def test_the_active_profile_is_byte_identical(taken: tuple[Path, list[str]]) -> None:
+    assert _members(taken[0])[backup.PROFILE] == (REPO_ROOT / "boot" / "core_dev.boot.json").read_bytes()
+
+
+@pytest.mark.spec("req-tap-backup-env-1")
+@pytest.mark.spec("req-tap-backup-env-7")
+@pytest.mark.spec("req-tap-backup-env-4")
+def test_the_environment_member(taken: tuple[Path, list[str]]) -> None:
+    env = _members(taken[0])[backup.ENV_FILE].decode()
+    setting, wiring = env.split("# wiring:", 1)
+    assert "TAP_BASE_URL='https://tap.example.test'" in setting
+    assert "TAP_FILES_ROOT='/srv/tap/files'" in wiring
+    url_line = next(line for line in wiring.splitlines() if line.startswith("DATABASE_URL="))
+    assert url_line == f"DATABASE_URL='{backup.without_password(_test_database_url())}'"
+    assert urlsplit(url_line.split("=", 1)[1].strip("'")).password is None
+    for line in env.splitlines():
+        if "=" in line and not line.startswith("#"):
+            assert env_registry.classify(line.split("=", 1)[0]) in env_registry.CAPTURED_BY_VALUE
+    assert "SECRET_KEY" not in env and "PATH=" not in env
+    assert scan_text(env) == []
+
+
+@pytest.mark.spec("req-tap-backup-env-2")
+def test_an_unregistered_variable_is_refused_before_any_member(django_db_blocker: Any, tmp_path: Path) -> None:
+    with django_db_blocker.unblock(), pytest.raises(backup.Refused, match="TAP_NOT_A_REAL_SETTING"):
+        _create(tmp_path, environ=_environ(TAP_NOT_A_REAL_SETTING="1"))
+    assert _left(tmp_path) == []
+
+
+@pytest.mark.spec("req-tap-backup-env-6")
+def test_the_backups_own_inputs_are_neither_refused_nor_captured() -> None:
+    environ = _environ(TAP_BACKUP_PASSWORD="opens-the-archive", TAP_BACKUP_DIR="/backups")
+    backup.check_environment(environ)
+    env = backup.environment_member(environ)
+    assert "TAP_BACKUP" not in env and "opens-the-archive" not in env
+
+
+def test_dotenv_values_read_back_unchanged() -> None:
+    assert backup._dotenv_value("plain") == "'plain'"
+    assert backup._dotenv_value("it's $HOME") == '"it\'s $$HOME"'
+    assert (
+        backup.without_password("postgresql://u:p%40ss@h:5432/d?sslmode=require")
+        == "postgresql://u@h:5432/d?sslmode=require"
+    )
+
+
+# --- round 1 of the review: recovery, the lock, the reader, verify's core, query passwords ---------
+
+
+@pytest.mark.spec("req-tap-backup-output-4")
+def test_a_replace_killed_between_the_renames_recovers_the_old_pair(tmp_path: Path) -> None:
+    """Killed after the new sidecar was published but before the archive: the old pair comes back whole."""
+    name = f"tap-backup-{GRID_ID}-20261222T000000Z"
+    out = backup.Output(tmp_path, name)
+    out.staging.mkdir()
+    (out.staging / backup.STAGING_MARKER).write_text(name)
+    out.previous(out.archive).write_bytes(b"old archive")
+    out.previous(out.sidecar).write_bytes(b"old digest")
+    out.sidecar.write_bytes(b"new digest")
+    out.partial(out.archive).write_bytes(b"new archive, never published")
+    backup.prepare_output(tmp_path)
+    assert out.archive.read_bytes() == b"old archive"
+    assert out.sidecar.read_bytes() == b"old digest"
+    assert _left(tmp_path) == sorted([out.archive.name, out.sidecar.name])
+
+
+@pytest.mark.spec("req-tap-backup-output-4")
+def test_a_replace_killed_after_publishing_drops_the_old_pair(tmp_path: Path) -> None:
+    name = f"tap-backup-{GRID_ID}-20261222T000000Z"
+    out = backup.Output(tmp_path, name)
+    out.staging.mkdir()
+    (out.staging / backup.STAGING_MARKER).write_text(name)
+    out.previous(out.archive).write_bytes(b"old archive")
+    out.previous(out.sidecar).write_bytes(b"old digest")
+    out.archive.write_bytes(b"new archive")
+    out.sidecar.write_bytes(b"new digest")
+    backup.prepare_output(tmp_path)
+    assert (out.archive.read_bytes(), out.sidecar.read_bytes()) == (b"new archive", b"new digest")
+    assert _left(tmp_path) == sorted([out.archive.name, out.sidecar.name])
+
+
+@pytest.mark.spec("req-tap-backup-output-2")
+def test_a_second_create_in_the_same_directory_is_refused(tmp_path: Path) -> None:
+    """A running create's staging is never taken for a killed run's: the second run is refused at once."""
+    name = f"tap-backup-{GRID_ID}-20261222T000000Z"
+    out = backup.Output(tmp_path, name)
+    with backup.output_lock(tmp_path):
+        out.staging.mkdir()
+        (out.staging / backup.STAGING_MARKER).write_text(name)
+        with pytest.raises(backup.Refused, match=r"another create is running in .*\.tap-backup\.lock.*fuser"):
+            with backup.output_lock(tmp_path):
+                pass  # pragma: no cover — the lock is held
+        assert out.staging.exists()
+    with backup.output_lock(tmp_path):  # released: the next run gets it
+        pass
+
+
+@pytest.mark.spec("req-tap-backup-safe-read-1")
+def test_an_archive_that_changes_between_the_passes_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clean = _repack(tmp_path / "clean.tar.zst", [_file("logs/a", b"1")])
+    swapped = _repack(tmp_path / "swapped.tar.zst", [_file("logs/b", b"2")])
+    real = backup.open_archive
+    opened: list[Path] = []
+
+    def open_twice(archive: Path) -> Any:
+        opened.append(archive)
+        return real(clean if len(opened) == 1 else swapped)
+
+    monkeypatch.setattr(backup, "open_archive", open_twice)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    with pytest.raises(backup.BackupError, match="changed while it was read"):
+        backup.extract_checked(clean, staging)
+
+
+@pytest.mark.spec("req-tap-backup-safe-read-1")
+def test_the_second_pass_runs_every_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clean = _repack(tmp_path / "clean.tar.zst", [_file("logs/a", b"1")])
+    hostile = _repack(tmp_path / "hostile.tar.zst", [_file("../escape", b"x")])
+    real = backup.open_archive
+    opened: list[Path] = []
+
+    def open_twice(archive: Path) -> Any:
+        opened.append(archive)
+        return real(clean if len(opened) == 1 else hostile)
+
+    monkeypatch.setattr(backup, "open_archive", open_twice)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    with pytest.raises(backup.BackupError, match="escapes the archive"):
+        backup.extract_checked(clean, staging)
+    assert not (tmp_path / "escape").exists()
+
+
+@pytest.mark.spec("req-tap-backup-verify-1")
+@pytest.mark.parametrize("dropped", [backup.TOC, backup.DUMP, backup.PROFILE, backup.ENV_FILE])
+def test_verify_requires_each_components_files(taken: tuple[Path, list[str]], tmp_path: Path, dropped: str) -> None:
+    """A manifest that stops listing a required file, with SHA256SUMS rewritten to match, still fails."""
+    members = _members(taken[0])
+    manifest = json.loads(members[backup.MANIFEST])
+    for entry in manifest["contents"].values():
+        if entry["state"] == "included":
+            entry["members"] = [m for m in entry["members"] if m != dropped] or entry["members"]
+    members.pop(dropped)
+    members[backup.MANIFEST] = (json.dumps(manifest) + "\n").encode()
+    members[backup.SUMS] = "".join(
+        f"{hashlib.sha256(body).hexdigest()}  {name}\n" for name, body in sorted(members.items()) if name != backup.SUMS
+    ).encode()
+    pared = _repack(tmp_path / "pared.tar.zst", [_file(n, b) for n, b in members.items()])
+    with pytest.raises(backup.BackupError, match=f"lacks '{dropped}'|missing"):
+        backup.verify(pared, expected_digest=None)
+
+
+@pytest.mark.spec("req-tap-backup-forensic-default-4")
+@pytest.mark.parametrize("component", ["boot-profile", "environment"])
+def test_the_schema_requires_the_core(manifest: dict[str, Any], component: str) -> None:
+    manifest["contents"][component] = {"state": "omitted", "by": "request"}
+    with pytest.raises(backup.BackupError, match="does not match its schema"):
+        backup.validate_manifest(manifest)
+
+
+@pytest.mark.spec("req-tap-backup-env-7")
+def test_no_password_reaches_the_environment_member() -> None:
+    url = "postgresql://svc:userinfo-canary@db:5432/tap?sslmode=require&password=query-canary&sslpassword=key-canary"
+    env = backup.environment_member(_environ(DATABASE_URL=url))
+    line = next(line for line in env.splitlines() if line.startswith("DATABASE_URL="))
+    assert line == "DATABASE_URL='postgresql://svc@db:5432/tap?sslmode=require'"
+    assert "canary" not in env
+    # The other query options libpq reads are settings or paths, never a secret value.
+    from tap import pgdump
+
+    assert set(pgdump.LIBPQ_ENVIRONMENT) & backup.CREDENTIAL_OPTIONS == {"password"}
+
+
+# --- scripts/tap-backup ---------------------------------------------------------------------------
+
+
+def _wrapper(
+    tmp_path: Path,
+    *,
+    services: str,
+    run_output: str,
+    run_status: int = 0,
+    hold: Path | None = None,
+    running_image: str = "sha256:web-image",
+) -> tuple[Path, Path]:
+    """A copy of scripts/tap-backup beside a fake scripts/dc and docker that log every call.
+
+    Compose is configured with ``sha256:web-image``; the running web container runs ``running_image``.
+    """
+    root = tmp_path / "root"
+    (root / "scripts").mkdir(parents=True)
+    wrapper = root / "scripts" / "tap-backup"
+    wrapper.write_text((REPO_ROOT / "scripts" / "tap-backup").read_text())
+    wrapper.chmod(0o755)
+    (root / "scripts" / "py").symlink_to(REPO_ROOT / "scripts" / "py")
+    calls = tmp_path / "calls.log"
+    services_cmd = "exit 1" if services == "FAIL" else f"printf '%s\\n' {services}"
+    project = f"tapbackuptest-{secrets.token_hex(6)}"
+    wait = f"while [ ! -e {hold} ]; do sleep 0.1; done; " if hold else ""
+    fake = f"""#!/usr/bin/env bash
+echo "$*" >> {calls}
+case "$1 $2" in
+  "ps --services") {services_cmd} ;;
+  "ps -a") [ "$4" = web ] && echo cid-web ;;
+  "config --format") echo '{{"name": "{project}", "services": {{"db": {{"image": "tap-db:test"}}, "web": {{"image": "tap-web:test"}}}}}}' ;;
+  "run "*) {wait}printf '%s\\n' {json.dumps(run_output)}; exit {run_status} ;;
+esac
+"""
+    (root / "scripts" / "dc").write_text(fake)
+    (root / "scripts" / "dc").chmod(0o755)
+    (root / "bin").mkdir()
+    (root / "bin" / "docker").write_text(f"""#!/usr/bin/env bash
+echo "docker $*" >> {calls}
+case "$1 $2" in
+  "image inspect") [ "$5" = tap-web:test ] && echo sha256:web-image ;;
+  "inspect --format") [ "$4" = cid-web ] && echo {running_image} ;;
+esac
+""")
+    (root / "bin" / "docker").chmod(0o755)
+    return wrapper, calls
+
+
+def _run_wrapper(wrapper: Path, out: Path) -> subprocess.CompletedProcess[str]:
+    argv = [str(wrapper), "--output", str(out), "--", "--mode", "maintenance"]
+    env = {**os.environ, "PATH": f"{wrapper.parent.parent / 'bin'}:{os.environ['PATH']}"}
+    return subprocess.run(argv, capture_output=True, text=True, check=False, env=env)  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — the wrapper under test
+
+
+@pytest.mark.spec("req-tap-backup-consistency-2")
+def test_a_hostile_archive_line_never_chooses_a_host_path(tmp_path: Path) -> None:
+    wrapper, calls = _wrapper(tmp_path, services="web db", run_output="archive: /tap-backups/../../escaped.tar.zst")
+    done = _run_wrapper(wrapper, tmp_path / "out")
+    assert done.returncode == 0, done.stderr
+    assert "no archive name of the tool's form" in done.stderr
+    assert not list(tmp_path.rglob("*.maintenance.json"))
+    assert calls.read_text().splitlines()[-1] == "start web"
+
+
+@pytest.mark.spec("req-tap-backup-consistency-2")
+def test_a_failed_capture_writes_no_report_and_restarts(tmp_path: Path) -> None:
+    line = f"archive: /tap-backups/tap-backup-{GRID_ID}-20261222T000000Z.tar.zst"
+    wrapper, calls = _wrapper(tmp_path, services="web db", run_output=line, run_status=3)
+    done = _run_wrapper(wrapper, tmp_path / "out")
+    assert done.returncode == 3
+    assert not list(tmp_path.rglob("*.maintenance.json"))
+    assert "start web" in calls.read_text().splitlines()
+
+
+@pytest.mark.spec("req-tap-backup-consistency-4")
+def test_a_good_capture_writes_its_maintenance_report(tmp_path: Path) -> None:
+    name = f"tap-backup-{GRID_ID}-20261222T000000Z.tar.zst"
+    wrapper, calls = _wrapper(tmp_path, services="web db", run_output=f"archive: /tap-backups/{name}")
+    done = _run_wrapper(wrapper, tmp_path / "out")
+    assert done.returncode == 0, done.stderr
+    report = json.loads((tmp_path / "out" / f"{name}.maintenance.json").read_text())
+    assert report["services"] == ["web"] and report["restart"] == "ok"
+    assert calls.read_text().splitlines().count("stop web") == 1
+
+
+@pytest.mark.spec("req-tap-backup-consistency-2")
+def test_a_failing_service_list_stops_nothing_and_takes_nothing(tmp_path: Path) -> None:
+    wrapper, calls = _wrapper(tmp_path, services="FAIL", run_output="unused")
+    done = _run_wrapper(wrapper, tmp_path / "out")
+    assert done.returncode == 1
+    assert "cannot list the running services" in done.stderr
+    logged = calls.read_text()
+    assert "stop" not in logged and "run " not in logged
+
+
+@pytest.mark.spec("req-tap-backup-consistency-4")
+def test_a_second_run_on_the_same_stack_is_refused_and_the_lock_is_released(tmp_path: Path) -> None:
+    hold = tmp_path / "release"
+    name = f"tap-backup-{GRID_ID}-20261222T000000Z.tar.zst"
+    wrapper, calls = _wrapper(tmp_path, services="web db", run_output=f"archive: /tap-backups/{name}", hold=hold)
+    argv = [str(wrapper), "--output", str(tmp_path / "one"), "--", "--mode", "maintenance"]
+    env = {**os.environ, "PATH": f"{tmp_path / 'root' / 'bin'}:{os.environ['PATH']}"}
+    first = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — the wrapper under test
+    try:
+        while "run " not in (calls.read_text() if calls.exists() else ""):
+            assert first.poll() is None, first.communicate()
+            time.sleep(0.05)
+        second = _run_wrapper(wrapper, tmp_path / "two")
+        assert second.returncode == 1
+        assert "another scripts/tap-backup is running on this stack" in second.stderr
+        assert "/tmp/tap-backup-tapbackuptest-" in second.stderr and "fuser" in second.stderr
+    finally:
+        hold.touch()
+        first.communicate(timeout=60)
+    assert first.returncode == 0
+    assert calls.read_text().splitlines().count("stop web") == 1
+    again = _run_wrapper(wrapper, tmp_path / "three")  # released on exit
+    assert again.returncode == 0, again.stderr
+
+
+@pytest.mark.spec("req-tap-backup-consistency-2")
+def test_the_lock_is_released_when_a_run_fails(tmp_path: Path) -> None:
+    wrapper, _calls = _wrapper(tmp_path, services="web db", run_output="boom", run_status=3)
+    assert _run_wrapper(wrapper, tmp_path / "one").returncode == 3
+    assert _run_wrapper(wrapper, tmp_path / "two").returncode == 3  # not "another run holds the lock"
+
+
+@pytest.mark.spec("req-tap-backup-output-4")
+def test_a_replace_killed_between_the_two_moves_keeps_the_old_digest(tmp_path: Path) -> None:
+    """Killed after the old archive moved aside but before its sidecar did: the old pair comes back whole."""
+    name = f"tap-backup-{GRID_ID}-20261222T000000Z"
+    out = backup.Output(tmp_path, name)
+    out.staging.mkdir()
+    (out.staging / backup.STAGING_MARKER).write_text(name)
+    out.previous(out.archive).write_bytes(b"old archive")
+    out.sidecar.write_bytes(b"old digest")
+    out.partial(out.sidecar).write_bytes(b"new digest, never published")
+    out.partial(out.archive).write_bytes(b"new archive, never published")
+    backup.prepare_output(tmp_path)
+    assert (out.archive.read_bytes(), out.sidecar.read_bytes()) == (b"old archive", b"old digest")
+    assert _left(tmp_path) == sorted([out.archive.name, out.sidecar.name])
+
+
+@pytest.mark.spec("req-tap-backup-env-7")
+def test_an_encoded_password_key_is_stripped_as_libpq_reads_it() -> None:
+    url = "postgresql://svc@db/tap?pass%77ord=lower-canary&ssl%70assword=key-canary&pass%57ord=kept&sslmode=require"
+    stripped = backup.without_password(url)
+    # libpq decodes keys and matches them case-sensitively: pass%77ord is password, pass%57ord is not a key.
+    assert stripped == "postgresql://svc@db/tap?pass%57ord=kept&sslmode=require"
+    assert "canary" not in backup.environment_member(_environ(DATABASE_URL=url))
+
+
+@pytest.mark.spec("req-tap-backup-verify-1")
+def test_verify_refuses_a_member_no_included_component_names(taken: tuple[Path, list[str]], tmp_path: Path) -> None:
+    """The database marked omitted while its files are still in the archive: manifest and tar disagree."""
+    members = _members(taken[0])
+    manifest = json.loads(members[backup.MANIFEST])
+    manifest["contents"]["db"] = {"state": "omitted", "by": "request", "note": "--only files"}
+    for part in ("db-history-data", "db-transient-data"):
+        manifest["contents"][part] = {"state": "omitted", "by": "request", "note": "--only files"}
+    members[backup.MANIFEST] = (json.dumps(manifest) + "\n").encode()
+    members[backup.SUMS] = "".join(
+        f"{hashlib.sha256(body).hexdigest()}  {name}\n" for name, body in sorted(members.items()) if name != backup.SUMS
+    ).encode()
+    lying = _repack(tmp_path / "lying.tar.zst", [_file(n, b) for n, b in members.items()])
+    with pytest.raises(backup.BackupError, match="component 'db' does not include it"):
+        backup.verify(lying, expected_digest=None)
+
+
+@pytest.mark.spec("req-tap-backup-verify-1")
+def test_verify_refuses_a_stray_member(taken: tuple[Path, list[str]], tmp_path: Path) -> None:
+    """A hashed file that no component lists: the tar holds more than the manifest describes."""
+    members = {**_members(taken[0]), "boot/derived/extra.boot.json": b"{}\n"}
+    members[backup.SUMS] = "".join(
+        f"{hashlib.sha256(body).hexdigest()}  {name}\n" for name, body in sorted(members.items()) if name != backup.SUMS
+    ).encode()
+    stray = _repack(tmp_path / "stray.tar.zst", [_file(n, b) for n, b in members.items()])
+    with pytest.raises(backup.BackupError, match="no component the manifest includes names it"):
+        backup.verify(stray, expected_digest=None)
+
+
+@pytest.mark.spec("req-tap-backup-output-4")
+def test_a_kill_while_recovery_puts_the_pair_back_keeps_the_old_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recovery itself killed after its first put-back: the next recovery still ends with the old pair."""
+    name = f"tap-backup-{GRID_ID}-20261222T000000Z"
+    out = backup.Output(tmp_path, name)
+    out.staging.mkdir()
+    (out.staging / backup.STAGING_MARKER).write_text(name)
+    out.previous(out.archive).write_bytes(b"old archive")
+    out.previous(out.sidecar).write_bytes(b"old digest")
+    out.sidecar.write_bytes(b"new digest, archive never arrived")
+    real_rename = Path.rename
+    renames: list[Path] = []
+
+    def killed_on_the_second(self: Path, target: Any) -> Any:
+        renames.append(self)
+        if len(renames) == 2:
+            raise KeyboardInterrupt
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", killed_on_the_second)
+    with pytest.raises(KeyboardInterrupt):
+        backup.prepare_output(tmp_path)
+    monkeypatch.setattr(Path, "rename", real_rename)
+    backup.prepare_output(tmp_path)
+    assert (out.archive.read_bytes(), out.sidecar.read_bytes()) == (b"old archive", b"old digest")
+    assert _left(tmp_path) == sorted([out.archive.name, out.sidecar.name])
+
+
+@pytest.mark.spec("req-tap-backup-verify-1")
+def test_verify_refuses_the_dump_filed_under_another_component(taken: tuple[Path, list[str]], tmp_path: Path) -> None:
+    """The dump listed only under the history component, with db omitted: its check would be skipped."""
+    members = _members(taken[0])
+    manifest = json.loads(members[backup.MANIFEST])
+    manifest["contents"]["db"] = {"state": "omitted", "by": "request", "note": "--only files"}
+    manifest["contents"]["db-history-data"] = {"state": "included", "members": [backup.DUMP, backup.TOC]}
+    members[backup.MANIFEST] = (json.dumps(manifest) + "\n").encode()
+    members[backup.SUMS] = "".join(
+        f"{hashlib.sha256(body).hexdigest()}  {name}\n" for name, body in sorted(members.items()) if name != backup.SUMS
+    ).encode()
+    misfiled = _repack(tmp_path / "misfiled.tar.zst", [_file(n, b) for n, b in members.items()])
+    with pytest.raises(backup.BackupError, match="component 'db' does not include it"):
+        backup.verify(misfiled, expected_digest=None)
+
+
+@pytest.mark.spec("req-tap-backup-env-4")
+def test_the_profile_archived_is_the_profile_scanned(
+    django_db_blocker: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An edit to the profile during the capture never reaches the archive: one read, scanned and kept."""
+    profile = tmp_path / "core_dev.boot.json"
+    original = (REPO_ROOT / "boot" / "core_dev.boot.json").read_bytes()
+    profile.write_bytes(original)
+    monkeypatch.setattr(backup, "boot_profiles", lambda _id: [(backup.PROFILE, profile)])
+    real = backup.capture_database
+    leak_canary = "AKIA" + "Q" * 16
+
+    def edited_during(*args: Any, **kwargs: Any) -> Any:
+        profile.write_text(f'{{"key": "{leak_canary}"}}\n')
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(backup, "capture_database", edited_during)
+    out = tmp_path / "out"
+    out.mkdir()
+    with django_db_blocker.unblock():
+        args = backup.build_parser().parse_args(["create", *DECLARED, "--only", "db", "--output", str(out)])
+        environ = _environ()
+        archive = backup.create(backup.plan_create(args, environ), environ, ["test"], print_=lambda _line: None)
+    assert _members(archive)[backup.PROFILE] == original
+
+
+@pytest.mark.spec("req-tap-backup-consistency-4")
+def test_a_web_running_an_older_image_is_refused_before_anything_stops(tmp_path: Path) -> None:
+    wrapper, calls = _wrapper(tmp_path, services="web db", run_output="unused", running_image="sha256:older")
+    done = _run_wrapper(wrapper, tmp_path / "out")
+    assert done.returncode == 1
+    assert "sha256:older" in done.stderr and "sha256:web-image" in done.stderr
+    assert "scripts/dc up -d web" in done.stderr and "nothing was stopped" in done.stderr
+    logged = calls.read_text().splitlines()
+    assert not any(line.startswith(("stop", "run ", "start")) for line in logged)

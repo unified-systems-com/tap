@@ -83,6 +83,9 @@ console-current.log
 .claude/scheduled_tasks.lock
 .claude/settings.local.json
 .tap-snapshots/
+# Full backups (req-tap-backup-command-4): archives hold user records even without secrets.
+.tap-backups/
+.tap-restore-staging/
 # scripts/test --fast-relevant: one promote's changed paths and narrowed core walk (tap#1799).
 .tap-impacted/
 
