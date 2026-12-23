@@ -31,10 +31,10 @@ The appliance adopts only these host requirements: from
 [`req-tap-aws-data-volume`](spec-tap-deploy-aws-host.md#the-data-volume), its layout table without the
 `src/tap/` checkout row and its criteria `-1` and `-4` (not `-2`, which describes the staging runtime, nor
 `-3`, since encryption is the buyer's duty, Q14);
-[`req-tap-aws-postgres`](spec-tap-deploy-aws-host.md#postgres-in-the-shipped-container); and
-[`req-tap-aws-pg-major`](spec-tap-deploy-aws-host.md#postgres-major-upgrades). A host requirement not in that list
+and [`req-tap-aws-postgres`](spec-tap-deploy-aws-host.md#postgres-in-the-shipped-container). A host requirement not in that list
 does not apply to the appliance until this spec adopts it; among those are the TLS edge, the identity
-provider, staging changes, pipeline pushes, backups, the update requirements and host FIPS. Updates
+provider, staging changes, pipeline pushes, backups, the update requirements (Postgres major upgrades
+included) and host FIPS. Updates
 reach the appliance as new image versions. The table explains where the two routes part:
 
 | The Terraform launch | The Marketplace launch | Owned here by |
@@ -162,7 +162,9 @@ infrastructure pipelines create, `tap-ami-builder-gha`. That role trusts `tap-de
 protected `ami-build` environment, which has the maintainer as required reviewer and deploys only from
 the protected `main` branch (George, Q12, 2026-12-22),
 because the repository is public and trust on it alone would let a pull request assume the role. Its
-rights are scoped to `tap-ami-*`. No AWS secret is stored in the repository, the workflow or the build
+rights are scoped to `tap-ami-*`. The job that assumes the role runs only the triggering `main`
+commit's build entry point, with its third-party actions pinned by commit SHA, so the credentials only
+ever reach reviewed code. No AWS secret is stored in the repository, the workflow or the build
 host.
 
 Clean-up runs last, following AWS's
@@ -178,7 +180,8 @@ machine ID and any SSM registration reset; no registry login left behind.
 | req-tap-aws-appliance-build-2 | Nothing Of TAP's State | Proposed | A mounted snapshot of the built image holds no Postgres data directory, installation state, `.env` file, SSH host key, `authorized_keys` content, shell history or registry credential, and its machine ID is empty. | |
 | req-tap-aws-appliance-build-3 | Registered As Marketplace Needs | Proposed | The image is EBS-backed, HVM, x86_64, with unencrypted snapshots and IMDSv2 required. | |
 | req-tap-aws-appliance-build-4 | Two Blank Volumes | Proposed | The image's block device mapping declares the data volume and the plugin data volume, both blank, and a launch with neither changed mounts each at its host-layout path. | Q10, 2026-12-22 |
-| req-tap-aws-appliance-build-5 | Built On GitHub, No Stored Secret | Proposed | The image is built by the `tap-deploy-aws` workflow through OIDC from the protected `ami-build` environment; the repository, its secrets and the build host hold no AWS access key; a run from a fork or an unapproved environment cannot assume the role, and the `ami-build` environment deploys only from the protected `main` branch, so an approved run from any other ref cannot assume it either. | X3; Q11 and Q12, 2026-12-22 |
+| req-tap-aws-appliance-build-5 | Built On GitHub, No Stored Secret | Proposed | The image is built by the `tap-deploy-aws` workflow through OIDC from the protected `ami-build` environment; the repository, its secrets and the build host hold no AWS access key; the job that holds the role's credentials checks out only the `main` commit that
+triggered it and runs only that commit's build entry point, with every action pinned by commit SHA; a run from a fork or an unapproved environment cannot assume the role, and the `ami-build` environment deploys only from the protected `main` branch, so an approved run from any other ref cannot assume it either. | X3; Q11 and Q12, 2026-12-22 |
 
 ### First Boot On The Appliance
 ----
