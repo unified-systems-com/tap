@@ -160,7 +160,8 @@ The build runs end to end in a GitHub Actions workflow in `tap-deploy-aws`, besi
 (George, Q11, 2026-12-22). It reaches AWS only through GitHub's OIDC tokens, assuming a role that highbar's
 infrastructure pipelines create, `tap-ami-builder-gha`. That role trusts `tap-deploy-aws` only from a
 protected `ami-build` environment, which has the maintainer as required reviewer and deploys only from
-the protected `main` branch (George, Q12, 2026-12-22),
+the protected `main` branch (George, Q12, 2026-12-22), and only the build workflow's own file: the repository's OIDC subject is customised to
+include `job_workflow_ref`, and the trust names that workflow,
 because the repository is public and trust on it alone would let a pull request assume the role. Its
 rights are scoped to `tap-ami-*`. The job that assumes the role runs only the triggering `main`
 commit's build entry point, with its third-party actions pinned by commit SHA, so the credentials only
@@ -180,8 +181,7 @@ machine ID and any SSM registration reset; no registry login left behind.
 | req-tap-aws-appliance-build-2 | Nothing Of TAP's State | Proposed | A mounted snapshot of the built image holds no Postgres data directory, installation state, `.env` file, SSH host key, `authorized_keys` content, shell history or registry credential, and its machine ID is empty. | |
 | req-tap-aws-appliance-build-3 | Registered As Marketplace Needs | Proposed | The image is EBS-backed, HVM, x86_64, with unencrypted snapshots and IMDSv2 required. | |
 | req-tap-aws-appliance-build-4 | Two Blank Volumes | Proposed | The image's block device mapping declares the data volume and the plugin data volume, both blank, and a launch with neither changed mounts each at its host-layout path. | Q10, 2026-12-22 |
-| req-tap-aws-appliance-build-5 | Built On GitHub, No Stored Secret | Proposed | The image is built by the `tap-deploy-aws` workflow through OIDC from the protected `ami-build` environment; the repository, its secrets and the build host hold no AWS access key; the job that holds the role's credentials checks out only the `main` commit that
-triggered it and runs only that commit's build entry point, with every action pinned by commit SHA; a run from a fork or an unapproved environment cannot assume the role, and the `ami-build` environment deploys only from the protected `main` branch, so an approved run from any other ref cannot assume it either. | X3; Q11 and Q12, 2026-12-22 |
+| req-tap-aws-appliance-build-5 | Built On GitHub, No Stored Secret | Proposed | The image is built by the `tap-deploy-aws` workflow through OIDC from the protected `ami-build` environment; the repository, its secrets and the build host hold no AWS access key; the job that holds the role's credentials checks out only the `main` commit that triggered it and runs only that commit's build entry point, with every action pinned by commit SHA; a run from a fork or an unapproved environment cannot assume the role, and the `ami-build` environment deploys only from the protected `main` branch, so an approved run from any other ref cannot assume it either; a different workflow file, even on `main` in the same environment, cannot assume it. | X3; Q11 and Q12, 2026-12-22 |
 
 ### First Boot On The Appliance
 ----
