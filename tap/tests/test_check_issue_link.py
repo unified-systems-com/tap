@@ -82,7 +82,7 @@ def test_range_without_a_trailer_fails(repo: Path) -> None:
     result = _run(repo)
     assert result.returncode == 1
     assert "names its issue" in result.stdout
-    assert "Closes: owner/repo#n" in result.stdout
+    assert "Closes: owner/repo#<n>" in result.stdout  # the refusal names the exact line (Q318a); no origin here, so owner/repo
 
 
 @pytest.mark.spec("req-cicd-issue-link-3")
@@ -295,3 +295,13 @@ def test_emit_puts_closes_first_and_deduplicates(repo: Path) -> None:
     _commit(repo, "b\n\nCloses: o/r#9, https://github.com/o/r/issues/3")
     emitted = _run(repo, "--emit").stdout.splitlines()
     assert emitted == ["Closes o/r#3", "Closes o/r#9", "Part of o/r#2"]
+
+
+@pytest.mark.spec("req-cicd-issue-link-2")
+def test_a_missing_trailer_is_refused_with_the_exact_line_to_add(repo: Path) -> None:
+    """Q318a: the refusal carries a stable REQUIRED-TRAILER marker and the exact lines to add, so a robot can fix and resubmit."""
+    _commit(repo, "feat: a change with no issue named")
+    result = _run(repo)
+    assert result.returncode == 1, result.stdout
+    assert "REQUIRED-TRAILER:" in result.stdout
+    assert "Closes: " in result.stdout and "Part-of: " in result.stdout and "No-issue: <reason>" in result.stdout

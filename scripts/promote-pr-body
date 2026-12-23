@@ -14,6 +14,7 @@ Usage: scripts/promote-pr-body <base-ref>   (e.g. origin/main)
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -52,12 +53,17 @@ MAX_COMMIT_LOG_CHARS = 12000
 
 #: Must equal MARKER in scripts/check-pr-opened-by (tap/tests/test_check_pr_opened_by.py pins both).
 OPENED_BY_MARKER = "<!-- tap:opened-by=promote-to-main -->"
+#: A contributor's PR (the fork road, tap#2118). Presence-only, like the maintainer marker, and a different string, so
+#: check-pr-opened-by (which looks for the maintainer marker, on maintainer session accounts only) never matches it.
+FORK_OPENED_BY_MARKER = "<!-- tap:opened-by=promote-to-main/fork -->"
 
 def _git(*args: str) -> str:
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
 
 
 def main() -> int:
+    # PROMOTE_ROAD=contributor is set by scripts/promote-to-main.sh on the fork road only; unset means the maintainer road.
+    contributor = os.environ.get("PROMOTE_ROAD") == "contributor"
     if len(sys.argv) != 2:
         print("usage: promote-pr-body <base-ref>", file=sys.stderr)
         return 2
@@ -146,12 +152,17 @@ def main() -> int:
         out.append(f"_…commit log truncated at {MAX_COMMIT_LOG_CHARS} chars — see the commit list._")
     out.append("")
     out.append("---")
-    out.append("_Gate mechanics: local fast lane promote-side; the required `gate` check decides the landing;")
-    out.append("auto-merge arms after the cheap checks (DCO, issue link) and disarms if the advisory local lane goes red. This body regenerates on every promote run._")
+    if contributor:
+        out.append("_Road: contributor (no push access to this repository). The PR comes from the contributor's fork; it does not arm auto-merge. "
+                   "A maintainer approves and runs the fork's workflows, and merges once the required checks and approval are in. "
+                   f"Local lane (advisory): {os.environ.get('PROMOTE_LOCAL_LANE', 'not recorded')}. This body regenerates on every promote run._")
+    else:
+        out.append("_Gate mechanics: local fast lane promote-side; the required `gate` check decides the landing;")
+        out.append("auto-merge arms after the cheap checks (DCO, issue link) and disarms if the advisory local lane goes red. This body regenerates on every promote run._")
     # The opened-by marker (req-dev-multisession-session-author-scope-3): scripts/check-pr-opened-by
     # fails a session account's session-branch PR without it. Fixed text, one copy per writer.
     out.append("")
-    out.append(OPENED_BY_MARKER)
+    out.append(FORK_OPENED_BY_MARKER if contributor else OPENED_BY_MARKER)
     print("\n".join(out))
     return 0
 

@@ -181,6 +181,16 @@ def _emit_lines(trailers: list[tuple[str, str]]) -> list[str]:
     return lines
 
 
+def _repo_slug() -> str:
+    """owner/repo from origin, so the refusal can name the exact line; `owner/repo` when origin is not a GitHub remote."""
+    try:
+        url = _git("remote", "get-url", "origin").strip()
+    except Exception:  # noqa: BLE001 - a refusal text must never fail on a missing remote
+        return "owner/repo"
+    m = re.search(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?$", url)
+    return f"{m.group(1)}/{m.group(2)}" if m else "owner/repo"
+
+
 def main(argv: list[str]) -> int:
     emit = "--emit" in argv
     args = [a for a in argv if a != "--emit"]
@@ -253,12 +263,13 @@ def main(argv: list[str]) -> int:
         print(f"check-issue-link: OK — {considered} commit(s) over {base[:12]}; " + "; ".join(_emit_lines(trailers)))
         return 0
     if not trailers:
+        slug = _repo_slug()
         print(
             f"check-issue-link: FAIL — none of the {considered} commit(s) over {base[:12]} names its issue{exemption_note}.\n"
-            "  Add a trailer to a commit (git commit --amend, or a follow-up commit):\n"
-            "    Closes: owner/repo#n      the change completes the issue\n"
-            "    Part-of: owner/repo#n     the change advances it without completing it\n"
-            "    No-issue: <reason>        deliberately serves no issue — say why\n"
+            f"REQUIRED-TRAILER: add one of these lines to a commit on this branch (git commit --amend, or a follow-up commit):\n"
+            f"  Closes: {slug}#<n>        the change completes the issue\n"
+            f"  Part-of: {slug}#<n>       the change advances it without completing it\n"
+            "  No-issue: <reason>        deliberately serves no issue — say why (eight characters or more)\n"
             "  The qualified owner/repo#n form is required; a bare #n is ambiguous across repositories."
         )
     for p in problems:
