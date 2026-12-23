@@ -343,7 +343,7 @@ def stage0_fetch(
 ) -> Path:
     """Fetch the pointer's boot record into ``out_dir`` and return the staged record path.
 
-    TAP-IMPLEMENTS: req-boot-bootstrap-stage0@c11e8f01bb11/db67102f8899 (derivation) — the pointer
+    TAP-IMPLEMENTS: req-boot-bootstrap-stage0@c11e8f01bb11/a250055a8cde (derivation) — the pointer
         fetch: the git arm pulls only the record out of the artifact without installing it, and the
         local-path arm returns the file as-is; every pointer resolution routes through here (the
         deployment-pinned standalone mode is ``standalone_fetch``, which shares its token handling).
