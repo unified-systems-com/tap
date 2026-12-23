@@ -560,3 +560,68 @@ def test_the_git_version_probe_never_sees_the_credential(tmp_path: Path, monkeyp
     args, env = seen[0]
     assert args == ["version"]
     assert "TAP_GIT_PASSWORD" not in env and "GIT_ASKPASS" not in env
+
+
+class TestStage0AuthShapedCloneFailureEscalates:
+    """tap#2115: when stage-0's git clone fails with an auth-shaped error AND no `--credential`
+    was passed, raise a BootPointerError that names the URL, both remedies, and the envelope
+    schema — not the bare uv/git stderr."""
+
+    _AUTH_STDERR = (
+        "git clone ... failed (exit 128): fatal: could not read Username for 'https://github.com': "
+        "terminal prompts disabled"
+    )
+
+    def _run(self, tmp_path, monkeypatch, *, credential: str | None = None, secrets_root: Path | None = None):
+        def fake_git(args: list[str], env: dict[str, str]) -> Any:
+            if args[0] == "version":
+                return subprocess.CompletedProcess(args, 0, stdout=b"git version 2.43.0", stderr=b"")
+            if args[0] == "clone":
+                raise BootPointerError(self._AUTH_STDERR)
+            raise AssertionError(f"unexpected git call: {args}")
+
+        monkeypatch.setattr(boot_pointer, "_git", fake_git)
+        return boot_pointer.stage0_fetch(
+            parse_pointer("git+https://github.com/acme/private-tap@v1#rec"),
+            tmp_path / "o",
+            credential=credential,
+            secrets_root=secrets_root,
+        )
+
+    def test_no_credential_turns_auth_fail_into_actionable_message(self, tmp_path, monkeypatch) -> None:
+        with pytest.raises(BootPointerError) as info:
+            self._run(tmp_path, monkeypatch, credential=None)
+        msg = str(info.value)
+        assert "https://github.com/acme/private-tap" in msg
+        assert "--credential" in msg
+        assert "PRIVATE" in msg and "PUBLIC" in msg
+        assert "tap_plugins.source" in msg
+        assert "data.token" in msg
+        assert "ls-remote" in msg
+
+    def test_a_declared_credential_whose_clone_fails_auth_is_NOT_rewritten(self, tmp_path, monkeypatch) -> None:
+        """When a credential WAS passed but clone still fails auth, the credential itself is bad
+        (revoked / wrong scope). The caller reaches for /provision-secrets, not --credential; the
+        raw stderr stays the better signal."""
+        root = _write_envelope(tmp_path, "src")  # valid github.com PAT envelope
+        with pytest.raises(BootPointerError) as info:
+            self._run(tmp_path, monkeypatch, credential="src", secrets_root=root)
+        msg = str(info.value)
+        assert "could not read Username" in msg  # original stderr preserved
+        assert "--credential" not in msg  # no rewrite
+
+    def test_non_auth_clone_failure_is_not_rewritten(self, tmp_path, monkeypatch) -> None:
+        """A network / DNS / 404-repo-not-found failure stays as-is. The clone-failure escalation
+        is deliberately narrow (auth signatures only); other classes have their own error paths."""
+        def fake_git(args: list[str], env: dict[str, str]) -> Any:
+            if args[0] == "version":
+                return subprocess.CompletedProcess(args, 0, stdout=b"git version 2.43.0", stderr=b"")
+            if args[0] == "clone":
+                raise BootPointerError("git clone ... failed (exit 128): fatal: unable to access ...: Could not resolve host: github.com")
+            raise AssertionError(f"unexpected git call: {args}")
+
+        monkeypatch.setattr(boot_pointer, "_git", fake_git)
+        with pytest.raises(BootPointerError, match="Could not resolve host"):
+            boot_pointer.stage0_fetch(
+                parse_pointer("git+https://github.com/acme/private-tap@v1#rec"), tmp_path / "o"
+            )

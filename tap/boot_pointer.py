@@ -53,6 +53,7 @@ from urllib.parse import urlparse
 from tap.boot_naming import RECORD_SUFFIX
 from tap.boot_records import BootRecordManifestError, canonical_digest_bytes, declared_record_digests
 from tap.git_invocation import DEFAULT_HOST, DEFAULT_USERNAME, GITHUB_PAT_KIND, askpass_env, run_git
+from tap.git_pin import detail_looks_like_auth_failure
 from tap.secret_naming import SECRET_SUFFIX
 from tap.secrets_root import for_host_tool as host_tool_secrets_root
 from tap.secrets_root import host_default as host_default_secrets_root  # re-exported below
@@ -311,6 +312,28 @@ def _git(args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[by
     return run_git(args, env, error_cls=BootPointerError)
 
 
+def _stage0_auth_hint(url: str, secrets_root: Path | None) -> str:
+    """The actionable message for an auth-shaped stage-0 clone failure (tap#2115).
+
+    Names the URL, the two edits an operator makes, and the envelope schema a new credential must
+    carry. Deliberately does NOT scan ``secrets_root`` for candidate envelopes or guess which one
+    to use — the operator knows which credential belongs to which source better than a heuristic
+    match on ``data.host`` could.
+    """
+    store = str(secrets_root) if secrets_root is not None else "$TAP_SECRETS_ROOT or ~/tap-secrets"
+    return (
+        f"stage-0 fetch of {url} failed authentication and no `--credential` was passed. The "
+        f"source appears to be private. Either:\n\n"
+        f"  1. If PRIVATE: pass `--credential <ref>` where <ref> is either a bare envelope name "
+        f"resolved under {store} (e.g. `--credential my_pat` → {store}/my_pat{SECRET_SUFFIX}) or "
+        f"a full path to a `*{SECRET_SUFFIX}` file (e.g. `--credential /tmp/my-pat{SECRET_SUFFIX}`). "
+        f"The envelope must declare scope `tap_plugins.source`, key `<name>`, kind "
+        f"`{GITHUB_PAT_KIND}`, and a non-empty `data.token`.\n\n"
+        f"  2. If PUBLIC: the URL is wrong or the repository was renamed/deleted. Confirm with:\n"
+        f"       GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git ls-remote {url}"
+    )
+
+
 def stage0_fetch(
     pointer: Pointer,
     out_dir: Path,
@@ -354,22 +377,36 @@ def stage0_fetch(
         env = _hardened_env(overlay)
         with tempfile.TemporaryDirectory(prefix="tap-stage0-", dir=str(out_dir)) as tmp:
             clone = Path(tmp) / "repo"
-            _git(
-                [
-                    "clone",
-                    "--quiet",
-                    "--template=",  # no template: its config would land in the clone as local config
-                    "--depth",
-                    "1",
-                    "--branch",
-                    git_ref.rev,
-                    "--filter=blob:none",
-                    "--no-checkout",
-                    git_ref.url,
-                    str(clone),
-                ],
-                env,
-            )
+            try:
+                _git(
+                    [
+                        "clone",
+                        "--quiet",
+                        "--template=",  # no template: its config would land in the clone as local config
+                        "--depth",
+                        "1",
+                        "--branch",
+                        git_ref.rev,
+                        "--filter=blob:none",
+                        "--no-checkout",
+                        git_ref.url,
+                        str(clone),
+                    ],
+                    env,
+                )
+            except BootPointerError as exc:
+                # tap#2115: turn an auth-shaped clone failure on a source the caller gave no
+                # credential for into an actionable message that names --credential. The bare
+                # "git clone ... failed (exit 128): fatal: could not read Username ..." from
+                # run_git is accurate but unhelpful, and masks that the two edits — pass the
+                # flag, or make the source public — are what the operator actually does. An
+                # auth-shaped fail WITH a token already resolved is a different class ("the
+                # credential itself is invalid/revoked"), handled by its own call site.
+                if token is None and detail_looks_like_auth_failure(str(exc)):
+                    raise BootPointerError(
+                        _stage0_auth_hint(git_ref.url, secrets_root)
+                    ) from exc
+                raise
             listing = _git(["-C", str(clone), "ls-tree", "-r", "--name-only", "HEAD"], env)
             boot_paths = [line for line in listing.stdout.decode().splitlines() if _RECORD_IN_ARTIFACT.match(line)]
             available = sorted(_RECORD_IN_ARTIFACT.match(p).group("name") for p in boot_paths)  # type: ignore[union-attr]

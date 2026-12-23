@@ -184,3 +184,83 @@ class TestTagDriftIsReportedNotBlocking:
         assert calls == [URL, other_forge]
         assert _flaws(records) == []
         assert len([r for r in records if r.levelno == logging.WARNING]) == 3
+
+
+@pytest.mark.spec("req-boot-bootstrap-install-commit-pin")
+class TestAuthShapedUnobservableEscalates:
+    """tap#2115: a pin check that failed auth on a source whose install entry declared no
+    credential is a different signal from an offline forge — the install step would die the same
+    way a moment later with the same bare uv/git stderr, so escalate here with an actionable
+    message naming the slug, URL and the two edits that fix it."""
+
+    _AUTH_DETAIL = "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+
+    def test_auth_shaped_without_declared_credential_aborts_with_actionable_message(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            preboot, "check_pin", lambda *a, **k: TagCheck(TAG_NOT_OBSERVABLE, detail=self._AUTH_DETAIL)
+        )
+        with pytest.raises(preboot.PrebootError) as info:
+            preboot._check_git_pin(_entry(commit=COMMIT), None, {})
+        message = str(info.value)
+        assert "widget" in message and URL in message  # slug + URL
+        assert '"credential"' in message  # the record edit
+        assert "~/tap-secrets/" in message  # the host edit
+        assert "ls-remote" in message  # the one-liner probe
+        assert "PRIVATE" in message and "PUBLIC" in message  # names both outcomes
+
+    def test_auth_shaped_with_declared_credential_does_not_escalate(
+        self, monkeypatch: pytest.MonkeyPatch, records: list[logging.LogRecord]
+    ) -> None:
+        """When a credential WAS declared and the install-credential preflight resolved it, an
+        auth failure here means the credential itself is invalid or revoked — a different class
+        the operator reaches for via /provision-secrets, not an escalation at this site."""
+        from tap.plugin_source_auth import GitCredential
+
+        cred = GitCredential(host="github.com", username="x", token="ghp_x" * 7)
+        monkeypatch.setattr(
+            preboot, "check_pin", lambda *a, **k: TagCheck(TAG_NOT_OBSERVABLE, detail=self._AUTH_DETAIL)
+        )
+        preboot._check_git_pin(_entry(commit=COMMIT, credential="declared"), cred, {})
+        warnings = [r for r in records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1 and "could not verify" in warnings[0].getMessage()
+
+    def test_non_auth_unobservable_without_credential_still_only_warns(
+        self, monkeypatch: pytest.MonkeyPatch, records: list[logging.LogRecord]
+    ) -> None:
+        """A forge-down / network-timeout fail is NOT auth-shaped — it stays a warning, because
+        a forge outage must not turn into a hard abort (tap#512 ruling preserved)."""
+        monkeypatch.setattr(preboot, "check_pin", lambda *a, **k: TagCheck(TAG_NOT_OBSERVABLE, detail="timed out"))
+        preboot._check_git_pin(_entry(commit=COMMIT), None, {})  # no raise
+        warnings = [r for r in records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+
+    @pytest.mark.parametrize(
+        "sig",
+        [
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+            "fatal: Authentication failed for 'https://github.com/foo/bar'",
+            "remote: Invalid username or token. Password authentication is not supported for Git operations.",
+            "HTTP 401",
+            "401 Unauthorized",
+            "FATAL: COULD NOT READ USERNAME ...",  # case-insensitive
+        ],
+    )
+    def test_auth_signatures_recognised(self, sig: str) -> None:
+        assert preboot.detail_looks_like_auth_failure(sig)
+
+    @pytest.mark.parametrize(
+        "non_auth",
+        [
+            "timed out",
+            "Could not resolve host: github.com",
+            "offline",
+            "skipped: github.com did not answer earlier this boot (timed out)",
+            "remote: Repository not found.",  # 404 ambiguous, excluded by design
+            "",
+            None,
+        ],
+    )
+    def test_non_auth_signatures_not_recognised(self, non_auth: str | None) -> None:
+        assert not preboot.detail_looks_like_auth_failure(non_auth)
