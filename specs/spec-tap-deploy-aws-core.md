@@ -3,7 +3,8 @@
 The single-instance AWS deployment's specs live in
 [unified-systems-com/tap-deploy-aws](https://github.com/unified-systems-com/tap-deploy-aws/tree/main/specs)
 since 2026-12-23 (Q16; Issue# 2109 - tap), as that repository's canon. The six requirements here stay in
-tap because TAP's own code and tests implement them. They moved here unchanged from
+tap because TAP's own code cites them, and for four of them its tests too
+(`boot-record`, `runtime`, `secrets`, `tls-edge`). They moved here unchanged from
 `spec-tap-deploy-aws.md` and `spec-tap-deploy-aws-host.md`; only link targets changed, and their
 identifiers are unchanged.
 
@@ -46,7 +47,7 @@ chain and a passphrase-encrypted PKCS#8 key, and the feature is offered in GovCl
 certificates are not renewed onto the instance: ACM renews, and the box must export again. ACM for
 Nitro Enclaves remains the other road to an ACM key on an instance, but it rewrites a host nginx or
 Apache configuration and does not fit a terminator that runs in a container. Sources are in
-Development.
+[Development](https://github.com/unified-systems-com/tap-deploy-aws/blob/main/specs/spec-tap-deploy-aws.md#development).
 
 **The recommended way in: an internal ALB (ruled 2026-12-02; `ingress` may make it public, 2026-12-07).** For a box on an internal VPC, the
 Terraform module creates an ALB in two of the customer's subnets, internal-scheme unless `ingress` declares
@@ -348,7 +349,8 @@ named ways and no others:
 containers**. Today there is one, `web`, which runs gunicorn and the Steady Queue supervisor side by
 side (`docker/entrypoint.sh`). Splitting the queue workers and the scheduler into their own containers
 from the same image is `tap#632`, the next build after `tap#1348` (ruled 2026-12-02). So that the split
-needs no rework here, every rule in this spec that stops, starts, updates, fences, rolls back or
+needs no rework here, every rule in this spec, and in the host spec in tap-deploy-aws
+([`spec-tap-deploy-aws-host.md`](https://github.com/unified-systems-com/tap-deploy-aws/blob/main/specs/spec-tap-deploy-aws-host.md)), that stops, starts, updates, fences, rolls back or
 restore-tests `web` applies to **every app container**: they all run the same release digest, stop
 together before `db`, and start together after it. No step stops some of them while another keeps
 writing. The edge is not an app container. It holds no database connection, and it keeps serving the
