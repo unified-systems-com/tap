@@ -636,7 +636,7 @@ def test_a_replace_killed_between_the_renames_recovers_the_old_pair(tmp_path: Pa
     name = f"tap-backup-{GRID_ID}-20261222T000000Z"
     out = backup.Output(tmp_path, name)
     out.staging.mkdir()
-    (out.staging / backup.STAGING_MARKER).write_text(name)
+    (out.staging / backup.STAGING_MARKER).write_text(f"{name}\n{backup.PHASE_SIDECAR}\n")
     out.previous(out.archive).write_bytes(b"old archive")
     out.previous(out.sidecar).write_bytes(b"old digest")
     out.sidecar.write_bytes(b"new digest")
@@ -652,7 +652,7 @@ def test_a_replace_killed_after_publishing_drops_the_old_pair(tmp_path: Path) ->
     name = f"tap-backup-{GRID_ID}-20261222T000000Z"
     out = backup.Output(tmp_path, name)
     out.staging.mkdir()
-    (out.staging / backup.STAGING_MARKER).write_text(name)
+    (out.staging / backup.STAGING_MARKER).write_text(f"{name}\n{backup.PHASE_SIDECAR}\n")
     out.previous(out.archive).write_bytes(b"old archive")
     out.previous(out.sidecar).write_bytes(b"old digest")
     out.archive.write_bytes(b"new archive")
@@ -945,7 +945,7 @@ def test_a_kill_while_recovery_puts_the_pair_back_keeps_the_old_digest(
     name = f"tap-backup-{GRID_ID}-20261222T000000Z"
     out = backup.Output(tmp_path, name)
     out.staging.mkdir()
-    (out.staging / backup.STAGING_MARKER).write_text(name)
+    (out.staging / backup.STAGING_MARKER).write_text(f"{name}\n{backup.PHASE_SIDECAR}\n")
     out.previous(out.archive).write_bytes(b"old archive")
     out.previous(out.sidecar).write_bytes(b"old digest")
     out.sidecar.write_bytes(b"new digest, archive never arrived")
@@ -1034,11 +1034,7 @@ def test_a_replace_stopped_between_its_two_moves_keeps_the_old_digest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Stopped after the old archive moved aside, before the old digest did: both old files survive."""
-    name = f"tap-backup-{GRID_ID}-20261222T000000Z"
-    out = backup.Output(tmp_path, name)
-    out.archive.write_bytes(b"old archive")
-    out.sidecar.write_bytes(b"old digest")
-    out.partial(out.archive).write_bytes(b"new archive")
+    out = _replace_scene(tmp_path)
     real_rename = Path.rename
 
     def stopped_at_the_digest(self: Path, target: Any) -> Any:
@@ -1050,3 +1046,111 @@ def test_a_replace_stopped_between_its_two_moves_keeps_the_old_digest(
     with pytest.raises(KeyboardInterrupt):
         backup.publish(out, replace=True, digest_doc=b"new digest")
     assert (out.archive.read_bytes(), out.sidecar.read_bytes()) == (b"old archive", b"old digest")
+
+
+def _replace_scene(tmp_path: Path, *, old_digest: bool = True) -> backup.Output:
+    name = f"tap-backup-{GRID_ID}-20261222T000000Z"
+    out = backup.Output(tmp_path, name)
+    out.staging.mkdir()
+    (out.staging / backup.STAGING_MARKER).write_text(name + "\n")
+    out.archive.write_bytes(b"old archive")
+    if old_digest:
+        out.sidecar.write_bytes(b"old digest")
+    out.partial(out.archive).write_bytes(b"new archive")
+    return out
+
+
+@pytest.mark.spec("req-tap-backup-output-4")
+def test_a_replace_stopped_just_after_moving_the_old_digest_puts_it_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stopped after the old digest's rename completed but before it was recorded: both old files return."""
+    out = _replace_scene(tmp_path)
+    real_rename = Path.rename
+
+    def stopped_after(self: Path, target: Any) -> Any:
+        done = real_rename(self, target)
+        if self == out.sidecar and Path(target) == out.previous(out.sidecar):
+            raise KeyboardInterrupt
+        return done
+
+    monkeypatch.setattr(Path, "rename", stopped_after)
+    with pytest.raises(KeyboardInterrupt):
+        backup.publish(out, replace=True, digest_doc=b"new digest")
+    assert (out.archive.read_bytes(), out.sidecar.read_bytes()) == (b"old archive", b"old digest")
+    assert not out.previous(out.archive).exists() and not out.previous(out.sidecar).exists()
+
+
+@pytest.mark.spec("req-tap-backup-output-4")
+def test_replacing_an_archive_that_had_no_digest_never_pairs_it_with_the_new_one(tmp_path: Path) -> None:
+    out = _replace_scene(tmp_path, old_digest=False)
+    with pytest.raises(backup.BackupError, match="archive-rename"):
+        backup.publish(out, replace=True, digest_doc=b"new digest", fail_at="archive-rename")
+    assert out.archive.read_bytes() == b"old archive"
+    assert not out.sidecar.exists()
+
+
+@pytest.mark.spec("req-tap-backup-output-4")
+def test_a_stale_previous_digest_never_costs_the_live_one(tmp_path: Path) -> None:
+    """A .previous digest left by something else is not a sign this call published the final one."""
+    out = _replace_scene(tmp_path, old_digest=False)
+    out.sidecar.write_bytes(b"old digest")
+    out.previous(out.sidecar).write_bytes(b"stale digest")
+    with pytest.raises(backup.BackupError, match="sidecar-rename"):
+        backup.publish(out, replace=False, digest_doc=b"new digest", fail_at="sidecar-rename")
+    assert (out.archive.read_bytes(), out.sidecar.read_bytes()) == (b"old archive", b"old digest")
+
+
+def _recover_after_kill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, out: backup.Output, at: str) -> None:
+    """Run publish() until the rename ``at`` has happened, then die as a SIGKILL would: no rollback."""
+    real_rename = Path.rename
+
+    class Killed(BaseException):
+        pass
+
+    def killed(self: Path, target: Any) -> Any:
+        done = real_rename(self, target)
+        if Path(target) == getattr(out, at):
+            raise Killed
+        return done
+
+    monkeypatch.setattr(Path, "rename", killed)
+    monkeypatch.setattr(Path, "unlink", lambda *_a, **_k: (_ for _ in ()).throw(Killed()))  # no rollback runs
+    with pytest.raises(Killed):
+        backup.publish(out, replace=True, digest_doc=b"new digest")
+    monkeypatch.undo()
+    backup.prepare_output(tmp_path)
+
+
+@pytest.mark.spec("req-tap-backup-output-4")
+def test_recovery_after_a_kill_never_pairs_a_digestless_archive_with_the_new_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Old archive, no old digest, killed once the new digest is under its final name."""
+    out = _replace_scene(tmp_path, old_digest=False)
+    _recover_after_kill(tmp_path, monkeypatch, out, "sidecar")
+    assert out.archive.read_bytes() == b"old archive"
+    assert _left(tmp_path) == [out.archive.name]
+
+
+@pytest.mark.spec("req-tap-backup-output-4")
+def test_recovery_keeps_the_live_digest_beside_a_stale_previous_one(tmp_path: Path) -> None:
+    """Killed after moving the old archive aside, with a stale .previous digest about: the old pair returns."""
+    out = _replace_scene(tmp_path)
+    out.archive.rename(out.previous(out.archive))
+    out.previous(out.sidecar).write_bytes(b"stale digest")
+    backup.prepare_output(tmp_path)
+    assert (out.archive.read_bytes(), out.sidecar.read_bytes()) == (b"old archive", b"old digest")
+
+
+@pytest.mark.spec("req-tap-backup-output-4")
+def test_recovery_removes_the_digest_of_a_first_capture_that_never_arrived(tmp_path: Path) -> None:
+    """A first capture killed between its two renames: no orphan digest survives (was mop-up 1a)."""
+    name = f"tap-backup-{GRID_ID}-20261222T000000Z"
+    out = backup.Output(tmp_path, name)
+    out.staging.mkdir()
+    (out.staging / backup.STAGING_MARKER).write_text(f"{name}\n{backup.PHASE_SIDECAR}\n")
+    out.sidecar.write_bytes(b"new digest")
+    out.partial(out.archive).write_bytes(b"new archive")
+    backup.prepare_output(tmp_path)
+    assert _left(tmp_path) == []
