@@ -96,7 +96,7 @@ def test_the_contributor_road_never_pushes_to_the_repository_or_merges(tmp_path:
     assert "gh pr merge" not in road
     assert "--disable-auto" not in road
     assert "git push --atomic" not in road
-    assert "tap-fork" in road
+    assert 'git push "$FORK_URL"' in road
     assert '--head "$LOGIN:$BRANCH"' in road
 
 
@@ -150,8 +150,8 @@ def test_a_rerun_that_is_not_a_fast_forward_is_refused_with_a_one_step_recovery(
     """Round 1 (tap#2120): a refused push overwrites nothing and names one copy-pasteable step for a robot to take."""
     start = PROMOTE.index("contributor_road() {")
     road = PROMOTE[start : PROMOTE.index("\n}\n", start)]
-    assert "git push tap-fork" in road and "--force" not in road
-    assert 'git branch -m \\"$BRANCH-$(git rev-parse --short HEAD)\\" && scripts/promote-to-main.sh' in road
+    assert 'git push "$FORK_URL"' in road and "--force" not in road
+    assert 'git branch -m $RECOVER_QUOTED && scripts/promote-to-main.sh' in road
 
 
 @pytest.mark.spec("req-dev-multisession-promote-script-4b")
@@ -159,7 +159,7 @@ def test_the_fork_must_be_a_fork_of_this_repository_before_anything_is_pushed() 
     start = PROMOTE.index("contributor_road() {")
     road = PROMOTE[start : PROMOTE.index("\n}\n", start)]
     assert "isFork,parent" in road and "not a fork of" in road
-    assert road.index("isFork,parent") < road.index("git push tap-fork")
+    assert road.index("isFork,parent") < road.index('git push "$FORK_URL"')
 
 
 @pytest.mark.spec("req-dev-multisession-promote-script-4b")
@@ -183,3 +183,51 @@ def test_the_derived_body_is_published_before_the_advisory_lane_runs() -> None:
 def test_the_contributor_dry_run_names_the_contributor_steps_not_the_maintainers() -> None:
     assert 'if [[ "$ROAD" == "contributor" ]]; then' in PROMOTE
     assert "nothing is pushed to this repository and no auto-merge is armed" in PROMOTE
+
+
+@pytest.mark.spec("req-dev-multisession-promote-script-4b")
+def test_the_recovery_line_quotes_the_new_branch_name() -> None:
+    """Round 2 (tap#2120): git allows $ and ; in branch names, so the printed recovery line quotes the name with %q."""
+    start = PROMOTE.index("contributor_road() {")
+    road = PROMOTE[start : PROMOTE.index("\n}\n", start)]
+    assert "printf -v RECOVER_QUOTED '%q'" in road
+    assert "git branch -m $RECOVER_QUOTED" in road
+
+
+@pytest.mark.spec("req-dev-multisession-promote-script-4b")
+def test_the_contributor_road_pushes_to_the_verified_url_with_no_named_remote() -> None:
+    start = PROMOTE.index("contributor_road() {")
+    road = PROMOTE[start : PROMOTE.index("\n}\n", start)]
+    assert 'git push "$FORK_URL" "$BRANCH:$BRANCH"' in road
+    assert "git remote set-url tap-fork" not in road
+
+
+@pytest.mark.spec("req-dev-multisession-promote-script-4b")
+def test_the_fork_pr_lookup_is_scoped_to_main() -> None:
+    start = PROMOTE.index("contributor_road() {")
+    road = PROMOTE[start : PROMOTE.index("\n}\n", start)]
+    assert '--head "$BRANCH" --base main' in road
+
+
+@pytest.mark.spec("req-dev-multisession-promote-script-4b")
+def test_a_remote_with_a_pushurl_is_not_used_by_the_push(tmp_path: Path) -> None:
+    """Round 2 (tap#2120): the push goes to the verified URL. A named remote whose pushurl points elsewhere must not
+    receive it. This runs the same push shape the road uses, against real repositories."""
+    verified = tmp_path / "verified-fork.git"
+    elsewhere = tmp_path / "elsewhere.git"
+    for bare in (verified, elsewhere):
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    git = ["git", "-C", str(clone)]
+    subprocess.run([*git, "config", "user.email", "t@example.invalid"], check=True)
+    subprocess.run([*git, "config", "user.name", "t"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    subprocess.run([*git, "remote", "add", "tap-fork", str(verified)], check=True)
+    subprocess.run([*git, "config", "remote.tap-fork.pushurl", str(elsewhere)], check=True)
+    # The road's push: the verified URL, not the named remote.
+    subprocess.run([*git, "push", "-q", str(verified), "HEAD:session/x"], check=True)
+    head_in_verified = subprocess.run(["git", "-C", str(verified), "rev-parse", "--verify", "-q", "session/x"], capture_output=True, text=True)
+    head_in_elsewhere = subprocess.run(["git", "-C", str(elsewhere), "rev-parse", "--verify", "-q", "session/x"], capture_output=True, text=True)
+    assert head_in_verified.returncode == 0
+    assert head_in_elsewhere.returncode != 0, "a pushurl on a named remote must not receive the road's push"

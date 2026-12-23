@@ -358,17 +358,16 @@ contributor_road() {
   [[ "$FORK_INFO" == "true $UPSTREAM" ]] \
     || fail "$FORK exists but is not a fork of $UPSTREAM ($FORK_INFO). Nothing was pushed. Rename or remove that repository, then re-run."
   FORK_URL="https://github.com/$FORK.git"
-  if git remote get-url tap-fork >/dev/null 2>&1; then
-    git remote set-url tap-fork "$FORK_URL"
-  else
-    git remote add tap-fork "$FORK_URL"
-  fi
 
-  # A plain push, never a force: a rerun that is not a fast-forward is refused, and nothing on the fork is overwritten.
+  # A plain push, never a force, straight to the verified URL (no named remote, so no pushurl can redirect it): a rerun
+  # that is not a fast-forward is refused, and nothing on the fork is overwritten. The recovery line quotes the new name
+  # (git allows $ and ; in branch names), so a pasted line cannot run anything it did not name.
   info "Pushing $BRANCH to your fork ($FORK) ..."
-  PUSH_OUT="$(git push tap-fork "$BRANCH:$BRANCH" 2>&1)" || {
+  PUSH_OUT="$(git push "$FORK_URL" "$BRANCH:$BRANCH" 2>&1)" || {
     printf '%s\n' "$PUSH_OUT" >&2
-    fail "The push of $BRANCH to $FORK was refused (not a fast-forward, or the branch already differs there). Nothing was overwritten. To recover in one step, push this commit under a new branch name and run the promote from it: git branch -m \"$BRANCH-$(git rev-parse --short HEAD)\" && scripts/promote-to-main.sh"
+    RECOVER_NAME="$BRANCH-$(git rev-parse --short HEAD)"
+    printf -v RECOVER_QUOTED '%q' "$RECOVER_NAME"
+    fail "The push of $BRANCH to $FORK was refused (not a fast-forward, or the branch already differs there). Nothing was overwritten. To recover in one step, push this commit under a new branch name and run the promote from it: git branch -m $RECOVER_QUOTED && scripts/promote-to-main.sh"
   }
 
   # The derived body, with the fork marker, published now and again once the advisory lane has reported.
@@ -384,7 +383,7 @@ contributor_road() {
 
   # Our own fork's PR for this branch, never another fork's branch of the same name (the tap#934 rule, per owner).
   fork_pr_number() {
-    gh pr list --repo "$UPSTREAM" --head "$BRANCH" --state open --json number,isCrossRepository,headRepositoryOwner \
+    gh pr list --repo "$UPSTREAM" --head "$BRANCH" --base main --state open --json number,isCrossRepository,headRepositoryOwner \
       -q "[.[] | select(.isCrossRepository == true and .headRepositoryOwner.login == \"$LOGIN\")][0].number" 2>/dev/null || true
   }
   PR_NUM="$(fork_pr_number)"
