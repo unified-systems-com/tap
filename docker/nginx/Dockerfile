@@ -1,7 +1,7 @@
 # TAP edge image (`tap-nginx`) — minimal Wolfi + open-source nginx + the self-built OpenSSL FIPS
 # provider (version pinned, and its CMVP status derived, in docker/build-openssl-fips.sh — D17).
 #
-# The TLS edge for the single-box AWS deployment (specs/spec-tap-deploy-aws.md § "The TLS Edge
+# The TLS edge for the single-box AWS deployment (specs/spec-tap-deploy-aws-core.md § "The TLS Edge
 # (`tap-nginx`)", req-tap-aws-tls-edge): a buffering terminator in front of gunicorn, so a slow
 # client holds an nginx connection rather than a sync worker. Ruled 2026-12-02 (D2): open-source
 # nginx on the SAME digest-pinned Wolfi base, the SAME `ossl-builder` stage and the SAME activation

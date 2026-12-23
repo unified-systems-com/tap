@@ -84,7 +84,7 @@ def _signed_in(request: HttpRequest) -> bool:
 class UploadGateHandler(FileUploadHandler):
     """First upload handler: refuse a file part before any later handler stores a byte of it.
 
-    TAP-IMPLEMENTS: req-tap-serving-upload-gate@829dfdfdbb4e/9a334c6728c1 (enforcement) — the one place a
+    TAP-IMPLEMENTS: req-tap-serving-upload-gate@a0fde8658b84/9a334c6728c1 (enforcement) — the one place a
     multipart file part is admitted or refused.
     """
 

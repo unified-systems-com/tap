@@ -1610,7 +1610,7 @@ for the client address:
   `client_ip` chose. (Readers in the tree today: allauth's own, held off above; django-ninja's
   throttle `get_ident`, which TAP does not use; gunicorn, which never reads it for the peer.)
 
-The single box (`spec-tap-deploy-aws.md`) has one proxy TAP sees: `tap-nginx`, which resolves the
+The single box (`spec-tap-deploy-aws.md` in unified-systems-com/tap-deploy-aws) has one proxy TAP sees: `tap-nginx`, which resolves the
 ALB's `X-Forwarded-For` itself (`real_ip_header`, `set_real_ip_from` the ALB subnets) and replaces the
 header with one entry, `$remote_addr`. Its count is therefore 1, with `TAP_TRUSTED_PROXY_IPS` naming
 `tap-nginx`'s address.
@@ -1881,7 +1881,7 @@ behave as before.
 default limits the non-file field data it keeps, not the total bytes it reads from a multipart
 body, so neither the gate nor that setting is a whole-request size limit. A whole-body ceiling
 belongs to a proxy in front of the artifact (the single box's edge sets one,
-[`req-tap-aws-tls-edge`](spec-tap-deploy-aws-host.md#the-tls-edge-tap-nginx)) and is not set here. A Django Ninja route
+[`req-tap-aws-tls-edge`](spec-tap-deploy-aws-core.md#the-tls-edge-tap-nginx)) and is not set here. A Django Ninja route
 resolves to Ninja's dispatcher rather than the operation function, so an upload operation on the API
 would need its opt-in carried to the dispatcher; none exists.
 

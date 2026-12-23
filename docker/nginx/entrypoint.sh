@@ -1,7 +1,7 @@
 #!/bin/sh
 # tap-nginx entrypoint: validate the declared settings, mint this start's key and certificate,
 # render nginx.conf, and exec nginx in the foreground (docker/nginx/Dockerfile;
-# specs/spec-tap-deploy-aws.md § "The TLS Edge (`tap-nginx`)", req-tap-aws-tls-edge).
+# specs/spec-tap-deploy-aws-core.md § "The TLS Edge (`tap-nginx`)", req-tap-aws-tls-edge).
 #
 # Runs entirely as the image's unprivileged user (uid 101, `USER` in the Dockerfile): nothing here
 # or in nginx runs as root, so the key it mints is that user's, and the TLS directory and

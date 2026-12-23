@@ -1,12 +1,11 @@
 <!-- GENERATED TRACEABILITY FRAGMENT — manage.py guards --sync-accounting / --sync-evidence; do not hand-edit -->
 
-# `specs/spec-tap-deploy-aws-host.md`
+# `specs/spec-tap-deploy-aws-core.md`
 
 | Bucket | Count |
 | --- | ---: |
 | mapped | 4 |
-| unbuilt | 20 |
-| retired | 2 |
+| unbuilt | 2 |
 | 0-ACID (payable) | 0 |
 
 ## Evidence

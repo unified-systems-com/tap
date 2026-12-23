@@ -776,7 +776,7 @@ class TrustedProxy:
 def trusted_proxy() -> TrustedProxy | None:
     """The trusted-proxy declaration, or None when no proxy is trusted.
 
-    TAP-IMPLEMENTS: req-tap-serving-proxy@fbc7d555460a/26e55bb8b687 (derivation) — the one place the trusted proxy is
+    TAP-IMPLEMENTS: req-tap-serving-proxy@ce4ec05639f4/26e55bb8b687 (derivation) — the one place the trusted proxy is
         decided; gunicorn's `secure_scheme_headers`/`forwarded_allow_ips` and Django's
         `SECURE_PROXY_SSL_HEADER` plus its peer check all read this.
 

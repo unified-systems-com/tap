@@ -1065,7 +1065,7 @@ Not built yet, and nothing above may be read as covering it:
 
 A run has two kinds of work that can go in parallel. It **fetches** from a vendor, and it **imports** what it fetched into the grid. They need different tools, and they have different owners.
 
-Fetch waits on the network and on the vendor's limits. Threads suit it, and the plugin owns it, because the plugin owns its transport: core ships no transports (ruled 2026-11-25; stated in `specs/spec-tap-deploy-aws.md`).
+Fetch waits on the network and on the vendor's limits. Threads suit it, and the plugin owns it, because the plugin owns its transport: core ships no transports (ruled 2026-11-25; stated in `specs/spec-tap-deploy-aws.md` in unified-systems-com/tap-deploy-aws).
 
 Import is mostly Python running on the CPU. Measured on a synthetic tenable run (make-it-fast T22, 2026-12-04):
 - 7.7 ms per envelope, linear in batch size;
