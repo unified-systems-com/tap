@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from tap import preboot
-from tap.git_pin import TAG_MATCHES, TAG_MISSING, TAG_MOVED, TAG_NOT_OBSERVABLE, TagCheck
+from tap.git_pin import TAG_MATCHES, TAG_MISSING, TAG_MOVED, TAG_NOT_OBSERVABLE, TagCheck, detail_looks_like_auth_failure
 
 URL = "https://forge.example/org/tap-plugin-widget"
 COMMIT = "3356301e676094523943f2bbb055be501a6b42d6"
@@ -248,7 +248,7 @@ class TestAuthShapedUnobservableEscalates:
         ],
     )
     def test_auth_signatures_recognised(self, sig: str) -> None:
-        assert preboot.detail_looks_like_auth_failure(sig)
+        assert detail_looks_like_auth_failure(sig)
 
     @pytest.mark.parametrize(
         "non_auth",
@@ -263,4 +263,4 @@ class TestAuthShapedUnobservableEscalates:
         ],
     )
     def test_non_auth_signatures_not_recognised(self, non_auth: str | None) -> None:
-        assert not preboot.detail_looks_like_auth_failure(non_auth)
+        assert not detail_looks_like_auth_failure(non_auth)
