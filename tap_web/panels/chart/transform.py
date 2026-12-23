@@ -328,8 +328,130 @@ def build_tree(rows: list[dict[str, Any]], config: dict[str, Any]) -> tuple[list
     return render(root), unusable
 
 
+#: The value labels the panel adds to bar series (req-web-panels-chart-value-labels). Each name is the base of a
+#: dataset dimension the panel adds; `_free_dim` lengthens one a row already uses, so a Search's own field is kept.
+LABEL_DIM = "_label_{n}"
+TOTAL_DIM = "_total_{n}"
+ZERO_DIM = "_zero"
+#: What the total's series takes from its stack's first member, so it sits on the same axes and in the same slot.
+_TOTAL_INHERITS = ("xAxisIndex", "yAxisIndex", "barWidth", "barMaxWidth", "barMinWidth", "barGap", "barCategoryGap")
+
+
+def _free_dim(base: str, dims: list[str], source: list[dict[str, Any]]) -> str:
+    """``base``, lengthened with underscores until no dimension and no row uses it."""
+    dim = base
+    while dim in dims or any(dim in row for row in source):
+        dim += "_"
+    return dim
+
+
+def _number_text(n: float | int | None) -> str:
+    """A bar's number as its label: grouped digits, at most two decimals; nothing for no value and for zero."""
+    if n is None or n == 0:
+        return ""
+    if isinstance(n, int) or float(n).is_integer():
+        return f"{int(n):,}"
+    return f"{n:,.2f}".rstrip("0").rstrip(".")
+
+
+def add_bar_value_labels(option: dict[str, Any]) -> None:
+    """Give every bar its number: an unstacked bar its own value, a stack its total above the stack.
+
+    A series that sets its own ``label`` or is ``silent`` is left alone, and so is a stack with such a
+    member. The text is computed here and read from the dataset by a template (``{@dim}``), so a zero or
+    absent value draws no label. The total of a stack is carried by one more bar series of height zero on
+    the same stack: nameless, silent and out of the tooltip.
+    """
+    dataset = option.get("dataset")
+    series = option.get("series")
+    if not isinstance(dataset, dict) or not isinstance(dataset.get("source"), list):
+        return
+    if isinstance(series, dict):
+        series = option["series"] = [series]
+    if not isinstance(series, list):
+        return
+    category_on_y = _axis_type(option, "yAxis") in ("category", "time") and _axis_type(option, "xAxis") not in (
+        "category",
+        "time",
+    )
+    cat_axis, val_axis = ("y", "x") if category_on_y else ("x", "y")
+    position = "right" if category_on_y else "top"
+
+    def value_field(one: Any) -> str | None:
+        if not isinstance(one, dict) or "data" in one:  # inline data is what ECharts draws, not the dataset
+            return None
+        enc = one.get("encode")
+        field_name = enc.get(val_axis) if isinstance(enc, dict) else None
+        return field_name if isinstance(field_name, str) else None
+
+    # Every bar series takes part in the grouping, so one that draws inline data can still opt its stack out.
+    bars = [one for one in series if isinstance(one, dict) and one.get("type") == "bar"]
+    groups: list[list[dict[str, Any]]] = []
+    by_stack: dict[str, list[dict[str, Any]]] = {}
+    for one in bars:
+        stack = one.get("stack")
+        if isinstance(stack, str) and stack:
+            if stack not in by_stack:
+                by_stack[stack] = []
+                groups.append(by_stack[stack])
+            by_stack[stack].append(one)
+        else:
+            groups.append([one])
+    source, dims = dataset["source"], dataset.setdefault("dimensions", [])
+    added: list[dict[str, Any]] = []
+    zero_dim: str | None = None
+    for n, members in enumerate(groups):
+        if any("label" in one or one.get("silent") is True or not value_field(one) for one in members):
+            continue
+        fields = [value_field(one) for one in members]
+        dim = _free_dim((LABEL_DIM if len(members) == 1 else TOTAL_DIM).format(n=n), dims, source)
+        for row in source:
+            values = [to_number(row.get(f)) for f in fields]
+            present = [v for v in values if v is not None]
+            row[dim] = _number_text(sum(present) if present else None)
+        dims.append(dim)
+        label = {"show": True, "position": position, "formatter": "{@" + dim + "}"}
+        if len(members) == 1:
+            members[0]["label"] = label
+            members[0].setdefault("labelLayout", {"hideOverlap": True})
+            continue
+        if zero_dim is None:
+            zero_dim = _free_dim(ZERO_DIM, dims, source)
+            dims.append(zero_dim)
+            for row in source:
+                row[zero_dim] = 0
+        first_encode = members[0]["encode"]
+        added.append(
+            {
+                **{key: copy.deepcopy(members[0][key]) for key in _TOTAL_INHERITS if key in members[0]},
+                "type": "bar",
+                "stack": members[0]["stack"],
+                "name": "",
+                "silent": True,
+                "legendHoverLink": False,
+                "tooltip": {"show": False},
+                "emphasis": {"disabled": True},
+                "encode": {cat_axis: first_encode.get(cat_axis), val_axis: zero_dim},
+                "label": label,
+                "labelLayout": {"hideOverlap": True},
+            }
+        )
+    series.extend(added)
+
+
+def _finish(built: Built, config: dict[str, Any]) -> Built:
+    if config.get("bar_value_labels", True):
+        add_bar_value_labels(built.option)
+    return built
+
+
 def build_option(rows: list[dict[str, Any]], config: dict[str, Any]) -> Built:
     """Rows (already coerced, sorted, capped) and config -> the final option the browser draws."""
+    return _finish(_build_option(rows, config), config)
+
+
+def _build_option(rows: list[dict[str, Any]], config: dict[str, Any]) -> Built:
+    """The option before the panel's own additions."""
     option = copy.deepcopy(config["option"])
     if config.get("series_by"):
         return pivot(rows, option, config)
@@ -349,7 +471,7 @@ def build_option(rows: list[dict[str, Any]], config: dict[str, Any]) -> Built:
     for row in rows:
         dims.extend(k for k in row if k not in dims)
     urls = row_urls(rows, config)
-    source = [{**row, URL_KEY: url} if url else row for row, url in zip(labelled, urls, strict=True)]
+    source = [{**row, URL_KEY: url} if url else dict(row) for row, url in zip(labelled, urls, strict=True)]
     option["dataset"] = {"dimensions": dims, "source": source}
     if any(urls):
         mark_clickable(option)

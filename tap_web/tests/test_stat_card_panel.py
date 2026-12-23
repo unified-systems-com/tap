@@ -331,6 +331,46 @@ class TestBuildCards:
         assert build_cards([{"n": 1}], {"value_field": "n", "tone": "muted"})[0]["tone_label"] == ""
 
 
+class TestPerRowFigureLink:
+    """req-web-stdpanel-statcards-format-10: `value_link_field` names the row field the figure links to."""
+
+    CONFIG = {"value_field": "n", "value_formatter": "integer", "value_link_field": "url"}
+
+    @pytest.mark.spec("req-web-stdpanel-statcards-format-10")
+    def test_each_card_links_its_formatted_figure_to_its_own_row_address(self):
+        rows = [{"n": 1200, "url": "/reports?only=overdue"}, {"n": 3, "url": "https://example.com/x"}]
+        first, second = (card["value"] for card in build_cards(rows, self.CONFIG))
+        assert first == {"kind": "link", "text": "1,200", "href": "/reports?only=overdue", "same_origin": True}
+        assert second["href"] == "https://example.com/x" and second["same_origin"] is False
+
+    @pytest.mark.spec("req-web-stdpanel-statcards-format-10")
+    @pytest.mark.parametrize(
+        "url",
+        [None, "", "//evil.example", "javascript:alert(1)", 7, "/\\evil.example", "/\t/evil.example", "/\nevil.example",
+         " javascript:alert(1)", "/a b"],
+    )  # fmt: skip
+    def test_no_address_or_an_unsafe_one_leaves_plain_text(self, url):
+        [card] = build_cards([{"n": 5, "url": url}], self.CONFIG)
+        assert card["value"] == {"kind": "text", "text": "5"}
+        assert build_cards([{"n": 5}], self.CONFIG)[0]["value"]["kind"] == "text"
+
+    @pytest.mark.spec("req-web-stdpanel-statcards-format-10")
+    def test_a_date_time_or_age_figure_is_left_as_it_is(self):
+        for formatter in ("datetime", "age"):
+            config = {"value_field": "at", "value_formatter": formatter, "value_link_field": "url"}
+            [card] = build_cards([{"at": "2026-01-01T00:00:00Z", "url": "/reports"}], config)
+            assert card["value"]["kind"] in ("time", "age") and "href" not in card["value"]
+
+    @pytest.mark.spec("req-web-stdpanel-statcards-format-10")
+    def test_a_same_origin_link_opens_in_the_same_tab(self):
+        from django.template.loader import render_to_string
+
+        cell = {"kind": "link", "text": "5", "href": "/x", "same_origin": True}
+        assert "target=" not in render_to_string("tap_web/panels/_stat_card_cell.html", {"cell": cell})
+        outside = {"kind": "link", "text": "5", "href": "https://example.com/x"}
+        assert 'target="_blank"' in render_to_string("tap_web/panels/_stat_card_cell.html", {"cell": outside})
+
+
 class TestZeroToneAndToneText:
     """`zero_tone` and `tone_text` (req-web-stdpanel-statcards-card-6, -card-7): panel config, not a per-card hardcode."""
 
