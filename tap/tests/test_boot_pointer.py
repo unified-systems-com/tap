@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -575,7 +576,7 @@ class TestStage0AuthShapedCloneFailureEscalates:
     def _run(self, tmp_path, monkeypatch, *, credential: str | None = None, secrets_root: Path | None = None):
         def fake_git(args: list[str], env: dict[str, str]) -> Any:
             if args[0] == "version":
-                return subprocess.CompletedProcess(args, 0, stdout=b"git version 2.43.0", stderr=b"")
+                return SimpleNamespace(args=args, returncode=0, stdout=b"git version 2.43.0", stderr=b"")
             if args[0] == "clone":
                 raise BootPointerError(self._AUTH_STDERR)
             raise AssertionError(f"unexpected git call: {args}")
@@ -615,7 +616,7 @@ class TestStage0AuthShapedCloneFailureEscalates:
         is deliberately narrow (auth signatures only); other classes have their own error paths."""
         def fake_git(args: list[str], env: dict[str, str]) -> Any:
             if args[0] == "version":
-                return subprocess.CompletedProcess(args, 0, stdout=b"git version 2.43.0", stderr=b"")
+                return SimpleNamespace(args=args, returncode=0, stdout=b"git version 2.43.0", stderr=b"")
             if args[0] == "clone":
                 raise BootPointerError("git clone ... failed (exit 128): fatal: unable to access ...: Could not resolve host: github.com")
             raise AssertionError(f"unexpected git call: {args}")
