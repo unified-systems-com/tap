@@ -253,3 +253,110 @@ def test_the_fork_push_sends_the_branch_and_no_tags_even_when_follow_tags_is_set
     branch = subprocess.run(["git", "-C", str(fork), "rev-parse", "--verify", "-q", "session/x"], capture_output=True, text=True)
     assert branch.returncode == 0, "the branch is pushed"
     assert tags.stdout.strip() == "", "no tag rides along with the branch"
+
+
+# ----------------------------------------------------------------------------
+# tap#2124: contributor_road's gh calls against real `gh` (not the happy-path
+# fake used elsewhere in this module). Both defects landed in #2120 because the
+# fake didn't model real-gh behavior — flag rejection or `--json parent` shape.
+# ----------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-dev-multisession-promote-script-4b")
+def test_fork_creation_drops_the_unsupported_remote_flag() -> None:
+    """tap#2124: real `gh repo fork <repo> --remote=false` exits with 'the --remote flag is
+    unsupported when a repository argument is provided'. The road's fork-create call must
+    therefore NOT pass `--remote` in any form; `--clone=false` alone is the supported shape.
+    """
+    start = PROMOTE.index("contributor_road() {")
+    road = PROMOTE[start : PROMOTE.index("\n}\n", start)]
+    fork_call_line = next(line for line in road.splitlines() if "gh repo fork" in line and "UPSTREAM" in line)
+    assert "--clone=false" in fork_call_line
+    assert "--remote" not in fork_call_line, (
+        "gh refuses --remote when a positional repository argument is given; the road must not pass it"
+    )
+
+
+@pytest.mark.spec("req-dev-multisession-promote-script-4b")
+def test_fork_creation_surfaces_the_gh_stderr_on_failure() -> None:
+    """tap#2124: the original call silenced stderr (`>/dev/null 2>&1`), so a real-gh refusal
+    (unsupported flag combination, auth scope, org policy) reached the caller as a bare
+    'Could not create your fork <slug>' with no actionable detail. Capture gh's stderr and
+    include it in the fail message so the next real-gh refusal is diagnosable from the output.
+    """
+    start = PROMOTE.index("contributor_road() {")
+    road = PROMOTE[start : PROMOTE.index("\n}\n", start)]
+    create_block = road.split("Creating your fork", 1)[1].split("fi\n", 1)[0]
+    # The gh stderr is captured into a variable AND included in the fail message.
+    assert "FORK_CREATE_ERR=" in create_block and "gh repo fork" in create_block
+    assert 'Could not create your fork $FORK: ${FORK_CREATE_ERR' in create_block
+    # Silencing-both pattern must not be reintroduced on the gh call itself.
+    assert ">/dev/null 2>&1 || fail" not in create_block
+
+
+@pytest.mark.spec("req-dev-multisession-promote-script-4b")
+def test_fork_verification_jq_composes_slug_from_actual_fields() -> None:
+    """tap#2124: `gh repo view --json parent` returns `{"id":..., "name":..., "owner":{"login":...}}`
+    — there is no `nameWithOwner` at `.parent`, so the original `.parent.nameWithOwner // ""` always
+    yielded the empty string and the subsequent equality check always failed on a correct fork.
+    """
+    start = PROMOTE.index("contributor_road() {")
+    road = PROMOTE[start : PROMOTE.index("\n}\n", start)]
+    verify_block = road.split("FORK_INFO=", 1)[1].split("\n", 3)[0:4]
+    joined = "\n".join(verify_block)
+    assert ".parent.nameWithOwner" not in joined, "the broken field path must not return"
+    assert ".parent.owner.login" in joined and ".parent.name" in joined
+
+
+@pytest.mark.spec("req-dev-multisession-promote-script-4b")
+def test_fork_verification_jq_expression_actually_works_on_a_realistic_parent_shape() -> None:
+    """tap#2124: the above test pins the text; this one pins the SEMANTICS by running `jq`
+    against the real shape `gh repo view --json isFork,parent` returns (recorded verbatim from
+    a real call on 2026-12-23 against balavec/tap). The current expression must produce
+    'true <owner>/<repo>'; the broken one must produce 'true ' (trailing space, empty slug)."""
+    import json
+
+    import shutil
+
+    if shutil.which("jq") is None:
+        pytest.skip("jq not on PATH")
+
+    realistic = json.dumps(
+        {
+            "isFork": True,
+            "parent": {
+                "id": "R_kgDORI0Dow",
+                "name": "tap",
+                "owner": {"id": "O_kgDOErxBMg", "login": "unified-systems-com"},
+            },
+        }
+    )
+
+    current = '(.isFork | tostring) + " " + (if .parent then (.parent.owner.login + "/" + .parent.name) else "" end)'
+    broken = '(.isFork | tostring) + " " + (.parent.nameWithOwner // "")'
+
+    out_current = subprocess.run(["jq", "-r", current], input=realistic, capture_output=True, text=True, check=True)
+    out_broken = subprocess.run(["jq", "-r", broken], input=realistic, capture_output=True, text=True, check=True)
+
+    assert out_current.stdout.strip() == "true unified-systems-com/tap"
+    # Pin the broken behavior too — the comparison the road does is `== "true <upstream>"`,
+    # which never matched because the broken expression dropped the slug.
+    assert out_broken.stdout.strip() == "true"  # trailing space collapsed by .strip(); slug is empty
+
+
+@pytest.mark.spec("req-dev-multisession-promote-script-4b")
+def test_fork_verification_jq_expression_handles_a_non_fork() -> None:
+    """tap#2124: a repo that is not a fork has no `.parent`. The expression must produce the
+    empty slug ('false ') so the equality check `== "true <upstream>"` cleanly refuses it
+    — not raise a null-dereference jq error."""
+    import json
+
+    import shutil
+
+    if shutil.which("jq") is None:
+        pytest.skip("jq not on PATH")
+
+    not_a_fork = json.dumps({"isFork": False, "parent": None})
+    current = '(.isFork | tostring) + " " + (if .parent then (.parent.owner.login + "/" + .parent.name) else "" end)'
+    out = subprocess.run(["jq", "-r", current], input=not_a_fork, capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "false"
