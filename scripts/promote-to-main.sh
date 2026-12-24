@@ -349,11 +349,22 @@ contributor_road() {
   FORK="$LOGIN/${UPSTREAM#*/}"
   if ! gh repo view "$FORK" >/dev/null 2>&1; then
     info "Creating your fork $FORK ..."
-    gh repo fork "$UPSTREAM" --clone=false --remote=false >/dev/null 2>&1 || fail "Could not create your fork $FORK."
+    # `gh repo fork` refuses `--remote` when a repository argument is provided (`--remote` is only
+    # honored in the no-argument form). `--clone=false` is the right flag to skip the local-clone
+    # prompt here; keep that one. Stderr is NOT silenced: a real-gh refusal (auth scope, org policy,
+    # name collision) is the only signal the caller has when the fork does not materialise (tap#2124).
+    FORK_CREATE_ERR="$(gh repo fork "$UPSTREAM" --clone=false 2>&1 >/dev/null)" \
+      || fail "Could not create your fork $FORK: ${FORK_CREATE_ERR:-gh exited non-zero with no stderr}."
   fi
   # The fork must be a fork of THIS repository before anything is pushed to it: a same-named repository of the
   # caller's that is not a fork of it is refused, not used (tap#2120 round 1).
-  FORK_INFO="$(gh repo view "$FORK" --json isFork,parent -q '(.isFork | tostring) + " " + (.parent.nameWithOwner // "")' 2>/dev/null)" \
+  # `gh repo view --json parent` returns `{"id":..., "name":..., "owner":{"login":...}}` — there is
+  # no `nameWithOwner` field at `.parent`, so `.parent.nameWithOwner // ""` always yielded the empty
+  # string and this check always failed on a real fork. Compose the slug from the fields that DO
+  # exist (tap#2124). The `if .parent then ... else ""` guard handles a non-fork (no parent).
+  FORK_INFO="$(gh repo view "$FORK" --json isFork,parent \
+    -q '(.isFork | tostring) + " " + (if .parent then (.parent.owner.login + "/" + .parent.name) else "" end)' \
+    2>/dev/null)" \
     || fail "gh could not read $FORK. Nothing was pushed."
   [[ "$FORK_INFO" == "true $UPSTREAM" ]] \
     || fail "$FORK exists but is not a fork of $UPSTREAM ($FORK_INFO). Nothing was pushed. Rename or remove that repository, then re-run."
