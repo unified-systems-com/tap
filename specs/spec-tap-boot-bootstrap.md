@@ -576,10 +576,11 @@ never matched, so every boot re-resolved the tag (tap#493).
   requested explicitly for annotated tags) and, observe-continue:
   - tag **moved or missing** → security `AppFlaw` (`git_source_tag_names_pinned_commit`);
   - entry **without `commit`** → security `InstanceFlaw` (`git_source_pins_commit`);
-  - forge **not observable** → WARNING, neither verdict. A host is remembered for the rest of the boot only on
-    positive evidence of an outage: git's own connection-failure messages (DNS, connection refused,
-    timeout). A forge's `remote:` lines are never evidence, and anything unclassifiable counts as
-    answered and is checked again. One outage costs one timeout per host. An answered refusal (auth,
+  - forge **not observable** → WARNING, neither verdict. An endpoint (scheme, host and port) is remembered for the rest of the boot only on
+    positive evidence of an outage: a line starting with one of git's fixed connection-failure prefixes
+    (`fatal: unable to access`, `fatal: unable to connect`, `ssh:`) that carries a network phrase. Any line
+    containing `remote:` or `remote error:` is forge text and is never evidence, and anything unclassifiable
+    counts as answered and is checked again. An SSH refusal does not skip an HTTPS check to the same host. One outage costs one timeout per host. An answered refusal (auth,
     not found) is about one repository and is never remembered.
   - the pin check never aborts. When the **install itself** is refused for authentication, the
     failure names this entry's own git URL or host, and the entry declares no `credential`, pre-boot

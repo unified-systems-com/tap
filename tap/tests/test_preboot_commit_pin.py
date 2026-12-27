@@ -258,6 +258,48 @@ class TestAuthShapedFailureNamesTheCredentialAtInstall:
         assert message == "plugin 'widget' install failed (exit 1)"
         assert "credential" not in message
 
+    def test_the_plugin_host_and_a_dependency_index_401_on_separate_lines_get_no_advice(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        """tap#2122 round 2: the plugin's URL and a package index's 401 on separate lines are two facts about two
+        sources. No single line carries both an auth signature and this plugin, so the original error stands."""
+        monkeypatch.setattr(preboot, "_secrets_root", lambda: tmp_path / "absent")
+        monkeypatch.setattr(preboot, "_is_satisfied", lambda entry: False)
+
+        class _Refused:
+            returncode = 1
+            stderr = (
+                f"error: failed to resolve git dependency {URL}\n"
+                "error: Failed to fetch: https://packages.other.example/simple/dep/ ... 401 Unauthorized"
+            )
+
+        monkeypatch.setattr(preboot, "_run_install", lambda args, cred: _Refused())
+        with pytest.raises(preboot.PrebootError) as info:
+            preboot._install_plugins([_entry(commit=COMMIT)], "someprofile")
+        assert str(info.value) == "plugin 'widget' install failed (exit 1)"
+
+    def test_an_ssh_refusal_does_not_skip_the_https_check_to_the_same_host(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """tap#2122 round 2: the outage cache is keyed on scheme, host and port. A refused SSH connection says
+        nothing about HTTPS to the same hostname, so the HTTPS check still runs."""
+        https_url = "https://forge.example/org/tap-plugin-https"
+        ssh_url = "ssh://forge.example/org/tap-plugin-ssh"
+        calls: list[str] = []
+
+        def check(url: str, rev: str, commit: str, **k: Any) -> TagCheck:
+            calls.append(url)
+            if url.startswith("ssh://"):
+                return TagCheck(TAG_NOT_OBSERVABLE, detail="ssh: connect to host forge.example: Connection refused", unreachable=True)
+            return TagCheck(TAG_MATCHES, observed=COMMIT)
+
+        monkeypatch.setattr(preboot, "check_pin", check)
+        unreachable: dict[str, str] = {}
+        preboot._check_git_pin(_entry(url=ssh_url, commit=COMMIT), None, unreachable)
+        preboot._check_git_pin(_entry(url=https_url, commit=COMMIT), None, unreachable)
+        assert calls == [ssh_url, https_url]
+        assert list(unreachable) == ["ssh://forge.example:"]
+
     def test_a_satisfied_private_entry_with_no_credential_boots_with_a_warning(
         self, monkeypatch: pytest.MonkeyPatch, records: list[logging.LogRecord], tmp_path
     ) -> None:

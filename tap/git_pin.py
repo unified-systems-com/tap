@@ -139,18 +139,36 @@ _NETWORK_FAILURE_SIGNATURES: tuple[str, ...] = (
 )
 
 
-def _host_unreachable(stderr: str) -> bool:
-    """True only on positive evidence that the forge host could not be reached (tap#2122).
+#: The fixed line prefixes git (and ssh, which git runs) use for a connection failure. A network phrase
+#: counts only on a line that starts with one of these: git's own voice, not anything the forge wrote.
+_OWN_CONNECTION_PREFIXES: tuple[str, ...] = (
+    "fatal: unable to access",
+    "fatal: unable to connect",
+    "ssh: ",
+)
 
-    Default is answered. Only git's OWN lines count: every ``remote:`` line is the forge's text and is
-    ignored, so a forged line cannot make a repository error look like an outage. An unclassifiable
-    failure returns False, which means it is never cached and the next entry asks again.
+
+def _host_unreachable(stderr: str) -> bool:
+    """True only on positive evidence that the forge endpoint could not be reached (tap#2122).
+
+    Default is answered. A line counts only when it starts with one of git's fixed connection-failure
+    prefixes and carries a network phrase. Any line that contains ``remote error:`` or starts with
+    ``remote:`` is forge text, whatever it says, and is ignored. A line carrying an auth signature is an
+    answer. Anything unclassifiable returns False, so it is never cached and the next entry asks again.
     """
-    own = "\n".join(line for line in stderr.splitlines() if not line.strip().lower().startswith("remote:"))
-    low = own.lower()
-    if any(sig in low for sig in _AUTH_FAILURE_SIGNATURES):
-        return False
-    return any(sig in low for sig in _NETWORK_FAILURE_SIGNATURES)
+    for line in stderr.splitlines():
+        low = line.strip().lower()
+        if not low or low.startswith("remote:") or "remote error:" in low:
+            continue
+        if any(sig in low for sig in _AUTH_FAILURE_SIGNATURES):
+            return False
+    for line in stderr.splitlines():
+        low = line.strip().lower()
+        if low.startswith("remote:") or "remote error:" in low:
+            continue
+        if low.startswith(_OWN_CONNECTION_PREFIXES) and any(sig in low for sig in _NETWORK_FAILURE_SIGNATURES):
+            return True
+    return False
 
 
 #: Substrings that identify a git ``ls-remote`` / ``clone`` / ``fetch`` failure as

@@ -480,7 +480,7 @@ def _installed_git_rev(dist: importlib.metadata.Distribution) -> str | None:
 def _git_install_ref(source: dict[str, Any]) -> str:
     """The ref a git source installs from: its pinned ``commit``, else (unpinned, tap#514) its ``rev``.
 
-    TAP-IMPLEMENTS: req-boot-bootstrap-install-commit-pin@0d5e17e8a41b/bb913a237c33 (enforcement) — the
+    TAP-IMPLEMENTS: req-boot-bootstrap-install-commit-pin@106595049d2d/bb913a237c33 (enforcement) — the
         commit, not the mutable tag, is what pre-boot installs and what the reboot no-op compares.
 
     The one derivation both the install argv and the idempotency check read, so "what we
@@ -833,14 +833,30 @@ def _one_log_line(value: object) -> str:
     return re.sub(r"[\x00-\x1f\x7f]", " ", str(value))
 
 
-def _names_this_source(stderr: str, url: str) -> bool:
-    """True when the failure text names this entry's own git URL or host (tap#2122).
+def _auth_failure_names_this_source(stderr: str, url: str) -> bool:
+    """True when ONE line carries both an auth signature and this entry's own git URL or host (tap#2122).
 
-    Only then is the no-credential advice about this plugin. An auth failure from a package index or
-    another dependency names some other host, and gets the original install error instead.
+    Both must sit on the same line. A plugin-host line and a dependency index's 401 on separate lines are
+    two facts about two sources, and joining them would advise the plugin's credential for the index's
+    refusal. Only a single line that says this source refused authentication is about this plugin.
     """
     host = urlparse(url).hostname or ""
-    return bool(url) and (url in stderr or (bool(host) and host in stderr))
+    for line in stderr.splitlines():
+        if not detail_looks_like_auth_failure(line):
+            continue
+        if (url and url in line) or (host and host in line):
+            return True
+    return False
+
+
+def _endpoint(url: str) -> str:
+    """The endpoint a forge check talks to: scheme, host and port (tap#2122).
+
+    A refused SSH connection says nothing about HTTPS to the same hostname, so the outage cache is keyed on
+    all three, never on the hostname alone.
+    """
+    parts = urlparse(url)
+    return f"{parts.scheme}://{parts.hostname or ''}:{parts.port or ''}"
 
 
 def _no_credential_message(slug: str, url: str, rev: str) -> str:
@@ -886,7 +902,7 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
     :func:`_install_plugin_specs` before :func:`_install_plugins`; forge-supplied ``detail`` and
     ``observed`` by ``tap.git_pin`` (one bounded printable line; 40-hex ids only).
 
-    ``unreachable`` maps forge host → why, for this boot: once a host fails to answer, later
+    ``unreachable`` maps forge endpoint (scheme, host, port) → why, for this boot: once it fails to answer, later
     entries on it skip the network call (still WARNING, still neither verdict), so a forge
     outage costs one timeout per host rather than one per plugin (Codex review, PR 516).
     """
@@ -909,10 +925,11 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
             rev=rev,
         )
         return
-    host = urlparse(source["url"]).hostname or source["url"]
-    if host in unreachable:
+    endpoint = _endpoint(source["url"])
+    if endpoint in unreachable:
         result = TagCheck(
-            TAG_NOT_OBSERVABLE, detail=f"skipped: {host} did not answer earlier this boot ({unreachable[host]})"
+            TAG_NOT_OBSERVABLE,
+            detail=f"skipped: {endpoint} did not answer earlier this boot ({unreachable[endpoint]})",
         )
     else:
         credential = (cred.username, cred.token) if cred is not None else None
@@ -921,7 +938,7 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
         # (auth, not found) is about this one repository, so the next entry on the same host still
         # gets its own check and its own verdict (tap#2122).
         if result.unreachable:
-            unreachable[host] = result.detail
+            unreachable[endpoint] = result.detail
     if result.state == TAG_MATCHES:
         logger.info(
             "[09ba] pre-boot install: '%s' tag %s still names commit %s",
@@ -964,7 +981,7 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
 def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
     """Install each enabled plugin, skipping any already satisfied (idempotent).
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/3d15054b8962 (surface) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/e760ab9e7612 (surface) —
         plugin-local dependency ownership lands here: each plugin's own pyproject is
         installed profile-driven via the pre-boot install section, never by blanket
         workspace membership.
@@ -988,7 +1005,7 @@ def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
             ", ".join(f"{p.declared.key} ({p.problem})" for p in problems),
         )
         raise PrebootError(unsatisfied_message(problems, profile_id=profile_id, secrets_root=secrets_root))
-    unreachable: dict[str, str] = {}  # forge host → why, for the tag checks this boot
+    unreachable: dict[str, str] = {}  # forge endpoint (scheme, host, port) → why, for the tag checks this boot
     for entry in entries:
         slug = entry["slug"]
         # Credential first: the tag check below may need it for a private repo. The
@@ -1029,13 +1046,11 @@ def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
         if result.returncode != 0:
             logger.error("[b1f5] pre-boot install FAILED for '%s': %s", slug, result.stderr.strip())
             source = entry.get("source", {})
-            if cred is None and _names_this_source(result.stderr, source.get("url", "")):
-                if detail_looks_like_auth_failure(result.stderr):
-                    # The install was refused for authentication, the failure names THIS entry's own git
-                    # URL or host, and the entry declares no credential: name the slug, the URL and both
-                    # remedies (tap#2122). A failure from another source (a package index, another git
-                    # dependency) is not this entry's to fix, so it falls through unchanged below.
-                    raise PrebootError(_no_credential_message(slug, source.get("url", ""), source.get("rev", "")))
+            if cred is None and _auth_failure_names_this_source(result.stderr, source.get("url", "")):
+                # The install was refused for authentication on a line that names THIS entry's own git URL or
+                # host, and the entry declares no credential: name the slug, the URL and both remedies
+                # (tap#2122). A failure from another source falls through unchanged below.
+                raise PrebootError(_no_credential_message(slug, source.get("url", ""), source.get("rev", "")))
             raise PrebootError(f"plugin '{slug}' install failed (exit {result.returncode}){_dns_hint(result.stderr)}")
         logger.info("[c5d5] pre-boot install: '%s' installed", slug)
 

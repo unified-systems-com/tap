@@ -108,8 +108,8 @@ class TestCheckPin:
     @pytest.mark.parametrize(
         ("result", "unreachable"),
         [
-            (_answer("", 128, "fatal: unable to access: Could not resolve host: forge.example"), True),
-            (_answer("", 128, "fatal: unable to access: Failed to connect to forge.example port 443"), True),
+            (_answer("", 128, "fatal: unable to access 'https://forge.example/org/x/': Could not resolve host: forge.example"), True),
+            (_answer("", 128, "fatal: unable to access 'https://forge.example/org/x/': Failed to connect to forge.example port 443"), True),
             (_answer("", 128, "fatal: could not read Username for 'https://forge.example': prompts disabled"), False),
             (_answer("", 128, "remote: Repository not found.\nfatal: repository not found"), False),
             # tap#2122: a forge can write any text on its `remote:` lines, so a network phrase there is not evidence.
@@ -117,8 +117,24 @@ class TestCheckPin:
             (_answer("", 128, "remote: Connection refused\nfatal: could not read Username for 'https://forge.example'"), False),
             # An unclassifiable failure is answered, never an outage: no positive network phrase in git's own lines.
             (_answer("", 128, "fatal: something git has never said before"), False),
+            # tap#2122 round 2: a forged resolve phrase inside git's `remote error:` line is forge text.
+            (_answer("", 128, "fatal: remote error: could not resolve host: elsewhere.example"), False),
+            # A network phrase on a line that is not one of git's fixed connection prefixes is not evidence.
+            (_answer("", 128, "error: could not resolve host mentioned in a dependency note"), False),
+            (_answer("", 128, "ssh: connect to host forge.example port 22: Connection refused"), True),
         ],
-        ids=["dns", "connect", "auth", "not-found", "forged-remote-dns", "forged-remote-connect", "unclassifiable"],
+        ids=[
+            "dns",
+            "connect",
+            "auth",
+            "not-found",
+            "forged-remote-dns",
+            "forged-remote-connect",
+            "unclassifiable",
+            "forged-remote-error-resolve",
+            "resolve-phrase-off-prefix",
+            "ssh-refused",
+        ],
     )
     def test_only_a_host_that_cannot_be_reached_is_flagged_unreachable(
         self, result: _Answer, unreachable: bool
