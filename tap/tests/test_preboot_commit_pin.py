@@ -290,7 +290,8 @@ class TestAuthShapedFailureNamesTheCredentialAtInstall:
         def check(url: str, rev: str, commit: str, **k: Any) -> TagCheck:
             calls.append(url)
             if url.startswith("ssh://"):
-                return TagCheck(TAG_NOT_OBSERVABLE, detail="ssh: connect to host forge.example: Connection refused", unreachable=True)
+                # Our own subprocess timed out on the SSH endpoint: the only outage evidence the cache accepts.
+                return TagCheck(TAG_NOT_OBSERVABLE, detail="git ls-remote timed out after 30s", unreachable=True)
             return TagCheck(TAG_MATCHES, observed=COMMIT)
 
         monkeypatch.setattr(preboot, "check_pin", check)
@@ -298,7 +299,20 @@ class TestAuthShapedFailureNamesTheCredentialAtInstall:
         preboot._check_git_pin(_entry(url=ssh_url, commit=COMMIT), None, unreachable)
         preboot._check_git_pin(_entry(url=https_url, commit=COMMIT), None, unreachable)
         assert calls == [ssh_url, https_url]
-        assert list(unreachable) == ["ssh://forge.example:"]
+        assert list(unreachable) == ["ssh://forge.example"]
+
+    def test_an_out_of_range_port_does_not_abort_the_advisory_check(self) -> None:
+        """tap#2122 round 3: the endpoint key is built without urlparse(...).port, which raises on a bad port."""
+        assert preboot._endpoint("https://forge.example:99999/org/x") == "https://forge.example:99999"
+        assert preboot._endpoint("https://forge.example/org/x") == "https://forge.example"
+
+    def test_a_dependency_index_on_a_lookalike_host_gets_no_advice(self) -> None:
+        """tap#2122 round 3: the host must match as a whole label run, not as a substring of another hostname."""
+        url = "https://forge.example/org/widget"
+        lookalike = "error: Failed to fetch: https://forge.example.attacker.test/simple/dep ... 401 Unauthorized"
+        assert preboot._auth_failure_names_this_source(lookalike, url) is False
+        own = "fatal: could not read Username for 'https://forge.example/org/widget': terminal prompts disabled"
+        assert preboot._auth_failure_names_this_source(own, url) is True
 
     def test_a_satisfied_private_entry_with_no_credential_boots_with_a_warning(
         self, monkeypatch: pytest.MonkeyPatch, records: list[logging.LogRecord], tmp_path

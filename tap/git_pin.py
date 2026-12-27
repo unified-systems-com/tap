@@ -125,52 +125,6 @@ def is_commit_sha(value: object) -> bool:
 #: Substrings that identify a git failure as the host being unreachable (DNS, connection,
 #: network), lowercased and matched like :data:`_AUTH_FAILURE_SIGNATURES`. An auth or not-found
 #: answer from a reachable host is never one of these.
-_NETWORK_FAILURE_SIGNATURES: tuple[str, ...] = (
-    "could not resolve host",
-    "failed to connect",
-    "connection refused",
-    "connection timed out",
-    "operation timed out",
-    "network is unreachable",
-    "temporary failure in name resolution",
-    "name or service not known",
-    "failed to lookup address information",
-    "could not connect to server",
-)
-
-
-#: The fixed line prefixes git (and ssh, which git runs) use for a connection failure. A network phrase
-#: counts only on a line that starts with one of these: git's own voice, not anything the forge wrote.
-_OWN_CONNECTION_PREFIXES: tuple[str, ...] = (
-    "fatal: unable to access",
-    "fatal: unable to connect",
-    "ssh: ",
-)
-
-
-def _host_unreachable(stderr: str) -> bool:
-    """True only on positive evidence that the forge endpoint could not be reached (tap#2122).
-
-    Default is answered. A line counts only when it starts with one of git's fixed connection-failure
-    prefixes and carries a network phrase. Any line that contains ``remote error:`` or starts with
-    ``remote:`` is forge text, whatever it says, and is ignored. A line carrying an auth signature is an
-    answer. Anything unclassifiable returns False, so it is never cached and the next entry asks again.
-    """
-    for line in stderr.splitlines():
-        low = line.strip().lower()
-        if not low or low.startswith("remote:") or "remote error:" in low:
-            continue
-        if any(sig in low for sig in _AUTH_FAILURE_SIGNATURES):
-            return False
-    for line in stderr.splitlines():
-        low = line.strip().lower()
-        if low.startswith("remote:") or "remote error:" in low:
-            continue
-        if low.startswith(_OWN_CONNECTION_PREFIXES) and any(sig in low for sig in _NETWORK_FAILURE_SIGNATURES):
-            return True
-    return False
-
-
 #: Substrings that identify a git ``ls-remote`` / ``clone`` / ``fetch`` failure as
 #: authentication-shaped rather than network/DNS/forge-down (tap#2115). Lowercased, matched
 #: case-insensitively against the forge-supplied stderr already one-line-sanitized by
@@ -283,13 +237,13 @@ def resolve_tag(
             with git_invocation.askpass_env(username=username, token=token, prefix="tap-pin-askpass-") as overlay:
                 result = run(args, {**env, **overlay}, timeout)
     except subprocess.TimeoutExpired:
+        # The only outage evidence the cache accepts: our own subprocess ran out of time. The forge cannot write this.
         return TagCheck(TAG_NOT_OBSERVABLE, detail=f"git ls-remote timed out after {timeout:g}s", unreachable=True)
     except OSError as exc:
-        return TagCheck(TAG_NOT_OBSERVABLE, detail=_one_line(f"git ls-remote could not run: {exc}"), unreachable=True)
+        # Not cached: a failure to launch git (missing binary, fd limits) says nothing about the host.
+        return TagCheck(TAG_NOT_OBSERVABLE, detail=_one_line(f"git ls-remote could not run: {exc}"))
     if result.returncode != 0:
-        raw = result.stderr or ""
-        detail = _one_line(raw) or f"exit {result.returncode}"
-        return TagCheck(TAG_NOT_OBSERVABLE, detail=detail, unreachable=_host_unreachable(raw))
+        return TagCheck(TAG_NOT_OBSERVABLE, detail=_one_line(result.stderr or "") or f"exit {result.returncode}")
     observed = peeled_commit(result.stdout, tag)
     if observed is None:
         return TagCheck(TAG_MISSING, detail=f"no tag '{tag}' at {url}")

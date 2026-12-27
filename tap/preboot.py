@@ -480,7 +480,7 @@ def _installed_git_rev(dist: importlib.metadata.Distribution) -> str | None:
 def _git_install_ref(source: dict[str, Any]) -> str:
     """The ref a git source installs from: its pinned ``commit``, else (unpinned, tap#514) its ``rev``.
 
-    TAP-IMPLEMENTS: req-boot-bootstrap-install-commit-pin@106595049d2d/bb913a237c33 (enforcement) — the
+    TAP-IMPLEMENTS: req-boot-bootstrap-install-commit-pin@ef70928fdbcb/bb913a237c33 (enforcement) — the
         commit, not the mutable tag, is what pre-boot installs and what the reboot no-op compares.
 
     The one derivation both the install argv and the idempotency check read, so "what we
@@ -841,22 +841,27 @@ def _auth_failure_names_this_source(stderr: str, url: str) -> bool:
     refusal. Only a single line that says this source refused authentication is about this plugin.
     """
     host = urlparse(url).hostname or ""
+    host_pattern = re.compile(rf"(?<![A-Za-z0-9.-]){re.escape(host)}(?![A-Za-z0-9.-])", re.IGNORECASE) if host else None
     for line in stderr.splitlines():
         if not detail_looks_like_auth_failure(line):
             continue
-        if (url and url in line) or (host and host in line):
+        if url and url in line:
+            return True
+        # A hostname must match as a whole label run: a dependency index on forge.example.attacker.test is not this host.
+        if host_pattern is not None and host_pattern.search(line):
             return True
     return False
 
 
 def _endpoint(url: str) -> str:
-    """The endpoint a forge check talks to: scheme, host and port (tap#2122).
+    """The endpoint a forge check talks to: scheme and netloc (host and port) (tap#2122).
 
-    A refused SSH connection says nothing about HTTPS to the same hostname, so the outage cache is keyed on
-    all three, never on the hostname alone.
+    A refused SSH connection says nothing about HTTPS to the same hostname, so the timeout cache is keyed on the
+    scheme too. The netloc is used as written, not through ``urlparse(...).port``, which raises on an out-of-range
+    port: an entry with a bad port must not abort a check that is only advisory.
     """
     parts = urlparse(url)
-    return f"{parts.scheme}://{parts.hostname or ''}:{parts.port or ''}"
+    return f"{parts.scheme}://{parts.netloc.lower()}"
 
 
 def _no_credential_message(slug: str, url: str, rev: str) -> str:

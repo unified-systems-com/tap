@@ -106,44 +106,21 @@ class TestCheckPin:
         assert check_pin(URL, "v1.0.0", COMMIT, runner=runner).state == TAG_NOT_OBSERVABLE
 
     @pytest.mark.parametrize(
-        ("result", "unreachable"),
+        "result",
         [
-            (_answer("", 128, "fatal: unable to access 'https://forge.example/org/x/': Could not resolve host: forge.example"), True),
-            (_answer("", 128, "fatal: unable to access 'https://forge.example/org/x/': Failed to connect to forge.example port 443"), True),
-            (_answer("", 128, "fatal: could not read Username for 'https://forge.example': prompts disabled"), False),
-            (_answer("", 128, "remote: Repository not found.\nfatal: repository not found"), False),
-            # tap#2122: a forge can write any text on its `remote:` lines, so a network phrase there is not evidence.
-            (_answer("", 128, "remote: could not resolve host: elsewhere.example\nfatal: repository not found"), False),
-            (_answer("", 128, "remote: Connection refused\nfatal: could not read Username for 'https://forge.example'"), False),
-            # An unclassifiable failure is answered, never an outage: no positive network phrase in git's own lines.
-            (_answer("", 128, "fatal: something git has never said before"), False),
-            # tap#2122 round 2: a forged resolve phrase inside git's `remote error:` line is forge text.
-            (_answer("", 128, "fatal: remote error: could not resolve host: elsewhere.example"), False),
-            # A network phrase on a line that is not one of git's fixed connection prefixes is not evidence.
-            (_answer("", 128, "error: could not resolve host mentioned in a dependency note"), False),
-            (_answer("", 128, "ssh: connect to host forge.example port 22: Connection refused"), True),
+            _answer("", 128, "fatal: unable to access 'https://forge.example/org/x/': Could not resolve host: forge.example"),
+            _answer("", 128, "fatal: remote error: could not resolve host: elsewhere.example"),
+            _answer("", 128, "ssh: connect to host forge.example port 22: Connection refused"),
+            _answer("", 128, "fatal: something git has never said before"),
         ],
-        ids=[
-            "dns",
-            "connect",
-            "auth",
-            "not-found",
-            "forged-remote-dns",
-            "forged-remote-connect",
-            "unclassifiable",
-            "forged-remote-error-resolve",
-            "resolve-phrase-off-prefix",
-            "ssh-refused",
-        ],
+        ids=["dns-is-an-answer-not-a-cache-entry", "forged-remote-error", "ssh-refusal", "unclassifiable"],
     )
-    def test_only_a_host_that_cannot_be_reached_is_flagged_unreachable(
-        self, result: _Answer, unreachable: bool
-    ) -> None:
-        """tap#2122: the flag is what lets a boot remember a dead host for one timeout. An answered
-        refusal (auth, not found) is about one repository, so it must not hide the host's others."""
+    def test_a_failure_that_is_not_our_own_timeout_is_never_flagged_unreachable(self, result: _Answer) -> None:
+        """tap#2122 round 3: the cache is fed only by our own subprocess timing out. Every stderr is forge-writable
+        or ambiguous, so no stderr phrase flags a host; a refusal costs milliseconds per plugin instead."""
         found = check_pin(URL, "v1.0.0", COMMIT, runner=result)
         assert found.state == TAG_NOT_OBSERVABLE
-        assert found.unreachable is unreachable
+        assert found.unreachable is False
 
     def test_a_timeout_is_flagged_unreachable(self) -> None:
         def runner(args: list[str], env: dict[str, str], timeout: float) -> subprocess.CompletedProcess[str]:
