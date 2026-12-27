@@ -210,6 +210,71 @@ def test_the_fork_pr_lookup_is_scoped_to_main() -> None:
     assert "-f base=main" in fn
 
 
+_FAKE_GH_API = r'''
+import json
+import sys
+
+DATA = __DATA__
+ALLOWED = {"-X", "-f", "-q", "--paginate"}
+
+
+def fail(msg):
+    sys.stderr.write("fake gh: " + msg + "\n")
+    sys.exit(2)
+
+
+args = sys.argv[1:]
+if not args or args[0] != "api":
+    fail("unexpected subcommand: %r" % (args[:1],))
+fields, flt, method, paginate, path = {}, None, None, False, None
+i = 1
+while i < len(args):
+    a = args[i]
+    if a == "-X":
+        method = args[i + 1]
+        i += 2
+    elif a == "-f":
+        key, _, value = args[i + 1].partition("=")
+        fields[key] = value
+        i += 2
+    elif a == "-q":
+        flt = args[i + 1]
+        i += 2
+    elif a == "--paginate":
+        paginate = True
+        i += 1
+    elif a.startswith("-"):
+        fail("unexpected flag: %r" % a)
+    else:
+        path = a
+        i += 1
+if method != "GET":
+    fail("expected -X GET, got %r" % method)
+if path is None or not path.startswith("repos/"):
+    fail("unexpected path: %r" % path)
+if set(fields) - {"state", "base", "head"}:
+    fail("unexpected field(s): %r" % sorted(set(fields) - {"state", "base", "head"}))
+if "head" not in fields or ":" not in fields["head"]:
+    fail("missing or malformed head field: %r" % fields.get("head"))
+if flt != ".[].number":
+    fail("unknown filter: %r" % flt)
+owner, _, ref = fields["head"].partition(":")
+out = []
+for pr in json.load(open(DATA)):
+    try:
+        p_owner = pr["head"]["repo"]["owner"]["login"]
+        p_ref = pr["head"]["ref"]
+        p_base = pr["base"]["ref"]
+        p_state = pr.get("state", "open")
+        number = pr["number"]
+    except KeyError as missing:
+        fail("PR record lacks field %s" % missing)
+    if p_owner == owner and p_ref == ref and p_base == fields.get("base", "main") and p_state == fields.get("state", "open"):
+        out.append(str(number))
+sys.stdout.write("".join(n + "\n" for n in out))
+'''
+
+
 def _fork_pr_number_text(road: str) -> str:
     """The whole nested function, opening line through its closing brace (the road is a function, so its
     closing brace is the indented one)."""
@@ -250,22 +315,13 @@ def test_a_caller_pr_beyond_the_first_thirty_results_is_still_found(tmp_path: Pa
     data.write_text(_json.dumps(prs), encoding="utf-8")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    # The fake gh is python3 (the test image has python3, not jq). It implements exactly the call the road makes and
+    # fails loudly, with exit 2 and a message on stderr, on anything it does not expect, so an environment difference
+    # shows as a named error and never as an empty answer.
+    fake = tmp_path / "fake_gh.py"
+    fake.write_text(_FAKE_GH_API.replace("__DATA__", repr(str(data))), encoding="utf-8")
     gh = bin_dir / "gh"
-    # `gh api <url> -X GET -f head=<owner:branch> -q <expr>`: GitHub filters on the exact head field; -q is applied as gh applies it.
-    gh.write_text(
-        "#!/bin/sh\n"
-        f'DATA="{data}"\n'
-        'head=""; filter=""; prev=""\n'
-        'for a in "$@"; do\n'
-        '  case "$a" in head=*) head="${a#head=}" ;; esac\n'
-        '  if [ "$prev" = "-q" ]; then filter="$a"; fi\n'
-        '  prev="$a"\n'
-        "done\n"
-        "owner=${head%%:*}; ref=${head#*:}\n"
-        "jq --arg o \"$owner\" --arg r \"$ref\" '[.[] | select(.head.repo.owner.login == $o and .head.ref == $r)]' \"$DATA\" "
-        "| jq -r \"$filter\"\n",
-        encoding="utf-8",
-    )
+    gh.write_text(f'#!/bin/sh\nexec python3 -I "{fake}" "$@"\n', encoding="utf-8")
     gh.chmod(0o755)
     start = PROMOTE.index("contributor_road() {")
     fn = _fork_pr_number_text(PROMOTE[start : PROMOTE.index("\n}\n", start)])
