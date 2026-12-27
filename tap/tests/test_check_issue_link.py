@@ -146,17 +146,19 @@ def test_the_approved_fork_bot_exempts_the_range_as_its_recorded_user_type(repo:
         ("criticalsec", "25269251", "User", "the approver account is deliberately not a session account"),
     ],
 )
-def test_a_well_formed_identity_that_is_not_a_session_account_needs_no_trailer(
+def test_an_outside_pull_request_needs_a_trailer_like_any_other(
     repo: Path, login: str, ident: str, kind: str, why: str
 ) -> None:
-    """Since 2026-10-09 the trailer is a session convention (req-cicd-issue-link-7). These
-    identities are still NOT approved bots, and the output must not say they are: they pass
-    because they are outside contributors, on the session-scope path."""
+    """tap#2119 (req-cicd-issue-link-7, owner Q318b): every pull request meets the same trailer rule, outside
+    accounts included. These identities are NOT approved bots, so the output must not say they are, and a
+    trailer is what lets them pass."""
     _commit(repo, "fix: x")
     result = _as(repo, login, ident, kind)
-    assert result.returncode == 0, why
-    assert "not a session account" in result.stdout, why
+    assert result.returncode == 1, why
+    assert "names its issue" in result.stdout, why
     assert "approved bot" not in result.stdout, why
+    _commit(repo, "fix: y\n\nNo-issue: an outside change with a stated reason")
+    assert _as(repo, login, ident, kind).returncode == 0, why
 
 
 @pytest.mark.spec("req-cicd-issue-link-6")
