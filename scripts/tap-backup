@@ -92,10 +92,14 @@ DIRTY=""
 if [[ -n "$COMMIT" ]]; then
   if [[ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]]; then DIRTY=true; else DIRTY=false; fi
 fi
+# The image a service's container runs: empty when the service has no container, and a failure (never
+# an empty answer) when the container exists but cannot be inspected, or the service cannot be listed.
 image_of() {
   local cid
-  cid="$("${DC[@]}" ps -a -q "$1" 2>/dev/null | head -1)"
-  [[ -n "$cid" ]] && docker inspect --format '{{.Image}}' "$cid" 2>/dev/null || true
+  cid="$("${DC[@]}" ps -a -q "$1")" || return 1
+  cid="${cid%%$'\n'*}"
+  [[ -z "$cid" ]] && return 0
+  docker inspect --format '{{.Image}}' "$cid"
 }
 # The capture runs in `compose run web`, which starts the image compose is configured with now; the
 # manifest records that image. A web container still running an older build would mean the capture's
@@ -108,12 +112,18 @@ if ! WEB_REF="$("${DC[@]}" config --format json | "$ROOT/scripts/py" -c 'import 
   echo "scripts/tap-backup: cannot resolve the image web is configured with; nothing was stopped and no capture was taken" >&2
   exit 1
 fi
-RUNNING_WEB="$(image_of web)"
+if ! RUNNING_WEB="$(image_of web)"; then
+  echo "scripts/tap-backup: cannot read which image the web container runs; nothing was stopped and no capture was taken" >&2
+  exit 1
+fi
 if [[ -n "$RUNNING_WEB" && "$RUNNING_WEB" != "$IMAGE_WEB" ]]; then
   echo "scripts/tap-backup: web is running image $RUNNING_WEB, but the capture would run in $IMAGE_WEB ($WEB_REF): web was rebuilt since it started. Restart it (scripts/dc up -d web) and run again; nothing was stopped and no capture was taken" >&2
   exit 1
 fi
-IMAGE_DB="$(image_of db)"
+if ! IMAGE_DB="$(image_of db)"; then
+  echo "scripts/tap-backup: cannot read which image the db container runs; nothing was stopped and no capture was taken" >&2
+  exit 1
+fi
 OPERATOR="$(git -C "$ROOT" config user.name 2>/dev/null || true)"
 OPERATOR="${OPERATOR:-${USER:-}}"
 
