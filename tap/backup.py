@@ -58,6 +58,8 @@ ENV_FILE: Final = "env/tap.env"
 #: Written into a staging directory the moment it is created. A later ``create`` removes a leftover
 #: staging directory, and the ``.partial`` files of the same name, only when this marker names it.
 STAGING_MARKER: Final = ".tap-backup-staging"
+# The staging marker's line recording that the new sidecar is about to go under its final name.
+PHASE_SIDECAR: Final = "phase: sidecar"
 #: Held (``flock``, exclusive) by a ``create`` for its whole run, in its own output directory only, so a
 #: second ``create`` into that directory never mistakes the first one's staging for a killed run's.
 LOCK_FILE: Final = ".tap-backup.lock"
@@ -829,36 +831,60 @@ def prepare_output(directory: Path) -> list[str]:
     for staging in sorted(directory.glob("tap-backup-*.staging")):
         name = staging.name.removesuffix(".staging")
         marker = staging / STAGING_MARKER
-        if not (_NAME.match(name) and marker.is_file() and marker.read_text(encoding="utf-8").strip() == name):
+        lines = marker.read_text(encoding="utf-8").splitlines() if marker.is_file() else []
+        if not (_NAME.match(name) and lines and lines[0] == name):
             continue
         out = Output(directory, name)
+        # Written before the new sidecar's rename: from then on a sidecar under the final name is the
+        # new one, and before it never is. Durable across a SIGKILL, unlike anything in memory.
+        sidecar_published = PHASE_SIDECAR in lines[1:]
         for path in (out.partial(out.archive), out.partial(out.sidecar)):
             if path.exists():
                 path.unlink()
                 done.append(f"removed the leftover {path.name}")
         # The archive's rename is the commit point, so the pair is recovered together, keyed on it.
         old_archive, old_sidecar = out.previous(out.archive), out.previous(out.sidecar)
-        if old_archive.exists() or old_sidecar.exists():
-            if out.archive.exists():  # the new pair was published: the old one is superseded
-                for kept in (old_archive, old_sidecar):
-                    if kept.exists():
-                        kept.unlink()
-                        done.append(f"removed the superseded {kept.name}")
-            else:  # the new archive never arrived: the old pair comes back
-                # A sidecar under the final name is the new one only once the old one was moved aside;
-                # killed between the two renames, the final name still holds the old sidecar, kept.
-                if old_sidecar.exists() and out.sidecar.exists():
-                    out.sidecar.unlink()
-                    done.append(f"removed {out.sidecar.name}, whose archive never arrived")
-                # The sidecar goes back first and the archive last, so a kill between the two leaves the
-                # state this branch already handles, never a final archive beside a .previous digest.
-                for kept, path in ((old_sidecar, out.sidecar), (old_archive, out.archive)):
-                    if kept.exists():
-                        kept.rename(path)
-                        done.append(f"put {path.name} back from {kept.name}")
+        if sidecar_published and out.archive.exists():  # the new pair was published: the old one is superseded
+            for kept in (old_archive, old_sidecar):
+                if kept.exists():
+                    kept.unlink()
+                    done.append(f"removed the superseded {kept.name}")
+        else:  # the new archive never arrived: its sidecar goes, and any old pair comes back
+            done += _roll_back(out, drop_sidecar=sidecar_published)
         shutil.rmtree(staging)
         done.append(f"removed the leftover {staging.name}")
     return done
+
+
+def _roll_back(out: Output, *, drop_sidecar: bool) -> list[str]:
+    """Put the old pair back: the one sequence ``publish()``'s rollback and recovery both run.
+
+    Our sidecar goes (when the caller knows the final one is ours), the phase is withdrawn, then the old
+    sidecar comes back, then the old archive. Each step is safe to repeat, so a kill at any point leaves
+    a state the next recovery settles the same way. Returns what it did, for the operator to read.
+    """
+    done = []
+    if drop_sidecar and out.sidecar.exists():
+        out.sidecar.unlink()
+        done.append(f"removed {out.sidecar.name}, whose archive never arrived")
+    _withdraw_phase(out.staging, out.name)
+    for kept, path in ((out.previous(out.sidecar), out.sidecar), (out.previous(out.archive), out.archive)):
+        if kept.exists() and not path.exists():
+            kept.rename(path)
+            done.append(f"put {path.name} back from {kept.name}")
+    return done
+
+
+def _withdraw_phase(staging: Path, name: str) -> None:
+    """Take the sidecar phase off the staging marker, atomically, before any old file comes back.
+
+    A recovery or rollback killed part-way then never reads a restored old digest as the new one.
+    """
+    if not staging.is_dir():
+        return
+    fresh = staging / (STAGING_MARKER + ".new")
+    fresh.write_text(name + "\n", encoding="utf-8")
+    fresh.replace(staging / STAGING_MARKER)
 
 
 def publish(out: Output, *, replace: bool, digest_doc: bytes, fail_at: str | None = None) -> None:
@@ -876,20 +902,22 @@ def publish(out: Output, *, replace: bool, digest_doc: bytes, fail_at: str | Non
         if replace:
             for path in (out.archive, out.sidecar):
                 if path.exists():
+                    moved.append((out.previous(path), path))  # recorded first: a stop after the rename is undone
                     path.rename(out.previous(path))
-                    moved.append((out.previous(path), path))
+        with (out.staging / STAGING_MARKER).open("a", encoding="utf-8") as marker:
+            marker.write(PHASE_SIDECAR + "\n")  # before the rename; see prepare_output
         _step(fail_at, "sidecar-rename")
         sidecar_partial.rename(out.sidecar)
         _step(fail_at, "archive-rename")
         archive_partial.rename(out.archive)
     except BaseException:
-        if out.sidecar.exists() and not out.archive.exists():
-            out.sidecar.unlink()
-        for kept, original in moved:
-            kept.rename(original)
+        # The sidecar under the final name is this call's exactly when it holds this call's digest
+        # document: a stop between any two steps leaves either that or the old sidecar, never in doubt.
+        ours = not out.archive.exists() and out.sidecar.exists() and out.sidecar.read_bytes() == digest_doc
+        _roll_back(out, drop_sidecar=ours)
         raise
     for kept, _original in moved:
-        kept.unlink()
+        kept.unlink(missing_ok=True)
 
 
 def _step(fail_at: str | None, step: str) -> None:
