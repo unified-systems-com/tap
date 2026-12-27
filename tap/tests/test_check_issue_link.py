@@ -154,9 +154,12 @@ def test_an_outside_pull_request_needs_a_trailer_like_any_other(
     trailer is what lets them pass."""
     _commit(repo, "fix: x")
     result = _as(repo, login, ident, kind)
+    # Refused for the missing trailer (the REQUIRED-TRAILER block), and not exempt: the reason says the identity
+    # is not an approved bot, and no OK line is printed.
     assert result.returncode == 1, why
-    assert "names its issue" in result.stdout, why
-    assert "approved bot" not in result.stdout, why
+    assert "REQUIRED-TRAILER" in result.stdout, why
+    assert "is not an approved bot identity" in result.stdout, why
+    assert "check-issue-link: OK" not in result.stdout, why
     _commit(repo, "fix: y\n\nNo-issue: an outside change with a stated reason")
     assert _as(repo, login, ident, kind).returncode == 0, why
 
@@ -191,6 +194,22 @@ def test_a_human_pr_carrying_bot_authored_commits_still_needs_a_trailer(repo: Pa
     # The session account's PR is not the bot's PR: carried bot commits need a trailer.
     result = _as(repo, *SESSION_ACCOUNT, "User")
     assert result.returncode == 1 and SESSION_ACCOUNT[0] in result.stdout
+
+
+@pytest.mark.spec("req-cicd-issue-link-7")
+@pytest.mark.parametrize(
+    ("login", "ident", "why"),
+    [("tap-renovate[bot]", "", "no id at all"), ("tap-renovate[bot]", "not-a-number", "malformed id")],
+)
+def test_a_missing_or_malformed_id_takes_the_ordinary_trailer_rule(repo: Path, login: str, ident: str, why: str) -> None:
+    """tap#2119 review round 1: an unusable identity cannot earn the bot exemption, and then the ordinary trailer rule
+    applies. Both outcomes are tested: without a trailer the range is refused, with one it passes."""
+    _commit(repo, "chore(deps): bump x")
+    refused = _as(repo, login, ident, "Bot")
+    assert refused.returncode == 1, why
+    assert "REQUIRED-TRAILER" in refused.stdout, why
+    _commit(repo, "chore(deps): bump y\n\nNo-issue: a dependency bump with a stated reason")
+    assert _as(repo, login, ident, "Bot").returncode == 0, why
 
 
 @pytest.mark.spec("req-cicd-issue-link-6")
