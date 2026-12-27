@@ -397,8 +397,14 @@ contributor_road() {
   # default 30 results, which public forks sharing a branch name can push our own PR beyond (tap#2121). --paginate
   # follows every page, so there is no cap to choose.
   fork_pr_number() {
-    gh api --paginate "repos/$UPSTREAM/pulls?state=open&base=main&head=$LOGIN:$BRANCH" \
-      -q ".[] | select(.head.repo.owner.login == \"$LOGIN\") | .number" 2>/dev/null | head -n1 || true
+    # The head is a query field, so gh encodes it: a branch with a character that is legal in git (+, #, %) is
+    # matched exactly, not decoded into another branch's name. The query already selects the caller's own fork.
+    # The whole output is captured before the first line is taken: a pipe into head would close early under
+    # pipefail, and gh would fail on SIGPIPE only when there are many pages.
+    local nums
+    nums="$(gh api --paginate -X GET "repos/$UPSTREAM/pulls" -f state=open -f base=main -f head="$LOGIN:$BRANCH" \
+      -q '.[].number' 2>/dev/null)" || nums=""
+    printf '%s\n' "${nums%%$'\n'*}"
   }
   PR_NUM="$(fork_pr_number)"
   if [[ -z "$PR_NUM" || "$PR_NUM" == "null" ]]; then
