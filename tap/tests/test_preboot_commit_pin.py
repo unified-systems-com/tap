@@ -224,7 +224,7 @@ class TestAuthShapedFailureNamesTheCredentialAtInstall:
 
         class _Refused:
             returncode = 128
-            stderr = "error: Git operation failed: could not read Username for 'https://github.com'"
+            stderr = f"fatal: could not read Username for '{URL}': terminal prompts disabled"
 
         monkeypatch.setattr(preboot, "_run_install", lambda args, cred: _Refused())
         with pytest.raises(preboot.PrebootError) as info:
@@ -235,6 +235,28 @@ class TestAuthShapedFailureNamesTheCredentialAtInstall:
         assert "~/tap-secrets/" in message  # the host edit
         assert "PRIVATE" in message and "PUBLIC" in message  # names both outcomes
         assert "'v1;rm'" in message  # the probe's rev is shell-quoted, never spliced raw
+
+    def test_another_sources_auth_failure_on_an_uncredentialed_entry_gets_the_original_error(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        """tap#2122: an auth failure from a package index (not this entry's git URL or host) must not be
+        answered with this plugin's credential advice. It keeps the install error as it stands."""
+        monkeypatch.setattr(preboot, "_secrets_root", lambda: tmp_path / "absent")
+        monkeypatch.setattr(preboot, "_is_satisfied", lambda entry: False)
+        monkeypatch.setattr(
+            preboot, "check_pin", lambda *a, **k: TagCheck(TAG_NOT_OBSERVABLE, detail=self._AUTH_DETAIL)
+        )
+
+        class _Refused:
+            returncode = 1
+            stderr = "error: Failed to fetch: https://packages.other.example/simple/dep/ ... 401 Unauthorized"
+
+        monkeypatch.setattr(preboot, "_run_install", lambda args, cred: _Refused())
+        with pytest.raises(preboot.PrebootError) as info:
+            preboot._install_plugins([_entry(commit=COMMIT)], "someprofile")
+        message = str(info.value)
+        assert message == "plugin 'widget' install failed (exit 1)"
+        assert "credential" not in message
 
     def test_a_satisfied_private_entry_with_no_credential_boots_with_a_warning(
         self, monkeypatch: pytest.MonkeyPatch, records: list[logging.LogRecord], tmp_path

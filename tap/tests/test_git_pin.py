@@ -112,8 +112,13 @@ class TestCheckPin:
             (_answer("", 128, "fatal: unable to access: Failed to connect to forge.example port 443"), True),
             (_answer("", 128, "fatal: could not read Username for 'https://forge.example': prompts disabled"), False),
             (_answer("", 128, "remote: Repository not found.\nfatal: repository not found"), False),
+            # tap#2122: a forge can write any text on its `remote:` lines, so a network phrase there is not evidence.
+            (_answer("", 128, "remote: could not resolve host: elsewhere.example\nfatal: repository not found"), False),
+            (_answer("", 128, "remote: Connection refused\nfatal: could not read Username for 'https://forge.example'"), False),
+            # An unclassifiable failure is answered, never an outage: no positive network phrase in git's own lines.
+            (_answer("", 128, "fatal: something git has never said before"), False),
         ],
-        ids=["dns", "connect", "auth", "not-found"],
+        ids=["dns", "connect", "auth", "not-found", "forged-remote-dns", "forged-remote-connect", "unclassifiable"],
     )
     def test_only_a_host_that_cannot_be_reached_is_flagged_unreachable(
         self, result: _Answer, unreachable: bool

@@ -480,7 +480,7 @@ def _installed_git_rev(dist: importlib.metadata.Distribution) -> str | None:
 def _git_install_ref(source: dict[str, Any]) -> str:
     """The ref a git source installs from: its pinned ``commit``, else (unpinned, tap#514) its ``rev``.
 
-    TAP-IMPLEMENTS: req-boot-bootstrap-install-commit-pin@1307bce6f59a/bb913a237c33 (enforcement) — the
+    TAP-IMPLEMENTS: req-boot-bootstrap-install-commit-pin@0d5e17e8a41b/bb913a237c33 (enforcement) — the
         commit, not the mutable tag, is what pre-boot installs and what the reboot no-op compares.
 
     The one derivation both the install argv and the idempotency check read, so "what we
@@ -833,6 +833,16 @@ def _one_log_line(value: object) -> str:
     return re.sub(r"[\x00-\x1f\x7f]", " ", str(value))
 
 
+def _names_this_source(stderr: str, url: str) -> bool:
+    """True when the failure text names this entry's own git URL or host (tap#2122).
+
+    Only then is the no-credential advice about this plugin. An auth failure from a package index or
+    another dependency names some other host, and gets the original install error instead.
+    """
+    host = urlparse(url).hostname or ""
+    return bool(url) and (url in stderr or (bool(host) and host in stderr))
+
+
 def _no_credential_message(slug: str, url: str, rev: str) -> str:
     """The actionable error for an auth-shaped install failure on an entry with no ``credential``.
 
@@ -954,7 +964,7 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
 def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
     """Install each enabled plugin, skipping any already satisfied (idempotent).
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/5e3314c04e6c (surface) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/3d15054b8962 (surface) —
         plugin-local dependency ownership lands here: each plugin's own pyproject is
         installed profile-driven via the pre-boot install section, never by blanket
         workspace membership.
@@ -1018,12 +1028,14 @@ def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
             result = _run_install(args, cred)
         if result.returncode != 0:
             logger.error("[b1f5] pre-boot install FAILED for '%s': %s", slug, result.stderr.strip())
-            if cred is None and detail_looks_like_auth_failure(result.stderr):
-                # The install itself was refused for authentication and the entry declares no
-                # credential: name the slug, the URL and the two remedies now (tap#2122, from the
-                # tap#2115 pin-check escalation that moved here).
-                source = entry.get("source", {})
-                raise PrebootError(_no_credential_message(slug, source.get("url", ""), source.get("rev", "")))
+            source = entry.get("source", {})
+            if cred is None and _names_this_source(result.stderr, source.get("url", "")):
+                if detail_looks_like_auth_failure(result.stderr):
+                    # The install was refused for authentication, the failure names THIS entry's own git
+                    # URL or host, and the entry declares no credential: name the slug, the URL and both
+                    # remedies (tap#2122). A failure from another source (a package index, another git
+                    # dependency) is not this entry's to fix, so it falls through unchanged below.
+                    raise PrebootError(_no_credential_message(slug, source.get("url", ""), source.get("rev", "")))
             raise PrebootError(f"plugin '{slug}' install failed (exit {result.returncode}){_dns_hint(result.stderr)}")
         logger.info("[c5d5] pre-boot install: '%s' installed", slug)
 

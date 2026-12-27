@@ -139,8 +139,17 @@ _NETWORK_FAILURE_SIGNATURES: tuple[str, ...] = (
 )
 
 
-def _is_network_failure(detail: str) -> bool:
-    low = detail.lower()
+def _host_unreachable(stderr: str) -> bool:
+    """True only on positive evidence that the forge host could not be reached (tap#2122).
+
+    Default is answered. Only git's OWN lines count: every ``remote:`` line is the forge's text and is
+    ignored, so a forged line cannot make a repository error look like an outage. An unclassifiable
+    failure returns False, which means it is never cached and the next entry asks again.
+    """
+    own = "\n".join(line for line in stderr.splitlines() if not line.strip().lower().startswith("remote:"))
+    low = own.lower()
+    if any(sig in low for sig in _AUTH_FAILURE_SIGNATURES):
+        return False
     return any(sig in low for sig in _NETWORK_FAILURE_SIGNATURES)
 
 
@@ -260,12 +269,9 @@ def resolve_tag(
     except OSError as exc:
         return TagCheck(TAG_NOT_OBSERVABLE, detail=_one_line(f"git ls-remote could not run: {exc}"), unreachable=True)
     if result.returncode != 0:
-        detail = _one_line(result.stderr or "") or f"exit {result.returncode}"
-        return TagCheck(
-            TAG_NOT_OBSERVABLE,
-            detail=detail,
-            unreachable=_is_network_failure(detail) and not detail_looks_like_auth_failure(detail),
-        )
+        raw = result.stderr or ""
+        detail = _one_line(raw) or f"exit {result.returncode}"
+        return TagCheck(TAG_NOT_OBSERVABLE, detail=detail, unreachable=_host_unreachable(raw))
     observed = peeled_commit(result.stdout, tag)
     if observed is None:
         return TagCheck(TAG_MISSING, detail=f"no tag '{tag}' at {url}")

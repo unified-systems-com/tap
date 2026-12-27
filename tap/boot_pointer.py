@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -332,7 +333,7 @@ def _stage0_auth_hint(url: str, secrets_root: Path | None) -> str:
         f"   The envelope must declare scope `tap_plugins.source`, key `<name>`, "
         f"kind `{GITHUB_PAT_KIND}`, and a non-empty `data.token`.\n\n"
         f"2. If PUBLIC: the URL is wrong or the repository was renamed/deleted. Confirm with:\n"
-        f"   GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git ls-remote {url}\n"
+        f"   GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git ls-remote {shlex.quote(url)}\n"
     )
 
 

@@ -600,6 +600,13 @@ class TestStage0AuthShapedCloneFailureEscalates:
         assert "data.token" in msg
         assert "ls-remote" in msg
 
+    def test_the_hint_command_quotes_a_url_with_shell_metacharacters(self) -> None:
+        """tap#2122: the pointer URL is copied into a shell command, so it is shell-quoted. A `&` or a space
+        must not split the command an operator pastes."""
+        url = "https://forge.example/org/a&b c"
+        hint = boot_pointer._stage0_auth_hint(url, None)
+        assert "git ls-remote 'https://forge.example/org/a&b c'" in hint
+
     def test_a_declared_credential_whose_clone_fails_auth_is_NOT_rewritten(self, tmp_path, monkeypatch) -> None:
         """When a credential WAS passed but clone still fails auth, the credential itself is bad
         (revoked / wrong scope). The caller reaches for /provision-secrets, not --credential; the
