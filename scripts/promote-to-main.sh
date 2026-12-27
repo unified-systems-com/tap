@@ -393,9 +393,12 @@ contributor_road() {
   }
 
   # Our own fork's PR for this branch, never another fork's branch of the same name (the tap#934 rule, per owner).
+  # The pulls API filters on the exact head (<owner>:<branch>), so the answer is never cut off by gh pr list's
+  # default 30 results, which public forks sharing a branch name can push our own PR beyond (tap#2121). --paginate
+  # follows every page, so there is no cap to choose.
   fork_pr_number() {
-    gh pr list --repo "$UPSTREAM" --head "$BRANCH" --base main --state open --json number,isCrossRepository,headRepositoryOwner \
-      -q "[.[] | select(.isCrossRepository == true and .headRepositoryOwner.login == \"$LOGIN\")][0].number" 2>/dev/null || true
+    gh api --paginate "repos/$UPSTREAM/pulls?state=open&base=main&head=$LOGIN:$BRANCH" \
+      -q ".[] | select(.head.repo.owner.login == \"$LOGIN\") | .number" 2>/dev/null | head -n1 || true
   }
   PR_NUM="$(fork_pr_number)"
   if [[ -z "$PR_NUM" || "$PR_NUM" == "null" ]]; then

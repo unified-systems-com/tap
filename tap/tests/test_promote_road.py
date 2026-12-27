@@ -206,7 +206,73 @@ def test_the_contributor_road_pushes_to_the_verified_url_with_no_named_remote() 
 def test_the_fork_pr_lookup_is_scoped_to_main() -> None:
     start = PROMOTE.index("contributor_road() {")
     road = PROMOTE[start : PROMOTE.index("\n}\n", start)]
-    assert '--head "$BRANCH" --base main' in road
+    fn = _fork_pr_number_text(road)
+    assert "base=main" in fn
+
+
+def _fork_pr_number_text(road: str) -> str:
+    start = road.index("  fork_pr_number() {")
+    return road[start : road.index("\n  }\n", start)]
+
+
+@pytest.mark.spec("req-dev-multisession-promote-script-4b")
+def test_the_fork_pr_lookup_asks_the_pulls_api_for_the_exact_head_and_never_lists() -> None:
+    """tap#2121: `gh pr list` returns 30 results by default, so a caller's own PR can fall outside them. The lookup
+    must ask the pulls API for the exact head (<owner>:<branch>) and follow every page with --paginate.
+    """
+    start = PROMOTE.index("contributor_road() {")
+    fn = _fork_pr_number_text(PROMOTE[start : PROMOTE.index("\n}\n", start)])
+    assert 'repos/$UPSTREAM/pulls?state=open&base=main&head=$LOGIN:$BRANCH' in fn
+    assert "--paginate" in fn
+    assert "gh pr list" not in fn
+
+
+@pytest.mark.spec("req-dev-multisession-promote-script-4b")
+def test_a_caller_pr_beyond_the_first_thirty_results_is_still_found(tmp_path: Path) -> None:
+    """tap#2121: fake `gh` models the two behaviours that matter. `gh pr list` returns only the first 30 PRs
+    (its default), so the old lookup misses PR 7 at position 35. `gh api` filters on the exact head, as GitHub does.
+    The extracted lookup must return 7.
+    """
+    import json as _json
+
+    prs = [
+        {"number": n, "head": {"ref": "feat/x", "repo": {"owner": {"login": "other"}}}, "base": {"ref": "main"}}
+        for n in range(100, 135)
+    ]
+    prs.insert(35, {"number": 7, "head": {"ref": "feat/x", "repo": {"owner": {"login": "george-fork"}}}, "base": {"ref": "main"}})
+    data = tmp_path / "prs.json"
+    data.write_text(_json.dumps(prs), encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    # `gh api <url> [--paginate] -q <expr>`: GitHub filters on the exact head from the URL; -q is applied as gh applies it.
+    gh.write_text(
+        "#!/bin/sh\n"
+        f'DATA="{data}"\n'
+        'url=""; filter=""; prev=""\n'
+        'for a in "$@"; do\n'
+        '  case "$a" in *head=*) url="$a" ;; esac\n'
+        '  if [ "$prev" = "-q" ]; then filter="$a"; fi\n'
+        '  prev="$a"\n'
+        "done\n"
+        'head=$(printf \'%s\' "$url" | sed -n \'s/.*head=\\([^&]*\\).*/\\1/p\')\n'
+        "owner=${head%%:*}; ref=${head#*:}\n"
+        "jq --arg o \"$owner\" --arg r \"$ref\" '[.[] | select(.head.repo.owner.login == $o and .head.ref == $r)]' \"$DATA\" "
+        "| jq -r \"$filter\"\n",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    start = PROMOTE.index("contributor_road() {")
+    fn = _fork_pr_number_text(PROMOTE[start : PROMOTE.index("\n}\n", start)])
+    script = (
+        f"UPSTREAM=unified-systems-com/tap LOGIN=george-fork BRANCH=feat/x\n"
+        f"{fn}\n"
+        "fork_pr_number\n"
+    )
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+    run = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=False)
+    assert run.stdout.strip() == "7", run.stderr
 
 
 @pytest.mark.spec("req-dev-multisession-promote-script-4b")
