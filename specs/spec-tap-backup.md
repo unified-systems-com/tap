@@ -359,6 +359,11 @@ at `tap/schemas/backup-manifest.schema.json` with a description on every field.
   ([`spec-grid-keystone.md`](../tap_grid/specs/spec-grid-keystone.md)), oldest first, with its name and
   description, so a reader can tell what an archive is without loading it. The keystones are read
   inside the dump's snapshot, like the row counts.
+  The database facts (Postgres versions, extensions, migration heads, row counts, keystones) are null
+  in an archive that holds no database (`--only files`), and `instance.unknown` says why. The block
+  also holds what the installation volume records about this installation's start
+  (`instance.installation`, [`req-tap-backup-installation`](#installation-volume)) and the secret
+  inventory's counts by form (`instance.secrets`, [`req-tap-backup-secrets`](#secrets)).
 - **`contents`**: one entry per component, each in exactly one of four states:
 
 | State | Meaning | Extra fields |
@@ -609,6 +614,16 @@ The archived `identity.json` never carries the secret key, even when the volume'
 when included, is its own encrypted member, `installation/secret_key`. The volume is read as plain
 files. The tool never runs the initializer and never takes its lock.
 
+The archived `identity.json` is built from the fields this table names as captured, never copied. A
+field in the volume's `identity.json` that this table does not name refuses `create`, naming the
+field: whether it may travel has not been decided (owner ruling Q327b, 2026-12-27), the same rule the
+environment registry applies to an unregistered variable. A boot record that keeps anything in the
+volume (a `mint`, named or pointer declaration) with no active identity there also refuses `create`,
+because that record's identity lives nowhere else (owner ruling Q327a, 2026-12-27). A record that
+declares `environment` for both fields keeps nothing there, and the manifest marks `installation`
+`none-exists`. The manifest records progress, first-admin state and every minted secret's
+`scope:key:kind` under `instance.installation`.
+
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
@@ -616,6 +631,8 @@ files. The tool never runs the initializer and never takes its lock.
 | req-tap-backup-installation-1 | Identity Captured | Proposed | `installation/identity.json` holds the source's grid id and activation id, and no role password. | |
 | req-tap-backup-installation-2 | Minted Secrets By Declaration | Proposed | With `--secrets include`, every minted envelope under the volume's `secrets/` is in the encrypted archive; with `exclude`, none is, and the manifest lists each by `scope:key:kind`. | |
 | req-tap-backup-installation-3 | No Role Passwords | Proposed | No archive member, encrypted or not, contains either role password. | |
+| req-tap-backup-installation-4 | Unclassified Fields Refused | Proposed | An `identity.json` carrying a field the table above does not name makes `create` exit non-zero, naming the field, with no archive written. | Owner ruling Q327b |
+| req-tap-backup-installation-5 | Missing Volume Refused | Proposed | A record that keeps anything in the volume, with no active identity there, makes `create` exit non-zero; a record declaring `environment` for both fields gets `installation` `none-exists`. | Owner ruling Q327a |
 
 ### File Store
 ----
@@ -774,7 +791,9 @@ So the archive always carries an **inventory**, and values travel only when decl
 leaves only a *pointer* envelope in the secrets root, with empty `data`. The value stays in that
 store and is resolved in memory at each start (`tap/secret_pointers.py`). `--secrets include` carries
 the pointer, not a value. The inventory marks each entry `value` or `pointer`, and the manifest says
-how many of each travelled, so an archive never implies it holds a credential it does not.
+how many of each travelled (`instance.secrets`), so an archive never implies it holds a credential it
+does not. An envelope that cannot be parsed is still listed, by path and mode, as `unreadable`: the
+inventory names every file even when it cannot say what one holds.
 - **Never included**, whatever is declared: `.dev-credentials` (a development admin password in
   plaintext). The manifest declares it `omitted` with `by: default` and a note that no flag includes
   it.
@@ -1407,7 +1426,7 @@ the archived `SHA256SUMS`) and `ciphertext_sha256` for an encrypted archive.
 | Phase | Delivers | Requirements |
 | --- | --- | --- |
 | 1 | The database floor, proven on an initialized installation: `create --only db` with the required declarations, the manifest, hashes and archive digest, packed as tar.zst without encryption; the environment member with the variable registry and its guard, because every archive carries it; `verify` without `--restore`, through the checked reader; the shared dump primitive | `-tiers`, `-forensic-default`, `-command`, `-declarations`, `-output`, `-manifest`, `-integrity`, `-safe-read`, `-database`, `-boot`, `-env`, `-app-logs`, `-consistency` |
-| 2 | The files phase: the file store, plugin data, the installation volume, plugins, file logs, and the secret inventory | `-file-store`, `-plugin-data`, `-installation`, `-plugins`, `-logs`, `-secrets` |
+| 2 | The files phase: the file store, plugin data, the installation volume, plugins, file logs, and the secret inventory. Delivered as four pull requests, one at a time: 2a the installation volume, the secret inventory and file logs; 2b the file store; 2c plugin data; 2d plugins. Until 2d lands, `create` without `--only` stays refused, and `--only files` must `--skip` each component a later pull request delivers, so no archive silently lacks one | `-file-store`, `-plugin-data`, `-installation`, `-plugins`, `-logs`, `-secrets` |
 | 3 | Restore prepare, the initializer's restore road, clone, and `verify --restore` | `-restore-prepare`, `-restore`, `-clone`, `-verify`, and `req-tap-bake-restore` |
 | 4 | Archive encryption and secret values | `-encryption`, `-secrets` (values) |
 | 5 | Scheduled backups, retention and restore drills | `-periodic` |

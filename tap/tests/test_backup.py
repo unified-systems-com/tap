@@ -18,7 +18,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from compression import zstd
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -51,6 +51,9 @@ def _environ(**extra: str) -> dict[str, str]:
     environ.update(extra)
     return environ
 
+
+#: ``--only files`` as this build takes it: the components later phase-2 PRs deliver are skipped.
+ONLY_FILES = ["--only", "files", "--skip", "file-store", "--skip", "plugin-data", "--skip", "local-plugins"]
 
 DECLARED = ["--reason", "phase 1 test", "--mode", "live", "--secret-key", "exclude", "--secrets", "exclude",
             "--no-password"]  # fmt: skip
@@ -170,8 +173,7 @@ def test_the_core_cannot_be_skipped(name: str) -> None:
     [
         ([], {}, 2),
         (["--only", "files"], {}, 2),
-        (["--only", "db", "--skip", "logs"], {}, 2),
-        (["--only", "db", "--skip", "file-store"], {}, 2),
+        (["--only", "files", "--skip", "file-store", "--skip", "plugin-data"], {}, 2),
         (["--only", "db", "--vendor-all"], {}, 2),
         (["--only", "db", "--include-caches"], {}, 2),
     ],
@@ -180,6 +182,19 @@ def test_later_phase_options_are_refused_naming_the_phase(
     extra: list[str], environ: dict[str, str], phase: int
 ) -> None:
     assert f"arrives in phase {phase} of the Build Order" in _refusal(["create", *DECLARED, *extra], environ)
+
+
+@pytest.mark.parametrize(
+    ("extra", "said"),
+    [
+        (["--only", "db", "--skip", "logs"], "the files phase is not taken"),
+        (["--only", "db", "--skip", "db"], "leaves no phase to take"),
+        ([*ONLY_FILES, "--skip", "db"], "the database is not taken"),
+        ([*ONLY_FILES, "--exclude-history"], "need the database"),
+    ],
+)
+def test_a_skip_with_nothing_to_skip_is_refused(extra: list[str], said: str) -> None:
+    assert said in _refusal(["create", *DECLARED, *extra])
 
 
 @pytest.mark.parametrize(
@@ -1255,3 +1270,260 @@ def test_recovery_killed_at_every_step_twice_over_ends_with_the_old_pair(
             break
         first += 1
     assert first > 3  # the scene really exercised several steps
+
+
+# --- phase 2a: the installation volume, the secrets inventory and file logs --------------------------
+
+#: Planted where nothing may carry them out: role passwords, the secret key, envelope values.
+_OWNER_CANARY = "owner-canary-" + secrets.token_hex(8)
+_SEARCH_CANARY = "search-canary-" + secrets.token_hex(8)
+_KEY_CANARY = "key-canary-" + secrets.token_hex(8)
+_VALUE_CANARY = "value-canary-" + secrets.token_hex(8)
+_MINTED_CANARY = "minted-canary-" + secrets.token_hex(8)
+_CANARIES = (_OWNER_CANARY, _SEARCH_CANARY, _KEY_CANARY, _VALUE_CANARY, _MINTED_CANARY)
+
+
+def _envelope(scope: str, key: str, kind: str, data: dict[str, Any], **metadata: Any) -> str:
+    return json.dumps({"scope": scope, "key": key, "kind": kind, "description": "", "data": data,
+                       "metadata": metadata})  # fmt: skip
+
+
+def _scene(root: Path, **identity_extra: Any) -> dict[str, str]:
+    """An activated installation (operator_sso declares mint/mint), a secrets root, and file logs."""
+    volume = root / "installation"
+    (volume / "secrets" / "auth").mkdir(parents=True)
+    (volume / installation_identity.IDENTITY_FILE).write_text(json.dumps({
+        "schema": installation_identity.STATE_SCHEMA, "status": "active", "grid_id": GRID_ID,
+        "activation_id": str(uuid.uuid7()), "secret_key": _KEY_CANARY, "owner_password": _OWNER_CANARY,
+        "search_password": _SEARCH_CANARY, "progress": {"activate": "done", "finish": "done"},
+        "first_login": "issued", **identity_extra,
+    }))  # fmt: skip
+    (volume / "secrets" / "auth" / "oidc-signing.secret.json").write_text(
+        _envelope("auth", "oidc-signing", "oidc_signing_key", {"pem": _MINTED_CANARY})
+    )
+    store = root / "secrets"
+    (store / "auth").mkdir(parents=True)
+    (store / "auth" / "example-google.secret.json").write_text(
+        _envelope("auth", "example-google", "oauth_client", {"client_secret": _VALUE_CANARY})
+    )
+    (store / "cloud.secret.json").write_text(
+        _envelope("aws", "cloud", "api_token", {}, source="aws_secrets_manager", source_ref={"secret_id": "tap/x"})
+    )
+    (store / "broken.secret.json").write_text("{not json")
+    os.chmod(store / "auth" / "example-google.secret.json", 0o600)
+    logs = root / "logs"
+    (logs / "boot").mkdir(parents=True)
+    (logs / "spawn.log").write_text("spawned\n")
+    (logs / "boot" / "0001.boot-record.json").write_text('{"run": 1}\n')
+    (logs / "boot" / "notes.txt").write_text("not a record\n")
+    return _environ(TAP_BOOT_PROFILE="operator_sso", TAP_INSTALLATION_DIR=str(volume), TAP_SECRETS_ROOT=str(store))
+
+
+def _create_files(
+    root: Path, environ: dict[str, str], monkeypatch: pytest.MonkeyPatch, *extra: str
+) -> Path:
+    monkeypatch.setattr(backup, "LOGS_DIR", root / "logs")
+    if "TAP_SECRETS_ROOT" in environ:  # tap.secrets_root reads the process environment
+        monkeypatch.setenv("TAP_SECRETS_ROOT", environ["TAP_SECRETS_ROOT"])
+    args = backup.build_parser().parse_args(["create", *DECLARED, *ONLY_FILES, "--output", str(root / "out"), *extra])
+    return backup.create(backup.plan_create(args, environ), environ, ["test"], print_=lambda _l: None)
+
+
+@pytest.fixture
+def files_taken(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, dict[str, bytes], dict[str, Any]]:
+    archive = _create_files(tmp_path, _scene(tmp_path), monkeypatch)
+    members = _members(archive)
+    return archive, members, json.loads(members[backup.MANIFEST])
+
+
+@pytest.mark.spec("req-tap-backup-forensic-default-5")
+@pytest.mark.spec("req-tap-backup-installation-1")
+@pytest.mark.spec("req-tap-backup-logs-1")
+@pytest.mark.spec("req-tap-backup-manifest-1")
+def test_only_files_takes_the_installation_the_inventory_and_the_logs(
+    files_taken: tuple[Path, dict[str, bytes], dict[str, Any]],
+) -> None:
+    archive, members, manifest = files_taken
+    backup.validate_manifest(manifest)
+    assert backup.DUMP not in members and backup.TOC not in members
+    contents = manifest["contents"]
+    for name in ("db", "db-history-data", "db-transient-data"):
+        assert contents[name] == {"state": "omitted", "by": "request", "note": "--only files"}
+    for name in ("file-store", "plugin-data", "local-plugins"):
+        assert contents[name] == {"state": "omitted", "by": "request", "note": f"--skip {name}"}
+    assert contents["installation"] == {"state": "included", "members": [backup.IDENTITY_MEMBER]}
+    assert contents["secrets-inventory"] == {"state": "included", "members": [backup.SECRETS_INVENTORY]}
+    assert sorted(contents["logs"]["members"]) == ["boot/runs/0001.boot-record.json", "logs/boot/notes.txt",
+                                                   "logs/spawn.log"]  # fmt: skip
+    assert members["logs/spawn.log"] == b"spawned\n"
+    identity = json.loads(members[backup.IDENTITY_MEMBER])
+    assert set(identity) == {"schema", "grid_id", "activation_id", "status"}
+    assert identity["grid_id"] == GRID_ID
+    assert manifest["instance"]["installation"] == {
+        "status": "active", "progress": {"activate": "done", "finish": "done"}, "first_login": "issued",
+        "minted_secrets": ["auth:oidc-signing:oidc_signing_key"],
+    }  # fmt: skip
+    assert manifest["instance"]["tables"] is None and manifest["acquisition"]["db_snapshot_at"] is None
+    report = backup.verify(archive, expected_digest=None)
+    assert report.database_included is False
+
+
+@pytest.mark.spec("req-tap-backup-installation-2")
+@pytest.mark.spec("req-tap-backup-installation-3")
+@pytest.mark.spec("req-tap-backup-secrets-1")
+def test_no_role_password_key_or_value_leaves_with_the_archive(
+    files_taken: tuple[Path, dict[str, bytes], dict[str, Any]],
+) -> None:
+    archive, members, _manifest = files_taken
+    for name, body in members.items():
+        for canary in _CANARIES:
+            assert canary.encode() not in body, (name, canary[:12])
+    assert not [n for n in members if n.startswith(("installation/secrets/", "secrets/envelopes/"))]
+    assert not any(scan_text(body.decode("utf-8", "replace"), path=n) for n, body in members.items())
+    assert archive.stat().st_size > 0
+
+
+@pytest.mark.spec("req-tap-backup-secrets-2")
+@pytest.mark.spec("req-tap-backup-secrets-3")
+@pytest.mark.spec("req-tap-backup-secrets-5")
+@pytest.mark.spec("req-tap-backup-secrets-7")
+def test_the_inventory_names_every_envelope_and_no_value(
+    files_taken: tuple[Path, dict[str, bytes], dict[str, Any]],
+) -> None:
+    _archive, members, manifest = files_taken
+    inventory = json.loads(members[backup.SECRETS_INVENTORY])
+    by_path = {e["path"]: e for e in inventory["entries"]}
+    assert set(by_path) == {"auth/example-google.secret.json", "cloud.secret.json", "broken.secret.json"}
+    google = by_path["auth/example-google.secret.json"]
+    assert google == {"scope": "auth", "key": "example-google", "kind": "oauth_client", "source": "disk",
+                      "form": "value", "mode": "0600", "path": "auth/example-google.secret.json"}  # fmt: skip
+    assert by_path["cloud.secret.json"]["form"] == "pointer"
+    assert by_path["cloud.secret.json"]["source"] == "aws_secrets_manager"
+    assert by_path["broken.secret.json"]["form"] == "unreadable"
+    # Nothing derived from a value: every field of an entry is one of these.
+    assert all(set(e) == {"scope", "key", "kind", "path", "mode", "source", "form"} for e in inventory["entries"])
+    assert inventory["declared"] == [
+        {"scope": "auth", "key": "example-google", "kind": inventory["declared"][0]["kind"], "source": "disk",
+         "present": True},
+    ]  # fmt: skip
+    assert inventory["values_included"] is False
+    assert backup.DEV_CREDENTIALS_FILE in inventory["never_included"]
+    assert manifest["instance"]["secrets"] == {
+        "value": 1, "pointer": 1, "unreadable": 1, "travelled": {"value": 0, "pointer": 0}
+    }
+    assert manifest["contents"]["dev-credentials"]["by"] == "default"
+
+
+@pytest.mark.spec("req-tap-backup-installation-4")
+@pytest.mark.parametrize("extra", [{"recovery_code": "x"}, {"zzz_future": 1, "aaa_future": 2}])
+def test_an_identity_field_no_rule_classifies_is_refused_by_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any]
+) -> None:
+    with pytest.raises(backup.Refused) as caught:
+        _create_files(tmp_path, _scene(tmp_path, **extra), monkeypatch)
+    for name in extra:
+        assert name in str(caught.value)
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.spec("req-tap-backup-installation-5")
+@pytest.mark.parametrize("damage", ["absent", "inactive", "unset"])
+def test_a_minted_identity_without_an_active_volume_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    environ = _scene(tmp_path)
+    identity = tmp_path / "installation" / installation_identity.IDENTITY_FILE
+    if damage == "absent":
+        identity.unlink()
+    elif damage == "inactive":
+        identity.write_text(json.dumps({**json.loads(identity.read_text()), "status": "pending"}))
+    else:
+        del environ["TAP_INSTALLATION_DIR"]
+    # The source read refuses first today; the capture refuses on its own too, for a volume that changes.
+    with pytest.raises((backup.Refused, backup.BackupError)):
+        _create_files(tmp_path, environ, monkeypatch)
+    source = backup.Source(GRID_ID, "operator_sso", "postgresql://x", "test")
+    with pytest.raises(backup.Refused, match="operator_sso"):
+        backup.read_installation(environ, source.profile_id, source.grid_id)
+
+
+@pytest.mark.spec("req-tap-backup-installation-5")
+def test_an_environment_declared_instance_has_no_installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    environ = _scene(tmp_path)
+    environ["TAP_BOOT_PROFILE"] = "core_dev"
+    del environ["TAP_INSTALLATION_DIR"]
+    manifest = json.loads(_members(_create_files(tmp_path, environ, monkeypatch))[backup.MANIFEST])
+    assert manifest["contents"]["installation"] == {"state": "none-exists"}
+    assert manifest["instance"]["installation"] is None
+
+
+@pytest.mark.spec("req-tap-backup-forensic-default-2")
+def test_skip_logs_is_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    members = _members(_create_files(tmp_path, _scene(tmp_path), monkeypatch, "--skip", "logs"))
+    assert not [n for n in members if n.startswith(("logs/", "boot/runs/"))]
+    manifest = json.loads(members[backup.MANIFEST])
+    assert manifest["contents"]["logs"] == {"state": "omitted", "by": "request", "note": "--skip logs"}
+
+
+@pytest.mark.spec("req-tap-backup-secrets-6")
+@pytest.mark.parametrize(
+    ("name", "body", "said"),
+    [
+        ("stray.secret.json", "{}", "secret-store file name"),
+        ("boot/admin.dev-passkey.json", "{}", "secret-store file name"),
+        (".dev-credentials", "admin", "secret-store file name"),
+        ("leaked.log", "token=" + "AKIA" + "Q" * 16 + "\n", "looks like a credential"),
+        ("renamed.json", _envelope("a", "b", "c", {"v": 1}), "secret envelope under another name"),
+    ],
+)
+def test_the_leak_gate_stops_the_archive_naming_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, body: str, said: str
+) -> None:
+    environ = _scene(tmp_path)
+    (tmp_path / "logs" / name).write_text(body)
+    with pytest.raises(backup.BackupError) as caught:
+        _create_files(tmp_path, environ, monkeypatch)
+    message = str(caught.value)
+    assert said in message and "logs" in message and PurePosixPath(name).name in message
+    assert "Q" * 16 not in message
+    assert not (tmp_path / "out").exists() or _left(tmp_path / "out") == []
+
+
+@pytest.mark.spec("req-tap-backup-installation-3")
+def test_a_role_password_anywhere_stops_the_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    environ = _scene(tmp_path)
+    (tmp_path / "logs" / "debug.log").write_text(f"connected with {_OWNER_CANARY}\n")
+    with pytest.raises(backup.BackupError, match="logs/debug.log contains an installation role password"):
+        _create_files(tmp_path, environ, monkeypatch)
+    assert _left(tmp_path / "out") == []
+
+
+@pytest.mark.parametrize("kind", ["file", "directory"])
+def test_a_link_under_logs_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    environ = _scene(tmp_path)
+    target = tmp_path / "secrets" if kind == "directory" else tmp_path / "secrets" / "cloud.secret.json"
+    (tmp_path / "logs" / "linked").symlink_to(target)
+    with pytest.raises(backup.Refused, match="logs/linked is a link"):
+        _create_files(tmp_path, environ, monkeypatch)
+
+
+def test_verify_requires_the_identity_when_the_installation_is_included(
+    files_taken: tuple[Path, dict[str, bytes], dict[str, Any]], tmp_path: Path
+) -> None:
+    _archive, members, _manifest = files_taken
+    del members[backup.IDENTITY_MEMBER]
+    members[backup.SUMS] = "".join(
+        f"{hashlib.sha256(body).hexdigest()}  {name}\n" for name, body in sorted(members.items()) if name != backup.SUMS
+    ).encode()
+    stripped = _repack(tmp_path / "stripped.tar.zst", [_file(n, b) for n, b in members.items()])
+    with pytest.raises(backup.BackupError, match="component 'installation' is included but lacks"):
+        backup.verify(stripped, expected_digest=None)
+
+
+def test_no_secrets_root_is_said_not_guessed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    environ = _scene(tmp_path)
+    del environ["TAP_SECRETS_ROOT"]
+    monkeypatch.delenv("TAP_SECRETS_ROOT", raising=False)
+    inventory = json.loads(_members(_create_files(tmp_path, environ, monkeypatch))[backup.SECRETS_INVENTORY])
+    assert inventory["root"] is None and inventory["root_present"] is False and inventory["entries"] == []
+    assert inventory["declared"][0]["present"] is False
