@@ -135,30 +135,31 @@ def test_the_approved_fork_bot_exempts_the_range_as_its_recorded_user_type(repo:
 @pytest.mark.spec("req-cicd-issue-link-6")
 @pytest.mark.spec("req-cicd-issue-link-7")
 @pytest.mark.parametrize(
-    ("login", "ident", "kind", "why"),
+    ("login", "ident", "kind", "why", "reason"),
     [
-        (TAP_RENOVATE[0], "424242", "Bot", "matching login, wrong id"),
-        ("tap-renovate-runner", "347434375", "Bot", "approved User id arriving as Bot"),
-        (TAP_RENOVATE[0], TAP_RENOVATE[1], "User", "matching id, wrong type"),
-        (STOCK_RENOVATE[0], STOCK_RENOVATE[1], "Bot", "stock renovate[bot] is not ours"),
-        ("github-actions[bot]", "41898282", "Bot", "never authored a PR here; removed from the list"),
-        ("octocat", "583231", "User", "an outside contributor"),
-        ("criticalsec", "25269251", "User", "the approver account is deliberately not a session account"),
+        (TAP_RENOVATE[0], "424242", "Bot", "matching login, wrong id", "is not an approved bot identity"),
+        ("tap-renovate-runner", "347434375", "Bot", "approved User id arriving as Bot", "is approved but type is 'Bot', not 'User'"),
+        (TAP_RENOVATE[0], TAP_RENOVATE[1], "User", "matching id, wrong type", "is approved but type is 'User'"),
+        (STOCK_RENOVATE[0], STOCK_RENOVATE[1], "Bot", "stock renovate[bot] is not ours", "is not an approved bot identity"),
+        ("github-actions[bot]", "41898282", "Bot", "never authored a PR here; removed from the list", "is not an approved bot identity"),
+        ("octocat", "583231", "User", "an outside contributor", "is not an approved bot identity"),
+        ("criticalsec", "25269251", "User", "the approver account is deliberately not a session account", "is not an approved bot identity"),
     ],
 )
 def test_an_outside_pull_request_needs_a_trailer_like_any_other(
-    repo: Path, login: str, ident: str, kind: str, why: str
+    repo: Path, login: str, ident: str, kind: str, why: str, reason: str
 ) -> None:
     """tap#2119 (req-cicd-issue-link-7, owner Q318b): every pull request meets the same trailer rule, outside
     accounts included. These identities are NOT approved bots, so the output must not say they are, and a
     trailer is what lets them pass."""
     _commit(repo, "fix: x")
     result = _as(repo, login, ident, kind)
-    # Refused for the missing trailer (the REQUIRED-TRAILER block), and not exempt: the reason says the identity
-    # is not an approved bot, and no OK line is printed.
+    # Refused for the missing trailer (the REQUIRED-TRAILER block), and not exempt: the reason names why the
+    # identity is not an approved bot (per case: unknown identity, or a known id with the wrong account type),
+    # and no OK line is printed.
     assert result.returncode == 1, why
     assert "REQUIRED-TRAILER" in result.stdout, why
-    assert "is not an approved bot identity" in result.stdout, why
+    assert reason in result.stdout, why
     assert "check-issue-link: OK" not in result.stdout, why
     _commit(repo, "fix: y\n\nNo-issue: an outside change with a stated reason")
     assert _as(repo, login, ident, kind).returncode == 0, why
