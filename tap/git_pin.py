@@ -95,11 +95,15 @@ class TagCheck:
         detail: Why the state is what it is (git's stderr for ``not_observable``). Carries
             no credential: the token rides the child env only, and source URLs carry no
             userinfo (tap#492).
+        unreachable: True only when the forge host could not be reached at all (timeout,
+            no git, DNS, connection refused). An answered refusal (auth, not found) is
+            ``not_observable`` with this False: it is about one repository, not the host.
     """
 
     state: str
     observed: str | None = None
     detail: str = ""
+    unreachable: bool = False
 
 
 def _one_line(text: str) -> str:
@@ -116,6 +120,28 @@ def _one_line(text: str) -> str:
 def is_commit_sha(value: object) -> bool:
     """True when *value* is a full lowercase 40-hex commit id."""
     return isinstance(value, str) and bool(_COMMIT_SHA_RE.match(value))
+
+
+#: Substrings that identify a git failure as the host being unreachable (DNS, connection,
+#: network), lowercased and matched like :data:`_AUTH_FAILURE_SIGNATURES`. An auth or not-found
+#: answer from a reachable host is never one of these.
+_NETWORK_FAILURE_SIGNATURES: tuple[str, ...] = (
+    "could not resolve host",
+    "failed to connect",
+    "connection refused",
+    "connection timed out",
+    "operation timed out",
+    "network is unreachable",
+    "temporary failure in name resolution",
+    "name or service not known",
+    "failed to lookup address information",
+    "could not connect to server",
+)
+
+
+def _is_network_failure(detail: str) -> bool:
+    low = detail.lower()
+    return any(sig in low for sig in _NETWORK_FAILURE_SIGNATURES)
 
 
 #: Substrings that identify a git ``ls-remote`` / ``clone`` / ``fetch`` failure as
@@ -230,11 +256,16 @@ def resolve_tag(
             with git_invocation.askpass_env(username=username, token=token, prefix="tap-pin-askpass-") as overlay:
                 result = run(args, {**env, **overlay}, timeout)
     except subprocess.TimeoutExpired:
-        return TagCheck(TAG_NOT_OBSERVABLE, detail=f"git ls-remote timed out after {timeout:g}s")
+        return TagCheck(TAG_NOT_OBSERVABLE, detail=f"git ls-remote timed out after {timeout:g}s", unreachable=True)
     except OSError as exc:
-        return TagCheck(TAG_NOT_OBSERVABLE, detail=_one_line(f"git ls-remote could not run: {exc}"))
+        return TagCheck(TAG_NOT_OBSERVABLE, detail=_one_line(f"git ls-remote could not run: {exc}"), unreachable=True)
     if result.returncode != 0:
-        return TagCheck(TAG_NOT_OBSERVABLE, detail=_one_line(result.stderr or "") or f"exit {result.returncode}")
+        detail = _one_line(result.stderr or "") or f"exit {result.returncode}"
+        return TagCheck(
+            TAG_NOT_OBSERVABLE,
+            detail=detail,
+            unreachable=_is_network_failure(detail) and not detail_looks_like_auth_failure(detail),
+        )
     observed = peeled_commit(result.stdout, tag)
     if observed is None:
         return TagCheck(TAG_MISSING, detail=f"no tag '{tag}' at {url}")

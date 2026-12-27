@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -479,7 +480,7 @@ def _installed_git_rev(dist: importlib.metadata.Distribution) -> str | None:
 def _git_install_ref(source: dict[str, Any]) -> str:
     """The ref a git source installs from: its pinned ``commit``, else (unpinned, tap#514) its ``rev``.
 
-    TAP-IMPLEMENTS: req-boot-bootstrap-install-commit-pin@0c1125c2cd68/bb913a237c33 (enforcement) — the
+    TAP-IMPLEMENTS: req-boot-bootstrap-install-commit-pin@1307bce6f59a/bb913a237c33 (enforcement) — the
         commit, not the mutable tag, is what pre-boot installs and what the reboot no-op compares.
 
     The one derivation both the install argv and the idempotency check read, so "what we
@@ -832,6 +833,32 @@ def _one_log_line(value: object) -> str:
     return re.sub(r"[\x00-\x1f\x7f]", " ", str(value))
 
 
+def _no_credential_message(slug: str, url: str, rev: str) -> str:
+    """The actionable error for an auth-shaped install failure on an entry with no ``credential``.
+
+    The hint command is shell-quoted: the URL and rev come from the boot record, and a
+    copy-pasted command must not be able to run anything the record put in it (tap#2122).
+    """
+    check = " ".join(
+        [
+            "GIT_CONFIG_GLOBAL=/dev/null",
+            "GIT_TERMINAL_PROMPT=0",
+            "git",
+            "ls-remote",
+            shlex.quote(url),
+            shlex.quote(rev),
+        ]
+    )
+    return (
+        f"plugin '{slug}' at {url} appears to require authentication, but its install entry declares no "
+        f"`credential` key. Either (1) if the source is PRIVATE: add `\"credential\": \"<name>\"` to the "
+        f"install entry for '{slug}' in the boot record and place the matching envelope at "
+        f"~/tap-secrets/<name>.secret.json (scope `tap_plugins.source`, key `<name>`, kind "
+        f"`github_pat`, non-empty `data.token`); or (2) if the source is PUBLIC: the URL is wrong. "
+        f"Confirm with: {check}"
+    )
+
+
 def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachable: dict[str, str]) -> None:
     """Report, never block: does this git source's tag still name the commit it pins? (tap#512).
 
@@ -880,7 +907,10 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
     else:
         credential = (cred.username, cred.token) if cred is not None else None
         result = check_pin(source["url"], rev, commit, credential=credential)
-        if result.state == TAG_NOT_OBSERVABLE:
+        # Only a host that could not be reached is remembered for the boot. An answered refusal
+        # (auth, not found) is about this one repository, so the next entry on the same host still
+        # gets its own check and its own verdict (tap#2122).
+        if result.unreachable:
             unreachable[host] = result.detail
     if result.state == TAG_MATCHES:
         logger.info(
@@ -891,22 +921,9 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
         )
         return
     if result.state == TAG_NOT_OBSERVABLE:
-        # Escalate when the pin-check failed with an auth-shaped error AND the record declared no
-        # credential (tap#2115): the install step would die the same way a moment later with the
-        # same bare uv/git stderr, by which point the record is harder to blame. Doing it here
-        # names the slug, the URL, and the two edits an author/operator makes, so the message is
-        # actionable instead of two layers of "could not read Username".
-        if cred is None and detail_looks_like_auth_failure(result.detail):
-            raise PrebootError(
-                f"plugin '{slug}' at {source['url']} appears to require authentication "
-                f"(git fetch failed: {result.detail}), but its install entry declares no `credential` "
-                f"key. Either (1) if the source is PRIVATE: add `\"credential\": \"<name>\"` to the "
-                f"install entry for '{slug}' in the boot record and place the matching envelope at "
-                f"~/tap-secrets/<name>.secret.json (scope `tap_plugins.source`, key `<name>`, kind "
-                f"`github_pat`, non-empty `data.token`); or (2) if the source is PUBLIC: the URL is "
-                f"wrong. Confirm with: GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git "
-                f"ls-remote {source['url']} {rev}"
-            )
+        # Observe-continue, as every pin outcome is (George, 2026-09-16). An auth-shaped failure
+        # with no declared credential is NOT an abort here: a satisfied entry must still boot, and
+        # the install step below is where a missing credential is named (tap#2122).
         logger.warning(
             "[2e67] pre-boot install: '%s' could not verify tag %s against commit %s (installing by the "
             "commit regardless): %s",
@@ -937,7 +954,7 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
 def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
     """Install each enabled plugin, skipping any already satisfied (idempotent).
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/b5ad0a63738b (surface) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/5e3314c04e6c (surface) —
         plugin-local dependency ownership lands here: each plugin's own pyproject is
         installed profile-driven via the pre-boot install section, never by blanket
         workspace membership.
@@ -1001,6 +1018,12 @@ def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
             result = _run_install(args, cred)
         if result.returncode != 0:
             logger.error("[b1f5] pre-boot install FAILED for '%s': %s", slug, result.stderr.strip())
+            if cred is None and detail_looks_like_auth_failure(result.stderr):
+                # The install itself was refused for authentication and the entry declares no
+                # credential: name the slug, the URL and the two remedies now (tap#2122, from the
+                # tap#2115 pin-check escalation that moved here).
+                source = entry.get("source", {})
+                raise PrebootError(_no_credential_message(slug, source.get("url", ""), source.get("rev", "")))
             raise PrebootError(f"plugin '{slug}' install failed (exit {result.returncode}){_dns_hint(result.stderr)}")
         logger.info("[c5d5] pre-boot install: '%s' installed", slug)
 

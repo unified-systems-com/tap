@@ -576,7 +576,14 @@ never matched, so every boot re-resolved the tag (tap#493).
   requested explicitly for annotated tags) and, observe-continue:
   - tag **moved or missing** → security `AppFlaw` (`git_source_tag_names_pinned_commit`);
   - entry **without `commit`** → security `InstanceFlaw` (`git_source_pins_commit`);
-  - forge **not observable** → WARNING, neither verdict.
+  - forge **not observable** → WARNING, neither verdict. An unreachable host (DNS, connection,
+    timeout) is remembered for the rest of the boot, so one outage costs one timeout per host. An
+    answered refusal (auth, not found) is about one repository and is never remembered, so the next
+    entry on that host gets its own check and verdict.
+  - the pin check never aborts. When the **install itself** is refused for authentication and the
+    entry declares no `credential`, pre-boot aborts with an actionable error naming the slug, the URL
+    and both remedies (private: declare the credential; public: the URL is wrong), with a
+    shell-quoted probe. This install-path error is new (tap#2122).
 - **Author-time check:** `python3 -m tap.git_pin --check boot/*.boot.json` fails an unpinned
   entry or a disagreeing pair (exit 1) and names an unobservable one (exit 2); run by the
   product-lines `pins` job.

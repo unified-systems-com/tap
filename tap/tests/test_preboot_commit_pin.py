@@ -14,7 +14,14 @@ from typing import Any
 import pytest
 
 from tap import preboot
-from tap.git_pin import TAG_MATCHES, TAG_MISSING, TAG_MOVED, TAG_NOT_OBSERVABLE, TagCheck, detail_looks_like_auth_failure
+from tap.git_pin import (
+    TAG_MATCHES,
+    TAG_MISSING,
+    TAG_MOVED,
+    TAG_NOT_OBSERVABLE,
+    TagCheck,
+    detail_looks_like_auth_failure,
+)
 
 URL = "https://forge.example/org/tap-plugin-widget"
 COMMIT = "3356301e676094523943f2bbb055be501a6b42d6"
@@ -174,7 +181,7 @@ class TestTagDriftIsReportedNotBlocking:
 
         def offline(url: str, *a: Any, **k: Any) -> TagCheck:
             calls.append(url)
-            return TagCheck(TAG_NOT_OBSERVABLE, detail="timed out")
+            return TagCheck(TAG_NOT_OBSERVABLE, detail="timed out", unreachable=True)
 
         monkeypatch.setattr(preboot, "check_pin", offline)
         unreachable: dict[str, str] = {}
@@ -187,28 +194,88 @@ class TestTagDriftIsReportedNotBlocking:
 
 
 @pytest.mark.spec("req-boot-bootstrap-install-commit-pin")
-class TestAuthShapedUnobservableEscalates:
-    """tap#2115: a pin check that failed auth on a source whose install entry declared no
-    credential is a different signal from an offline forge — the install step would die the same
-    way a moment later with the same bare uv/git stderr, so escalate here with an actionable
-    message naming the slug, URL and the two edits that fix it."""
+class TestAuthShapedFailureNamesTheCredentialAtInstall:
+    """tap#2115 and tap#2122. An auth-shaped failure with no declared ``credential`` is named by an
+    actionable PrebootError on the INSTALL path, where the install itself was refused. The pin check
+    is observe-continue: it warns and never aborts, so a satisfied private entry still boots."""
 
     _AUTH_DETAIL = "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
 
-    def test_auth_shaped_without_declared_credential_aborts_with_actionable_message(
-        self, monkeypatch: pytest.MonkeyPatch
+    def test_the_pin_check_warns_and_never_aborts_on_auth_without_credential(
+        self, monkeypatch: pytest.MonkeyPatch, records: list[logging.LogRecord]
     ) -> None:
         monkeypatch.setattr(
             preboot, "check_pin", lambda *a, **k: TagCheck(TAG_NOT_OBSERVABLE, detail=self._AUTH_DETAIL)
         )
+        preboot._check_git_pin(_entry(commit=COMMIT), None, {})  # no raise
+        warnings = [r for r in records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1 and "could not verify" in warnings[0].getMessage()
+
+    def test_an_unsatisfied_private_entry_with_no_credential_gets_the_actionable_error_at_install(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        """(d) The install is refused for authentication and the entry declares no credential: the
+        operator sees the slug, the URL, both remedies and a shell-quoted probe, at install."""
+        monkeypatch.setattr(preboot, "_secrets_root", lambda: tmp_path / "absent")
+        monkeypatch.setattr(preboot, "_is_satisfied", lambda entry: False)
+        monkeypatch.setattr(
+            preboot, "check_pin", lambda *a, **k: TagCheck(TAG_NOT_OBSERVABLE, detail=self._AUTH_DETAIL)
+        )
+
+        class _Refused:
+            returncode = 128
+            stderr = "error: Git operation failed: could not read Username for 'https://github.com'"
+
+        monkeypatch.setattr(preboot, "_run_install", lambda args, cred: _Refused())
         with pytest.raises(preboot.PrebootError) as info:
-            preboot._check_git_pin(_entry(commit=COMMIT), None, {})
+            preboot._install_plugins([_entry(commit=COMMIT, rev="v1;rm")], "someprofile")
         message = str(info.value)
         assert "widget" in message and URL in message  # slug + URL
         assert '"credential"' in message  # the record edit
         assert "~/tap-secrets/" in message  # the host edit
-        assert "ls-remote" in message  # the one-liner probe
         assert "PRIVATE" in message and "PUBLIC" in message  # names both outcomes
+        assert "'v1;rm'" in message  # the probe's rev is shell-quoted, never spliced raw
+
+    def test_a_satisfied_private_entry_with_no_credential_boots_with_a_warning(
+        self, monkeypatch: pytest.MonkeyPatch, records: list[logging.LogRecord], tmp_path
+    ) -> None:
+        """(c) Installed already, and the forge cannot say whether its tag still names the pin: the boot
+        carries on with a warning. Nothing is installed, and nothing aborts."""
+        monkeypatch.setattr(preboot, "_secrets_root", lambda: tmp_path / "absent")
+        monkeypatch.setattr(preboot, "_is_satisfied", lambda entry: True)
+        monkeypatch.setattr(
+            preboot, "check_pin", lambda *a, **k: TagCheck(TAG_NOT_OBSERVABLE, detail=self._AUTH_DETAIL)
+        )
+        ran: list[object] = []
+
+        def _record(args: list[str], cred: object) -> None:
+            ran.append(args)
+
+        monkeypatch.setattr(preboot, "_run_install", _record)
+        preboot._install_plugins([_entry(commit=COMMIT)], "someprofile")  # no raise
+        assert ran == []
+        assert any(r.levelno == logging.WARNING and "could not verify" in r.getMessage() for r in records)
+
+    def test_a_refusal_for_one_repo_does_not_hide_a_later_public_repo_on_the_same_host(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """(a) Private entry A is refused for auth. It is not a host failure, so it is not cached: public
+        entry B on the same host gets its own fresh check and its own verdict."""
+        public = "https://forge.example/org/tap-plugin-public"
+        seen: list[tuple[str, str]] = []
+
+        def check(url: str, rev: str, commit: str, **k: Any) -> TagCheck:
+            seen.append((url, rev))
+            if url == URL:
+                return TagCheck(TAG_NOT_OBSERVABLE, detail=self._AUTH_DETAIL)
+            return TagCheck(TAG_MATCHES, observed=COMMIT)
+
+        monkeypatch.setattr(preboot, "check_pin", check)
+        unreachable: dict[str, str] = {}
+        preboot._check_git_pin(_entry(commit=COMMIT), None, unreachable)
+        preboot._check_git_pin(_entry(url=public, commit=COMMIT), None, unreachable)
+        assert [url for url, _ in seen] == [URL, public]
+        assert unreachable == {}
 
     def test_auth_shaped_with_declared_credential_does_not_escalate(
         self, monkeypatch: pytest.MonkeyPatch, records: list[logging.LogRecord]
