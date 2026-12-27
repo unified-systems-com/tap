@@ -487,7 +487,7 @@ def leak_gate(component: str, member: str, body: bytes) -> None:
     under another name aborts ``create``, naming the component and the file and never the value. The
     scanner knows credential shapes, not every secret; the manifest says so.
 
-    TAP-IMPLEMENTS: req-tap-backup-secrets@aca61c704d53/f6bd8d7c88f9 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-backup-secrets@aca61c704d53/1ed92653e9ad (enforcement) —
         the archive-wide leak gate every scanned member passes.
     """
     name = PurePosixPath(member).name
@@ -495,7 +495,9 @@ def leak_gate(component: str, member: str, body: bytes) -> None:
         raise BackupError(f"{component}: {member} has a secret-store file name; no archive was written")
     text = body.decode("utf-8", errors="replace")
     leak_check(member, text, component=component)
-    if name.endswith(".json"):
+    # Any file that parses as a JSON object is checked for the envelope's shape, whatever its name: a
+    # renamed envelope need not keep its extension.
+    if text.lstrip().startswith("{"):
         try:
             doc = json.loads(text)
         except ValueError:
@@ -509,14 +511,16 @@ def leak_gate(component: str, member: str, body: bytes) -> None:
 #: (owner ruling Q327b): nobody has decided whether it may travel.
 ARCHIVED: Final = "archived"
 MANIFEST_ONLY: Final = "manifest"
+NEVER_TRAVELS: Final = "never: re-minted on restore"
+OWN_MEMBER: Final = "its own encrypted member under --secret-key include (phase 4); never identity.json"
 IDENTITY_FIELDS: Final[dict[str, str]] = {
     "schema": ARCHIVED,
     "grid_id": ARCHIVED,
     "activation_id": ARCHIVED,
     "status": ARCHIVED,
-    "secret_key": "its own encrypted member under --secret-key include (phase 4); never identity.json",
-    "owner_password": "never: re-minted on restore",
-    "search_password": "never: re-minted on restore",
+    "secret_key": OWN_MEMBER,
+    "owner_password": NEVER_TRAVELS,
+    "search_password": NEVER_TRAVELS,
     "progress": MANIFEST_ONLY,
     "first_login": MANIFEST_ONLY,
 }
@@ -564,9 +568,10 @@ def read_installation(environ: Mapping[str, str], profile_id: str, grid_id: str)
     the fields :data:`IDENTITY_FIELDS` marks archived, never copied, so a role password or the secret
     key cannot ride along. A record that needs the volume (any ``mint``, named or pointer declaration)
     with no active identity there is refused (owner ruling Q327a), and so is a field no rule names
-    (Q327b). Minted secrets are listed by ``scope:key:kind`` only; their values are phase 4.
+    (Q327b). A record that declares ``environment`` for both fields keeps nothing there, so a volume
+    mounted anyway is not read. Minted secrets are listed by ``scope:key:kind`` only; their values are phase 4.
 
-    TAP-IMPLEMENTS: req-tap-backup-installation@06dd5b7abf94/f9f1182df09d (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-installation@06dd5b7abf94/39d207f177ee (derivation) —
         the one reader of the installation volume.
     """
     try:
@@ -578,19 +583,19 @@ def read_installation(environ: Mapping[str, str], profile_id: str, grid_id: str)
         f"boot record {profile_id!r} declares grid_id {declaration.grid_mode} and secret_key "
         f"{declaration.key_source}, which the installation volume holds"
     )
+    if not needed:
+        # The record keeps nothing in the volume: whatever a mounted volume holds is not this instance's
+        # identity (a leftover from another installation, say), so it is neither read nor archived.
+        return None
     raw = (environ.get("TAP_INSTALLATION_DIR") or "").strip()
     if not minted_secrets.is_installation_dir(raw):
-        if needed:
-            raise Refused(f"{why}, but TAP_INSTALLATION_DIR is {raw or 'unset'!r}")
-        return None
+        raise Refused(f"{why}, but TAP_INSTALLATION_DIR is {raw or 'unset'!r}")
     root = Path(raw)
     path = root / installation_identity.IDENTITY_FILE
     try:
         stored = json.loads(path.read_bytes())
     except FileNotFoundError:
-        if needed:
-            raise Refused(f"{why}, but {path} does not exist: the installation was never activated") from None
-        return None
+        raise Refused(f"{why}, but {path} does not exist: the installation was never activated") from None
     except (OSError, ValueError) as exc:
         raise BackupError(f"{path} cannot be read: {type(exc).__name__}") from None
     if not isinstance(stored, dict):
@@ -603,9 +608,9 @@ def read_installation(environ: Mapping[str, str], profile_id: str, grid_id: str)
             f"tap/backup.py (and {SPEC} § Installation Volume) before this installation can be backed up"
         )
     active = stored.get("schema") == installation_identity.STATE_SCHEMA and stored.get("status") == "active"
-    if needed and not active:
+    if not active:
         raise Refused(f"{why}, but {path} is not an active installation identity")
-    if needed and stored.get("grid_id") != grid_id:
+    if stored.get("grid_id") != grid_id:
         raise BackupError(f"{path} changed during the backup: its grid id is no longer {grid_id}")
     identity = {name: stored[name] for name, rule in IDENTITY_FIELDS.items() if rule == ARCHIVED and name in stored}
     minted = []
@@ -697,9 +702,11 @@ def read_logs(root: Path) -> list[tuple[str, bytes]]:
     writable, and a link would archive whatever it points at. The bytes returned are the bytes the
     leak gate scans and the bytes archived.
 
-    TAP-IMPLEMENTS: req-tap-backup-logs@338f4d5340a9/e65c8db2b167 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-logs@338f4d5340a9/89d016af9f56 (derivation) —
         the file logs, read once.
     """
+    if root.is_symlink():
+        raise Refused("logs/ is a link; the backup takes the instance's own logs directory only")
     if not root.is_dir():
         return []
     out = []
@@ -995,7 +1002,7 @@ def build_manifest(
     """MANIFEST.json: acquisition, instance and contents. Facts that cannot be read are null, and
     ``instance.unknown`` says why for each.
 
-    TAP-IMPLEMENTS: req-tap-backup-manifest@4c1777809767/9705c735dd46 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-manifest@4c1777809767/86224f53aa70 (derivation) —
         the one place MANIFEST.json is built.
     """
     unknown: dict[str, str] = {}
@@ -1049,8 +1056,9 @@ def build_manifest(
             "command_line": list(argv),
             "consistency": consistency,
             "leak_gate": (
-                "every member but the database dump passed the repository's credential-pattern scanner and "
-                "the secret-store file-name check; the scanner knows credential shapes, not every secret"
+                "every member but the database dump and SHA256SUMS (the other members' hashes) passed the "
+                "repository's credential-pattern scanner, the secret-store file-name check and the envelope-shape "
+                "check; the scanner knows credential shapes, not every secret"
             ),
         },
         "instance": {
@@ -1280,9 +1288,10 @@ def create(
 ) -> Path:
     """Take the archive the plan describes and return its path. Leaves nothing behind on failure.
 
-    TAP-IMPLEMENTS: req-tap-backup-output@bc586e65972a/875bc445ab6c (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-output@bc586e65972a/61ca0ffdbdb6 (derivation) —
         staging inside the output directory, packing and publishing, and the clean-up on failure.
     """
+    started_at = now()
     services_stopped_at = check_maintenance(plan, environ)
     check_environment(environ)
     source = resolve_source(environ)
@@ -1294,7 +1303,6 @@ def create(
         leak_gate("boot-profile", member, body)
     files = capture_files(plan, environ, source) if plan.only == FILES_PHASE else None
 
-    started_at = now()
     stamp = _stamp()
     with output_lock(plan.output):
         return _create_locked(
@@ -1373,6 +1381,7 @@ def _create_locked(
                 before_dump=lambda: _step(fail_at, "dump"),
             )
             os.chmod(out.staging / DUMP, 0o600)
+            leak_gate("db", TOC, facts.toc.encode("utf-8"))
             _write_private(out.staging / TOC, facts.toc.encode("utf-8"))
             names += [DUMP, TOC]
             members["db"] = [DUMP, TOC]
@@ -1404,7 +1413,9 @@ def _create_locked(
             argv=argv,
         )
         validate_manifest(manifest)
-        _write_private(out.staging / MANIFEST, (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode())
+        manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
+        leak_gate("manifest", MANIFEST, manifest_bytes)
+        _write_private(out.staging / MANIFEST, manifest_bytes)
         names.append(MANIFEST)
         refuse_role_passwords(out.staging, names, files.role_passwords if files else ())
         sums = sums_text(out.staging, names)

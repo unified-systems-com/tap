@@ -1449,10 +1449,12 @@ def test_a_minted_identity_without_an_active_volume_is_refused(
 
 @pytest.mark.spec("req-tap-backup-installation-5")
 def test_an_environment_declared_instance_has_no_installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    environ = _scene(tmp_path)
+    """A volume left mounted from another installation is not this instance's identity: never read."""
+    environ = _scene(tmp_path)  # the populated volume stays mounted
     environ["TAP_BOOT_PROFILE"] = "core_dev"
-    del environ["TAP_INSTALLATION_DIR"]
-    manifest = json.loads(_members(_create_files(tmp_path, environ, monkeypatch))[backup.MANIFEST])
+    members = _members(_create_files(tmp_path, environ, monkeypatch))
+    manifest = json.loads(members[backup.MANIFEST])
+    assert backup.IDENTITY_MEMBER not in members
     assert manifest["contents"]["installation"] == {"state": "none-exists"}
     assert manifest["instance"]["installation"] is None
 
@@ -1474,6 +1476,7 @@ def test_skip_logs_is_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         (".dev-credentials", "admin", "secret-store file name"),
         ("leaked.log", "token=" + "AKIA" + "Q" * 16 + "\n", "looks like a credential"),
         ("renamed.json", _envelope("a", "b", "c", {"v": 1}), "secret envelope under another name"),
+        ("renamed.log", _envelope("a", "b", "c", {"v": 1}), "secret envelope under another name"),
     ],
 )
 def test_the_leak_gate_stops_the_archive_naming_the_file(
@@ -1527,3 +1530,27 @@ def test_no_secrets_root_is_said_not_guessed(tmp_path: Path, monkeypatch: pytest
     inventory = json.loads(_members(_create_files(tmp_path, environ, monkeypatch))[backup.SECRETS_INVENTORY])
     assert inventory["root"] is None and inventory["root_present"] is False and inventory["entries"] == []
     assert inventory["declared"][0]["present"] is False
+
+
+def test_a_link_as_the_logs_directory_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    environ = _scene(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    (tmp_path / "logs").rename(elsewhere)
+    (tmp_path / "logs").symlink_to(elsewhere)
+    with pytest.raises(backup.Refused, match="logs/ is a link"):
+        _create_files(tmp_path, environ, monkeypatch)
+
+
+@pytest.mark.spec("req-tap-backup-secrets-6")
+def test_the_manifest_passes_the_leak_gate_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    environ = _scene(tmp_path)
+    monkeypatch.setattr(backup, "LOGS_DIR", tmp_path / "logs")
+    monkeypatch.setenv("TAP_SECRETS_ROOT", environ["TAP_SECRETS_ROOT"])
+    reason = "rotating " + "AKIA" + "Q" * 16
+    args = backup.build_parser().parse_args(
+        ["create", "--reason", reason, *DECLARED[2:], *ONLY_FILES, "--output", str(tmp_path / "out")]
+    )
+    with pytest.raises(backup.BackupError, match="manifest: MANIFEST.json holds what looks like a credential") as caught:
+        backup.create(backup.plan_create(args, environ), environ, ["test"], print_=lambda _l: None)
+    assert "Q" * 16 not in str(caught.value)
+    assert _left(tmp_path / "out") == []
