@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -28,6 +29,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import sys
 import tarfile
 import tempfile
@@ -487,7 +489,7 @@ def leak_gate(component: str, member: str, body: bytes) -> None:
     under another name aborts ``create``, naming the component and the file and never the value. The
     scanner knows credential shapes, not every secret; the manifest says so.
 
-    TAP-IMPLEMENTS: req-tap-backup-secrets@aca61c704d53/1ed92653e9ad (enforcement) —
+    TAP-IMPLEMENTS: req-tap-backup-secrets@3f5c09fae6b5/1ed92653e9ad (enforcement) —
         the archive-wide leak gate every scanned member passes.
     """
     name = PurePosixPath(member).name
@@ -536,12 +538,30 @@ class Installation:
     role_passwords: tuple[str, ...] = field(repr=False)
 
 
+def _walk_error(where: str, root: Path) -> Callable[[OSError], NoReturn]:
+    """A walk's error handler: a directory that cannot be read stops the backup, naming it."""
+
+    def raise_(exc: OSError) -> NoReturn:
+        name = exc.filename
+        rel = Path(name).relative_to(root).as_posix() if isinstance(name, str) and name.startswith(str(root)) else name
+        raise BackupError(
+            f"{where}: {rel or '.'} cannot be read ({type(exc).__name__}); nothing under it can be listed"
+        )
+
+    return raise_
+
+
 def _envelope_names(root: Path, where: str) -> list[tuple[str, dict[str, Any] | None, os.stat_result]]:
     """Every ``*.secret.json`` under ``root``: its path relative to ``root``, its parsed envelope (None
     when it cannot be read), and its stat. The envelope is read as data; nothing of it is returned
     to a caller that writes it, except the fields that caller picks."""
     found = []
-    for path in sorted(root.rglob(f"*{SECRET_SUFFIX}")):
+    paths = []
+    # os.walk with an error handler, not Path.rglob: rglob skips a directory it cannot read without a
+    # word, and the inventory would then claim to be complete (`req-tap-backup-secrets-2`).
+    for dirpath, _dirs, files in os.walk(root, onerror=_walk_error(where, root)):
+        paths += [Path(dirpath) / name for name in files if name.endswith(SECRET_SUFFIX)]
+    for path in sorted(paths):
         rel = path.relative_to(root).as_posix()
         if not path.is_file():
             raise BackupError(f"{where}: {rel} is not a regular file")
@@ -571,7 +591,7 @@ def read_installation(environ: Mapping[str, str], profile_id: str, grid_id: str)
     (Q327b). A record that declares ``environment`` for both fields keeps nothing there, so a volume
     mounted anyway is not read. Minted secrets are listed by ``scope:key:kind`` only; their values are phase 4.
 
-    TAP-IMPLEMENTS: req-tap-backup-installation@06dd5b7abf94/39d207f177ee (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-installation@99b22dcc92bf/39d207f177ee (derivation) —
         the one reader of the installation volume.
     """
     try:
@@ -643,7 +663,7 @@ def secrets_inventory(profile_id: str, minted: Sequence[str]) -> tuple[bytes, di
     (`req-tap-backup-secrets-3`). An envelope that cannot be read is listed by path as ``unreadable``,
     so the inventory still names every file.
 
-    TAP-IMPLEMENTS: req-tap-backup-secrets@aca61c704d53/93c07d0ee846 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-secrets@3f5c09fae6b5/c65c27c39735 (derivation) —
         the secrets inventory, read without keeping a value.
     """
     # The one settings-free lookup (req-tap-cares-secrets-root-resolution). Unset means this process has
@@ -652,7 +672,7 @@ def secrets_inventory(profile_id: str, minted: Sequence[str]) -> tuple[bytes, di
     entries = []
     counts = {"value": 0, "pointer": 0, "unreadable": 0}
     held: set[tuple[str, str]] = set()
-    for rel, doc, stat in _envelope_names(root, "secrets root") if root and root.is_dir() else []:
+    for rel, doc, st in _envelope_names(root, "secrets root") if root and root.is_dir() else []:
         scope, key, kind = _ref(doc)
         if doc is None or None in (scope, key, kind):
             form, source = "unreadable", None
@@ -664,7 +684,7 @@ def secrets_inventory(profile_id: str, minted: Sequence[str]) -> tuple[bytes, di
             held.add((scope, key))  # type: ignore[arg-type]
         counts[form] += 1
         entries.append(
-            {"scope": scope, "key": key, "kind": kind, "path": rel, "mode": f"{stat.st_mode & 0o7777:04o}",
+            {"scope": scope, "key": key, "kind": kind, "path": rel, "mode": f"{st.st_mode & 0o7777:04o}",
              "source": source, "form": form}
         )  # fmt: skip
     minted_refs = {tuple(ref.split(":")[:2]) for ref in minted}
@@ -702,7 +722,7 @@ def read_logs(root: Path) -> list[tuple[str, bytes]]:
     writable, and a link would archive whatever it points at. The bytes returned are the bytes the
     leak gate scans and the bytes archived.
 
-    TAP-IMPLEMENTS: req-tap-backup-logs@338f4d5340a9/89d016af9f56 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-logs@338f4d5340a9/27f442e6cd05 (derivation) —
         the file logs, read once.
     """
     if root.is_symlink():
@@ -710,19 +730,31 @@ def read_logs(root: Path) -> list[tuple[str, bytes]]:
     if not root.is_dir():
         return []
     out = []
-    for path in sorted(root.rglob("*")):
-        rel = path.relative_to(root).as_posix()
-        if path.is_symlink():
-            raise Refused(f"logs/{rel} is a link; the backup takes regular files only")
-        if path.is_dir():
-            continue
-        if not path.is_file():
-            raise Refused(f"logs/{rel} is not a regular file")
-        if "\\" in rel or not rel.isprintable():
-            raise Refused(f"logs/{rel!r} has a name an archive member cannot carry")
-        match = _RUN_RECORD.fullmatch(rel)
-        out.append((f"boot/runs/{match.group(1)}" if match else f"logs/{rel}", path.read_bytes()))
-    return out
+    # Walked by directory descriptor, and each file opened relative to its directory with O_NOFOLLOW and
+    # checked on the descriptor: an entry swapped for a link after it was listed is refused at the open,
+    # never followed. A directory that cannot be read stops the backup rather than drop out unseen.
+    for dirpath, dirnames, filenames, dirfd in os.fwalk(root, onerror=_walk_error("logs", root)):
+        where = Path(dirpath).relative_to(root)
+        for name in dirnames:
+            if stat.S_ISLNK(os.stat(name, dir_fd=dirfd, follow_symlinks=False).st_mode):
+                raise Refused(f"logs/{(where / name).as_posix()} is a link; the backup takes regular files only")
+        for name in filenames:
+            rel = (where / name).as_posix()
+            if "\\" in rel or not rel.isprintable():
+                raise Refused(f"logs/{rel!r} has a name an archive member cannot carry")
+            match = _RUN_RECORD.fullmatch(rel)
+            try:
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dirfd)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise Refused(f"logs/{rel} is a link; the backup takes regular files only") from None
+                raise BackupError(f"logs/{rel} cannot be read ({type(exc).__name__})") from None
+            with os.fdopen(fd, "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    raise Refused(f"logs/{rel} is not a regular file")
+                body = handle.read()
+            out.append((f"boot/runs/{match.group(1)}" if match else f"logs/{rel}", body))
+    return sorted(out)
 
 
 @dataclass(frozen=True)

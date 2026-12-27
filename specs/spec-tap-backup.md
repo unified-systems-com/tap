@@ -614,9 +614,18 @@ The archived `identity.json` never carries the secret key, even when the volume'
 when included, is its own encrypted member, `installation/secret_key`. The volume is read as plain
 files. The tool never runs the initializer and never takes its lock.
 
-The archived `identity.json` is built from the fields this table names as captured, never copied. A
-field in the volume's `identity.json` that this table does not name refuses `create`, naming the
-field: whether it may travel has not been decided (owner ruling Q327b, 2026-12-27), the same rule the
+The volume's `identity.json` fields map to that table as follows:
+
+| Field | Rule |
+| --- | --- |
+| `schema`, `status` | Archived: the record's format and state, which a reader needs to interpret the rest |
+| `grid_id`, `activation_id` | Archived |
+| `secret_key` | Its own encrypted member, only under `--secret-key include` |
+| `owner_password`, `search_password` | Never |
+| `progress`, `first_login` | Manifest only |
+
+The archived `identity.json` is built from the fields marked archived, never copied. A field in the
+volume's `identity.json` that this field table does not name refuses `create`, naming the field: whether it may travel has not been decided (owner ruling Q327b, 2026-12-27), the same rule the
 environment registry applies to an unregistered variable. A boot record that keeps anything in the
 volume (a `mint`, named or pointer declaration) with no active identity there also refuses `create`,
 because that record's identity lives nowhere else (owner ruling Q327a, 2026-12-27). A record that
@@ -799,7 +808,9 @@ inventory names every file even when it cannot say what one holds.
   it.
 
 **The leak gate is archive-wide.** Every file the tool adds to the archive is scanned before it is
-added, with three exceptions. The database dump is produced by the tool from a controlled source.
+added, with four exceptions. The database dump is produced by the tool from a controlled source.
+`SHA256SUMS` holds only the other members' hashes and names, and every name in it was scanned with
+its member.
 The secret members taken under `--secrets include` or `--secret-key include` are secret by
 declaration. The *contents* of the file store's objects are users' stored files (see below); their
 names are still scanned. That covers boot profiles, run records, the

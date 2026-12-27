@@ -1554,3 +1554,57 @@ def test_the_manifest_passes_the_leak_gate_too(tmp_path: Path, monkeypatch: pyte
         backup.create(backup.plan_create(args, environ), environ, ["test"], print_=lambda _l: None)
     assert "Q" * 16 not in str(caught.value)
     assert _left(tmp_path / "out") == []
+
+
+
+@pytest.mark.spec("req-tap-backup-logs-1")
+def test_a_log_swapped_for_a_link_after_it_was_listed_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The race the link checks alone miss: listed as a regular file, a link by the time it is opened."""
+    environ = _scene(tmp_path)
+    # Only the secret key: no role password, so the role-password backstop cannot stand in for the open.
+    identity = tmp_path / "key-only.json"
+    identity.write_text(json.dumps({"secret_key": _KEY_CANARY}))
+    victim = tmp_path / "logs" / "spawn.log"
+    real = backup._RUN_RECORD
+
+    class SwapsOnMatch:
+        """Hooked between the walk and the open: the reader matches the name, then opens it."""
+
+        def fullmatch(self, rel: str) -> Any:
+            if rel == "spawn.log" and not victim.is_symlink():
+                victim.unlink()
+                victim.symlink_to(identity)
+            return real.fullmatch(rel)
+
+    monkeypatch.setattr(backup, "_RUN_RECORD", SwapsOnMatch())
+    with pytest.raises(backup.Refused, match="logs/spawn.log is a link"):
+        _create_files(tmp_path, environ, monkeypatch)
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_fifo_under_logs_is_refused_without_waiting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    environ = _scene(tmp_path)
+    os.mkfifo(tmp_path / "logs" / "pipe")
+    with pytest.raises(backup.Refused, match="logs/pipe is not a regular file"):
+        _create_files(tmp_path, environ, monkeypatch)
+
+
+@pytest.mark.spec("req-tap-backup-logs-1")
+@pytest.mark.spec("req-tap-backup-secrets-2")
+@pytest.mark.parametrize(("tree", "named"), [("logs", "logs: sealed"), ("secrets", "secrets root: sealed")])
+def test_a_directory_that_cannot_be_read_stops_the_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tree: str, named: str
+) -> None:
+    """Never a silently shorter inventory: the unreadable directory is named."""
+    environ = _scene(tmp_path)
+    sealed = tmp_path / tree / "sealed"
+    sealed.mkdir()
+    (sealed / "hidden.secret.json" if tree == "secrets" else sealed / "hidden.log").write_text("{}")
+    sealed.chmod(0)
+    try:
+        with pytest.raises(backup.BackupError, match=named):
+            _create_files(tmp_path, environ, monkeypatch)
+    finally:
+        sealed.chmod(0o700)
