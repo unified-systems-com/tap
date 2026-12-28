@@ -162,24 +162,44 @@ _IDENTITIES: contextvars.ContextVar[tuple[str | None, dict[str, Any]]] = context
 )
 
 
+def fresh_identities() -> None:
+    """Drop the held batch identities: each `write_batch` call reads the ones it needs afresh."""
+    _IDENTITIES.set((None, {}))
+
+
 def identities(batch_ids: Iterable[str], *, writing_batch: str | None) -> dict[str, Any]:
     """The recorded write identity of each batch named, read in one query for those not yet held."""
     from tap_grid.models import Batch
 
     held_for, held = _IDENTITIES.get()
-    if held_for != writing_batch:
+    writing = _canonical(writing_batch) if writing_batch else writing_batch
+    if held_for != writing:
         held = {}
-        _IDENTITIES.set((writing_batch, held))
-    wanted = {batch_id for batch_id in batch_ids if batch_id and batch_id not in held}
-    if wanted:
+        _IDENTITIES.set((writing, held))
+    # An id may arrive in any spelling a UUID allows (upper case, braces); each is held under the
+    # spelling asked for and read under its canonical form, so a writing batch named in upper case
+    # is never mistaken for one with no identity.
+    wanted = {batch_id: _canonical(batch_id) for batch_id in batch_ids if batch_id and batch_id not in held}
+    unread = {canonical for canonical in wanted.values() if canonical is not None and canonical not in held}
+    if unread:
         # A FLIP entry is the batch's entity id, the id every batch pointer names.
-        for entity_id, identity in Batch.objects.filter(entity_id__in=wanted).values_list(
+        for entity_id, identity in Batch.objects.filter(entity_id__in=unread).values_list(
             "entity_id", "write_identity"
         ):
             held[str(entity_id)] = identity
-        for missing in wanted - set(held):
-            held[missing] = None
+    for spelling, canonical in wanted.items():
+        held[spelling] = held.get(canonical) if canonical is not None else None
     return held
+
+
+def _canonical(batch_id: Any) -> str | None:
+    """The canonical text of a batch id, or ``None`` for one that is not a UUID."""
+    import uuid
+
+    try:
+        return str(uuid.UUID(str(batch_id)))
+    except ValueError:
+        return None
 
 
 def writer_owns(entry: Any, writer: Any, known: Mapping[str, Any]) -> bool:

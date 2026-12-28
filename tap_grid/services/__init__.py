@@ -280,6 +280,11 @@ def write_batch(
     # the write backstop.
     if not operations:
         raise ValueError("write_batch requires at least one operation; received an empty batch")
+    # The batch identities FLIP judges ownership by are read once per call and held only for it, so
+    # nothing is carried from one call to the next.
+    from tap_grid.flip_keys import fresh_identities
+
+    fresh_identities()
 
     # Resolve the acting context: inherit the ambient request/task/test actor
     # when the caller passed no context, or passed a batch scope without an actor,
