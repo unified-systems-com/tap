@@ -688,6 +688,7 @@ This replaces Issue# 907 - tap item 1 ("Dimensions per collection") and the back
 - `{}` declares that the configuration stamps nothing.
 - An omitted field is refused, never read as `{}` (explicit over silent, Q85c).
 - A member that does not resolve, names a reserved grid key (`tap.*`, including `tap.time`), or has a value that is not a non-empty string is refused on the field, naming the member.
+- Two members that resolve to the same dimension, one given by name and one by id, are refused on the field, naming both, when their values differ. When the values are equal the two members are one stamp entry, and nothing is refused (explicit over silent, Q85c).
 - Validation runs on every write path that already validates a configuration: the configuration service and editor, the API, a boot profile entry (in preflight, before any write), and a GRIFT or seed import (`req-tap-cares-runconfig-validation`).
 - Values are fixed strings: nothing in a value is expanded from the run, the account or the document.
 
@@ -724,19 +725,19 @@ The component's code does not apply the stamp and cannot skip it.
 
 **Rollout.** Two windows, one for seeds and one for everything else.
 
-1. *Existing user configurations.* The migration that adds the field sets `{}` on each stored, user-created configuration. The migration lists each configuration it sets, by id and name, in its output. Nothing else is inferred.
+1. *Existing configurations.* The migration that adds the field sets `{}` on each stored configuration created by a user or seeded from a boot-profile entry. The migration lists each configuration it sets, by id and name, in its output. Nothing else is inferred.
 2. *Staged, for plugin seeds* (George, verbatim: "staged rollout, send it to atc2"). This follows the shape Q329a used for edge definitions.
    - **Step 1.** Tap accepts the field. A seed that omits it still loads, and its configuration is recorded and listed as **undeclared**. Undeclared is a state of its own: it is never read as `{}`, and an undeclared configuration stamps nothing.
    - **Step 2.** Every plugin's seed declares the field, through the plugin housekeeping epic (tap#1760).
    - **Step 3.** Tap requires the field. A seed without it is refused. **This is the breaking step**, taken in a later release, and it is not part of this spec's first release.
-3. *Required from step 1.* Configurations created by users, and the editor, API and boot-profile paths, require the field from step 1 of the seed rollout. Only plugin seeds get the staged window.
+3. *Required from step 1.* The field is required on user-created configurations, the editor, the API and boot-profile entries from step 1 of the seed rollout. A boot-profile entry without the field is refused in preflight, before any write. Only plugin seeds get the staged window, and only from step 3 of that window is a plugin seed without the field refused.
 4. `RunConfiguration`'s `MODEL_VERSION` rises with its `apply_version` migration (the version-raise rule, tap#1717).
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-stamp-dimensions-1 | Required And Validated | Proposed | A configuration without `stamp_dimensions` is refused on the field. A member that does not resolve to a dimension, names a `tap.*` key, or has a value that is not a non-empty string is refused, naming the member. This holds on the service, the API, a boot profile entry (in preflight, before any write) and a GRIFT or seed import, and nothing is written. `{}` is accepted. | Q85c; owner decision (required) |
+| req-tap-cares-runconfig-stamp-dimensions-1 | Required And Validated | Proposed | The field is required on user-created configurations, the editor, the API and boot-profile entries from step 1, and on plugin seeds only from step 3. On those paths a configuration without `stamp_dimensions` is refused on the field, and nothing is written. During steps 1 and 2 a plugin seed without the field loads and is recorded as undeclared, stamping nothing. A member that does not resolve to a dimension, names a `tap.*` key, has a value that is not a non-empty string, or collides with another member that resolves to the same dimension with a different value, is refused on the field, naming the member. This holds on the service, the API, a boot profile entry (in preflight, before any write) and a GRIFT or seed import, and nothing is written. `{}` is accepted. | Q85c; owner decision (required); staged rollout |
 | req-tap-cares-runconfig-stamp-dimensions-2 | Every Written Record Is Stamped | Proposed | A run of a configuration whose stamp is non-empty writes every stamp member on every node and edge record its documents write, in every section that carries an envelope. This holds for a collector (through `submit_grift` and `submit_grift_batches`), an action and a receiver. | One test per component kind |
 | req-tap-cares-runconfig-stamp-dimensions-3 | Not The Component's Choice | Proposed | A component's code cannot apply, skip or change the stamp. A run whose code sends records without the stamped keys still lands them stamped. | Applied in `stamp_document` |
 | req-tap-cares-runconfig-stamp-dimensions-4 | The Configuration Wins | Proposed | A record whose envelope carries a stamped key with a different value lands with the configuration's value. The batch event records the component's replaced value with its key. Nothing is refused. | Owner decision (configuration wins) |
@@ -745,7 +746,7 @@ The component's code does not apply the stamp and cannot skip it.
 | req-tap-cares-runconfig-stamp-dimensions-7 | A Dropped Key Comes Off | Proposed | After a key is removed from a configuration's stamp, the configuration's next format "1" `nodes` or `edges` write removes that key from the entities it writes, because the configuration's source owns it. A key another configuration or a user owns stays. | Needs part B (write identity) and nested FLIP rule 12 (tap#2067); built after tap#1173 step 2 |
 | req-tap-cares-runconfig-stamp-dimensions-8 | Fixed Values | Proposed | A value containing text that looks like a template (for example `${account}`) is stored and stamped exactly as written. | Owner decision (fixed strings) |
 | req-tap-cares-runconfig-stamp-dimensions-9 | Emitters Stamp Nothing | Proposed | An emitter's configuration with a non-empty `stamp_dimensions` is refused on the field, naming the reason. The emitter's import, submit and reject entry points raise `ParallelImportRefused` (`tap_cares/run_context.py:145-153`), and the `tap_cares.emitter` role's writes are core's own bookkeeping only (`tap_cares/emission.py:255`, `:668`). | `tap_cares/run_context.py`; `tap_cares/emission.py` |
-| req-tap-cares-runconfig-stamp-dimensions-10 | Existing Configurations Migrated Explicitly | Proposed | The migration that adds the field sets `{}` on each stored user-created configuration and lists each one by id and name. A seeded configuration gets its value from its plugin's seed, or is recorded as undeclared during the staged window. | Rollout |
+| req-tap-cares-runconfig-stamp-dimensions-10 | Existing Configurations Migrated Explicitly | Proposed | The migration that adds the field sets `{}` on each stored configuration that was created by a user or seeded from a boot-profile entry, and lists each one by id and name. A configuration seeded from a plugin's seed gets its value from that seed, or is recorded as undeclared during the staged window. | Rollout; boot-profile entries require the field from step 1 |
 
 ---
 
