@@ -52,7 +52,7 @@ Owner rulings 2026-11-25 on Issue# 907 - tap set every rule here; this spec is w
 | req-tap-cares-runconfig-boot | [Boot Profile Configurations](#boot-profile-configurations) | In Development | Profile `configurations` section addressed by uuid and validated offline in preflight; plugins seed configurations; step `secrets` stays strings |
 | req-tap-cares-runconfig-action | [Actions Are A Third Component Kind](#actions-are-a-third-component-kind) | Proposed | Every rule here that names a collector or an emitter as the component applies to an action; an action follows the collector wherever the two differ, and has no arming |
 | req-tap-cares-runconfig-stamp-dimensions | [Stamp Dimensions](#stamp-dimensions) | Proposed | A configuration's `stamp_dimensions` map is stamped on every node and edge its runs write, through `stamp_document`, for collectors, actions and receivers; the configuration's value wins; the batch records the applied stamp; staged rollout for plugin seeds; the required step is breaking |
-| req-tap-cares-runconfig-reconcile | [Reconcile Authority And Budget](#reconcile-authority-and-budget) | Proposed | A run retires only when both the collector and its configuration allow it; the budget is the configuration's, required, with no default; the collector's budget field stays and is not read; staged rollout for plugin seeds; the required step is breaking, pending owner confirmation |
+| req-tap-cares-runconfig-reconcile | [Reconcile Authority And Budget](#reconcile-authority-and-budget) | Proposed | A run retires only when both the collector and its configuration allow it; the budget is the configuration's, required, with no default; the collector's budget field stays and is not read; staged rollout for plugin seeds; the required step is breaking, confirmed by the owner |
 | req-tap-cares-runconfig-backlog | [Deferred Configuration Work](#deferred-configuration-work) | Backlog | Seeded-configuration ownership, cloning, one-off configurations, refinements in Issue# 1394 - tap, scoped grants (Issue# 1204 - tap), SIDE_EFFECTS (Issue# 1371 - tap), the rest of Issue# 907 - tap |
 
 ## RunConfiguration Model
@@ -766,7 +766,7 @@ Proposed. Decided by the owner on 2026-12-28, as relayed by atc2. A run retires 
 - The budget chain on the collector is removed. The `Collector`'s `reconcile_budget` field stays in the model and is no longer read.
 - No repeat probing. Confirmation stays as `req-grid-reconcile-hysteresis` defines it. The breaker stays in backlog (`req-grid-reconcile-breaker`).
 
-The breaking shape, a required field from the first release for user-created configurations, is pending the owner's confirmation. Nothing here is built until that confirmation.
+The owner confirmed the breaking shape on 2026-12-28: the budget is required from the first release on user-created configurations, the editor, the API and boot profiles. The build follows this spec's PR, in its own PR.
 
 #### Implementation
 
@@ -791,12 +791,13 @@ The breaking shape, a required field from the first release for user-created con
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-runconfig-reconcile-1 | Both Switches Required For Retirement | Proposed | A run retires a candidate only when the collector's and the configuration's `reconcile_authority` are both true. When either is false the run records every candidate as not judged, and the lifecycle batch names the switch that was off in `reconcile.authority_off`. | Owner decision 2026-12-28 |
-| req-tap-cares-runconfig-reconcile-2 | Budget Required, No Default | Proposed | A collector configuration without `reconcile_budget` is refused on the field, on every write path, and nothing is written. No value is filled in. | Owner decision 2026-12-28; breaking shape pending owner confirmation |
+| req-tap-cares-runconfig-reconcile-2 | Budget Required, No Default | Proposed | A collector configuration without `reconcile_budget` is refused on the field, on every write path, and nothing is written. No value is filled in. | Owner decision 2026-12-28; breaking shape confirmed by the owner |
 | req-tap-cares-runconfig-reconcile-3 | Budget From The Configuration Only | Proposed | A run's budget is the configuration's `reconcile_budget`. The collector's `reconcile_budget`, the class's `RECONCILE_BUDGET_DEFAULT` and the value 100 are never read. A test sets the collector to one value and the configuration to another and sees the configuration's value used. | Removes the chain in `tap_cares/services/__init__.py` |
 | req-tap-cares-runconfig-reconcile-4 | Collector Field Kept And Unread | Proposed | The `Collector` model keeps `reconcile_budget`, and no code path reads it. | Removal is a later cleanup |
 | req-tap-cares-runconfig-reconcile-5 | Migration Lists Each Configuration | Proposed | The migration sets `reconcile_authority` false and `reconcile_budget` 0 on each stored configuration, and its output lists each one by id and name. | Rollout item 1 |
 | req-tap-cares-runconfig-reconcile-6 | Seeds Staged, Then Required | Proposed | During steps 1 and 2 a plugin seed without the fields loads as undeclared and runs with authority off. From step 3 a seed without them is refused. User configurations, the editor, the API and boot-profile entries require them from step 1. | Rollout item 2 and 3 |
 | req-tap-cares-runconfig-reconcile-7 | No Repeat Probing | Proposed | A run probes each candidate at most once within the budget. No second probe of the same candidate is made to confirm an answer. | Confirmation is `req-grid-reconcile-hysteresis`; the breaker stays in backlog |
+| req-tap-cares-runconfig-reconcile-8 | Falsifiers Get The Run's Configuration | Proposed | The run's `FalsifyContext.extra` carries its configuration: the configuration id, and its `secret_ref` and settings. A falsifier probes with the same credential and account as the run, without walking batch to job to configuration. | Requested by the anchore plugin, via atc2. `FalsifyContext` is `tap_grid/falsifiers.py:272`. |
 
 ## Deferred Configuration Work
 ----
