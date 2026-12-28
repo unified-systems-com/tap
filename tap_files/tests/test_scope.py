@@ -166,3 +166,31 @@ def test_no_store_code_looks_at_a_type_or_a_suffix() -> None:
         if "import mimetypes" in path.read_text(encoding="utf-8"):
             found.append(f"{rel}: imports mimetypes")
     assert not found, found
+
+
+@SPEC("req-tap-files-root-1")
+def test_the_settings_free_partner_is_the_one_other_reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Q344a: tap_files/root.py may name the variable; a second settings-free reader may not."""
+    from tap_files.guards import files_root_resolution as resolution
+
+    name = "TAP_FILES" + "_ROOT"
+    files = {
+        "tap_files/root.py": f'ENV_VAR = "{name}"\n',
+        "tap/backup.py": f'environ.get("{name}")\n',
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    monkeypatch.setattr(resolution, "REPO_ROOT", tmp_path)
+    with pytest.raises(AssertionError) as caught:
+        resolution.FilesRootResolutionGuard().check()
+    message = str(caught.value)
+    assert "tap/backup.py" in message and "tap_files/root.py" not in message
+
+
+def test_the_partner_reads_the_variable_with_no_default() -> None:
+    from tap_files import root
+
+    assert root.resolve({}) is None
+    assert root.resolve({root.ENV_VAR: ""}) is None
+    assert root.resolve({root.ENV_VAR: "/srv/files"}) == Path("/srv/files")

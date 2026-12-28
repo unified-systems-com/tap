@@ -1,6 +1,7 @@
 """File store root single-source guard — `req-tap-files-root` (`-root-1`) and `req-tap-files-interface-1`.
 
-`TAP_FILES_ROOT` is read from the environment in `tap/settings.py` and nowhere else; the setting is
+`TAP_FILES_ROOT` is read from the environment in `tap/settings.py` and, for callers that run without
+settings, in its partner `tap_files/root.py`, and nowhere else; the setting is
 read in `tap_files/config.py` and nowhere else; and no Python code names the compose mount
 path. So the only way to a path under the store root is through the store, which is what lets every
 write follow the write path and every read be verified. Needles are assembled by concatenation so
@@ -20,6 +21,9 @@ _MOUNT_LITERAL = "/var/lib/tap/" + "files"
 _ALLOWED: dict[str, tuple[str, ...]] = {
     "tap/settings.py": (*_ENV_READS, f'"{_NAME}"'),
     "tap_files/config.py": _SETTING_READS,
+    # The settings-free partner of settings.py (Q344a): python -m tap.backup runs without settings and
+    # still needs the root. It names the variable once and reads it; it hands out no backend.
+    "tap_files/root.py": (f'"{_NAME}"',),
     # The environment registry names the variable to class it for a backup (req-tap-backup-env); it reads
     # nothing, and its own guard (env-registry) holds every reader to the registry.
     "tap/env_registry.py": (f'"{_NAME}"',),
@@ -44,7 +48,7 @@ class FilesRootResolutionGuard(Guard):
     rid = "req-tap-files-root"
     description = (
         "Every path under the file store root must come from the store: TAP_FILES_ROOT is read from the "
-        "environment in tap/settings.py only, the setting is read in tap_files/config.py only, and no Python code "
+        "environment in tap/settings.py and, outside Django, in its settings-free partner tap_files/root.py only, the setting is read in tap_files/config.py only, and no Python code "
         "names the compose mount path. A second reader could write outside the write path or read without "
         "verifying, which is exactly what the store exists to prevent."
     )
