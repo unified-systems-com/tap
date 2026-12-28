@@ -215,6 +215,10 @@
         "consistency": {
           "description": "What the archive's consistency point is, stated so nobody reads more into it.",
           "type": "string"
+        },
+        "leak_gate": {
+          "description": "What the archive-wide leak gate checked, and its limit: it knows credential shapes, not every secret (req-tap-backup-secrets).",
+          "type": "string"
         }
       }
     },
@@ -299,8 +303,11 @@
           }
         },
         "postgres": {
-          "description": "Postgres versions.",
-          "type": "object",
+          "description": "Postgres versions. Null when the database is not in the archive (--only files).",
+          "type": [
+            "object",
+            "null"
+          ],
           "additionalProperties": false,
           "required": [
             "server",
@@ -318,24 +325,33 @@
           }
         },
         "extensions": {
-          "description": "Installed Postgres extensions and their versions.",
-          "type": "object",
+          "description": "Installed Postgres extensions and their versions. Null when the database is not in the archive (--only files).",
+          "type": [
+            "object",
+            "null"
+          ],
           "additionalProperties": {
             "description": "The extension's version.",
             "type": "string"
           }
         },
         "migrations": {
-          "description": "The latest applied migration per Django app, read inside the dump's snapshot.",
-          "type": "object",
+          "description": "The latest applied migration per Django app, read inside the dump's snapshot. Null when the database is not in the archive (--only files).",
+          "type": [
+            "object",
+            "null"
+          ],
           "additionalProperties": {
             "description": "The migration name.",
             "type": "string"
           }
         },
         "tables": {
-          "description": "Every table (schema.table), with its row count inside the dump's snapshot.",
-          "type": "object",
+          "description": "Every table (schema.table), with its row count inside the dump's snapshot. Null when the database is not in the archive (--only files).",
+          "type": [
+            "object",
+            "null"
+          ],
           "additionalProperties": {
             "description": "One table.",
             "type": "object",
@@ -364,8 +380,11 @@
           ]
         },
         "keystones": {
-          "description": "Every keystone, oldest first, read inside the dump's snapshot.",
-          "type": "array",
+          "description": "Every keystone, oldest first, read inside the dump's snapshot. Null when the database is not in the archive (--only files).",
+          "type": [
+            "array",
+            "null"
+          ],
           "items": {
             "description": "One keystone.",
             "type": "object",
@@ -395,6 +414,103 @@
           "additionalProperties": {
             "description": "Why the fact is unknown.",
             "type": "string"
+          }
+        },
+        "installation": {
+          "description": "What the installation volume says about this installation's start, recorded and never restored (req-tap-backup-installation); null when the files phase was not taken or the instance has no installation volume.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "progress",
+            "first_login",
+            "minted_secrets"
+          ],
+          "properties": {
+            "status": {
+              "description": "The identity's status as the volume holds it (active once activation finished).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "progress": {
+              "description": "The initializer's progress record, as the volume holds it.",
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "first_login": {
+              "description": "The first-admin state, as the volume holds it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "minted_secrets": {
+              "description": "Every minted envelope under the volume's secrets/, by scope:key:kind; no value travels in this phase.",
+              "type": "array",
+              "items": {
+                "description": "One minted secret, as scope:key:kind.",
+                "type": "string"
+              }
+            }
+          }
+        },
+        "secrets": {
+          "description": "How many envelopes the secrets inventory lists, by form, and how many of each travelled (req-tap-backup-secrets); null when the files phase was not taken.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "value",
+            "pointer",
+            "unreadable",
+            "travelled"
+          ],
+          "properties": {
+            "value": {
+              "description": "Envelopes whose value is on disk.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "pointer": {
+              "description": "Pointer envelopes: the value stays in a cloud store.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "unreadable": {
+              "description": "Envelopes the inventory could list only by path.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "travelled": {
+              "description": "How many envelopes this archive carries, by form.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "value",
+                "pointer"
+              ],
+              "properties": {
+                "value": {
+                  "description": "Value envelopes carried.",
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "pointer": {
+                  "description": "Pointer envelopes carried.",
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
           }
         }
       }
