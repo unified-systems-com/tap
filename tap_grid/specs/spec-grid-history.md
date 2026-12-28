@@ -21,6 +21,7 @@ Grid history records how TAP's stored graph state changed over time. It exists t
 | req-grid-history-query | [Composable History Queries](#composable-history-queries) | Implemented | Time bounds and filters as keyword arguments of `timeline()` and `timelines()`: `as_of` and `recorded_after` on transaction time, `event_window` on event time, `actors` and `batch_ids`; a subject not yet created or retired at `as_of` answered with `present` false; no second read path |
 | req-grid-history-timeline | [One Subject's Timeline](#one-subjects-timeline) | Implemented | `timeline()`: one node's or edge's versions in write order, each with its time, actor, batch, event time, values and changed fields; explicit failure states; the call module Searches make and a later Gryphon construct would wrap |
 | req-grid-history-timelines | [Many Subjects' Timelines](#many-subjects-timelines) | Implemented | `timelines()`: the timelines of many nodes and edges in one statement per history table, each the same as `timeline()` returns; authorization checked once; a missing or untracked subject is reported, not raised; no split and no cap |
+| req-grid-history-as-of | [What Existed At An Instant](#what-existed-at-an-instant) | Proposed | `edges_as_of()` and `nodes_as_of()`: the edges of given types attached to given nodes, and the nodes of a given type, that existed at an instant, each with its values then; a row retired since is listed and one created since is not; row for row the answer `timelines(as_of=)` gives; the cut is made by the database on history's own time |
 | req-grid-history-time | [History Time Semantics](#history-time-semantics) | Proposed | `recorded_at` is system-owned; `observed_at` is source/world time where available |
 | req-grid-history-event-time | [History Rows Carry The Event Time](#history-rows-carry-the-event-time) | In Development | Every history row records the event time its version had (`event_start`, `event_end`, `event_precision`), set when the row is written; history-only, indexed for window search |
 | req-grid-history-version | [Revision Metadata](#revision-metadata) | Implemented | Canonical entities carry a simple revision counter for lifecycle/debug metadata |
@@ -312,6 +313,99 @@ Splitting a long subject list into several statements was left out on purpose. N
 #### Future
 
 The time bounds and filters (`req-grid-history-query`) are options of this call, so the many-subject form has them as the one-subject form does. A Gryphon construct over history (Issue# 1384 - tap) calls this reader.
+
+### What Existed At An Instant
+----
+RID: `req-grid-history-as-of`
+
+Status: `Proposed`
+
+Two listing reads: the edges of given types attached to given nodes, and the nodes of a given type, as the grid had recorded them at an instant. `timelines(subjects, as_of=T)` (`req-grid-history-query`) says whether each subject a caller holds existed at `T` and what it held. These reads answer the question before that one: which subjects existed at `T` at all, including the ones retired since.
+
+#### Status Details
+
+Proposed. Ruled by the owner on 2026-12-28 (Issue# 2158 - tap): a dated report reads edges and records as they stood at its instant, and core provides the listing so that no plugin reaches around the read scope for retired rows.
+
+The gap it closes. A caller finds its nodes and edges through `tap_grid.gryphon.read_scope`, whose one built scope, `LiveNow`, admits only rows that are live now. A node or edge retired after `T` is never listed, so it is never passed to `timelines()`, and a report generated after the retirement leaves out something that existed at its instant. `fedramp_20x_vdr`'s report action is the first caller: today it treats a row created or written after its instant as absent, a stated worst case, and cannot see a later retirement.
+
+This is the first, narrow piece of point-in-time reading. The wider design is `spec-grid-history-timetravel-BACKLOG.md` and the unbuilt `AsOf` read scope (`req-grid-traversal-exec-temporal-scope`). Listing only: no traversal, no Gryphon construct, no service-layer mode.
+
+Two points are open with the owner and are written here as proposed: accepting the cost stated under Development, and the choice of the database-side cut over the spine fast path (also under Development).
+
+#### Implementation
+
+**The calls.** Both are in `tap_grid.history`, beside `timelines()`.
+
+- `edges_as_of(edge_types, *, as_of, sources=None, targets=None) -> EdgesAsOf`. `edge_types` is a collection of edge type slugs. `sources` and `targets` are collections of node entity ids; at least one of the two is given. With both, an edge must match both.
+- `nodes_as_of(entity_type, *, as_of, ids=None, fields=None) -> NodesAsOf`. `entity_type` is one node type slug. `ids` limits the answer to those entity ids. `fields` names the fields to return; absent, every field of the type.
+
+`as_of` is required and is a zoned instant on grid time (`req-grid-history-query`).
+
+**What they return.** TAP dataclasses, never backend objects.
+
+| `EdgeAsOf` field | Meaning |
+| --- | --- |
+| `entity_id`, `edge_type` | The edge. |
+| `from_entity_id`, `to_entity_id` | Its endpoints. |
+| `properties` | Its properties as of `as_of`. |
+| `source_present`, `target_present` | Whether each endpoint existed at `as_of`, by the same rule. Reported, never used to leave the edge out. |
+| `retired_since` | True when the edge existed at `as_of` and is retired now. |
+| `recorded_at` | When the version in force at `as_of` was recorded. |
+| `complete` | False when the edge's history row count differs from its version (`req-grid-history-timeline` rule 5), so a caller that must refuse a partial history can. |
+
+A `NodeAsOf` has `entity_id`, `entity_type`, `values` (the named fields as of `as_of`), `retired_since`, `recorded_at` and `complete`. `EdgesAsOf` and `NodesAsOf` hold the rows in entity id order and an `incomplete` list derived from them.
+
+**Rules.**
+
+1. A row is listed exactly when it existed at `as_of`: its last history row recorded at or before `as_of` exists, is not a deletion and does not carry a retirement. This is the rule `Timeline.present` follows (`req-grid-history-query` rules 5 and 6). Transaction time alone decides.
+2. A row retired after `as_of` is listed, with `retired_since` true. A row created after `as_of` is not listed. A row changed after `as_of` is listed with the values it held at `as_of`.
+3. Agreement. For every row listed, `timelines([id], as_of=as_of)` says `present` and its last entry holds the same values and the same `recorded_at`. For every id of the asked type or edge types that is not listed, `timelines()` says not present, missing or untracked. The two reads share the rule for presence and cannot differ.
+4. The cut is made by the database. One statement per history table selects, for each subject, its last row recorded at or before `as_of`, with both version counts. The subject's current row is not consulted for values or presence. Every edge is in the shared `Edge` history table, so `edges_as_of` issues one history statement however many types and endpoints it names; `nodes_as_of` issues one for its type's history table. The number of statements does not grow with the rows.
+5. Authorization is checked once, before any read: `grid.read_history`, then `grid.read`, on the bound caller, with `PermissionDenied` naming the one that is missing. The reads run on the `search_readonly` connection. These are the rules of `timelines()` (rule 3 there).
+6. Scope. The listing admits what a live read admits, with "is live" replaced by "existed at `as_of`". It is not a way to read rows a live read would hide for another reason. Today liveness is the only thing a read scope filters on; a scope that later filters on anything else applies that filter here too.
+7. A purged row has no history and is not listed. A type that declares `TRACK_HISTORY = False` cannot be listed: `nodes_as_of` raises `HistoryNotTracked` for it, before any read.
+8. A problem with the call raises `ValueError` before any read and names the argument: an `as_of` that is naive or later than the read, an `edge_types`, `sources`, `targets` or `ids` that is a single value and not a collection, neither `sources` nor `targets` given, an unknown edge type or entity type, and a name in `fields` that is not a field of the type. A future `as_of` is refused, never answered as now.
+9. Empty inputs read nothing. An empty `edge_types`, or `sources` and `targets` that are both empty, or an empty `ids`, is authorized like any other call, issues no statement and returns an empty answer.
+10. No split and no cap. Each statement takes its ids as one array parameter (`req-grid-history-timelines` rule 10). There is no batch size, default limit or ceiling. The caller bounds the read by what it names.
+11. The commit caveat of `req-grid-history-query` holds: a write that recorded its history row before `as_of` and committed after the reader took `as_of` is in a later read as of `as_of`.
+
+#### Development
+
+**Measured before this was written** (Issue# 2158 - tap, 2026-12-28, one session stack on a shared machine). Reading edges as of an instant through `timelines(as_of=)`: 2,000 edges in 1.67 seconds and 10,000 in 7.52 seconds, 3 statements each, about 2.4 KB of peak memory per edge. The live read of the same edges took 0.31 and 1.73 seconds. 10,000 nodes read the same way took 7.06 seconds. The cost is linear, about 0.75 ms per subject, and almost all of it is core building every subject's whole timeline in Python; the statements took milliseconds.
+
+**The cost this design aims at, not yet measured.** Rule 4 asks the database for one row per subject, the one in force at `as_of`, so nothing builds a whole timeline. The expected cost is the live read's plus one indexed history lookup per subject. The build measures it at 2,000 and 10,000 edges against the figures above and records the result here. Whether the measured cost is acceptable for a scheduled report is the owner's to rule (open, 2026-12-28).
+
+**A fast path on the spine was considered and not chosen.** The backlog design (`req-grid-history-tt-filter`) answers a row from its current values when `Entity.updated_at` is at or before `as_of`, and reads history only for the rest. Read in core on 2026-12-28, it is not safe as a rule of this read:
+
+- `updated_at` and a history row's `recorded_at` are two separate clock reads in the same write. An ordinary save writes the history row first and the spine second. A retirement sets `deleted_at` and `updated_at` on the spine first and writes its history row after. An `as_of` between the two reads would make the fast path and `timelines()` disagree about that row, which rule 3 forbids.
+- A write that does not move `updated_at` also writes no history row (a re-observation, `req-grid-history-reobservation`), so that case is safe. It is the ordering above that is not.
+
+The database-side cut needs neither `updated_at` nor the current row, so it has no such window. If the build's measurement shows a fast path is still wanted, it must be defined on history's own time, never on the spine's.
+
+**Why two calls.** An edge listing reaches the nodes an edge points at. It does not reach a caller's root list, such as every exposure open at the instant, which no edge leads to. Without `nodes_as_of`, a root retired after `as_of` is still missed.
+
+**Why endpoints are reported and not enforced.** An edge's own history decides whether it existed. Core refuses a live edge onto a retired node at write time, but a listing that dropped an edge because of what it found on an endpoint would hide data the caller asked for. The caller sees both flags and decides.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-grid-history-as-of-1 | Retired Since Is Listed | Proposed | An edge and a node retired after `as_of` are listed with `retired_since` true and the values they held at `as_of`. | |
+| req-grid-history-as-of-2 | Created Since Is Not | Proposed | An edge and a node created after `as_of` are not listed; one created at or before it is. | |
+| req-grid-history-as-of-3 | Values As Of The Instant | Proposed | An edge whose properties, and a node whose field, changed after `as_of` are listed with the earlier values and the earlier `recorded_at`; `fields` limits a node's values to the names given. | |
+| req-grid-history-as-of-4 | Same As Timelines | Proposed | Over nodes of one type and edges of two types, some changed, some retired and some created after `as_of`, every listed row equals what `timelines(as_of=)` returns for it, and every row not listed reads not present there. | Rule 3. |
+| req-grid-history-as-of-5 | Endpoints Named And Filtered | Proposed | `sources` alone, `targets` alone and both together return exactly the edges of the named types attached to those nodes; `source_present` and `target_present` are false for an endpoint that did not exist at `as_of`, and the edge is still listed. | |
+| req-grid-history-as-of-6 | Authorized Once, First | Proposed | A caller holding `grid.read` and not `grid.read_history` is refused with `PermissionDenied` naming the capability before any statement on `search_readonly`; a caller holding both is authorized once per call. | |
+| req-grid-history-as-of-7 | Call Problems Raise | Proposed | A naive `as_of`, a future `as_of`, a single value passed as a collection, neither `sources` nor `targets`, an unknown type and an unknown field each raise `ValueError` naming the argument, and an untracked type raises `HistoryNotTracked`; no statement is issued. | |
+| req-grid-history-as-of-8 | Statements Do Not Grow With Rows | Proposed | Listing 10 edges and listing 500 issue the same number of statements, and each history statement binds its ids as one array (asserted with Django's query capture on `search_readonly`). | |
+| req-grid-history-as-of-9 | Empty Reads Nothing | Proposed | Empty `edge_types`, empty `sources` and `targets`, and empty `ids` each return an empty answer and issue no statement; a caller without `grid.read_history` is still refused. | |
+| req-grid-history-as-of-10 | Incomplete Is Stated Per Row | Proposed | A row whose history row count differs from its version has `complete` false and is named in `incomplete`; the other rows are complete. | |
+| req-grid-history-as-of-11 | Between The Two Clock Reads | Proposed | A row whose spine time and history time are set a known interval apart, read with `as_of` between them, for an ordinary save and for a retirement, is answered as its history says. | The case the spine fast path gets wrong. |
+| req-grid-history-as-of-12 | Measured | Proposed | The build records, in this section, the time, statement count and peak memory of both calls at 2,000 and 10,000 rows on one stated machine, beside the 2026-12-28 figures. | Not a test. |
+
+#### Future
+
+The unbuilt `AsOf` read scope (`req-grid-traversal-exec-temporal-scope`) and a Gryphon construct over history (Issue# 1384 - tap) would list through this reader. A read between two instants is not offered here.
 
 ### History Time Semantics
 ----
