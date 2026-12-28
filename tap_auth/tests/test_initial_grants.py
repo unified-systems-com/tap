@@ -44,6 +44,7 @@ class TestRoleAssignmentModel:
                 "tap_cares.receiver",
                 "tap_cares.scheduler",
                 "tap_cares.workflow",
+                "tap_grid.flip_migration",
             }
         )
 

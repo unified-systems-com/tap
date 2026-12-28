@@ -47,6 +47,7 @@ EMITTER = _sync.ACTOR_EMITTER
 ACTION = _sync.ACTOR_ACTION
 RECEIVER = _sync.ACTOR_RECEIVER
 WORKFLOW = _sync.ACTOR_WORKFLOW
+FLIP_MIGRATION = _sync.ACTOR_FLIP_MIGRATION
 
 
 def get_builtin_actor(builtin_key: str) -> AbstractUser:

@@ -137,6 +137,15 @@
       "assignable_to": [
         "program"
       ]
+    },
+    "tap_grid.flip_migration": {
+      "description": "The FLIP migration owner (req-grid-flip-nested rule 12, \"Existing rows\"; Q377): the migration that builds per-key FLIP opens one batch as it and gives every dimension or tracked-field key whose batch is unknown, or recorded no source, an entry naming that batch. No other writer runs as it. grid.write only, to open that batch; it reads nothing and starts nothing. Program-only.",
+      "capabilities": [
+        "grid.write"
+      ],
+      "assignable_to": [
+        "program"
+      ]
     }
   }
 }
