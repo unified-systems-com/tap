@@ -356,7 +356,7 @@ The same lane can later prove the product-image case,
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-boot-offline-ci-lane-1 | No Route Anywhere | Proposed | The lane's compose network is `internal: true`, and a step in the lane proves a connection to an outside address fails. | |
+| req-boot-offline-ci-lane-1 | No Route Anywhere | Proposed | The lane's compose network is `internal: true`, and a step in the lane proves a connection fails both to an outside address and to the runner host's own address on that network's bridge. | |
 | req-boot-offline-ci-lane-2 | Boot Completes | Proposed | The lane goes red unless pre-boot completes, migrations run, the instance serves and every readiness probe reads ok. | |
 | req-boot-offline-ci-lane-3 | Catches A Regression | Proposed | Removing a plugin's cached dependency before the boot turns the lane red with the preflight's verdict naming it. | |
 | req-boot-offline-ci-lane-4 | Known Fallbacks Absent | Proposed | The lane goes red if the boot log carries a forge tag-check WARNING (log site `[2e67]`) or an online-retry line (log site `[bfb6]`), so those two known fallbacks fail the lane even when their outside call fails and is ignored. Other ignored connection attempts are not detected (see Scope). | If either log site changes, this criterion's test changes with it |
