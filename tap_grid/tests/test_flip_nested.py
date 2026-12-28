@@ -29,7 +29,7 @@ from tap_grid.grift.upgrade import build_header
 from tap_grid.models import Edge, Entity
 from tap_grid.service_types import WriteOperation
 from tap_grid.services import replace_node, write_batch
-from tap_grid.write_identity import collector_write_scope
+from tap_grid.write_identity import COLLECTOR, run_write_scope
 
 _TYPE = "grid_fixtures__node"
 _EDGE = "SCHEMA_LINK__grid_fixtures"
@@ -65,7 +65,11 @@ def _as(source: str | None) -> Iterator[None]:
     if source is None:
         yield
         return
-    with collector_write_scope(f"flipnest:{source}"):
+    # Each source is one collector run: `component` or `component@configuration`. Two
+    # configurations of one component are two sources (req-grift-yield rule 1, owner ruling 2026-12-28).
+    component, _, configuration = source.partition("@")
+    config_id = uuid.uuid5(uuid.NAMESPACE_URL, f"flipnest:{component}@{configuration}")
+    with run_write_scope(COLLECTOR, f"flipnest:{component}", config_id):
         yield
 
 
@@ -275,6 +279,17 @@ class TestDimensions:
         default_id = declared("tap.playground").id
         assert default_id in self._ids(nid)
         assert default_id not in entries
+
+    def test_two_configurations_of_one_collector_are_two_sources(self, dims: dict[str, str]) -> None:
+        # One collector, two configurations: the second's omission does not remove the first's key,
+        # and its own key it does remove (req-grift-yield rule 1 with nested FLIP rule 12).
+        nid = str(uuid.uuid4())
+        _import("scan@team-a", [_node(nid, {}, {"flipnest.region": "eu"})])
+        _import("scan@team-b", [_node(nid, {}, {"flipnest.owner": "ops"})])
+        _import("scan@team-b", [_node(nid, {}, {})])
+        stored = self._ids(nid)
+        assert stored[dims["flipnest.region"]]["v"] == "eu"
+        assert dims["flipnest.owner"] not in stored
 
     def test_defaults_are_no_writers(self, dims: dict[str, str]) -> None:
         # The `nodes` part of -17: `{}` leaves the type's default in place.

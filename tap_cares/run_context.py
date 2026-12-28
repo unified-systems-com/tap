@@ -345,7 +345,7 @@ class CollectionContext(RunContext):
         """
         from tap_cares.run_record import batch_stamp, stamp_document
         from tap_grid.grift import collector_derivation_scope, grift_import
-        from tap_grid.write_identity import collector_write_scope
+        from tap_grid.write_identity import COLLECTOR, run_write_scope
 
         if self._instance_refusal is not None:
             from tap_cares.instance_identity import InstanceIdMismatchError
@@ -364,7 +364,11 @@ class CollectionContext(RunContext):
         # runner already holds the scope around the whole run; entering it here too covers a context
         # used outside the runner. The context offers no method for it. A context built with no
         # registry key (a test's bare context) names no collector, and its import is the acting user's.
-        identity_scope = collector_write_scope(self._registry_key) if self._registry_key else contextlib.nullcontext()
+        identity_scope = (
+            run_write_scope(COLLECTOR, self._registry_key, self.config.run_configuration_entity_id)
+            if self._registry_key
+            else contextlib.nullcontext()
+        )
         with collector_derivation_scope(), identity_scope:
             result = grift_import(  # TAP-AUTHZ-COV: grift_import self-authorizes grid.import_grift; runs as bound tap_cares.collector
                 document,

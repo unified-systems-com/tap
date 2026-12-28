@@ -18,7 +18,14 @@ from tap_grid.grift import grift_import
 from tap_grid.models import Batch
 from tap_grid.services import create_node
 from tap_grid.tests.test_grift import _batch_container, _batch_entity_id, _minimal_doc
-from tap_grid.write_identity import collector_write_scope, resolve_write_identity, same_source
+from tap_grid.write_identity import COLLECTOR, resolve_write_identity, run_write_scope, same_source
+
+_CFG = "01a2bdec-0000-7000-8000-00000000c0f1"
+_CFG2 = "01a2bdec-0000-7000-8000-00000000c0f2"
+
+
+def collector_scope(key: str, configuration: str = _CFG):  # type: ignore[no-untyped-def]
+    return run_write_scope(COLLECTOR, key, configuration)
 
 RECORDED = pytest.mark.spec("req-grift-yield-13")
 WEB = {"tap.graph": "web"}
@@ -64,14 +71,14 @@ class TestIdentityIsRecordedWhenTheBatchOpens:
     @RECORDED
     def test_a_batch_opened_in_a_collector_run_is_the_collectors(self) -> None:
         batch_id = _batch_entity_id()
-        with collector_write_scope("some_plugin:inventory"):
+        with collector_scope("some_plugin:inventory"):
             result = grift_import(_minimal_doc([_batch_container(batch_id, nodes=[_panel()])]))
         assert not result.errors, result.errors
-        assert _identity(batch_id) == {"kind": "collector", "plugin": "some_plugin", "collector": "inventory"}
+        assert _identity(batch_id) == {"kind": "collector", "plugin": "some_plugin", "component": "inventory", "configuration": _CFG}
 
     @RECORDED
     def test_the_scope_ends_with_its_block(self) -> None:
-        with collector_write_scope("some_plugin:inventory"):
+        with collector_scope("some_plugin:inventory"):
             pass
         after = create_batch(source="after")
         assert _identity(after.entity_id) == {"kind": "user", "user": str(_acting_user().pk)}
@@ -146,26 +153,26 @@ class TestResolution:
         class Actor:
             pk = 7
 
-        with collector_write_scope("plug:coll"):
-            assert resolve_write_identity(Actor()) == {"kind": "collector", "plugin": "plug", "collector": "coll"}
+        with collector_scope("plug:coll"):
+            assert resolve_write_identity(Actor()) == {"kind": "collector", "plugin": "plug", "component": "coll", "configuration": _CFG}
         assert resolve_write_identity(Actor()) == {"kind": "user", "user": "7"}
 
     @RECORDED
     @pytest.mark.parametrize("key", ["", "plug", "plug:", ":coll"])
     def test_a_key_naming_no_plugin_or_no_collector_is_refused(self, key: str) -> None:
-        with pytest.raises(ValueError, match="plugin slug"), collector_write_scope(key):
+        with pytest.raises(ValueError, match="plugin slug"), collector_scope(key):
             pass
 
     @RECORDED
     def test_a_held_scope_is_authoritative(self) -> None:
         """The runner's scope wins: the same collector re-enters as a no-op, another is refused."""
-        with collector_write_scope("plug:coll"):
-            with collector_write_scope("plug:coll"):
-                assert resolve_write_identity(None)["collector"] == "coll"
+        with collector_scope("plug:coll"):
+            with collector_scope("plug:coll"):
+                assert resolve_write_identity(None)["component"] == "coll"
             # Leaving the inner entry does not end the outer one.
-            assert resolve_write_identity(None) == {"kind": "collector", "plugin": "plug", "collector": "coll"}
-            with pytest.raises(ValueError, match="cannot be entered inside the scope of plug:coll"):
-                with collector_write_scope("other:coll"):
+            assert resolve_write_identity(None) == {"kind": "collector", "plugin": "plug", "component": "coll", "configuration": _CFG}
+            with pytest.raises(ValueError, match="cannot be entered inside the scope of collector plug:coll"):
+                with collector_scope("other:coll"):
                     pass
             assert resolve_write_identity(None)["plugin"] == "plug"
 
@@ -181,3 +188,44 @@ class TestResolution:
         assert not same_source(None, None)
         assert not same_source({"kind": "none"}, {"kind": "none"})
         assert not same_source(a, None)
+
+
+class TestRunConfigurationIdentity:
+    """A CARES run's identity names the configuration it executes (owner ruling 2026-12-28, Q370)."""
+
+    def test_two_configurations_of_one_collector_are_two_sources(self) -> None:
+        with collector_scope("plug:coll", _CFG):
+            first = resolve_write_identity(None)
+        with collector_scope("plug:coll", _CFG2):
+            second = resolve_write_identity(None)
+        with collector_scope("plug:coll", _CFG):
+            again = resolve_write_identity(None)
+        assert first != second
+        assert not same_source(first, second)
+        assert same_source(first, again)
+
+    @pytest.mark.parametrize("configuration", [None, "", "  "])
+    def test_a_run_with_no_configuration_is_refused(self, configuration: Any) -> None:
+        with pytest.raises(ValueError, match="names the run configuration"), run_write_scope(
+            COLLECTOR, "plug:coll", configuration
+        ):
+            pass
+
+    @pytest.mark.parametrize("kind", ["user", "none", "emitter", ""])
+    def test_only_a_run_kind_opens_a_run_scope(self, kind: str) -> None:
+        with pytest.raises(ValueError, match="kind is one of"), run_write_scope(kind, "plug:coll", _CFG):
+            pass
+
+    def test_another_configuration_cannot_enter_a_held_scope(self) -> None:
+        with collector_scope("plug:coll", _CFG):
+            with pytest.raises(ValueError, match="cannot be entered"), collector_scope("plug:coll", _CFG2):
+                pass
+
+    def test_an_old_shape_identity_is_never_the_same_source(self) -> None:
+        # Recorded before configurations joined the identity; its data is reloaded, not mapped
+        # (owner decision d, 2026-12-28).
+        old = {"kind": "collector", "plugin": "plug", "collector": "coll"}
+        with collector_scope("plug:coll", _CFG):
+            new = resolve_write_identity(None)
+        assert not same_source(old, new)
+        assert not same_source(new, old)

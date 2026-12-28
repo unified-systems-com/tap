@@ -63,7 +63,15 @@ class TestACollectorRunsBatchIsTheCollectors:
         job.refresh_from_db()
         assert job.status == "complete", job.status
         imported = cast("Batch", Batch.all_objects.get(entity_id=SUBMITTED[0]))
-        assert imported.write_identity == {"kind": "collector", "plugin": SCOPE, "collector": "identity"}
+        # The identity names the configuration the run executed (req-grift-yield rule 1, owner
+        # ruling 2026-12-28): the one core pinned on the job.
+        assert job.run_configuration_id is not None
+        assert imported.write_identity == {
+            "kind": "collector",
+            "plugin": SCOPE,
+            "component": "identity",
+            "configuration": str(job.run_configuration_id),
+        }
         # Rule 1: a batch the collector's code opens by a service call of its own is the collector's
         # too, not the shared collector program actor's.
         direct = cast("Batch", Batch.all_objects.get(entity_id=DIRECT[0]))

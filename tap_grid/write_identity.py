@@ -5,13 +5,21 @@ recorded once, by ``tap_grid.batch.create_batch``, in ``Batch.write_identity``: 
 and no service payload can set. The batch's ``source`` text and a ``metadata.collector`` a document
 carried are labels and decide nothing here.
 
-Three kinds are recorded, and a batch written before identities were recorded holds ``None``:
+Three kinds of identity are recorded, and a batch written before identities were recorded holds
+``None``:
 
-- ``{"kind": "collector", "plugin": <slug>, "collector": <name>}``: a batch a collector's code
-  opened during its run, by ``submit_grift`` or by a service call of its own;
+- ``{"kind": <run kind>, "plugin": <slug>, "component": <name>, "configuration": <id>}``: a batch a
+  CARES component's run opened, by its GRIFT submission or by a service call of its own. The run
+  kind is ``collector``; ``configuration`` is the entity id of the ``RunConfiguration`` the run
+  executes, so two configurations of one component are two sources (owner ruling, 2026-12-28:
+  "yes this makes sense as well"). The component's version is not part of it.
 - ``{"kind": "user", "user": <user id>}``: any other write, identified by the acting user, a named
   program actor included;
-- ``{"kind": "none"}``: a write with no collector run and no acting user.
+- ``{"kind": "none"}``: a write with no run and no acting user.
+
+A batch recorded under an earlier shape (``{"kind": "collector", "plugin", "collector"}``, with no
+configuration) is a different source from every identity recorded now; its data is reloaded, not
+mapped (owner decision d, 2026-12-28).
 
 Only the recording is built. Refusing a write that joins or re-executes a batch under another
 identity (``batch_identity_mismatch``) arrives with ``on_other_source: yield``.
@@ -28,53 +36,66 @@ COLLECTOR = "collector"
 USER = "user"
 NONE = "none"
 
-#: The collector run the current execution context is writing for, as its recorded identity.
-_COLLECTOR_RUN: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
-    "tap_grid_collector_write_identity", default=None
-)
+#: The run kinds a run write scope records. Actions and receivers are not yet among them: how their
+#: writes are identified is open with the owner, and until it is ruled they keep today's identity.
+RUN_KINDS = frozenset({COLLECTOR})
+
+#: The run the current execution context is writing for, as its recorded identity.
+_RUN: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar("tap_grid_run_write_identity", default=None)
 
 
 @contextlib.contextmanager
-def collector_write_scope(registry_key: str) -> Iterator[None]:
-    """Batches opened inside this block are a collector run's, identified by its plugin slug and name.
+def run_write_scope(kind: str, registry_key: str, configuration: Any) -> Iterator[None]:
+    """Batches opened inside this block are a CARES run's, identified by its component and configuration.
 
-    Entered only by the collector runner (``tap_cares``): around the collector's construction and
-    ``run``, and around a GRIFT import (``CollectionContext.submit_grift``). A test pins the
-    callers, so a second writer cannot claim a collector's identity unnoticed.
+    Entered only by the CARES runner (``tap_cares``): around the component's construction and run,
+    and around a GRIFT import its context makes. A test pins the callers, so a second writer cannot
+    claim a run's identity unnoticed.
 
     Args:
-        registry_key: The collector's ``<plugin slug>:<collector name>`` registry key. The
-            collector's version is not part of its identity.
+        kind: The run kind, one of :data:`RUN_KINDS`.
+        registry_key: The component's ``<plugin slug>:<component name>`` registry key. The
+            component's version is not part of its identity.
+        configuration: The entity id of the ``RunConfiguration`` the run executes. Required: a run
+            with no configuration has no identity of this shape, and nothing is inferred for it.
 
     Raises:
-        ValueError: The key does not name both a plugin and a collector, or a scope for a
-            different collector is already held.
+        ValueError: An unknown kind, a key that does not name both a plugin and a component, no
+            configuration, or a scope for a different run already held.
     """
-    plugin, separator, collector = registry_key.partition(":")
-    if not separator or not plugin or not collector:
+    if kind not in RUN_KINDS:
+        raise ValueError(f"a run write scope's kind is one of {sorted(RUN_KINDS)}, got {kind!r} (req-grift-yield rule 1)")
+    plugin, separator, component = registry_key.partition(":")
+    if not separator or not plugin or not component:
         raise ValueError(
-            f"a collector's write identity needs '<plugin slug>:<collector name>', got {registry_key!r} "
+            f"a run's write identity needs '<plugin slug>:<component name>', got {registry_key!r} "
             "(req-grift-yield rule 1)"
         )
-    identity = {"kind": COLLECTOR, "plugin": plugin, "collector": collector}
-    active = _COLLECTOR_RUN.get()
+    if configuration is None or not str(configuration).strip():
+        raise ValueError(
+            f"a run's write identity names the run configuration it executes; none was given for {registry_key!r} "
+            "(req-grift-yield rule 1)"
+        )
+    identity = {"kind": kind, "plugin": plugin, "component": component, "configuration": str(configuration)}
+    active = _RUN.get()
     if active is not None:
-        # The scope already held is authoritative: the runner set it from the Collector node core
-        # started. Entering it again for the same collector changes nothing; another collector's
-        # key is refused, never recorded, because a recorded identity is not restamped.
+        # The scope already held is authoritative: the runner set it from the component node and the
+        # configuration core started. Entering it again for the same run changes nothing; another
+        # run's identity is refused, never recorded, because a recorded identity is not restamped.
         if active != identity:
             raise ValueError(
-                f"a collector write scope for {registry_key!r} cannot be entered inside the scope of "
-                f"{active['plugin']}:{active['collector']}: a run writes as the collector core started "
+                f"a run write scope for {kind} {registry_key!r} (configuration {configuration}) cannot be entered "
+                f"inside the scope of {active['kind']} {active['plugin']}:{active['component']} "
+                f"(configuration {active['configuration']}): a run writes as the run core started "
                 "(req-grift-yield rule 1)"
             )
         yield
         return
-    token = _COLLECTOR_RUN.set(identity)
+    token = _RUN.set(identity)
     try:
         yield
     finally:
-        _COLLECTOR_RUN.reset(token)
+        _RUN.reset(token)
 
 
 def resolve_write_identity(actor: Any) -> dict[str, str]:
@@ -90,7 +111,7 @@ def resolve_write_identity(actor: Any) -> dict[str, str]:
     TAP-IMPLEMENTS: req-grift-yield@7a41a61d1069/6370ce2e92b2 (derivation) — the one place a write's
         source is decided, from the write boundary and never from the document.
     """
-    run = _COLLECTOR_RUN.get()
+    run = _RUN.get()
     if run is not None:
         return dict(run)
     if actor is None:
