@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -42,7 +43,14 @@ from urllib.parse import urlparse
 from tap import boot_settings, git_pin, plugin_deps, product_image
 from tap.boot_naming import profile_not_found_message, profile_path, step_enabled
 from tap.flaws import HANDLING_OBSERVE_CONTINUE, AppFlaw, InstanceFlaw
-from tap.git_pin import COMMIT_SHA_PATTERN, TAG_MATCHES, TAG_NOT_OBSERVABLE, TagCheck, check_pin
+from tap.git_pin import (
+    COMMIT_SHA_PATTERN,
+    TAG_MATCHES,
+    TAG_NOT_OBSERVABLE,
+    TagCheck,
+    check_pin,
+    detail_looks_like_auth_failure,
+)
 from tap.install_credentials import check as check_install_credentials
 from tap.install_credentials import unsatisfied_message
 from tap.logging import abort, configure_script_logging
@@ -472,7 +480,7 @@ def _installed_git_rev(dist: importlib.metadata.Distribution) -> str | None:
 def _git_install_ref(source: dict[str, Any]) -> str:
     """The ref a git source installs from: its pinned ``commit``, else (unpinned, tap#514) its ``rev``.
 
-    TAP-IMPLEMENTS: req-boot-bootstrap-install-commit-pin@0c1125c2cd68/bb913a237c33 (enforcement) — the
+    TAP-IMPLEMENTS: req-boot-bootstrap-install-commit-pin@ef70928fdbcb/bb913a237c33 (enforcement) — the
         commit, not the mutable tag, is what pre-boot installs and what the reboot no-op compares.
 
     The one derivation both the install argv and the idempotency check read, so "what we
@@ -825,6 +833,63 @@ def _one_log_line(value: object) -> str:
     return re.sub(r"[\x00-\x1f\x7f]", " ", str(value))
 
 
+def _auth_failure_names_this_source(stderr: str, url: str) -> bool:
+    """True when ONE line carries both an auth signature and this entry's own git URL or host (tap#2122).
+
+    Both must sit on the same line. A plugin-host line and a dependency index's 401 on separate lines are
+    two facts about two sources, and joining them would advise the plugin's credential for the index's
+    refusal. Only a single line that says this source refused authentication is about this plugin.
+    """
+    host = urlparse(url).hostname or ""
+    host_pattern = re.compile(rf"(?<![A-Za-z0-9.-]){re.escape(host)}(?![A-Za-z0-9.-])", re.IGNORECASE) if host else None
+    for line in stderr.splitlines():
+        if not detail_looks_like_auth_failure(line):
+            continue
+        if url and url in line:
+            return True
+        # A hostname must match as a whole label run: a dependency index on forge.example.attacker.test is not this host.
+        if host_pattern is not None and host_pattern.search(line):
+            return True
+    return False
+
+
+def _endpoint(url: str) -> str:
+    """The endpoint a forge check talks to: scheme and netloc (host and port) (tap#2122).
+
+    A refused SSH connection says nothing about HTTPS to the same hostname, so the timeout cache is keyed on the
+    scheme too. The netloc is used as written, not through ``urlparse(...).port``, which raises on an out-of-range
+    port: an entry with a bad port must not abort a check that is only advisory.
+    """
+    parts = urlparse(url)
+    return f"{parts.scheme}://{parts.netloc.lower()}"
+
+
+def _no_credential_message(slug: str, url: str, rev: str) -> str:
+    """The actionable error for an auth-shaped install failure on an entry with no ``credential``.
+
+    The hint command is shell-quoted: the URL and rev come from the boot record, and a
+    copy-pasted command must not be able to run anything the record put in it (tap#2122).
+    """
+    check = " ".join(
+        [
+            "GIT_CONFIG_GLOBAL=/dev/null",
+            "GIT_TERMINAL_PROMPT=0",
+            "git",
+            "ls-remote",
+            shlex.quote(url),
+            shlex.quote(rev),
+        ]
+    )
+    return (
+        f"plugin '{slug}' at {url} appears to require authentication, but its install entry declares no "
+        f"`credential` key. Either (1) if the source is PRIVATE: add `\"credential\": \"<name>\"` to the "
+        f"install entry for '{slug}' in the boot record and place the matching envelope at "
+        f"~/tap-secrets/<name>.secret.json (scope `tap_plugins.source`, key `<name>`, kind "
+        f"`github_pat`, non-empty `data.token`); or (2) if the source is PUBLIC: the URL is wrong. "
+        f"Confirm with: {check}"
+    )
+
+
 def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachable: dict[str, str]) -> None:
     """Report, never block: does this git source's tag still name the commit it pins? (tap#512).
 
@@ -842,7 +907,7 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
     :func:`_install_plugin_specs` before :func:`_install_plugins`; forge-supplied ``detail`` and
     ``observed`` by ``tap.git_pin`` (one bounded printable line; 40-hex ids only).
 
-    ``unreachable`` maps forge host → why, for this boot: once a host fails to answer, later
+    ``unreachable`` maps forge endpoint (scheme, host, port) → why, for this boot: once it fails to answer, later
     entries on it skip the network call (still WARNING, still neither verdict), so a forge
     outage costs one timeout per host rather than one per plugin (Codex review, PR 516).
     """
@@ -865,16 +930,20 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
             rev=rev,
         )
         return
-    host = urlparse(source["url"]).hostname or source["url"]
-    if host in unreachable:
+    endpoint = _endpoint(source["url"])
+    if endpoint in unreachable:
         result = TagCheck(
-            TAG_NOT_OBSERVABLE, detail=f"skipped: {host} did not answer earlier this boot ({unreachable[host]})"
+            TAG_NOT_OBSERVABLE,
+            detail=f"skipped: {endpoint} did not answer earlier this boot ({unreachable[endpoint]})",
         )
     else:
         credential = (cred.username, cred.token) if cred is not None else None
         result = check_pin(source["url"], rev, commit, credential=credential)
-        if result.state == TAG_NOT_OBSERVABLE:
-            unreachable[host] = result.detail
+        # Only a host that could not be reached is remembered for the boot. An answered refusal
+        # (auth, not found) is about this one repository, so the next entry on the same host still
+        # gets its own check and its own verdict (tap#2122).
+        if result.unreachable:
+            unreachable[endpoint] = result.detail
     if result.state == TAG_MATCHES:
         logger.info(
             "[09ba] pre-boot install: '%s' tag %s still names commit %s",
@@ -884,6 +953,9 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
         )
         return
     if result.state == TAG_NOT_OBSERVABLE:
+        # Observe-continue, as every pin outcome is (George, 2026-09-16). An auth-shaped failure
+        # with no declared credential is NOT an abort here: a satisfied entry must still boot, and
+        # the install step below is where a missing credential is named (tap#2122).
         logger.warning(
             "[2e67] pre-boot install: '%s' could not verify tag %s against commit %s (installing by the "
             "commit regardless): %s",
@@ -914,7 +986,7 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
 def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
     """Install each enabled plugin, skipping any already satisfied (idempotent).
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/b5ad0a63738b (surface) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/e760ab9e7612 (surface) —
         plugin-local dependency ownership lands here: each plugin's own pyproject is
         installed profile-driven via the pre-boot install section, never by blanket
         workspace membership.
@@ -938,7 +1010,7 @@ def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
             ", ".join(f"{p.declared.key} ({p.problem})" for p in problems),
         )
         raise PrebootError(unsatisfied_message(problems, profile_id=profile_id, secrets_root=secrets_root))
-    unreachable: dict[str, str] = {}  # forge host → why, for the tag checks this boot
+    unreachable: dict[str, str] = {}  # forge endpoint (scheme, host, port) → why, for the tag checks this boot
     for entry in entries:
         slug = entry["slug"]
         # Credential first: the tag check below may need it for a private repo. The
@@ -978,6 +1050,12 @@ def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
             result = _run_install(args, cred)
         if result.returncode != 0:
             logger.error("[b1f5] pre-boot install FAILED for '%s': %s", slug, result.stderr.strip())
+            source = entry.get("source", {})
+            if cred is None and _auth_failure_names_this_source(result.stderr, source.get("url", "")):
+                # The install was refused for authentication on a line that names THIS entry's own git URL or
+                # host, and the entry declares no credential: name the slug, the URL and both remedies
+                # (tap#2122). A failure from another source falls through unchanged below.
+                raise PrebootError(_no_credential_message(slug, source.get("url", ""), source.get("rev", "")))
             raise PrebootError(f"plugin '{slug}' install failed (exit {result.returncode}){_dns_hint(result.stderr)}")
         logger.info("[c5d5] pre-boot install: '%s' installed", slug)
 

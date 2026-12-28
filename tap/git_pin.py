@@ -95,11 +95,15 @@ class TagCheck:
         detail: Why the state is what it is (git's stderr for ``not_observable``). Carries
             no credential: the token rides the child env only, and source URLs carry no
             userinfo (tap#492).
+        unreachable: True only when the forge host could not be reached at all (timeout,
+            no git, DNS, connection refused). An answered refusal (auth, not found) is
+            ``not_observable`` with this False: it is about one repository, not the host.
     """
 
     state: str
     observed: str | None = None
     detail: str = ""
+    unreachable: bool = False
 
 
 def _one_line(text: str) -> str:
@@ -116,6 +120,41 @@ def _one_line(text: str) -> str:
 def is_commit_sha(value: object) -> bool:
     """True when *value* is a full lowercase 40-hex commit id."""
     return isinstance(value, str) and bool(_COMMIT_SHA_RE.match(value))
+
+
+#: Substrings that identify a git failure as the host being unreachable (DNS, connection,
+#: network), lowercased and matched like :data:`_AUTH_FAILURE_SIGNATURES`. An auth or not-found
+#: answer from a reachable host is never one of these.
+#: Substrings that identify a git ``ls-remote`` / ``clone`` / ``fetch`` failure as
+#: authentication-shaped rather than network/DNS/forge-down (tap#2115). Lowercased, matched
+#: case-insensitively against the forge-supplied stderr already one-line-sanitized by
+#: :func:`_one_line`. Deliberately narrow: a network timeout or a DNS failure must still log as
+#: a warning so a forge outage does not turn into a hard abort, and a bare 404 ("Not Found") is
+#: excluded because github also returns 404 on successful-auth-but-no-access — a different class
+#: of problem than a missing credential.
+_AUTH_FAILURE_SIGNATURES: tuple[str, ...] = (
+    "could not read username",            # terminal prompts disabled + no credential bound
+    "authentication failed",              # fatal: Authentication failed for ...
+    "invalid username or token",          # github's PAT-rejected banner
+    "http 401",                           # http error class
+    "401 unauthorized",                   # http error class spelled out
+    "password authentication is not supported for git operations",  # github's removed-password banner
+)
+
+
+def detail_looks_like_auth_failure(detail: str | None) -> bool:
+    """True when a git subprocess's error text looks like an auth failure (tap#2115).
+
+    Used by :mod:`tap.preboot` to escalate an auth-shaped :data:`TAG_NOT_OBSERVABLE` into a
+    :class:`PrebootError` when the install entry declared no ``credential``, and by
+    :mod:`tap.boot_pointer` to turn a stage-0 clone that failed auth into an actionable
+    :class:`BootPointerError` naming ``--credential``. Lives here so both callers hash against
+    one list and a new signature lands in one place.
+    """
+    if not isinstance(detail, str):
+        return False
+    low = detail.lower()
+    return any(sig in low for sig in _AUTH_FAILURE_SIGNATURES)
 
 
 def peeled_commit(ls_remote_output: str, tag: str) -> str | None:
@@ -198,8 +237,10 @@ def resolve_tag(
             with git_invocation.askpass_env(username=username, token=token, prefix="tap-pin-askpass-") as overlay:
                 result = run(args, {**env, **overlay}, timeout)
     except subprocess.TimeoutExpired:
-        return TagCheck(TAG_NOT_OBSERVABLE, detail=f"git ls-remote timed out after {timeout:g}s")
+        # The only outage evidence the cache accepts: our own subprocess ran out of time. The forge cannot write this.
+        return TagCheck(TAG_NOT_OBSERVABLE, detail=f"git ls-remote timed out after {timeout:g}s", unreachable=True)
     except OSError as exc:
+        # Not cached: a failure to launch git (missing binary, fd limits) says nothing about the host.
         return TagCheck(TAG_NOT_OBSERVABLE, detail=_one_line(f"git ls-remote could not run: {exc}"))
     if result.returncode != 0:
         return TagCheck(TAG_NOT_OBSERVABLE, detail=_one_line(result.stderr or "") or f"exit {result.returncode}")
