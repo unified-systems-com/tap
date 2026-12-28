@@ -187,7 +187,7 @@ The store lives under one root named by one core setting.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-files-root-1 | One Setting, No Default | Implemented | `TAP_FILES_ROOT` is read from the environment in `tap/settings.py` only; with the variable unset the setting is empty and no path literal stands in for it. | Guard-pinned: the setting is read in `tap_files/config.py` only. |
+| req-tap-files-root-1 | One Setting, No Default | Implemented | `TAP_FILES_ROOT` is read from the environment in `tap/settings.py`, and outside Django only in its settings-free partner `tap_files/root.py`; with the variable unset the setting is empty, the partner returns nothing, and no path literal stands in for either. | Guard-pinned: the setting is read in `tap_files/config.py` only. One settings-free partner, `tap_files/root.py`, reads the variable for callers that run without Django settings (the backup tool), with no default either (owner ruling Q344a, 2026-12-28). |
 | req-tap-files-root-2 | Repository Compose Enables It | Implemented | Every compose file in this repository that defines a service running store code mounts a named volume and sets the variable to that mount path; that volume is not the plugin data volume. | Includes the CI and build overlays, which merge into the base `web` service. Landed with the gateway (ruled 2026-11-17), so no instance runs a store without the capability check in front of it. |
 | req-tap-files-root-5 | Not Enabled Is One Clear Error | Implemented | With the variable unset, each gateway operation raises `FileStoreNotEnabled` and touches no path, and the download route answers not found. | |
 | req-tap-files-root-3 | Nothing Foreign Under The OCFL Root | Implemented | After any sequence of store operations, including interrupted ones, `ocfl/` contains only the storage-root marker, the layout declaration, the extensions directory and object hierarchy, with no empty directory. | OCFL section 4.1. |
@@ -749,12 +749,15 @@ store is format-blind, and the node is written by the helper through the grid's 
 
 **What reaches the store, and how** (ruled 2026-11-17). Every operation a program or a request makes
 on stored bytes goes through this gateway, and every write of a grid file node goes through the grid
-service layer. Four things reach the store below the gate, on purpose, and nothing else does: boot's
+service layer. Five things reach the store below the gate, on purpose, and nothing else does: boot's
 initialisation of an empty root (`req-tap-files-mount-gate`), recovery (`req-tap-files-write`), the
-operator's `manage.py files check` (`req-tap-files-check`), and the health probe, which reads the
-root's markers and the quarantine count and no object (`req-tap-files-health`). Boot runs before the
-capability system exists, the check is an operator command, as `manage.py health` is, and the probe
-runs without an actor, as every health probe does. Plugin data directories are
+operator's `manage.py files check` (`req-tap-files-check`), the health probe, which reads the
+root's markers and the quarantine count and no object (`req-tap-files-health`), and the backup tool,
+read-only (owner ruling Q344b, 2026-12-28): it lists objects, copies them and runs the store's deep
+check on its own copy, and never writes to the live store (`req-tap-backup-file-store` in
+[`spec-tap-backup.md`](spec-tap-backup.md)). Boot runs before the capability system exists, the check
+and the backup are operator commands, as `manage.py health` is, and the probe runs without an actor,
+as every health probe does. Plugin data directories are
 not part of this store and are outside the service layer by their own specification.
 
 **Writers in this release are programs** (ruled 2026-11-16): collectors and other processes running
@@ -771,7 +774,7 @@ are stored as files here and not kept in a plugin's own directory (ruled 2026-11
 | req-tap-files-gateway-2 | Refused Without The Capability | Implemented | Each gateway operation called by an actor without its capability raises the standard capability error and performs no backend call. | |
 | req-tap-files-gateway-3 | Actor From Context | Implemented | The writer recorded in a version's inventory entry is the caller context's actor, and no gateway operation accepts an actor argument. | |
 | req-tap-files-gateway-4 | No Grid Write | Implemented | No gateway operation creates, changes or deletes a node or an edge. | |
-| req-tap-files-gateway-5 | Nothing Else Reaches The Backend | Implemented | Outside the gateway, only the boot initialisation, recovery, the check command and the health probe import the backend; the boundary guard finds no other importer, the download route included. | Ruled 2026-11-17. The health probe was named with Issue# 1211 - tap: it must read the storage-root marker (`req-tap-files-health-2`). |
+| req-tap-files-gateway-5 | Nothing Else Reaches The Backend | Implemented | Outside the gateway, only the boot initialisation, recovery, the check command, the health probe and the backup tool import the backend; the boundary guard finds no other importer, the download route included. | Ruled 2026-11-17. The health probe was named with Issue# 1211 - tap: it must read the storage-root marker (`req-tap-files-health-2`). The backup tool (`tap/backup.py`) was named by owner ruling Q344b (2026-12-28): it holds the backend read-only, listing objects and running the store's deep check on its own copy, never a write method and never the gateway's handle; a test pins that it calls no write method. The guard scans the `tap/` package as well as the `tap_*` apps. |
 
 ### The Grid File
 ----

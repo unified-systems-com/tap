@@ -8,7 +8,9 @@ one named holder per role, so that a module added later is refused until someone
 - **The backend handle.** Outside the store itself, only `tap_files/services/_backend.py` (the
   gateway's one handle), `tap_files/boot.py` (initialisation and recovery), `tap_files/check.py`
   (the operator's check command) and `tap_files/health.py` (the health probe, which reads the
-  root's markers and no object) import `tap_files.store`.
+  root's markers and no object) import `tap_files.store`. The backup tool (`tap/backup.py`) holds it
+  read-only (Q344b): it copies objects and runs the store's own deep verify on the copy, and never
+  writes to the live store or takes the gateway's handle.
 - **Types, not the backend.** Any other module of the gateway package may take the store's errors,
   result records and naming helpers (`errors`, `protocol`, `layout`), which hold no backend.
 - **The handle stays inside.** Only the gateway's `__init__.py` imports `_backend`, so no public
@@ -41,6 +43,10 @@ _GATEWAY_INIT = "tap_files/services/__init__.py"
 _HOLDERS = frozenset(
     {"tap_files/services/_backend.py", "tap_files/boot.py", "tap_files/check.py", "tap_files/health.py"}
 )
+# Q344b: the backup tool reads the store and verifies its copy with the store's own check. It never
+# writes to the live store (test_backup pins that it calls no write method), and it may not take the
+# gateway's handle: it is a holder of the backend only.
+_READ_ONLY_HOLDERS = frozenset({"tap/backup.py"})
 # The store's modules a gateway module may take: errors, result records and naming, never a backend.
 _TYPE_MODULES = frozenset({f"{_BACKEND}.errors", f"{_BACKEND}.protocol", f"{_BACKEND}.layout"})
 
@@ -93,7 +99,7 @@ def _import_offences(node: ast.Import | ast.ImportFrom, rel: Path, exports: froz
     in_store, in_gateway = posix.startswith("tap_files/store/"), posix.startswith("tap_files/services/")
     found: list[str] = []
     for module, target in _targets(node, rel):
-        if _under(target, _BACKEND) and not in_store and posix not in _HOLDERS:
+        if _under(target, _BACKEND) and not in_store and posix not in _HOLDERS | _READ_ONLY_HOLDERS:
             if not (in_gateway and module in _TYPE_MODULES):
                 found.append(target)
         if _under(target, _HANDLE) and posix != _GATEWAY_INIT and posix not in _HOLDERS:
@@ -149,14 +155,16 @@ class FilesBackendReachGuard(Guard):
         "Importing tap_files.store hands over every operation on stored bytes with no capability check and "
         "no log record. Only the gateway's handle (tap_files/services/_backend.py), boot's initialisation and "
         "recovery (tap_files/boot.py), the check command (tap_files/check.py), the health probe "
-        "(tap_files/health.py) and tests may import it; everything else, the download route included, "
+        "(tap_files/health.py), the backup tool, read-only (tap/backup.py), and tests may import it; everything else, the download route included, "
         "calls the gateway."
     )
 
     def check(self) -> None:
         offenders: list[str] = []
         exports = _gateway_exports(REPO_ROOT)
-        for parsed in iter_parsed_sources(first_party_source_roots(REPO_ROOT)):
+        # The `tap/` package too: it is not a `tap_*` app root, and the backup tool, a named holder, lives there.
+        roots = [*first_party_source_roots(REPO_ROOT), *([REPO_ROOT / "tap"] if (REPO_ROOT / "tap").is_dir() else [])]
+        for parsed in iter_parsed_sources(roots):
             rel = parsed.path.relative_to(REPO_ROOT)
             if "tests" in rel.parts:
                 continue

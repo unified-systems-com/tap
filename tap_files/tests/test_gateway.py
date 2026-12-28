@@ -283,6 +283,13 @@ def test_nothing_else_reaches_the_backend(tmp_path: Path, monkeypatch: pytest.Mo
         "tap_web/tests/test_x.py": "from tap_files.store import get_store\n",
         "tap_files/apps.py": "",
         "tap_files/boot.py": "from tap_files.store import get_store\n",
+        # Q344b: the backup tool holds the backend read-only, and never the gateway's handle.
+        "tap/backup.py": (
+            "from tap_files.store.local import LocalBackend\nfrom tap_files.store import layout\n"
+            "from tap_files.services._backend import backend\n"
+        ),
+        # The `tap/` package is scanned too: any module there but backup.py is refused.
+        "tap/elsewhere.py": "from tap_files.store.local import LocalBackend\n",
         "tap_files/services/__init__.py": (
             "from tap_files.services import _backend\nfrom tap_files.store.protocol import OpenedFile\n"
             '__all__ = ["open_file", "store_file"]\n'
@@ -321,6 +328,10 @@ def test_nothing_else_reaches_the_backend(tmp_path: Path, monkeypatch: pytest.Mo
     # module whole, relative import included, is refused.
     assert "tap_files/services/wholesale.py:3 reads tap_files.services._backend" in message
     assert "tap_files/services/wholesale.py:4 reads tap_files.services._backend" in message
+    # Q344b: backup may import the backend, never the handle.
+    assert "tap/backup.py:1" not in message and "tap/backup.py:2" not in message
+    assert "tap/backup.py:3 imports tap_files.services._backend" in message
+    assert "tap/elsewhere.py:1 imports tap_files.store" in message
 
 
 # --------------------------------------------------------------------------- logging

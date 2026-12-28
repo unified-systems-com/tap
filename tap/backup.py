@@ -44,6 +44,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 from tap import env_registry, installation_identity, minted_secrets, pgdump, secrets_root
 from tap.credential_patterns import scan_text
 from tap.secret_naming import SECRET_SUFFIX
+from tap_files import root as files_root
 
 REPO_ROOT: Final = Path(__file__).resolve().parent.parent
 SCHEMA_PATH: Final = Path(__file__).resolve().parent / "schemas" / "backup-manifest.schema.json"
@@ -127,6 +128,7 @@ UNSKIPPABLE: Final[dict[str, str]] = {
     "environment": "a restore starts the stack with it",
 }
 SKIPPABLE: Final = ("db", "file-store", "plugin-data", "local-plugins", "logs")
+FILE_STORE: Final = "file-store"
 
 DB_ROLES_WHY: Final = (
     "cluster-level: the initializer re-keys the roles it needs, and boot re-provisions the search role"
@@ -138,13 +140,12 @@ DEV_CREDENTIALS_NOTE: Final = "a development admin password in plaintext; no fla
 #: so no archive is ever taken that silently lacks one: the manifest records each ``omitted, by:
 #: request``.
 NOT_YET_BUILT: Final[dict[str, str]] = {
-    "file-store": "the file store",
     "plugin-data": "plugin data",
     "local-plugins": "plugins",
 }
 THIS_BUILD: Final = (
-    "this build takes the database (create --only db) and, under --only files with --skip file-store "
-    "--skip plugin-data --skip local-plugins, the installation volume, the secrets inventory and file logs"
+    "this build takes the database (create --only db) and, under --only files with --skip plugin-data "
+    "--skip local-plugins, the file store, the installation volume, the secrets inventory and file logs"
 )
 
 
@@ -799,14 +800,347 @@ def capture_files(plan: Plan, environ: Mapping[str, str], source: Source) -> Fil
 
 def refuse_role_passwords(staging: Path, names: Sequence[str], passwords: Sequence[str]) -> None:
     """No member contains either role password (`req-tap-backup-installation-3`): checked on the bytes
-    written, the dump aside (compressed, and the database holds no role password)."""
+    written, the dump aside (compressed, and the database holds no role password).
+
+    Each member is read in chunks that overlap by one byte less than the longest password, so a file
+    store object of any size is checked without being held in memory and no match is split unseen.
+    """
     needles = [p.encode("utf-8") for p in passwords if p]
+    if not needles:
+        return
+    overlap = max(len(n) for n in needles) - 1
     for name in names:
-        if name == DUMP or not needles:
+        if name == DUMP:
             continue
-        body = (staging / name).read_bytes()
-        if any(needle in body for needle in needles):
-            raise BackupError(f"{name} contains an installation role password; no archive was written")
+        tail = b""
+        with (staging / name).open("rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                window = tail + block
+                if any(needle in window for needle in needles):
+                    raise BackupError(f"{name} contains an installation role password; no archive was written")
+                tail = window[-overlap:] if overlap else b""
+
+
+# =============================================================================
+# The file store (req-tap-backup-file-store)
+# =============================================================================
+
+#: Where the store's storage root sits in the archive: ``files/`` is the store root, holding its ``ocfl/`` tree.
+FILES_DIR: Final = "files"
+_VERSION_DIR: Final = re.compile(r"^v[1-9][0-9]*$")
+
+
+@dataclass
+class FileStoreCopy:
+    """What ``create`` archived of the file store: member names, and the manifest's file-store entry."""
+
+    members: list[str]
+    objects: int
+    referenced: int
+    after_snapshot: list[str]
+    none_exists: bool = False
+
+
+_DIR_FLAGS: Final = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_FILE_FLAGS: Final = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+
+
+def _open_dir_at(parent_fd: int | None, name: str | Path, member: str) -> int:
+    """Open one directory without following a link, relative to *parent_fd* (or by path when None).
+
+    Every source open of the file store goes through here or :func:`_open_file_at`, each anchored to a
+    directory already opened this way, so no directory checked once can be swapped for a link before it
+    is read (`req-tap-backup-file-store`, PR #2140 round 2).
+    """
+    try:
+        return os.open(name, _DIR_FLAGS, dir_fd=parent_fd) if parent_fd is not None else os.open(name, _DIR_FLAGS)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise Refused(f"file store: {member} is not a real directory; the backup takes no link") from None
+        if exc.errno == errno.ENOENT:
+            raise BackupError(f"file store: {member} is missing") from None
+        raise BackupError(f"file store: {member} cannot be read ({type(exc).__name__})") from None
+
+
+def _open_dir_chain(parent_fd: int, rel: str, member_prefix: str) -> int:
+    """Open each component of *rel* below *parent_fd* in turn, none through a link; returns the last."""
+    fd = os.dup(parent_fd)
+    where = member_prefix
+    try:
+        for part in PurePosixPath(rel).parts:
+            where = f"{where}/{part}"
+            child = _open_dir_at(fd, part, where)
+            os.close(fd)
+            fd = child
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _open_file_at(dir_fd: int, name: str, member: str) -> Any:
+    """A regular file opened relative to *dir_fd* without following a link or waiting on a FIFO."""
+    try:
+        fd = os.open(name, _FILE_FLAGS, dir_fd=dir_fd)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise Refused(f"file store: {member} is a link; the backup takes regular files only") from None
+        if exc.errno == errno.ENOENT:
+            raise
+        raise BackupError(f"file store: {member} cannot be read ({type(exc).__name__})") from None
+    handle = os.fdopen(fd, "rb")
+    if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+        handle.close()
+        raise Refused(f"file store: {member} is not a regular file")
+    return handle
+
+
+def _copy_file_at(dir_fd: int, name: str, dst_dir: Path, member_prefix: str, members: list[str]) -> None:
+    """Copy one regular file from the directory *dir_fd*, keeping its mode; its name is checked first."""
+    member = f"{member_prefix}/{name}"
+    if name.endswith(SECRET_STORE_SUFFIXES) or name == DEV_CREDENTIALS_FILE:
+        # The store's contents are not pattern-scanned; their names are (req-tap-backup-secrets-8).
+        raise BackupError(f"file-store: {member} has a secret-store file name; no archive was written")
+    with _open_file_at(dir_fd, name, member) as source:
+        mode = stat.S_IMODE(os.fstat(source.fileno()).st_mode)
+        target = dst_dir / name
+        with open(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+            shutil.copyfileobj(source, out, 1 << 20)
+        os.chmod(target, mode)
+    members.append(member)
+
+
+def _copy_dir_at(dir_fd: int, dst: Path, member_prefix: str, members: list[str]) -> None:
+    """Copy the tree under the open directory *dir_fd* into *dst*, every open relative to its parent's fd.
+
+    A link, FIFO or any other non-regular entry anywhere below refuses ``create``, naming it. Modes are
+    kept: the store's content files are read-only, and its check requires them so.
+    """
+    dst.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        names = sorted(os.listdir(dir_fd))
+    except OSError as exc:
+        raise BackupError(f"file store: {member_prefix} cannot be listed ({type(exc).__name__})") from None
+    for name in names:
+        member = f"{member_prefix}/{name}"
+        kind = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
+        if stat.S_ISLNK(kind):
+            raise Refused(f"file store: {member} is a link; the backup takes no link")
+        if stat.S_ISDIR(kind):
+            child = _open_dir_at(dir_fd, name, member)
+            try:
+                _copy_dir_at(child, dst / name, member, members)
+            finally:
+                os.close(child)
+        else:
+            _copy_file_at(dir_fd, name, dst, member_prefix, members)
+
+
+def _read_inventory_pair(vdir_fd: int, member_prefix: str, *names: str) -> tuple[bytes, bytes] | None:
+    """A version directory's inventory and sidecar, each opened relative to the directory's fd without
+    following a link and checked to be a regular file before a byte is read; None when either is absent
+    (a version still being written)."""
+    bodies = []
+    for name in names:
+        try:
+            with _open_file_at(vdir_fd, name, f"{member_prefix}/{name}") as handle:
+                bodies.append(handle.read())
+        except FileNotFoundError:
+            return None
+    return bodies[0], bodies[1]
+
+
+_HASH_TUPLE: Final = re.compile(r"[0-9a-f]{3}")
+
+
+def _declared_storage_root() -> dict[str, Any]:
+    """What the store writes at its storage root, as a tree: a name maps to None for a file, or to the
+    tree under a directory. Taken from the store's own constants, so it cannot drift from initialise().
+    It writes no copy of the OCFL specification text there, so none is allowed."""
+    from tap_files.store import inventory as inv
+    from tap_files.store.layout import LAYOUT_EXTENSION
+    from tap_files.store.local import LAYOUT_FILE
+
+    return {
+        inv.STORAGE_ROOT_MARKER: None,
+        LAYOUT_FILE: None,
+        "extensions": {LAYOUT_EXTENSION: {"config.json": None}},
+    }
+
+
+def _copy_declared(
+    parent_fd: int, name: str, tree: dict[str, Any] | None, dst_dir: Path, member_prefix: str, members: list[str]
+) -> None:
+    """Copy one declared storage-root entry; under a declared directory any undeclared name refuses."""
+    member = f"{member_prefix}/{name}"
+    if tree is None:
+        _copy_file_at(parent_fd, name, dst_dir, member_prefix, members)
+        return
+    fd = _open_dir_at(parent_fd, name, member)
+    try:
+        (dst_dir / name).mkdir(mode=0o700, exist_ok=True)
+        for child in sorted(os.listdir(fd)):
+            if child not in tree:
+                raise Refused(
+                    f"file store: {member}/{child} is not part of the storage root this store writes; "
+                    "the backup takes nothing from the store unscanned beyond its objects"
+                )
+            _copy_declared(fd, child, tree[child], dst_dir / name, member, members)
+    finally:
+        os.close(fd)
+
+
+def _store_root_absent(root: Path) -> bool:
+    """True only when the store has no ``ocfl/`` storage root; a root that cannot be read is an error,
+    never taken for an absent one (an unreadable store would otherwise seal as none-exists)."""
+    try:
+        os.lstat(root / "ocfl")
+    except FileNotFoundError:
+        return True
+    except OSError as exc:
+        raise BackupError(
+            f"file store: {root}/ocfl cannot be read ({type(exc).__name__}: {exc.strerror}); no archive was written"
+        ) from None
+    return False
+
+
+def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, Any]]) -> FileStoreCopy:
+    """Copy the file store object by object into *dest* (the archive's ``files/``), and check the copy.
+
+    Each object is copied from its newest complete version: a version directory is moved into the
+    store whole, after its own inventory is written, so the highest ``vN`` whose inventory pair parses
+    names exactly the versions to copy, and that pair becomes the copy's root inventory; the live root
+    inventory is never read. A version added while ``create`` runs is left out of that object, which
+    stays one consistent version set (`req-tap-backup-file-store-2`). Every source open is anchored to
+    a directory fd opened without following a link, so nothing outside the store can be copied in.
+    Every copied object passes the store's own deep check. Every file entity the database read refers
+    to must resolve to a copied object whose recorded version holds the recorded digest
+    (`req-tap-backup-file-store-1`); objects nothing refers to are kept and listed
+    (`req-tap-backup-file-store-3`). Nothing is written to the live store.
+
+    TAP-IMPLEMENTS: req-tap-backup-file-store@51fa452b91c1/684306d1202e (derivation) — the one copy of the file
+        store, object by object, checked by the store itself and against the database read.
+    """
+    if root is None or _store_root_absent(root):
+        if refs:
+            raise BackupError(
+                f"the database refers to {len(refs)} file(s), but "
+                + ("the file store is not enabled here" if root is None else f"{root} holds no ocfl/ storage root")
+                + "; no archive was written"
+            )
+        return FileStoreCopy(members=[], objects=0, referenced=0, after_snapshot=[], none_exists=True)
+    from tap_files.store import inventory as inv
+    from tap_files.store.errors import InvalidIdentifier
+    from tap_files.store.layout import check_identifier, object_path, urn
+    from tap_files.store.local import LocalBackend
+
+    live = LocalBackend(root)
+    members: list[str] = []
+    prefix = f"{FILES_DIR}/ocfl"
+    root_fd = _open_dir_at(None, root, "the store root")
+    try:
+        ocfl_fd = _open_dir_at(root_fd, "ocfl", prefix)
+    finally:
+        os.close(root_fd)
+    states: dict[str, dict[str, Any]] = {}
+    try:
+        # The storage root holds exactly what the store writes there, and the hash-tuple directories that
+        # hold its objects. Anything else would leave in the archive unscanned, outside the one exception
+        # the manifest states (the objects, whose names alone are checked), so it refuses create.
+        (dest / "ocfl").mkdir(mode=0o700, parents=True)
+        declared = _declared_storage_root()
+        for name in sorted(os.listdir(ocfl_fd)):
+            if name in declared:
+                _copy_declared(ocfl_fd, name, declared[name], dest / "ocfl", prefix, members)
+            elif _HASH_TUPLE.fullmatch(name):
+                kind = os.stat(name, dir_fd=ocfl_fd, follow_symlinks=False).st_mode
+                if not stat.S_ISDIR(kind):
+                    raise Refused(f"file store: {prefix}/{name} is not a real directory; the backup takes no link")
+            else:
+                raise Refused(
+                    f"file store: {prefix}/{name} is not part of the storage root this store writes; "
+                    "the backup takes nothing from the store unscanned beyond its objects"
+                )
+        # The listing only names objects; each is then opened component by component from ocfl/.
+        for identifier in live.identifiers():
+            try:
+                check_identifier(identifier)
+            except InvalidIdentifier:
+                raise Refused(f"file store: an object directory under {prefix} is not named for a urn:uuid") from None
+            rel = object_path(identifier)
+            obj_fd = _open_dir_chain(ocfl_fd, rel, prefix)
+            try:
+                states[identifier] = _copy_object(obj_fd, identifier, dest / "ocfl" / rel, f"{prefix}/{rel}", members)
+            finally:
+                os.close(obj_fd)
+            checked = LocalBackend(dest).verify(identifier, deep=True)
+            if not checked.ok:
+                raise BackupError(
+                    f"file store: the copy of {identifier} fails the store's check: {'; '.join(checked.findings)}"
+                )
+    finally:
+        os.close(ocfl_fd)
+    referenced: set[str] = set()
+    for ref in refs:
+        identifier = urn(ref["entity_id"])
+        versions = states.get(identifier)
+        if versions is None:
+            raise BackupError(
+                f"file store: file entity {ref['entity_id']} has no object in the store; no archive was written"
+            )
+        state = versions.get(inv.vname(int(ref["version"])), {}).get("state", {})
+        if ref["sha256"] not in state:
+            raise BackupError(
+                f"file store: file entity {ref['entity_id']} version {ref['version']} does not resolve to its "
+                "recorded digest in the store; no archive was written"
+            )
+        referenced.add(identifier)
+    return FileStoreCopy(
+        members=members,
+        objects=len(states),
+        referenced=len(refs),
+        after_snapshot=sorted(set(states) - referenced),
+    )
+
+
+def _copy_object(obj_fd: int, identifier: str, objdst: Path, member_prefix: str, members: list[str]) -> dict[str, Any]:
+    """Copy one object from its open directory: its marker, the newest complete version's inventory pair as
+    the root pair, and every version up to that one. Returns the inventory's versions block."""
+    from tap_files.store import inventory as inv
+
+    numbers = sorted((inv.vnumber(n) for n in os.listdir(obj_fd) if _VERSION_DIR.match(n)), reverse=True)
+    head, data, pair = 0, None, None
+    for number in numbers:
+        vname = inv.vname(number)
+        # Opened without following a link before anything under it is read: a linked version directory,
+        # or a link or FIFO in an inventory's place, would choose what becomes the copy's root inventory.
+        vdir_fd = _open_dir_at(obj_fd, vname, f"{member_prefix}/{vname}")
+        try:
+            pair = _read_inventory_pair(vdir_fd, f"{member_prefix}/{vname}", inv.INVENTORY, inv.SIDECAR)
+        finally:
+            os.close(vdir_fd)
+        if pair is None:
+            continue
+        data = inv.parse(*pair)
+        if data is not None and data.get("id") == identifier and len(data["versions"]) == number:
+            head = number
+            break
+    if not head or data is None or pair is None:
+        raise BackupError(f"file store: object {identifier} has no complete version to copy")
+    objdst.mkdir(mode=0o700, parents=True)
+    _copy_file_at(obj_fd, inv.OBJECT_MARKER, objdst, member_prefix, members)
+    for name, body in ((inv.INVENTORY, pair[0]), (inv.SIDECAR, pair[1])):
+        _write_private(objdst / name, body)
+        members.append(f"{member_prefix}/{name}")
+    for number in range(1, head + 1):
+        vname = inv.vname(number)
+        vdir_fd = _open_dir_at(obj_fd, vname, f"{member_prefix}/{vname}")
+        try:
+            _copy_dir_at(vdir_fd, objdst / vname, f"{member_prefix}/{vname}", members)
+        finally:
+            os.close(vdir_fd)
+    versions: dict[str, Any] = data["versions"]
+    return versions
 
 
 # =============================================================================
@@ -825,6 +1159,8 @@ class DatabaseFacts:
     keystones: list[dict[str, Any]]
     snapshot_at: str
     toc: str = ""
+    #: Every file entity's store object, version and digest, as the snapshot holds them (`req-tap-backup-file-store`).
+    file_refs: list[dict[str, Any]] = field(default_factory=list)
 
 
 def pg_dump_version() -> tuple[str, int]:
@@ -853,6 +1189,75 @@ def _history_tables(cur: Any) -> set[str]:
 TRANSIENT: Final = re.compile(r"^public\.(django_session|steady_queue_[a-z_]+)$")
 
 
+def _read_facts(cur: Any, *, exclude_history: bool, exclude_transient: bool) -> tuple[dict[str, Any], list[str]]:
+    """The facts an archive records about its database, read inside the caller's ``REPEATABLE READ`` transaction.
+
+    The one read both roads take (`req-tap-backup-consistency`): ``create`` with the database reads it in the
+    transaction whose snapshot ``pg_dump`` is handed, and ``--only files`` reads it in a transaction of its own
+    with no dump. Returns the facts and the tables whose data the dump leaves out.
+    """
+    from psycopg import sql
+
+    cur.execute("SELECT extname, extversion FROM pg_extension ORDER BY extname")
+    extensions: dict[str, str] = dict(cur.fetchall())
+    cur.execute("SELECT DISTINCT ON (app) app, name FROM django_migrations ORDER BY app, applied DESC, id DESC")
+    migrations: dict[str, str] = dict(cur.fetchall())
+    history = _history_tables(cur)
+    cur.execute(
+        "SELECT schemaname, tablename FROM pg_tables "
+        "WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY schemaname, tablename"
+    )
+    tables: dict[str, dict[str, Any]] = {}
+    excluded: list[str] = []
+    for schema, table in cur.fetchall():
+        qualified = f"{schema}.{table}"
+        # Composed with psycopg.sql.Identifier, which quotes each name: no string concatenation.
+        count = sql.SQL("SELECT count(*) FROM {}.{}").format(sql.Identifier(schema), sql.Identifier(table))
+        cur.execute(count)  # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query — names quoted by psycopg.sql.Identifier  # fmt: skip
+        entry: dict[str, Any] = {"rows": _row(cur)[0]}
+        if (exclude_history and qualified in history) or (exclude_transient and TRANSIENT.match(qualified)):
+            entry["data_excluded"] = True
+            excluded.append(f'"{schema}"."{table}"')
+        tables[qualified] = entry
+    cur.execute("SELECT name, description FROM grid_keystone ORDER BY id")
+    keystones = [{"name": name, "description": description} for name, description in cur.fetchall()]
+    # The file store is optional per instance: without its table no file entity exists to resolve.
+    cur.execute("SELECT to_regclass('public.tap_file') IS NOT NULL")
+    file_refs: list[dict[str, Any]] = []
+    if _row(cur)[0]:
+        # Every row, tombstoned included: the dump holds them, so a restore needs their bytes.
+        cur.execute("SELECT entity_id::text, file_version, sha256 FROM tap_file ORDER BY entity_id")
+        file_refs = [
+            {"entity_id": eid, "version": version, "sha256": digest} for eid, version, digest in cur.fetchall()
+        ]
+    facts = {
+        "extensions": extensions,
+        "migrations": migrations,
+        "tables": tables,
+        "keystones": keystones,
+        "file_refs": file_refs,
+    }
+    return facts, excluded
+
+
+def _connect(url: str) -> Any:
+    import psycopg
+
+    try:
+        conn = psycopg.connect(url, autocommit=False)
+    except psycopg.Error as exc:
+        raise BackupError(f"cannot connect to the database: {type(exc).__name__}: {_first_line(exc)}") from None
+    conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+    conn.read_only = True
+    return conn
+
+
+def _server_version(cur: Any) -> tuple[str, int]:
+    cur.execute("SELECT current_setting('server_version'), current_setting('server_version_num')::int")
+    server_version, server_num = _row(cur)
+    return server_version, server_num // 10000
+
+
 def capture_database(
     url: str,
     dump_path: Path,
@@ -868,21 +1273,11 @@ def capture_database(
     is handed. A ``pg_dump`` client older than the server is refused before anything is dumped
     (`req-tap-backup-database-4`).
     """
-    import psycopg
-    from psycopg import sql
-
     client_version, client_major = pg_dump_version()
-    try:
-        conn = psycopg.connect(url, autocommit=False)
-    except psycopg.Error as exc:
-        raise BackupError(f"cannot connect to the database: {type(exc).__name__}: {_first_line(exc)}") from None
+    conn = _connect(url)
     with conn:
-        conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
-        conn.read_only = True
         with conn.cursor() as cur:
-            cur.execute("SELECT current_setting('server_version'), current_setting('server_version_num')::int")
-            server_version, server_num = _row(cur)
-            server_major = server_num // 10000
+            server_version, server_major = _server_version(cur)
             if client_major < server_major:
                 raise BackupError(
                     f"pg_dump {client_major} is older than the server's Postgres {server_major} "
@@ -890,29 +1285,7 @@ def capture_database(
                 )
             cur.execute("SELECT pg_export_snapshot(), clock_timestamp()")
             snapshot, snapshot_at = _row(cur)
-            cur.execute("SELECT extname, extversion FROM pg_extension ORDER BY extname")
-            extensions: dict[str, str] = dict(cur.fetchall())
-            cur.execute("SELECT DISTINCT ON (app) app, name FROM django_migrations ORDER BY app, applied DESC, id DESC")
-            migrations: dict[str, str] = dict(cur.fetchall())
-            history = _history_tables(cur)
-            cur.execute(
-                "SELECT schemaname, tablename FROM pg_tables "
-                "WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY schemaname, tablename"
-            )
-            tables: dict[str, dict[str, Any]] = {}
-            excluded: list[str] = []
-            for schema, table in cur.fetchall():
-                qualified = f"{schema}.{table}"
-                # Composed with psycopg.sql.Identifier, which quotes each name: no string concatenation.
-                count = sql.SQL("SELECT count(*) FROM {}.{}").format(sql.Identifier(schema), sql.Identifier(table))
-                cur.execute(count)  # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query — names quoted by psycopg.sql.Identifier  # fmt: skip
-                entry: dict[str, Any] = {"rows": _row(cur)[0]}
-                if (exclude_history and qualified in history) or (exclude_transient and TRANSIENT.match(qualified)):
-                    entry["data_excluded"] = True
-                    excluded.append(f'"{schema}"."{table}"')
-                tables[qualified] = entry
-            cur.execute("SELECT name, description FROM grid_keystone ORDER BY id")
-            keystones = [{"name": name, "description": description} for name, description in cur.fetchall()]
+            facts, excluded = _read_facts(cur, exclude_history=exclude_history, exclude_transient=exclude_transient)
             before_dump()
             try:
                 toc = pgdump.dump_custom(url, dump_path, snapshot=snapshot, exclude_table_data=excluded)
@@ -923,12 +1296,40 @@ def capture_database(
         server_version=server_version,
         server_major=server_major,
         client_version=client_version,
-        extensions=extensions,
-        migrations=migrations,
-        tables=tables,
-        keystones=keystones,
         snapshot_at=_iso(snapshot_at),
         toc=toc,
+        **facts,
+    )
+
+
+def read_database(url: str) -> DatabaseFacts:
+    """``--only files``: the same facts, read in one ``REPEATABLE READ`` transaction with no dump.
+
+    The file store needs the set of file entities to check its copy against (`req-tap-backup-file-store-1`),
+    and the archive records the migration heads and keystones that set belongs to (`req-tap-backup-verify`).
+    ``snapshot_at`` is the read's time; the manifest records it as ``facts_read_at``, never as ``db_snapshot_at``.
+    No ``pg_dump`` client is needed, so none is asked for.
+    """
+    try:
+        conn = _connect(url)
+    except BackupError as exc:
+        raise BackupError(
+            f"{exc}. --only files reads the database once, to check the file store against the files it refers "
+            "to; bring the database up, or pass --skip file-store to take the other file components without it"
+        ) from None
+    with conn:
+        with conn.cursor() as cur:
+            server_version, server_major = _server_version(cur)
+            cur.execute("SELECT clock_timestamp()")
+            (read_at,) = _row(cur)
+            facts, _excluded = _read_facts(cur, exclude_history=False, exclude_transient=False)
+        conn.rollback()
+    return DatabaseFacts(
+        server_version=server_version,
+        server_major=server_major,
+        client_version="",
+        snapshot_at=_iso(read_at),
+        **facts,
     )
 
 
@@ -981,16 +1382,28 @@ def tap_version() -> str | None:
 
 
 def contents(
-    plan: Plan, members: Mapping[str, list[str]], none_exists: frozenset[str] = frozenset()
+    plan: Plan,
+    members: Mapping[str, list[str]],
+    none_exists: frozenset[str] = frozenset(),
+    store: FileStoreCopy | None = None,
 ) -> dict[str, dict[str, Any]]:
     """One entry per component, each in exactly one of the four states (`req-tap-backup-manifest-3`).
 
-    TAP-IMPLEMENTS: req-tap-backup-forensic-default@90c202a474ce/dd68a94b2108 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-forensic-default@90c202a474ce/0cb9b10dcf96 (derivation) —
         every component's state, from the registry and the request.
     """
     out: dict[str, dict[str, Any]] = {}
     for name, phase in COMPONENTS.items():
-        if name in members:
+        if name == FILE_STORE and store is not None and not store.none_exists:
+            out[name] = {
+                "state": "included",
+                "members": store.members,
+                "scanned": "names-only",
+                "objects": store.objects,
+                "referenced": store.referenced,
+                "after_snapshot": store.after_snapshot,
+            }
+        elif name in members:
             out[name] = {"state": "included", "members": members[name]}
         elif name == "db-roles":
             out[name] = {"state": "not-captured", "why": DB_ROLES_WHY}
@@ -1027,6 +1440,7 @@ def build_manifest(
     files: FilesCapture | None,
     members: Mapping[str, list[str]],
     started_at: str,
+    store: FileStoreCopy | None = None,
     services_stopped_at: str | None,
     environ: Mapping[str, str],
     argv: Sequence[str],
@@ -1034,7 +1448,7 @@ def build_manifest(
     """MANIFEST.json: acquisition, instance and contents. Facts that cannot be read are null, and
     ``instance.unknown`` says why for each.
 
-    TAP-IMPLEMENTS: req-tap-backup-manifest@4c1777809767/86224f53aa70 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-manifest@be664d6f0b95/911d7606f34d (derivation) —
         the one place MANIFEST.json is built.
     """
     unknown: dict[str, str] = {}
@@ -1053,9 +1467,10 @@ def build_manifest(
         if digest is None:
             unknown[f"images.{role}"] = "a container cannot read its image digest; scripts/tap-backup records it"
     unknown["plugins"] = "the plugin inventory arrives in a later phase-2 PR of the Build Order"
+    files_read = plan.only == FILES_PHASE and facts is not None
     if facts is None:
         for name in ("postgres", "extensions", "migrations", "tables", "keystones"):
-            unknown[name] = "--only files: the database is not in this archive"
+            unknown[name] = "--only files with --skip file-store: the database was not read"
     consistency = {
         DB_PHASE: "the database is one MVCC snapshot; this archive holds no file components",
         FILES_PHASE: "this archive holds no database; each file component was read once, at capture time",
@@ -1083,14 +1498,20 @@ def build_manifest(
                 "exclude_transient": plan.exclude_transient,
             },
             "started_at": started_at,
-            "db_snapshot_at": facts.snapshot_at if facts else None,
+            "db_snapshot_at": facts.snapshot_at if facts and not files_read else None,
+            "facts_read_at": facts.snapshot_at if facts and files_read else None,
             "finished_at": now(),
             "command_line": list(argv),
             "consistency": consistency,
             "leak_gate": (
-                "every member but the database dump and SHA256SUMS (the other members' hashes) passed the "
-                "repository's credential-pattern scanner, the secret-store file-name check and the envelope-shape "
-                "check; the scanner knows credential shapes, not every secret"
+                "every member but the database dump and SHA256SUMS (the other members' hashes)"
+                + (
+                    ", and but the file store's objects, whose names alone were checked (scanned: names-only),"
+                    if store is not None and not store.none_exists
+                    else ""
+                )
+                + " passed the repository's credential-pattern scanner, the secret-store file-name check and the "
+                "envelope-shape check; the scanner knows credential shapes, not every secret"
             ),
         },
         "instance": {
@@ -1101,7 +1522,11 @@ def build_manifest(
             "tap_commit": commit,
             "tap_dirty": dirty,
             "images": images,
-            "postgres": {"server": facts.server_version, "pg_dump": facts.client_version} if facts else None,
+            "postgres": (
+                {"server": facts.server_version, "pg_dump": None if files_read else facts.client_version}
+                if facts
+                else None
+            ),
             "extensions": facts.extensions if facts else None,
             "migrations": facts.migrations if facts else None,
             "tables": facts.tables if facts else None,
@@ -1111,7 +1536,12 @@ def build_manifest(
             "secrets": files.secrets if files else None,
             "unknown": unknown,
         },
-        "contents": contents(plan, members, files.none_exists if files else frozenset()),
+        "contents": contents(
+            plan,
+            members,
+            (files.none_exists if files else frozenset()) | ({FILE_STORE} if store and store.none_exists else set()),
+            store,
+        ),
     }
 
 
@@ -1416,6 +1846,9 @@ def _create_locked(
         members: dict[str, list[str]] = {}
         names: list[str] = []
         facts = None
+        if plan.only == FILES_PHASE and FILE_STORE not in plan.skips:
+            # One read, no dump: the file store is checked against the files the database refers to.
+            facts = read_database(source.url)
         if plan.only == DB_PHASE:
             # The database first: a pg_dump client older than the server is refused before any member exists.
             (out.staging / "db").mkdir(mode=0o700)
@@ -1435,6 +1868,12 @@ def _create_locked(
                 members["db-history-data"] = [DUMP]
             if not plan.exclude_transient:
                 members["db-transient-data"] = [DUMP]
+        store = None
+        if plan.only == FILES_PHASE and FILE_STORE not in plan.skips:
+            # After the database read, so every object it refers to is already in the store.
+            assert facts is not None  # nosec B101 — read just above under the same condition
+            store = copy_file_store(files_root.resolve(environ), out.staging / FILES_DIR, facts.file_refs)
+            names += store.members
         for component, member, body in files.members if files else []:
             _write_private(out.staging / member, body)
             names.append(member)
@@ -1457,6 +1896,7 @@ def _create_locked(
             services_stopped_at=services_stopped_at,
             environ=environ,
             argv=argv,
+            store=store,
         )
         validate_manifest(manifest)
         manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
