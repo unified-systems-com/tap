@@ -43,6 +43,17 @@ _FALSE_WORDS: Final = ("false", "0", "no", "off")
 #: is neither is refused, never read as false.
 BOOL_WORDS: Final = (*_TRUE_WORDS, *_FALSE_WORDS)
 
+
+def bool_word(raw: str) -> bool | None:
+    """The boolean a word means, case and surrounding space ignored, or None when it is not a boolean word."""
+    text = raw.strip().lower()
+    if text in _TRUE_WORDS:
+        return True
+    if text in _FALSE_WORDS:
+        return False
+    return None
+
+
 _COMMAND: Final = {READ_BY_PREBOOT: "python -m tap.preboot", READ_BY_BOOT: "manage.py boot"}
 
 FlagKey = tuple[str, str]

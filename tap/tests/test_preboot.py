@@ -76,6 +76,7 @@ def testresolve_var_precedence_env_over_profile_over_default(monkeypatch: pytest
     assert (r.value, r.source) == (False, "env")
 
 
+@pytest.mark.spec("req-boot-offline-bool-values-3")
 def testresolve_var_empty_env_treated_as_absent(monkeypatch: pytest.MonkeyPatch) -> None:
     # docker-compose materializes an unmapped ${VAR:-} as "" — must NOT read as False.
     monkeypatch.setenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", "")
@@ -90,6 +91,89 @@ def test_bool_coercion(monkeypatch: pytest.MonkeyPatch, raw: str, expected: bool
     monkeypatch.setenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", raw)
     r = preboot.resolve_var("install", "snapshot_before_migrate", profile_section=None, default=None, is_bool=True)
     assert r.value is expected
+
+
+@pytest.mark.spec("req-boot-offline-bool-values-3")
+def test_whitespace_only_env_is_still_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", "  \t")
+    r = preboot.resolve_var(
+        "install",
+        "snapshot_before_migrate",
+        profile_section={"snapshot_before_migrate": False},
+        default=True,
+        is_bool=True,
+    )
+    assert (r.value, r.source) == (False, "profile")
+
+
+@pytest.mark.parametrize("raw,expected", [("TRUE", True), (" Off ", False), ("Yes", True)])
+def test_bool_words_ignore_case_and_space(monkeypatch: pytest.MonkeyPatch, raw: str, expected: bool) -> None:
+    monkeypatch.setenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", raw)
+    r = preboot.resolve_var("install", "snapshot_before_migrate", profile_section=None, default=None, is_bool=True)
+    assert r.value is expected
+
+
+@pytest.mark.spec("req-boot-offline-bool-values-1")
+@pytest.mark.parametrize("raw", ["ture", "flase", "2", "enabled"])
+def test_an_env_word_that_is_not_boolean_is_refused(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    """A typo is refused, naming the setting, the variable and the value; it is never read as false."""
+    monkeypatch.setenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", raw)
+    with pytest.raises(preboot.BootSettingValueError) as excinfo:
+        preboot.resolve_var("install", "snapshot_before_migrate", profile_section={}, default=True, is_bool=True)
+    message = str(excinfo.value)
+    assert "install.snapshot_before_migrate" in message
+    assert "TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE" in message
+    assert repr(raw) in message
+
+
+@pytest.mark.spec("req-boot-offline-bool-values-1")
+def test_an_env_typo_aborts_pre_boot_before_the_snapshot_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The snapshot switch was the silent case: ``ture`` used to turn the restore point off."""
+    monkeypatch.setenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", "ture")
+    taken: list[bool] = []
+    monkeypatch.setattr(preboot, "_take_snapshot", lambda: taken.append(True))
+    with pytest.raises(preboot.PrebootError, match="TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE"):
+        preboot._maybe_snapshot({"install": {}})
+    assert taken == []
+
+
+@pytest.mark.spec("req-boot-offline-bool-values-1")
+def test_an_env_typo_fails_the_schema_from_models_query(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The entrypoint's query exits non-zero, so the entrypoint aborts rather than reading "false"."""
+    monkeypatch.setattr(preboot, "_read_profile", lambda _pid: {"install": {}})
+    monkeypatch.setenv("TAP_BOOT_INSTALL__SCHEMA_FROM_MODELS", "ture")
+    assert preboot.main(["--profile", "any", "--schema-from-models"]) == 1
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.spec("req-boot-offline-bool-values-2")
+def test_a_record_string_that_is_not_boolean_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", raising=False)
+    with pytest.raises(preboot.BootSettingValueError) as excinfo:
+        preboot.resolve_var(
+            "install",
+            "snapshot_before_migrate",
+            profile_section={"snapshot_before_migrate": "ture"},
+            default=True,
+            is_bool=True,
+        )
+    assert "the record's install.snapshot_before_migrate" in str(excinfo.value)
+    assert "'ture'" in str(excinfo.value)
+
+
+@pytest.mark.spec("req-boot-offline-bool-values-2")
+def test_a_record_boolean_word_string_reads_as_its_boolean(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", raising=False)
+    r = preboot.resolve_var(
+        "install",
+        "snapshot_before_migrate",
+        profile_section={"snapshot_before_migrate": "no"},
+        default=True,
+        is_bool=True,
+    )
+    assert (r.value, r.source) == (False, "profile")
 
 
 @pytest.mark.spec("req-boot-schema-from-models-2")
