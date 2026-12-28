@@ -336,6 +336,21 @@ class CollectionContext(RunContext):
             )
         return int(workers)
 
+    def _count_landing(self, batch_entity_id: str, rows: int) -> None:
+        """The import's `on_landing`: raise the job's `results_written`, as core and not as the collector.
+
+        The count is core's record of the run, in the lifecycle batch core opened as the collector
+        actor; the import that triggers it runs inside the run's write scope, so the count steps out
+        of it (a run's record is written under its lifecycle batch's identity).
+        """
+        from tap_grid.write_identity import outside_run_scope
+
+        run = self._run
+        if run is None:
+            raise RuntimeError("a context with no job counts no landing; it passes no on_landing at all")
+        with outside_run_scope():
+            run.count_landing(batch_entity_id, rows)
+
     def import_grift(self, document: Any, *, dangling_edge_mode: str) -> Any:
         """Import one document as this run's result and account its batches; never raises on rejection.
 
@@ -375,7 +390,7 @@ class CollectionContext(RunContext):
                 dangling_edge_mode=dangling_edge_mode,  # type: ignore[arg-type]
                 # Each landed batch raises the job's `results_written` by its rows in the batch's own
                 # transaction, so the count commits with it (Q78a); a test's bare context has no job.
-                on_landing=self._run.count_landing if self._run is not None else None,
+                on_landing=self._count_landing if self._run is not None else None,
             )
 
         # Only a batch that landed is claimed: a batch the import executed and rolled back keeps an

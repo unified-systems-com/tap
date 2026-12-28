@@ -74,7 +74,7 @@ from tap_cares.run_report import (
 )
 from tap_cares.runs import FAILURE_ERROR, RunStatus, attach_run
 from tap_grid.services import _patch_node_internal
-from tap_grid.write_identity import RUN_COLLECTOR, run_write_scope
+from tap_grid.write_identity import RUN_COLLECTOR, outside_run_scope, run_write_scope
 
 logger = logging.getLogger(__name__)
 
@@ -98,10 +98,14 @@ def _patch_job(job_entity_id: str, fields: dict[str, Any]) -> None:
     has no middleware to bind one (req-tap-auth-actor-model). The write backstop
     independently re-checks the bound actor holds `grid.write`.
     """
-    _patch_node_internal(  # TAP-AUTHZ-COV: bound tap_cares.collector via acting_as; grid.write re-checked at the write backstop
-        job_entity_id,
-        fields,
-    )
+    # The job is core's record of the run, in the lifecycle batch core opened as the collector actor,
+    # so it is written as that actor even when the collector's own code triggers it from inside the
+    # run's write scope (a run's record is written under its lifecycle batch's identity).
+    with outside_run_scope():
+        _patch_node_internal(  # TAP-AUTHZ-COV: bound tap_cares.collector via acting_as; grid.write re-checked at the write backstop
+            job_entity_id,
+            fields,
+        )
 
 
 def _persist_declaration(job_entity_id: str) -> Callable[[list[dict[str, str]]], None]:

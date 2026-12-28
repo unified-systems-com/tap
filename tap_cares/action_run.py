@@ -735,6 +735,15 @@ def _action_scope(batch_id: str) -> Iterator[None]:
 # ---------------------------------------------------------------------------
 
 
+def _run_identity_of(action_entity_id: str, job_entity_id: str) -> tuple[str, Any]:
+    """The action's registry key and the job's configuration: what the run's write scope is built from."""
+    from tap_cares.models import Action
+
+    registry = Action.objects.values_list("action_registry", flat=True).get(entity_id=action_entity_id)
+    configuration_id = ActionJob.objects.values_list("run_configuration_id", flat=True).get(entity_id=job_entity_id)
+    return str(registry), configuration_id
+
+
 def _is_job_of(action_entity_id: str, job_entity_id: str) -> bool:
     """Whether `run_action` wrote this job for this action: its one `HAS_ACTION_JOB` edge says so."""
     from tap_grid.models import Edge
@@ -769,6 +778,7 @@ def run_action_job(action_entity_id: str, action_job_entity_id: str, lifecycle_b
         verified = is_action_lifecycle_batch(lifecycle_batch_entity_id, action_job_entity_id) and _is_job_of(
             action_entity_id, action_job_entity_id
         )
+        identity = _run_identity_of(action_entity_id, action_job_entity_id) if verified else None
     if not verified:
         logger.error(
             "[449e] action: job %s is not a job run_action created for action %s on lifecycle batch %s; "
@@ -778,7 +788,13 @@ def run_action_job(action_entity_id: str, action_job_entity_id: str, lifecycle_b
             lifecycle_batch_entity_id,
         )
         return
-    with _action_scope(lifecycle_batch_entity_id):
+    if identity is None:  # read with the verification, which returned above when it failed
+        raise RuntimeError(f"action job {action_job_entity_id} verified with no run identity read")
+    registry, configuration_id = identity
+    # The lifecycle batch was opened inside this run's write scope (Q371a), and a run's record is
+    # written under the identity its lifecycle batch was opened with: every write of the task body
+    # into it (the claim, the close, the seal) is made inside the same scope, rebuilt from the job.
+    with _action_scope(lifecycle_batch_entity_id), run_write_scope(RUN_ACTION, registry, configuration_id):
         claimed: _Claimed | None = None
         try:
             claimed = _claim_start(action_entity_id, action_job_entity_id)

@@ -137,6 +137,24 @@ def run_write_scope(kind: str, registry_key: str, configuration: Any, *, caller:
         _RUN.reset(token)
 
 
+@contextlib.contextmanager
+def outside_run_scope() -> Iterator[None]:
+    """Write as the bound actor, not as the run whose scope is held, until the block exits.
+
+    A run's record is written under the identity its lifecycle batch was opened with (owner ruling,
+    tap#1173 step 2). A collector's and a reception's lifecycle batch is opened by core as the
+    program actor, outside the run's scope, so the writes that keep that record (the job's declared
+    scopes, its counts) step out of the scope even when the run's own code triggers them. The run's
+    grid data is untouched: it lands in its own batches, under the run's identity. Not for an
+    action, whose lifecycle batch is the run's own (Q371a).
+    """
+    token = _RUN.set(None)
+    try:
+        yield
+    finally:
+        _RUN.reset(token)
+
+
 def resolve_write_identity(actor: Any) -> dict[str, str | None]:
     """The identity of the write opening a batch now: the CARES run, else the acting user, else none.
 

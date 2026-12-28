@@ -154,17 +154,21 @@ def test_boot_reconcile_writes_the_sample_node(booted: Path) -> None:
 @needs_the_plugin
 @pytest.mark.spec("req-tap-cares-receiver-sample-1")
 @pytest.mark.spec("req-tap-cares-receiver-record-16")
-def test_a_signed_post_mints_one_node_through_a_reception_job_only_while_on(booted: Path, operator: Any) -> None:
+def test_a_signed_post_mints_one_node_through_a_reception_job_only_while_on(
+    booted: Path, operator: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from tap_plugin.validation_sample.models import SampleReception
 
     from tap_cares.models import Receiver, ReceptionJob
     from tap_grid.models import Batch, Edge
+    from tap_grid.tests.join_spy import assert_joins_kept_identity, record_joins
 
     body = json.dumps({"message": "hello from outside"}).encode()
     assert _signed(body).status_code == 404  # installs off: absent, not refused
     assert _written() == (0, 0)
 
     _switch(True, operator)
+    joins = record_joins(monkeypatch)
     response = _signed(body)
     assert response.status_code == 201, response.content
     answer = response.json()
@@ -194,6 +198,9 @@ def test_a_signed_post_mints_one_node_through_a_reception_job_only_while_on(boot
         "configuration": str(configuration) if configuration is not None else None,
         "caller": str(_receiver_actor().pk),
     }
+    # The reception's record (its row count) is written into its lifecycle batch as the receiver actor
+    # that opened it, though the import triggering it runs inside the reception's write scope.
+    assert_joins_kept_identity(joins, str(job.entity.last_changed_batch_id))
 
     _switch(False, operator)
     assert _signed(body).status_code == 404  # off again, with no restart

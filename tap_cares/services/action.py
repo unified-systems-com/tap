@@ -157,20 +157,25 @@ def run_action(
         + f", at {now.isoformat()}."
     )
     try:
-        with transaction.atomic(), acting_as(actor):
+        # The lifecycle batch is the run's: a direct grid write of the action's code lands on it, so it
+        # carries the run's identity, its configuration's (req-grift-yield rule 1, Q371a). A run's record
+        # is written under the identity its lifecycle batch was opened with, so every write below into
+        # that batch (the job, its edge, its refusal seal, its task id) is made inside the same scope.
+        with (
+            transaction.atomic(),
+            acting_as(actor),
+            run_write_scope(RUN_ACTION, action.action_registry, configuration.entity_id),
+        ):
             with authorized(ctx, WRITE_CAPABILITY, operation="tap_cares.action.open_lifecycle_batch"):
-                # The lifecycle batch is the run's: a direct grid write of the action's code lands on it, so
-                # it carries the run's identity, its configuration's (req-grift-yield rule 1, Q371a).
-                with run_write_scope(RUN_ACTION, action.action_registry, configuration.entity_id):
-                    batch = create_batch(
-                        name=f"Action lifecycle: {label} @ {now.isoformat()}",
-                        description=(
-                            f"One action run's own bookkeeping for {label!r}: the ActionJob, its HAS_ACTION_JOB "
-                            "edge, its close, and any grid write the action made outside a batch of its own."
-                        ),
-                        source=LIFECYCLE_BATCH_SOURCE,
-                        actor=actor,
-                    )
+                batch = create_batch(
+                    name=f"Action lifecycle: {label} @ {now.isoformat()}",
+                    description=(
+                        f"One action run's own bookkeeping for {label!r}: the ActionJob, its HAS_ACTION_JOB "
+                        "edge, its close, and any grid write the action made outside a batch of its own."
+                    ),
+                    source=LIFECYCLE_BATCH_SOURCE,
+                    actor=actor,
+                )
             batch_id = str(batch.entity_id)
             ctx = replace(ctx, batch_id=batch_id)
             # A self-test takes no slot and is never refused (req-tap-cares-runconfig-concurrency-13).

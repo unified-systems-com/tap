@@ -65,8 +65,12 @@ class _ReceptionHandle(RunHandle):
 
     def count_landing(self, batch_entity_id: str, rows: int) -> None:
         from tap_auth.actors import acting_as
+        from tap_grid.write_identity import outside_run_scope
 
-        with acting_as(self.actor, batch_id=self.lifecycle_batch_id):
+        # Called from inside the reception's write scope (its batches are the reception's), but the
+        # count is core's record of the run, written under the identity its lifecycle batch was
+        # opened with: the receiver actor.
+        with acting_as(self.actor, batch_id=self.lifecycle_batch_id), outside_run_scope():
             count_rows_written(self.run_type, self.run_id, rows)
 
 
