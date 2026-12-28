@@ -826,8 +826,13 @@ def _ensure_batch(
     """
     from tap_grid.batch import AUTO_BATCH_SOURCE, create_batch
     from tap_grid.models import Batch
+    from tap_grid.write_identity import assert_may_join
 
-    if Batch.objects.filter(entity_id=batch_id).exists():
+    existing = Batch.objects.filter(entity_id=batch_id).first()
+    if existing is not None:
+        # A write that joins an existing batch must resolve to the identity it was opened with, before
+        # anything is written (req-grift-yield rule 1, owner ruling Q376b).
+        assert_may_join(existing, user, how="join")
         return
 
     create_batch(

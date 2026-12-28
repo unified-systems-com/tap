@@ -178,3 +178,47 @@ def same_source(left: Any, right: Any) -> bool:
     if left.get("kind") in (None, NONE) or right.get("kind") in (None, NONE):
         return False
     return left == right
+
+
+BATCH_IDENTITY_MISMATCH = "batch_identity_mismatch"
+
+
+def may_join(recorded: Any, writer: Any) -> bool:
+    """True when a writer of identity ``writer`` may land in a batch recorded as ``recorded``.
+
+    A batch's write identity is fixed (req-grift-yield rule 1). A later write that joins it, or a
+    force re-import that re-executes it, must resolve to the same identity. A write with no
+    established identity joins only a batch opened with none, and a batch whose identity is unknown
+    (``None``, recorded before identities existed) is joined by no write. Unlike
+    :func:`same_source`, two ``{"kind": "none"}`` identities match here: joining is about the
+    batch's fixed recording, not about ownership.
+    """
+    if not isinstance(recorded, dict) or not isinstance(writer, dict):
+        return False
+    return recorded == writer
+
+
+def assert_may_join(batch: Any, actor: Any, *, how: str) -> None:
+    """Refuse, with ``batch_identity_mismatch``, a write into ``batch`` by another identity.
+
+    Args:
+        batch: The existing ``Batch`` row being joined or re-executed.
+        actor: The write's resolved actor, or ``None`` to use the bound caller context's.
+        how: What the write is doing, for the message: ``"join"`` or ``"force re-import"``.
+
+    Raises:
+        tap_grid.exceptions.CodedServiceValidationError: The identities differ, naming the batch,
+            its identity and the writer's. Nothing is written; the batch is never restamped.
+    """
+    recorded = getattr(batch, "write_identity", None)
+    writer = resolve_write_identity(actor)
+    if may_join(recorded, writer):
+        return
+    from tap_grid.exceptions import CodedServiceValidationError
+
+    raise CodedServiceValidationError(
+        BATCH_IDENTITY_MISMATCH,
+        f"batch {batch.entity_id} was opened as {recorded if recorded is not None else 'an unknown identity'} "
+        f"and a {how} by {writer} cannot land in it: a batch's write identity is fixed and never restamped "
+        "(req-grift-yield rule 1)",
+    )

@@ -292,13 +292,22 @@ def _route_settings(api_label: str) -> dict[str, Any] | None:
     return copy.deepcopy(dict(settings))
 
 
+class RouteConfigurationAmbiguous(LookupError):
+    """A route has more than one live configuration, so a reception's write identity cannot name one (Q375)."""
+
+    code = "route_configuration_ambiguous"
+
+
 def route_configuration_id(api_label: str) -> uuid.UUID | None:
     """The entity id of the one live ``RunConfiguration`` that ``CONFIGURES`` the route's ``Receiver``.
 
     Part of a reception's write identity (req-grift-yield rule 1, owner ruling Q372: "caller plus
-    config"). ``None`` when the route has no live node or no live configuration; ``None`` too when it
-    has more than one, as ``route_settings`` serves none then and no one configuration is the
-    route's.
+    config"). ``None`` when the route has no live node or no live configuration.
+
+    Raises:
+        RouteConfigurationAmbiguous: The route has more than one live configuration, so no one
+            configuration is the reception's; the write is refused rather than recorded as having
+            none (owner ruling Q375, 2026-12-28: "375 refuse").
     """
     from tap_cares.models import Receiver, RunConfiguration
     from tap_grid.models import Edge
@@ -313,4 +322,9 @@ def route_configuration_id(api_label: str) -> uuid.UUID | None:
             ).values("from_entity_id"),
         ).values_list("entity_id", flat=True)[:2]
     )
-    return cast("uuid.UUID", ids[0]) if len(ids) == 1 else None
+    if len(ids) > 1:
+        raise RouteConfigurationAmbiguous(
+            f"route /api/{api_label}/ has more than one live run configuration, so a reception cannot name the one "
+            "it writes under; remove all but one CONFIGURES edge to its Receiver (req-grift-yield rule 1, Q375)"
+        )
+    return cast("uuid.UUID", ids[0]) if ids else None

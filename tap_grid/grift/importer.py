@@ -30,7 +30,7 @@ from django.utils.dateparse import parse_datetime
 from tap.jsonfiles import jsonschema_validate, load_schema
 from tap_grid.batch import close_batch, create_batch
 from tap_grid.caller_context import CallerContext
-from tap_grid.exceptions import ServiceValidationError
+from tap_grid.exceptions import CodedServiceValidationError, ServiceValidationError
 from tap_grid.grift.refs import resolve_refs, substitute_ids
 from tap_grid.grift.upgrade import FORMATS_READ, upgrade_document
 from tap_grid.models import BaseModel, Entity
@@ -53,6 +53,7 @@ from tap_grid.services import (
 )
 from tap_grid.write_classification import spine_delta
 from tap_grid.write_guard import below_pipeline_write
+from tap_grid.write_identity import assert_may_join
 
 logger = logging.getLogger(__name__)
 
@@ -357,7 +358,9 @@ def _settled_dimensions(raw: Any) -> Any:
 
 #: Service refusals a GRIFT issue reports under their own code, not as `execution_failed`: each is a
 #: rule the spec names, so a caller can act on it.
-_PASSTHROUGH_WRITE_CODES = frozenset({"sourceless_write_refused", "tracked_field_whole_null_refused"})
+_PASSTHROUGH_WRITE_CODES = frozenset(
+    {"sourceless_write_refused", "tracked_field_whole_null_refused", "batch_identity_mismatch"}
+)
 
 _ENVELOPE_REQUIRED = frozenset(["entity_id", "entity_type", "dimensions"])
 # `entity_expected_version` is the optional OCC declaration on upsert
@@ -3220,6 +3223,10 @@ def _execute_grift_batch(
                     # refresh batch metadata (name, description) to reflect the
                     # revised content, but the identity stays fixed.
                     batch = Batch.all_objects.get(entity_id=batch_entity_id)
+                    # Re-executed only by the identity the batch was opened with: an operator's force
+                    # re-import of a collector's batch is refused, never treated as the collector
+                    # (req-grift-yield rule 1, owner ruling Q376b). Before anything is written.
+                    assert_may_join(batch, actor, how="force re-import")
                     new_name = batch_node.get("name") or batch_entity.get("name") or batch.name
                     new_description = batch_node.get("description") or batch.description
                     if new_name != batch.name or new_description != batch.description:
@@ -3248,6 +3255,10 @@ def _execute_grift_batch(
                         actor=actor,
                     )
 
+            except CodedServiceValidationError:
+                # A refusal with its own code (`batch_identity_mismatch`) is not a database failure
+                # of the batch row; it reaches the batch's issues under its own code.
+                raise
             except Exception as exc:
                 raise _BatchRowFailed(batch_row_op, f"{batch_path}.batch_node") from exc
 
@@ -3952,6 +3963,8 @@ def _execute_grift_batch(
                 operation=exc.operation,
             )
         )
+    except CodedServiceValidationError as exc:
+        issues.append(_issue(exc.code, str(exc), "execution", batch_path, batch_entity_id=batch_entity_id))
     except Exception as exc:
         issues.append(_issue("execution_failed", str(exc), "execution", batch_path, batch_entity_id=batch_entity_id))
 
