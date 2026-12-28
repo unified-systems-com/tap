@@ -2021,3 +2021,62 @@ def test_a_file_held_through_the_grid_is_found_and_resolved(
     mine = [r for r in facts.file_refs if r["entity_id"] == str(held.entity_id)]
     copy = backup.copy_file_store(root, tmp_path / "files", mine)
     assert copy.referenced == 1 and identifier not in copy.after_snapshot and copy.objects == 1
+
+
+@pytest.mark.spec("req-tap-backup-file-store-3")
+def test_a_store_that_cannot_be_read_refuses_rather_than_reading_as_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #2140 round 3: a store root the backup cannot stat (EACCES) is an error, never none-exists, even
+    with no file references, or its unreferenced objects would be dropped and the archive sealed."""
+    import errno
+
+    _live_store(tmp_path / "store", b"body")
+    real_lstat = os.lstat
+
+    def denied(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if str(path).endswith("/ocfl"):
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", denied)
+    with pytest.raises(backup.BackupError, match=r"ocfl cannot be read \(PermissionError"):
+        backup.copy_file_store(tmp_path / "store", tmp_path / "files", [])
+
+
+@pytest.mark.parametrize(
+    ("where", "make_dir"),
+    [("stray-export.csv", False), ("exports", True), ("extensions/notes.txt", False)],
+)
+def test_a_stray_entry_at_the_storage_root_refuses(tmp_path: Path, where: str, make_dir: bool) -> None:
+    """PR #2140 round 3: the storage root may hold only what the store writes there and its hash-tuple
+    directories; anything else would leave unscanned, so it refuses, naming the entry."""
+    import re
+
+    live, refs = _live_store(tmp_path / "store", b"body")
+    stray = live.ocfl / where
+    if make_dir:
+        stray.mkdir()
+        (stray / "dump.sql").write_text("not an object")
+    else:
+        stray.write_text("not an object")
+    with pytest.raises(backup.Refused, match=rf"files/ocfl/{re.escape(where)} is not part of the storage root"):
+        backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs)
+
+
+def test_the_declared_storage_root_is_what_the_store_writes(tmp_path: Path) -> None:
+    """The allowed set is exactly what initialise() writes: no OCFL specification text, nothing else."""
+    from tap_files.store.local import LocalBackend
+
+    root = tmp_path / "store"
+    root.mkdir()
+    LocalBackend(root).initialise()
+    written = {p.relative_to(root / "ocfl").as_posix() for p in (root / "ocfl").rglob("*") if p.is_file()}
+
+    def flatten(tree: dict[str, Any], prefix: str = "") -> set[str]:
+        out: set[str] = set()
+        for name, sub in tree.items():
+            out |= {prefix + name} if sub is None else flatten(sub, f"{prefix}{name}/")
+        return out
+
+    assert flatten(backup._declared_storage_root()) == written

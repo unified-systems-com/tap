@@ -48,7 +48,7 @@ class FilesRootResolutionGuard(Guard):
     rid = "req-tap-files-root"
     description = (
         "Every path under the file store root must come from the store: TAP_FILES_ROOT is read from the "
-        "environment in tap/settings.py only, the setting is read in tap_files/config.py only, and no Python code "
+        "environment in tap/settings.py and, outside Django, in its settings-free partner tap_files/root.py only, the setting is read in tap_files/config.py only, and no Python code "
         "names the compose mount path. A second reader could write outside the write path or read without "
         "verifying, which is exactly what the store exists to prevent."
     )

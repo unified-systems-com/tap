@@ -950,6 +950,60 @@ def _read_inventory_pair(vdir_fd: int, member_prefix: str, *names: str) -> tuple
     return bodies[0], bodies[1]
 
 
+_HASH_TUPLE: Final = re.compile(r"[0-9a-f]{3}")
+
+
+def _declared_storage_root() -> dict[str, Any]:
+    """What the store writes at its storage root, as a tree: a name maps to None for a file, or to the
+    tree under a directory. Taken from the store's own constants, so it cannot drift from initialise().
+    It writes no copy of the OCFL specification text there, so none is allowed."""
+    from tap_files.store import inventory as inv
+    from tap_files.store.layout import LAYOUT_EXTENSION
+    from tap_files.store.local import LAYOUT_FILE
+
+    return {
+        inv.STORAGE_ROOT_MARKER: None,
+        LAYOUT_FILE: None,
+        "extensions": {LAYOUT_EXTENSION: {"config.json": None}},
+    }
+
+
+def _copy_declared(
+    parent_fd: int, name: str, tree: dict[str, Any] | None, dst_dir: Path, member_prefix: str, members: list[str]
+) -> None:
+    """Copy one declared storage-root entry; under a declared directory any undeclared name refuses."""
+    member = f"{member_prefix}/{name}"
+    if tree is None:
+        _copy_file_at(parent_fd, name, dst_dir, member_prefix, members)
+        return
+    fd = _open_dir_at(parent_fd, name, member)
+    try:
+        (dst_dir / name).mkdir(mode=0o700, exist_ok=True)
+        for child in sorted(os.listdir(fd)):
+            if child not in tree:
+                raise Refused(
+                    f"file store: {member}/{child} is not part of the storage root this store writes; "
+                    "the backup takes nothing from the store unscanned beyond its objects"
+                )
+            _copy_declared(fd, child, tree[child], dst_dir / name, member, members)
+    finally:
+        os.close(fd)
+
+
+def _store_root_absent(root: Path) -> bool:
+    """True only when the store has no ``ocfl/`` storage root; a root that cannot be read is an error,
+    never taken for an absent one (an unreadable store would otherwise seal as none-exists)."""
+    try:
+        os.lstat(root / "ocfl")
+    except FileNotFoundError:
+        return True
+    except OSError as exc:
+        raise BackupError(
+            f"file store: {root}/ocfl cannot be read ({type(exc).__name__}: {exc.strerror}); no archive was written"
+        ) from None
+    return False
+
+
 def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, Any]]) -> FileStoreCopy:
     """Copy the file store object by object into *dest* (the archive's ``files/``), and check the copy.
 
@@ -964,10 +1018,10 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
     (`req-tap-backup-file-store-1`); objects nothing refers to are kept and listed
     (`req-tap-backup-file-store-3`). Nothing is written to the live store.
 
-    TAP-IMPLEMENTS: req-tap-backup-file-store@37b616f1f6a8/cb82b07ddba8 (derivation) — the one copy of the file
+    TAP-IMPLEMENTS: req-tap-backup-file-store@51fa452b91c1/684306d1202e (derivation) — the one copy of the file
         store, object by object, checked by the store itself and against the database read.
     """
-    if root is None or not os.path.lexists(root / "ocfl"):
+    if root is None or _store_root_absent(root):
         if refs:
             raise BackupError(
                 f"the database refers to {len(refs)} file(s), but "
@@ -976,7 +1030,8 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
             )
         return FileStoreCopy(members=[], objects=0, referenced=0, after_snapshot=[], none_exists=True)
     from tap_files.store import inventory as inv
-    from tap_files.store.layout import object_path, urn
+    from tap_files.store.errors import InvalidIdentifier
+    from tap_files.store.layout import check_identifier, object_path, urn
     from tap_files.store.local import LocalBackend
 
     live = LocalBackend(root)
@@ -989,21 +1044,29 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
         os.close(root_fd)
     states: dict[str, dict[str, Any]] = {}
     try:
-        # The storage root's own declarations: its marker, layout file and extensions.
+        # The storage root holds exactly what the store writes there, and the hash-tuple directories that
+        # hold its objects. Anything else would leave in the archive unscanned, outside the one exception
+        # the manifest states (the objects, whose names alone are checked), so it refuses create.
         (dest / "ocfl").mkdir(mode=0o700, parents=True)
+        declared = _declared_storage_root()
         for name in sorted(os.listdir(ocfl_fd)):
-            kind = os.stat(name, dir_fd=ocfl_fd, follow_symlinks=False).st_mode
-            if name == "extensions" or (stat.S_ISDIR(kind) and not (len(name) == 3 and name.isalnum())):
-                child = _open_dir_at(ocfl_fd, name, f"{prefix}/{name}")
-                try:
-                    _copy_dir_at(child, dest / "ocfl" / name, f"{prefix}/{name}", members)
-                finally:
-                    os.close(child)
-            elif not stat.S_ISDIR(kind):
-                # A root-level file such as 0=ocfl_1.1 or ocfl_layout.json; a link here refuses.
-                _copy_file_at(ocfl_fd, name, dest / "ocfl", prefix, members)
+            if name in declared:
+                _copy_declared(ocfl_fd, name, declared[name], dest / "ocfl", prefix, members)
+            elif _HASH_TUPLE.fullmatch(name):
+                kind = os.stat(name, dir_fd=ocfl_fd, follow_symlinks=False).st_mode
+                if not stat.S_ISDIR(kind):
+                    raise Refused(f"file store: {prefix}/{name} is not a real directory; the backup takes no link")
+            else:
+                raise Refused(
+                    f"file store: {prefix}/{name} is not part of the storage root this store writes; "
+                    "the backup takes nothing from the store unscanned beyond its objects"
+                )
         # The listing only names objects; each is then opened component by component from ocfl/.
         for identifier in live.identifiers():
+            try:
+                check_identifier(identifier)
+            except InvalidIdentifier:
+                raise Refused(f"file store: an object directory under {prefix} is not named for a urn:uuid") from None
             rel = object_path(identifier)
             obj_fd = _open_dir_chain(ocfl_fd, rel, prefix)
             try:

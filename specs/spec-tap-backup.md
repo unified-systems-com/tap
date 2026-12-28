@@ -669,7 +669,12 @@ whole, its own inventory already written, so the highest version whose inventory
 names exactly the versions to copy, and that pair becomes the copy's root inventory. Nothing is read
 through a link: every source open is made relative to a directory already opened without following
 one, so a directory cannot be swapped for a link between being checked and being read, and a link
-met on the way refuses `create`, naming it. The archive's
+met on the way refuses `create`, naming it. The configured root path itself is trusted operator configuration: the
+rule starts at it, and its ancestors are not checked. The storage root may hold only what the store
+writes there (its marker, its layout file and its layout extension's configuration; it writes no copy
+of the OCFL specification text) and the hash-tuple directories holding objects. Any other entry would
+leave in the archive unscanned, so it refuses `create`, naming it. A store root that cannot be read is
+an error, never taken for one that does not exist. The archive's
 `files/` holds the store root's `ocfl/` tree, so the copy is itself a store root the store's own check
 can read. The backup tool holds the store read-only ([`spec-tap-file-store.md`](spec-tap-file-store.md),
 `req-tap-files-gateway-5`): it never writes to the live store, and it finds the root through the
@@ -679,7 +684,7 @@ settings-free `tap_files/root.py`, because it runs without Django settings.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-backup-file-store-1 | Every Referenced File | Proposed | Every file entity in the dumped database resolves to an object in the archived store whose content digest matches. | |
+| req-tap-backup-file-store-1 | Every Referenced File | Proposed | Every file entity in the database read (the dump, or under `--only files` the read without one) resolves to an object in the archived store whose content digest matches. | |
 | req-tap-backup-file-store-2 | Objects Consistent | Proposed | An object that gains a version while `create` is copying the store is archived as one consistent version set that passes the store's check. | |
 | req-tap-backup-file-store-3 | Later Objects Recorded | Proposed | An object written after the database snapshot is in the archive and listed as `after_snapshot` in the manifest. | |
 

@@ -994,7 +994,7 @@
                   "minimum": 0
                 },
                 "after_snapshot": {
-                  "description": "Objects in the archived store that no file entity in the database read refers to: written after it, kept.",
+                  "description": "Objects in the archived store that no file entity in the database read referred to at the time of the read, kept. Some may have been written after the read; the tool records no creation time, so the list does not say which.",
                   "type": "array",
                   "items": {
                     "description": "An object identifier (urn:uuid:).",
