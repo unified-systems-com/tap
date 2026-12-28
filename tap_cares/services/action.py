@@ -32,6 +32,8 @@ from tap_cares.runs import ClosedBy, RunStatus
 from tap_grid.batch import create_batch
 from tap_grid.caller_context import CallerContext
 from tap_grid.services import _create_edge_internal, _create_node_internal, _patch_node_internal
+from tap_grid.write_identity import ACTION as ACTION_RUN
+from tap_grid.write_identity import run_write_scope
 
 logger = logging.getLogger(__name__)
 
@@ -158,15 +160,18 @@ def run_action(
     try:
         with transaction.atomic(), acting_as(actor):
             with authorized(ctx, WRITE_CAPABILITY, operation="tap_cares.action.open_lifecycle_batch"):
-                batch = create_batch(
-                    name=f"Action lifecycle: {label} @ {now.isoformat()}",
-                    description=(
-                        f"One action run's own bookkeeping for {label!r}: the ActionJob, its HAS_ACTION_JOB edge, "
-                        "its close, and any grid write the action made outside a batch of its own."
-                    ),
-                    source=LIFECYCLE_BATCH_SOURCE,
-                    actor=actor,
-                )
+                # The lifecycle batch is the run's: a direct grid write of the action's code lands on it, so
+                # it carries the run's identity, its configuration's (req-grift-yield rule 1, Q371a).
+                with run_write_scope(ACTION_RUN, action.action_registry, configuration.entity_id):
+                    batch = create_batch(
+                        name=f"Action lifecycle: {label} @ {now.isoformat()}",
+                        description=(
+                            f"One action run's own bookkeeping for {label!r}: the ActionJob, its HAS_ACTION_JOB "
+                            "edge, its close, and any grid write the action made outside a batch of its own."
+                        ),
+                        source=LIFECYCLE_BATCH_SOURCE,
+                        actor=actor,
+                    )
             batch_id = str(batch.entity_id)
             ctx = replace(ctx, batch_id=batch_id)
             # A self-test takes no slot and is never refused (req-tap-cares-runconfig-concurrency-13).

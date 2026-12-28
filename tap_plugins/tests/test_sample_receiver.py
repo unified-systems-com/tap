@@ -182,6 +182,18 @@ def test_a_signed_post_mints_one_node_through_a_reception_job_only_while_on(boot
     ).exists()
     [batch] = cast("list[Batch]", list(Batch.objects.filter(entity_id__in=job.batches_committed)))
     assert batch.metadata["reception"] == {"job_id": str(job.entity_id), "api_label": API_LABEL}
+    # The batch is the reception's: its route, the route's configuration (none for a route with no
+    # settings) and its caller (req-grift-yield rule 1, owner ruling Q372, "caller plus config").
+    from tap_cares.receivers.nodes import route_configuration_id
+
+    configuration = route_configuration_id(API_LABEL)
+    assert batch.write_identity == {
+        "kind": "receiver",
+        "plugin": API_LABEL,
+        "route": API_LABEL,
+        "configuration": str(configuration) if configuration is not None else None,
+        "caller": str(_receiver_actor().pk),
+    }
 
     _switch(False, operator)
     assert _signed(body).status_code == 404  # off again, with no restart

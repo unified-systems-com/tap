@@ -115,8 +115,11 @@ class Reception:
         from tap_auth.capabilities import IMPORT_GRIFT_CAPABILITY
         from tap_auth.enforcement import authorized
         from tap_cares.exceptions import GriftRejectedError
+        from tap_cares.receivers.nodes import route_configuration_id
         from tap_cares.run_record import stamp_document
         from tap_grid.caller_context import CallerContext, get_caller_context
+        from tap_grid.write_identity import RECEIVER as RECEIVER_RUN
+        from tap_grid.write_identity import run_write_scope
 
         if on_rejection not in ("abort", "return"):
             # Recorded like any other refused submission, so a route that catches its own bad argument after
@@ -147,7 +150,15 @@ class Reception:
                 stamped = stamp_document(
                     document, {RECEPTION_KEY: {"job_id": str(handle.run_id), "api_label": self.api_label}}
                 )
-                result = handle.submit_grift(stamped, dangling_edge_mode=dangling_edge_mode, on_rejection="return")
+                # The batches this import opens are the reception's: its route, the route's configuration
+                # and its caller (req-grift-yield rule 1, owner ruling Q372, "caller plus config").
+                with run_write_scope(
+                    RECEIVER_RUN,
+                    f"{self.api_label}:{self.api_label}",
+                    route_configuration_id(self.api_label),
+                    caller=getattr(self.request.user, "pk", None),
+                ):
+                    result = handle.submit_grift(stamped, dangling_edge_mode=dangling_edge_mode, on_rejection="return")
         except BaseException as exc:
             self._submit_error = exc
             raise

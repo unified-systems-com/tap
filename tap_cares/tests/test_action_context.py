@@ -106,6 +106,31 @@ class TestBatchIdentity:
         assert key in job.failure and "which core writes for every run" in job.failure
         assert job.effects_recorded == 0 and not note.objects.exists()
 
+    @pytest.mark.spec("req-grift-yield-13")
+    def test_every_batch_of_the_run_is_its_configurations_write(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any]
+    ):
+        """Submitted batches and the lifecycle batch a direct write lands on are the configuration's (Q371a)."""
+        submitted: list[str] = []
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            result = ctx.submit_grift(kit.doc(kit.note_node("identity")))
+            submitted.extend(str(b.batch_entity_id) for b in result.imported_batches)
+
+        kit.BODIES["conf"] = body
+        first = world.configure("conf")
+        job = world.run(first)
+        assert (job.status, job.conclusion) == ("complete", "complete"), job.failure
+        identity = {
+            "kind": "action",
+            "plugin": kit.SCOPE,
+            "component": "conf",
+            "configuration": str(job.run_configuration_id),
+        }
+        assert [Batch.objects.get(entity_id=b).write_identity for b in submitted] == [identity]
+        assert _lifecycle_batch_of(job).write_identity == identity
+
     def test_the_stamp_refuses_a_config_of_no_known_kind(self):
         from tap_cares.emitters.base import EmitterConfig
         from tap_cares.run_record import batch_stamp

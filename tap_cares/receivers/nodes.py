@@ -290,3 +290,27 @@ def _route_settings(api_label: str) -> dict[str, Any] | None:
     if validation_errors(declaration, settings):
         return None
     return copy.deepcopy(dict(settings))
+
+
+def route_configuration_id(api_label: str) -> uuid.UUID | None:
+    """The entity id of the one live ``RunConfiguration`` that ``CONFIGURES`` the route's ``Receiver``.
+
+    Part of a reception's write identity (req-grift-yield rule 1, owner ruling Q372: "caller plus
+    config"). ``None`` when the route has no live node or no live configuration; ``None`` too when it
+    has more than one, as ``route_settings`` serves none then and no one configuration is the
+    route's.
+    """
+    from tap_cares.models import Receiver, RunConfiguration
+    from tap_grid.models import Edge
+
+    node = Receiver.objects.filter(api_label=api_label).first()
+    if node is None:
+        return None
+    ids = list(
+        RunConfiguration.objects.filter(
+            entity_id__in=Edge.objects.filter(  # type: ignore[misc]
+                to_entity_id=node.entity_id, edge_type=CONFIGURES, entity__deleted_at__isnull=True
+            ).values("from_entity_id"),
+        ).values_list("entity_id", flat=True)[:2]
+    )
+    return cast("uuid.UUID", ids[0]) if len(ids) == 1 else None

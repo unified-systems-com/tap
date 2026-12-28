@@ -5,14 +5,18 @@ recorded once, by ``tap_grid.batch.create_batch``, in ``Batch.write_identity``: 
 and no service payload can set. The batch's ``source`` text and a ``metadata.collector`` a document
 carried are labels and decide nothing here.
 
-Three kinds of identity are recorded, and a batch written before identities were recorded holds
+Four shapes of identity are recorded, and a batch written before identities were recorded holds
 ``None``:
 
-- ``{"kind": <run kind>, "plugin": <slug>, "component": <name>, "configuration": <id>}``: a batch a
-  CARES component's run opened, by its GRIFT submission or by a service call of its own. The run
-  kind is ``collector``; ``configuration`` is the entity id of the ``RunConfiguration`` the run
-  executes, so two configurations of one component are two sources (owner ruling, 2026-12-28:
-  "yes this makes sense as well"). The component's version is not part of it.
+- ``{"kind": "collector" | "action", "plugin": <slug>, "component": <name>, "configuration": <id>}``:
+  a batch a collector's or an action's run opened, by its GRIFT submission or by a service call of
+  its own; an action's lifecycle batch too, since a direct write of its code lands there (Q371a).
+  ``configuration`` is the entity id of the ``RunConfiguration`` the run executes, so two
+  configurations of one component are two sources (owner ruling, 2026-12-28: "yes this makes sense
+  as well"). The component's version is not part of it.
+- ``{"kind": "receiver", "plugin": <app label>, "route": <route label>, "configuration": <id> | null,
+  "caller": <user id>}``: a batch a reception's GRIFT import opened. Two callers of one route are two
+  sources; a route with no configuration records ``null`` (owner ruling Q372, "caller plus config").
 - ``{"kind": "user", "user": <user id>}``: any other write, identified by the acting user, a named
   program actor included;
 - ``{"kind": "none"}``: a write with no run and no acting user.
@@ -36,33 +40,19 @@ COLLECTOR = "collector"
 USER = "user"
 NONE = "none"
 
-#: The run kinds a run write scope records. Actions and receivers are not yet among them: how their
-#: writes are identified is open with the owner, and until it is ruled they keep today's identity.
-RUN_KINDS = frozenset({COLLECTOR})
+#: The run kinds a run write scope records (owner rulings 2026-12-28: "371 a, 372 caller plus config").
+ACTION = "action"
+RECEIVER = "receiver"
+RUN_KINDS = frozenset({COLLECTOR, ACTION, RECEIVER})
 
 #: The run the current execution context is writing for, as its recorded identity.
-_RUN: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar("tap_grid_run_write_identity", default=None)
+_RUN: contextvars.ContextVar[dict[str, str | None] | None] = contextvars.ContextVar(
+    "tap_grid_run_write_identity", default=None
+)
 
 
-@contextlib.contextmanager
-def run_write_scope(kind: str, registry_key: str, configuration: Any) -> Iterator[None]:
-    """Batches opened inside this block are a CARES run's, identified by its component and configuration.
-
-    Entered only by the CARES runner (``tap_cares``): around the component's construction and run,
-    and around a GRIFT import its context makes. A test pins the callers, so a second writer cannot
-    claim a run's identity unnoticed.
-
-    Args:
-        kind: The run kind, one of :data:`RUN_KINDS`.
-        registry_key: The component's ``<plugin slug>:<component name>`` registry key. The
-            component's version is not part of its identity.
-        configuration: The entity id of the ``RunConfiguration`` the run executes. Required: a run
-            with no configuration has no identity of this shape, and nothing is inferred for it.
-
-    Raises:
-        ValueError: An unknown kind, a key that does not name both a plugin and a component, no
-            configuration, or a scope for a different run already held.
-    """
+def _run_identity(kind: str, registry_key: str, configuration: Any, caller: Any) -> dict[str, str | None]:
+    """The identity a run write scope records; raises ``ValueError`` for anything it cannot name."""
     if kind not in RUN_KINDS:
         raise ValueError(f"a run write scope's kind is one of {sorted(RUN_KINDS)}, got {kind!r} (req-grift-yield rule 1)")
     plugin, separator, component = registry_key.partition(":")
@@ -71,12 +61,63 @@ def run_write_scope(kind: str, registry_key: str, configuration: Any) -> Iterato
             f"a run's write identity needs '<plugin slug>:<component name>', got {registry_key!r} "
             "(req-grift-yield rule 1)"
         )
-    if configuration is None or not str(configuration).strip():
+    named = configuration is not None and bool(str(configuration).strip())
+    if kind == RECEIVER:
+        # A reception is its route's, its configuration's when the route has one, and its caller's:
+        # two callers of one route stay two sources (owner ruling Q372, "caller plus config").
+        if caller is None or not str(caller).strip():
+            raise ValueError(
+                f"a reception's write identity names its caller; none was given for route {registry_key!r} "
+                "(req-grift-yield rule 1)"
+            )
+        return {
+            "kind": kind,
+            "plugin": plugin,
+            "route": component,
+            "configuration": str(configuration) if named else None,
+            "caller": str(caller),
+        }
+    if caller is not None:
+        raise ValueError(f"only a reception's write identity names a caller, not a {kind}'s (req-grift-yield rule 1)")
+    if not named:
         raise ValueError(
             f"a run's write identity names the run configuration it executes; none was given for {registry_key!r} "
             "(req-grift-yield rule 1)"
         )
-    identity = {"kind": kind, "plugin": plugin, "component": component, "configuration": str(configuration)}
+    return {"kind": kind, "plugin": plugin, "component": component, "configuration": str(configuration)}
+
+
+def _describe(identity: dict[str, str | None]) -> str:
+    name = identity.get("component") or identity.get("route")
+    text = f"{identity['kind']} {identity['plugin']}:{name} (configuration {identity['configuration']})"
+    return text + (f" for caller {identity['caller']}" if identity.get("caller") else "")
+
+
+@contextlib.contextmanager
+def run_write_scope(kind: str, registry_key: str, configuration: Any, *, caller: Any = None) -> Iterator[None]:
+    """Batches opened inside this block are a CARES run's, identified by its component and configuration.
+
+    Entered only by the CARES runner (``tap_cares``): around a collector's construction and run and
+    the GRIFT import its context makes; around an action's lifecycle batch at kickoff and its run;
+    and around a reception's GRIFT import. A test pins the callers, so a second writer cannot claim a
+    run's identity unnoticed.
+
+    Args:
+        kind: The run kind, one of :data:`RUN_KINDS`.
+        registry_key: ``<plugin slug>:<component name>`` for a collector or an action (the
+            component's version is not part of its identity); ``<plugin>:<route label>`` for a
+            reception.
+        configuration: The entity id of the ``RunConfiguration`` the run executes. Required for a
+            collector and an action. A reception's route may have none, and then it is recorded as
+            ``None`` (owner ruling Q372).
+        caller: A reception's caller, the request's user id. Required for a reception, refused for
+            any other kind.
+
+    Raises:
+        ValueError: An unknown kind, a key that does not name both parts, a missing configuration
+            or caller, a caller on a kind that has none, or a scope for a different run already held.
+    """
+    identity = _run_identity(kind, registry_key, configuration, caller)
     active = _RUN.get()
     if active is not None:
         # The scope already held is authoritative: the runner set it from the component node and the
@@ -84,10 +125,8 @@ def run_write_scope(kind: str, registry_key: str, configuration: Any) -> Iterato
         # run's identity is refused, never recorded, because a recorded identity is not restamped.
         if active != identity:
             raise ValueError(
-                f"a run write scope for {kind} {registry_key!r} (configuration {configuration}) cannot be entered "
-                f"inside the scope of {active['kind']} {active['plugin']}:{active['component']} "
-                f"(configuration {active['configuration']}): a run writes as the run core started "
-                "(req-grift-yield rule 1)"
+                f"a run write scope for {_describe(identity)} cannot be entered inside the scope of "
+                f"{_describe(active)}: a run writes as the run core started (req-grift-yield rule 1)"
             )
         yield
         return
@@ -98,8 +137,8 @@ def run_write_scope(kind: str, registry_key: str, configuration: Any) -> Iterato
         _RUN.reset(token)
 
 
-def resolve_write_identity(actor: Any) -> dict[str, str]:
-    """The identity of the write opening a batch now: the collector run, else the acting user, else none.
+def resolve_write_identity(actor: Any) -> dict[str, str | None]:
+    """The identity of the write opening a batch now: the CARES run, else the acting user, else none.
 
     Args:
         actor: The batch's resolved actor. ``None`` falls back to the bound caller context's user,
