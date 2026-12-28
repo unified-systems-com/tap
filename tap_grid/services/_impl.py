@@ -49,6 +49,7 @@ from tap_grid.exceptions import (
     ServiceValidationError,
     ServiceVersionConflictError,
 )
+from tap_grid.flip_keys import tracked_fields, unasserted_dimensions
 from tap_grid.models import Edge, Entity
 from tap_grid.null_semantics import prepare_null_payload, schema_permits_null
 from tap_grid.service_types import (
@@ -59,7 +60,6 @@ from tap_grid.service_types import (
     WriteOperation,
     WriteResult,
 )
-from tap_grid.flip_keys import tracked_fields, unasserted_dimensions
 from tap_grid.spine_copies import write_retirement_history
 from tap_grid.write_classification import (
     SYSTEM_MANAGED_FIELDS,

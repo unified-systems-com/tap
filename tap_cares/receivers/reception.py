@@ -118,8 +118,7 @@ class Reception:
         from tap_cares.receivers.nodes import route_configuration_id
         from tap_cares.run_record import stamp_document
         from tap_grid.caller_context import CallerContext, get_caller_context
-        from tap_grid.write_identity import RECEIVER as RECEIVER_RUN
-        from tap_grid.write_identity import run_write_scope
+        from tap_grid.write_identity import RUN_RECEIVER, run_write_scope
 
         if on_rejection not in ("abort", "return"):
             # Recorded like any other refused submission, so a route that catches its own bad argument after
@@ -153,7 +152,7 @@ class Reception:
                 # The batches this import opens are the reception's: its route, the route's configuration
                 # and its caller (req-grift-yield rule 1, owner ruling Q372, "caller plus config").
                 with run_write_scope(
-                    RECEIVER_RUN,
+                    RUN_RECEIVER,
                     f"{self.api_label}:{self.api_label}",
                     route_configuration_id(self.api_label),
                     caller=getattr(self.request.user, "pk", None),

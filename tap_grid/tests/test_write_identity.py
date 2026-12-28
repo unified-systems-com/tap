@@ -18,14 +18,14 @@ from tap_grid.grift import grift_import
 from tap_grid.models import Batch
 from tap_grid.services import create_node
 from tap_grid.tests.test_grift import _batch_container, _batch_entity_id, _minimal_doc
-from tap_grid.write_identity import COLLECTOR, resolve_write_identity, run_write_scope, same_source
+from tap_grid.write_identity import RUN_COLLECTOR, resolve_write_identity, run_write_scope, same_source
 
 _CFG = "01a2bdec-0000-7000-8000-00000000c0f1"
 _CFG2 = "01a2bdec-0000-7000-8000-00000000c0f2"
 
 
 def collector_scope(key: str, configuration: str = _CFG):  # type: ignore[no-untyped-def]
-    return run_write_scope(COLLECTOR, key, configuration)
+    return run_write_scope(RUN_COLLECTOR, key, configuration)
 
 RECORDED = pytest.mark.spec("req-grift-yield-13")
 WEB = {"tap.graph": "web"}
@@ -207,7 +207,7 @@ class TestRunConfigurationIdentity:
     @pytest.mark.parametrize("configuration", [None, "", "  "])
     def test_a_run_with_no_configuration_is_refused(self, configuration: Any) -> None:
         with pytest.raises(ValueError, match="names the run configuration"), run_write_scope(
-            COLLECTOR, "plug:coll", configuration
+            RUN_COLLECTOR, "plug:coll", configuration
         ):
             pass
 

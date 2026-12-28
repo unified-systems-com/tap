@@ -954,7 +954,10 @@ class TestBatchRowReadOncePerCall:
         from tap_grid.service_types import WriteOperation
         from tap_grid.services import write_batch
 
-        user = django_user_model.objects.create_user(username="held-row-spelling")
+        # Opened by the caller that joins it: a join by another identity is refused (req-grift-yield
+        # rule 1, `batch_identity_mismatch`), and this test counts reads on a join that lands.
+        bound_user = get_caller_context().user if get_caller_context() else None
+        user = bound_user or django_user_model.objects.create_user(username="held-row-spelling")
         batch = create_batch(name="joined", source="test", actor=user)
 
         def reads(n: int) -> int:

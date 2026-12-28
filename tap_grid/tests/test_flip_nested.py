@@ -29,7 +29,7 @@ from tap_grid.grift.upgrade import build_header
 from tap_grid.models import Edge, Entity
 from tap_grid.service_types import WriteOperation
 from tap_grid.services import replace_node, write_batch
-from tap_grid.write_identity import COLLECTOR, run_write_scope
+from tap_grid.write_identity import RUN_COLLECTOR, run_write_scope
 
 _TYPE = "grid_fixtures__node"
 _EDGE = "SCHEMA_LINK__grid_fixtures"
@@ -69,7 +69,7 @@ def _as(source: str | None) -> Iterator[None]:
     # configurations of one component are two sources (req-grift-yield rule 1, owner ruling 2026-12-28).
     component, _, configuration = source.partition("@")
     config_id = uuid.uuid5(uuid.NAMESPACE_URL, f"flipnest:{component}@{configuration}")
-    with run_write_scope(COLLECTOR, f"flipnest:{component}", config_id):
+    with run_write_scope(RUN_COLLECTOR, f"flipnest:{component}", config_id):
         yield
 
 

@@ -36,14 +36,14 @@ import contextvars
 from collections.abc import Iterator
 from typing import Any
 
-COLLECTOR = "collector"
+RUN_COLLECTOR = "collector"
 USER = "user"
 NONE = "none"
 
 #: The run kinds a run write scope records (owner rulings 2026-12-28: "371 a, 372 caller plus config").
-ACTION = "action"
-RECEIVER = "receiver"
-RUN_KINDS = frozenset({COLLECTOR, ACTION, RECEIVER})
+RUN_ACTION = "action"
+RUN_RECEIVER = "receiver"
+RUN_KINDS = frozenset({RUN_COLLECTOR, RUN_ACTION, RUN_RECEIVER})
 
 #: The run the current execution context is writing for, as its recorded identity.
 _RUN: contextvars.ContextVar[dict[str, str | None] | None] = contextvars.ContextVar(
@@ -62,7 +62,7 @@ def _run_identity(kind: str, registry_key: str, configuration: Any, caller: Any)
             "(req-grift-yield rule 1)"
         )
     named = configuration is not None and bool(str(configuration).strip())
-    if kind == RECEIVER:
+    if kind == RUN_RECEIVER:
         # A reception is its route's, its configuration's when the route has one, and its caller's:
         # two callers of one route stay two sources (owner ruling Q372, "caller plus config").
         if caller is None or not str(caller).strip():

@@ -58,8 +58,7 @@ from tap_cares.run_report import (
     self_test_report,
 )
 from tap_cares.runs import FAILURE_ERROR, RunConclusion, RunStatus, attach_run
-from tap_grid.write_identity import ACTION as ACTION_RUN
-from tap_grid.write_identity import run_write_scope
+from tap_grid.write_identity import RUN_ACTION, run_write_scope
 
 if TYPE_CHECKING:
     from tap_files.holding import HeldFile
@@ -1058,7 +1057,7 @@ def _run_action_job(run: RunHandle, batch_id: str, claimed: _Claimed) -> None:
         # Every batch the action's code opens from here is its configuration's, from `submit_grift` or a
         # service call of its own; a direct write in no batch of its own lands on the lifecycle batch,
         # opened in this same scope at kickoff (req-grift-yield rule 1, Q371a).
-        with run_write_scope(ACTION_RUN, registry, config.run_configuration_entity_id):
+        with run_write_scope(RUN_ACTION, registry, config.run_configuration_entity_id):
             cls(config).act(ctx)
     except Exception as exc:
         # Only the scrubbed text leaves the handler; the close happens below, outside it, so an error
