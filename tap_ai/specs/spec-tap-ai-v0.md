@@ -66,6 +66,8 @@ The doctrine:
 | req-tap-ai-skill | [Agents Steered To The Tools](#agents-steered-to-the-tools) | Implemented | A repo skill makes the tools the first choice for grid reads in development sessions |
 | req-tap-ai-acceptance | [Accepted Against User Questions](#accepted-against-user-questions) | Proposed | A written set of user questions over demo grids, each answered through the tools alone with its evidence cited (changed 2026-12-01, Q119e) |
 | req-tap-ai-read-only | [Read Only In Phase 1](#read-only-in-phase-1) | Implemented | The registry refuses a write-class tool until `req-ai-readonly-v0` is amended |
+| req-tap-ai-write-tools | [Write Tools](#write-tools) | Proposed | The registry admits a write-class tool that a requirement specifies; it runs as the caller through the owning app's service function, and its call record names the batches it landed |
+| req-tap-ai-tool-may-require | [Capabilities Only Some Inputs Need](#capabilities-only-some-inputs-need) | Proposed | A tool may declare capabilities that only some inputs need: grantable as scopes, not demanded before the call, and checked by the tool before it writes |
 
 ---
 
@@ -690,9 +692,75 @@ Phase 1 is reading only, so `req-ai-readonly-v0` stays as written. Writes and GR
 
 ---
 
+### Write Tools
+----
+RID: `req-tap-ai-write-tools`
+
+Status: `Proposed`
+
+Phase 2 opens for writes one tool at a time (`req-ai-readonly-v0`, amendment of 2026-12-28; owner rulings 2026-12-28, Q353, Q354 and Q358). This replaces `req-tap-ai-read-only` when built; that requirement's text stands as the record of phase 1 because code claims it.
+
+#### Status Details
+Proposed; nothing is built, with one exception: `describe` already returns each tool's class (`Tool.describe`), so `-3` holds on main today and is kept as a regression row. Today (read) `tap_ai.registry._apply` refuses any tool whose class is not `read` with `ReadOnlyViolation`; `ToolResult` carries `output` and `rows` only, and the call record (`tap_ai.audit`) has no batch field. The first write tool is `grid.grift.submit` (`req-grid-import-grift-agent-tools`, `tap_grid/specs/spec-grid-import-grift.md`).
+
+#### Implementation
+1. **The registry admits a `write`-class tool.** Registration applies every check it applies to a read tool. `ReadOnlyViolation` is removed.
+2. **A write tool is specified before it is registered.** The function a write tool calls carries a `TAP-IMPLEMENTS` claim for the requirement that specifies the tool, in the spec of the app that owns the data it writes. The claim is checked the way every claim is (`implements-tag --check`), and a test walks the registry and fails for a write tool whose function carries none. Nothing is added to the declaration: a requirement id typed into it could not be checked at start-up.
+3. **It writes only through the owning app's service function**, as the bound caller. The tool holds no write logic and opens no transaction of its own. The human is the actor of every write; a bearer token's scopes cap every check the service makes (`req-tap-auth-oauth-scopes-10`).
+4. **Authorization is unchanged.** The same once-per-call check of the declared set, the same `ai.delegate` gate for a bearer caller, the same disclosure rule. There is no install-wide switch for writes (Q354): a network adapter exposes a write tool only if the install's configured list names it, as for any tool (`req-tap-ai-plugin-tools`).
+5. **The class is told to the caller.** `list` and `describe` carry each tool's class, so an adapter can pass it on (an MCP adapter's tool annotations) and a caller can tell a write before making it.
+6. **The call record names what was written.** A write tool returns the ids of the batches it landed in a typed field of its `ToolResult`, never for the registry to parse out of the output, and the registry adds them to the call's one record (`req-tap-ai-audit`). The record never carries the input document.
+7. **A partly landed call is a result, not an error.** A write tool whose service can land some writes and refuse others returns a result that says so, with the landed batch ids, so the record carries them. It raises a `ToolError` only where nothing was written. The question the record answers for a write is "what did this call write", and it must answer it for a call that failed part-way.
+8. **Bounds apply as they are.** The rate and concurrency settings bound a write call as they bound a read. The statement-time setting is a bound on the search connection and does not reach a write, which runs on the default connection. This requirement adds no bound.
+9. **Reads stay on the read-only role.** `grid.query.run` and stored Searches keep the `search_readonly` connection; admitting write tools changes no read tool.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-ai-write-tools-1 | A Specified Write Tool Registers | Proposed | A `write`-class tool registers at start-up. A test walks the registry and fails for a write tool whose function carries no `TAP-IMPLEMENTS` claim. | Replaces `req-tap-ai-read-only-1`. |
+| req-tap-ai-write-tools-2 | The Human Is The Actor | Proposed | A write tool called with a bearer caller writes a batch whose actor is the token's human. Through the CLI adapter, a human lacking the tool's admitting capability is refused `capability_denied` before the tool runs, and nothing is written. | Through a network adapter the same caller is answered by the disclosure rule (`req-tap-ai-mcp-7`). |
+| req-tap-ai-write-tools-3 | Class Listed | Proposed | `list` and `describe` return `write` for a write tool and `read` for a read tool. | Already true of `describe` on main; a regression row. |
+| req-tap-ai-write-tools-4 | Batches On The Record | Proposed | A write call that lands two batches writes exactly one call record carrying both batch ids and no part of the input. | The record is a log record, as for a read. |
+| req-tap-ai-write-tools-6 | A Partly Landed Call Is Recorded | Proposed | A write call whose first batch lands and whose second is refused returns a result, not an error, and its one record carries the first batch's id. | |
+| req-tap-ai-write-tools-5 | Listed Exposure Unchanged | Proposed | A registered write tool the install's list does not name is not listed or callable through a network adapter. | |
+
+---
+
+### Capabilities Only Some Inputs Need
+----
+RID: `req-tap-ai-tool-may-require`
+
+Status: `Proposed`
+
+`req-tap-ai-tool-capabilities` has every tool declare its whole set, and the registry check the whole set before the call. That fits a tool whose every call needs the same capabilities. A tool that passes a document to a service needs whatever that document asks of the service: a GRIFT document needs `grid.delete` only if it removes something. Demanding it of every caller refuses the caller who only adds; leaving it undeclared makes the declaration false.
+
+#### Status Details
+Proposed; nothing is built. Owner ruling 2026-12-28, Q361 (the field and the pre-check; `grid.purge` is declared this way by the GRIFT submit tool). Today (read) `tap_ai.registry` authorizes `Tool.capabilities`, the admitting capability and `also_requires`, before the tool runs, and reports a nested `ScopeDenied` as `execution_failed`, a declaration defect.
+
+#### Implementation
+1. **A third declaration field, `may_require`:** capabilities that some inputs of the tool need and others do not. A capability appears in at most one of the admitting capability, `also_requires` and `may_require`. Registration checks each as it checks the others.
+2. **Two sets, where today there is one.** The *declared set* is all three fields: it is the scope vocabulary (`req-tap-auth-oauth-scopes`), what the `-2` test of `req-tap-ai-tool-capabilities` checks, and what `describe` shows. The *required set* is the admitting capability and `also_requires`: it decides listing, disclosure, the once-per-call check and the step-up's missing scopes. Today one tuple serves all of these (`tap_ai.registry._required`); this is the change.
+3. **A caller lacking a `may_require` capability sees and may call the tool.** Where `req-tap-ai-mcp-7`, `req-tap-ai-mcp-9` and the denied-call rule of `req-tap-auth-oauth-scopes` say a tool's whole declared set, they mean the required set once this is built; for a tool with no `may_require` the two are the same.
+4. **The tool checks what this input needs before it writes.** A tool that declares `may_require` asks the owning service which of those capabilities the given input needs and authorizes each as the caller before its first write. A missing one refuses the whole call: `capability_denied` naming it when the human lacks it; `insufficient_scope` naming it when the human holds it and the token's scopes omit it, which is a step-up like any other because the capability is declared.
+5. **The service's own checks stay.** A nested scope refusal of a `may_require` capability is reported `insufficient_scope` naming it, not as a declaration defect. A nested scope refusal of a capability outside the declared set stays `execution_failed`. A nested refusal because the human lacks a capability is `capability_denied` whatever the capability, as today.
+6. **`describe` shows the three parts apart**, so a caller can see what every call needs and what only some do.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-ai-tool-may-require-1 | Not Demanded Up Front | Proposed | A caller holding a tool's admitting capability and none of its `may_require` set sees the tool in `list` and runs it with an input that needs none of them. | |
+| req-tap-ai-tool-may-require-2 | Refused Before Any Write | Proposed | The same caller, with an input that needs a `may_require` capability, is refused `capability_denied` naming it, and the service wrote nothing. | |
+| req-tap-ai-tool-may-require-3 | A Scope Is A Step-Up | Proposed | A bearer caller whose human holds the capability and whose scopes omit it is refused `insufficient_scope` naming it, not `execution_failed`. | |
+| req-tap-ai-tool-may-require-4 | Inside The Declared Set | Proposed | The `-2` test of `req-tap-ai-tool-capabilities`, run once per input shape, records no capability outside the admitting capability, `also_requires` and `may_require`. | |
+| req-tap-ai-tool-may-require-5 | One Place Per Capability | Proposed | A declaration naming one capability in two of the three fields is refused at start-up. | |
+
+---
+
 ## Out Of Scope
 
-- **Writes and GRIFT import** — phase 2, after `req-ai-readonly-v0` is amended.
+- **Writes other than GRIFT submission** — each write tool is its own spec change (`req-tap-ai-write-tools`). GRIFT submission is specified (`req-grid-import-grift-agent-tools`) and Proposed (changed 2026-12-28).
 - **The MCP endpoint in core** — planned as a plugin on the registry instead (Q6, 2026-12-03); see *MCP Endpoint*.
 - **The in-app chat agent** — step 2 of the AI integration, which calls the same registry in-process; its provider and model questions are open.
 - **Instance management and development tools** (layers 2 and 3) — database diagnostics, GRIFT import benchmarking, plugin installation. The sessions asked for some of these; they belong to operator and developer surfaces, never to the grid-user tools. (Note, 2026-12-04: reading the instance's health report is in scope, as `health.report`, an admin-only tool `tap_health` declares and registers itself under `health.read`, `specs/spec-tap-health-v0.md` `req-tap-health-agent-tool`; database diagnostics and administration stay out.)

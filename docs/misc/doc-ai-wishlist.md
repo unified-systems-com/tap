@@ -87,7 +87,9 @@ Recorded 2026-12-11, owner's words, in his order.
 - **Core service:** the GRIFT importer, `tap_grid/grift/importer.py` (`tap_grid/specs/spec-grid-import-grift.md`,
   and the format in `tap_grid/specs/spec-grift-v0.md`: `req-grift-batch`, `req-grift-validation`). Every write
   lands in a recorded batch, so the grid's history shows the agent's batch like any other.
-- **Read or write:** write. **Needs the write phase.**
+- **Read or write:** write. **Needs the write phase.** Specified 2026-12-28 as `grid.grift.submit` and
+  `grid.grift.validate` (`req-grid-import-grift-agent-tools`, `tap_grid/specs/spec-grid-import-grift.md`);
+  Proposed, not built.
 - **Authorization:** `grid.import_grift` (`tap_auth/capabilities.py`), held by the delegated human and
   covered by the token's scopes. The batch's actor is the human, with the agent client on the
   `tap_ai.tool_call` record. Deletes and retirements stay out unless granted separately: the importer's cover
