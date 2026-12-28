@@ -52,6 +52,7 @@ Owner rulings 2026-11-25 on Issue# 907 - tap set every rule here; this spec is w
 | req-tap-cares-runconfig-boot | [Boot Profile Configurations](#boot-profile-configurations) | In Development | Profile `configurations` section addressed by uuid and validated offline in preflight; plugins seed configurations; step `secrets` stays strings |
 | req-tap-cares-runconfig-action | [Actions Are A Third Component Kind](#actions-are-a-third-component-kind) | Proposed | Every rule here that names a collector or an emitter as the component applies to an action; an action follows the collector wherever the two differ, and has no arming |
 | req-tap-cares-runconfig-stamp-dimensions | [Stamp Dimensions](#stamp-dimensions) | Proposed | A configuration's `stamp_dimensions` map is stamped on every node and edge its runs write, through `stamp_document`, for collectors, actions and receivers; the configuration's value wins; the batch records the applied stamp; staged rollout for plugin seeds; the required step is breaking |
+| req-tap-cares-runconfig-reconcile | [Reconcile Authority And Budget](#reconcile-authority-and-budget) | Proposed | A run retires only when both the collector and its configuration allow it; the budget is the configuration's, required, with no default; the collector's budget field stays and is not read; staged rollout for plugin seeds; the required step is breaking, confirmed by the owner |
 | req-tap-cares-runconfig-backlog | [Deferred Configuration Work](#deferred-configuration-work) | Backlog | Seeded-configuration ownership, cloning, one-off configurations, refinements in Issue# 1394 - tap, scoped grants (Issue# 1204 - tap), SIDE_EFFECTS (Issue# 1371 - tap), the rest of Issue# 907 - tap |
 
 ## RunConfiguration Model
@@ -686,10 +687,10 @@ This replaces Issue# 907 - tap item 1 ("Dimensions per collection") and the back
 - Each member's name is a dimension, given by name or id and resolved as a dimension reference resolves in an envelope (`req-grid-dimension-reference-5`, `tap_grid/specs/spec-grid-dimension.md`).
 - Each value is a non-empty string.
 - `{}` declares that the configuration stamps nothing.
-- An omitted field is refused, never read as `{}` (explicit over silent, Q85c).
+- An omitted field is never read as `{}` (explicit over silent, Q85c). It is refused on user-created configurations, the editor, the API and boot-profile entries from step 1 of the rollout below. On plugin seeds it is refused only from step 3; during steps 1 and 2 a seed without it loads and is recorded as undeclared.
 - A member that does not resolve, names a reserved grid key (`tap.*`, including `tap.time`), or has a value that is not a non-empty string is refused on the field, naming the member.
 - Two members that resolve to the same dimension, one given by name and one by id, are refused on the field, naming both, when their values differ. When the values are equal the two members are one stamp entry, and nothing is refused (explicit over silent, Q85c).
-- Validation runs on every write path that already validates a configuration: the configuration service and editor, the API, a boot profile entry (in preflight, before any write), and a GRIFT or seed import (`req-tap-cares-runconfig-validation`).
+- Validation runs on every write path that already validates a configuration: the configuration service and editor, the API, a boot profile entry (in preflight, before any write), and a GRIFT or seed import (`req-tap-cares-runconfig-validation`). For plugin seeds the omitted-field refusal follows the staged window in the rollout; every other check in this list applies to a seed from step 1.
 - Values are fixed strings: nothing in a value is expanded from the run, the account or the document.
 
 **Which components.** Every component kind whose runs write grid data through a GRIFT document: collectors, actions and receivers. An emitter writes no grid data of its own: its import, submit and reject entry points raise `ParallelImportRefused` (`tap_cares/run_context.py:145-153`), and the `tap_cares.emitter` role writes only core's own bookkeeping (`tap_cares/emission.py:255`, `:668`). Its configuration still carries the field, and a non-empty value is refused, naming the reason (ACID 9).
@@ -719,7 +720,7 @@ The component's code does not apply the stamp and cannot skip it.
 
 **Ownership.** A stamped key is written by the run's batch, so under nested FLIP rule 12 it is owned by the run's source. With the write identity amendment (part B of the same ruling, a separate spec), that source is the configuration.
 
-- **A key dropped from the stamp:** the configuration's next run writes records without it. A format "1" `nodes` or `edges` write removes the absent keys its source owns, so the label comes off.
+- **A key dropped from the stamp:** the configuration's next run writes records without it. A format "1" `nodes` or `edges` write removes the keys its source owns that the component does not send, so the label comes off. A key the component itself supplies stays, because removing the stamp does not make it absent.
 - **A key changed in value:** the next run's write changes the value and keeps the owner.
 - **An `updates` record:** keeps absent keys, as for any key it does not carry.
 
@@ -727,7 +728,7 @@ The component's code does not apply the stamp and cannot skip it.
 
 1. *Existing configurations.* The migration that adds the field sets `{}` on each stored configuration created by a user or seeded from a boot-profile entry. The migration lists each configuration it sets, by id and name, in its output. Nothing else is inferred.
 2. *Staged, for plugin seeds* (George, verbatim: "staged rollout, send it to atc2"). This follows the shape Q329a used for edge definitions.
-   - **Step 1.** Tap accepts the field. A seed that omits it still loads, and its configuration is recorded and listed as **undeclared**. Undeclared is a state of its own: it is never read as `{}`, and an undeclared configuration stamps nothing.
+   - **Step 1.** Tap accepts the field. A seed that omits it still loads, and its configuration is recorded and listed as **undeclared**. Undeclared is a state of its own: it is never read as `{}`, and an undeclared configuration stamps nothing. Step 1 is breaking for existing boot-profile entries, which item 3 below requires to carry the field from this release. **Operator note:** before upgrading, add `stamp_dimensions: {}` to each existing boot-profile entry. A profile that omits it fails preflight on upgrade, before any write.
    - **Step 2.** Every plugin's seed declares the field, through the plugin housekeeping epic (tap#1760).
    - **Step 3.** Tap requires the field. A seed without it is refused. **This is the breaking step**, taken in a later release, and it is not part of this spec's first release.
 3. *Required from step 1.* The field is required on user-created configurations, the editor, the API and boot-profile entries from step 1 of the seed rollout. A boot-profile entry without the field is refused in preflight, before any write. Only plugin seeds get the staged window, and only from step 3 of that window is a plugin seed without the field refused.
@@ -743,12 +744,60 @@ The component's code does not apply the stamp and cannot skip it.
 | req-tap-cares-runconfig-stamp-dimensions-4 | The Configuration Wins | Proposed | A record whose envelope carries a stamped key with a different value lands with the configuration's value. The batch event records the component's replaced value with its key. Nothing is refused. | Owner decision (configuration wins) |
 | req-tap-cares-runconfig-stamp-dimensions-5 | Not Stamped: References, Removals, The Batch Node | Proposed | A reference that only resolves an entity, a removal, and the batch node itself carry no stamp member after the run. | Owner decision (batch node) |
 | req-tap-cares-runconfig-stamp-dimensions-6 | Recorded On The Batch | Proposed | Every batch a run writes holds the applied stamp in its `run_configuration` metadata as `stamp_dimensions`. A document that sets `run_configuration` is refused as a reserved key. | `req-tap-cares-runconfig-traceability` |
-| req-tap-cares-runconfig-stamp-dimensions-7 | A Dropped Key Comes Off | Proposed | After a key is removed from a configuration's stamp, the configuration's next format "1" `nodes` or `edges` write removes that key from the entities it writes, because the configuration's source owns it. A key another configuration or a user owns stays. | Needs part B (write identity) and nested FLIP rule 12 (tap#2067); built after tap#1173 step 2 |
+| req-tap-cares-runconfig-stamp-dimensions-7 | A Dropped Key Comes Off | Proposed | After a key is removed from a configuration's stamp, the configuration's next format "1" `nodes` or `edges` write removes that key from the entities it writes, when the component does not send that key, because the configuration's source owns it. A key the component supplies stays, and so does a key another configuration or a user owns. | Needs part B (write identity) and nested FLIP rule 12 (tap#2067); built after tap#1173 step 2 |
 | req-tap-cares-runconfig-stamp-dimensions-8 | Fixed Values | Proposed | A value containing text that looks like a template (for example `${account}`) is stored and stamped exactly as written. | Owner decision (fixed strings) |
 | req-tap-cares-runconfig-stamp-dimensions-9 | Emitters Stamp Nothing | Proposed | An emitter's configuration with a non-empty `stamp_dimensions` is refused on the field, naming the reason. The emitter's import, submit and reject entry points raise `ParallelImportRefused` (`tap_cares/run_context.py:145-153`), and the `tap_cares.emitter` role's writes are core's own bookkeeping only (`tap_cares/emission.py:255`, `:668`). | `tap_cares/run_context.py`; `tap_cares/emission.py` |
 | req-tap-cares-runconfig-stamp-dimensions-10 | Existing Configurations Migrated Explicitly | Proposed | The migration that adds the field sets `{}` on each stored configuration that was created by a user or seeded from a boot-profile entry, and lists each one by id and name. A configuration seeded from a plugin's seed gets its value from that seed, or is recorded as undeclared during the staged window. | Rollout; boot-profile entries require the field from step 1 |
 
 ---
+
+## Reconcile Authority And Budget
+
+RID: `req-tap-cares-runconfig-reconcile`
+
+Status: `Proposed`
+
+#### Status Details
+
+Proposed. Decided by the owner on 2026-12-28, as relayed by atc2. A run retires what it no longer observes only when the collector and the configuration that runs it both allow it, and the budget that bounds its probing is set per configuration, with no default. The decisions:
+
+- Authority needs both switches on. The collector's switch is the master: it stays on the `Collector` node (`req-tap-cares-collector-model-12`), and turning it off disarms every configuration of that collector. The configuration's switch is per configuration.
+- The budget is per configuration and is required. It is the most candidates one run hands to falsifiers; candidates beyond it are recorded as undetermined for budget. Each grid and each configuration sets it. Core supplies no value.
+- The budget chain on the collector is removed. The `Collector`'s `reconcile_budget` field stays in the model and is no longer read.
+- No repeat probing. Confirmation stays as `req-grid-reconcile-hysteresis` defines it. The breaker stays in backlog (`req-grid-reconcile-breaker`).
+
+The owner confirmed the breaking shape on 2026-12-28: the budget is required from the first release on user-created configurations, the editor, the API and boot profiles. The build follows this spec's PR, in its own PR.
+
+#### Implementation
+
+**Authority.** `RunConfiguration` gains `reconcile_authority`, a boolean that defaults to false. A run retires candidates only when `Collector.reconcile_authority` and the configuration's `reconcile_authority` are both true. Otherwise the run stays additive-only and records each candidate as not judged. The run's lifecycle batch names the switch that was off as `reconcile.authority_off`: `collector`, `configuration`, or `none` when both are on.
+
+**Budget.** `RunConfiguration` gains `reconcile_budget`, an integer of at least 0, with no default. It is required on every collector configuration. An omitted value is refused on the field, and nothing is written. The run reads the budget from its configuration only. The fallback chain in `_reconcile_config` (`tap_cares/services/__init__.py`), which reads the collector node, then the class's `RECONCILE_BUDGET_DEFAULT`, then 100, is removed. The `Collector` field `reconcile_budget` stays on the model and is not read. Removing it is a later cleanup.
+
+**Carried into the run.** The run carries both values into its lifecycle batch when it opens, as it does today. The verb reads them from the batch and takes no authority or budget argument (`req-grid-reconcile-verb`).
+
+**Rollout.** The same shape as the stamp dimensions rollout (`req-tap-cares-runconfig-stamp-dimensions`).
+
+1. *Existing configurations.* The migration that adds the fields sets `reconcile_authority` to false and `reconcile_budget` to 0 on each stored configuration. It lists each configuration it sets, by id and name. This matches what those configurations do today, where the collector switch is off and the budget defaults to 0 for some collectors.
+2. *Staged, for plugin seeds.*
+   - **Step 1.** Tap accepts both fields. A seed that omits them still loads, and its configuration is recorded as **undeclared**. An undeclared configuration runs with authority off, so it never retires, and no budget is read from it or defaulted.
+   - **Step 2.** Every plugin's seed declares both fields, through the plugin housekeeping epic (tap#1760).
+   - **Step 3.** Tap requires both fields. A seed without them is refused. **This is the breaking step**, taken in a later release, and it is not part of this spec's first release.
+3. *Required from step 1.* Both fields are required on user-created configurations, the editor, the API and boot-profile entries from step 1 of the seed rollout. A boot-profile entry without them is refused in preflight, before any write. **Operator note:** before upgrading, add `reconcile_authority: false` and `reconcile_budget: 0` to each existing boot-profile entry. A profile that omits them fails preflight on upgrade, before any write.
+4. `RunConfiguration`'s `MODEL_VERSION` rises with its `apply_version` migration (the version-raise rule, tap#1717).
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-runconfig-reconcile-1 | Both Switches Required For Retirement | Proposed | A run retires a candidate only when the collector's and the configuration's `reconcile_authority` are both true. When either is false the run records every candidate as not judged, and the lifecycle batch names the switch that was off in `reconcile.authority_off`. | Owner decision 2026-12-28 |
+| req-tap-cares-runconfig-reconcile-2 | Budget Required, No Default | Proposed | A collector configuration without `reconcile_budget` is refused on the field, on every write path, and nothing is written. No value is filled in. | Owner decision 2026-12-28; breaking shape confirmed by the owner |
+| req-tap-cares-runconfig-reconcile-3 | Budget From The Configuration Only | Proposed | A run's budget is the configuration's `reconcile_budget`. The collector's `reconcile_budget`, the class's `RECONCILE_BUDGET_DEFAULT` and the value 100 are never read. A test sets the collector to one value and the configuration to another and sees the configuration's value used. | Removes the chain in `tap_cares/services/__init__.py` |
+| req-tap-cares-runconfig-reconcile-4 | Collector Field Kept And Unread | Proposed | The `Collector` model keeps `reconcile_budget`, and no code path reads it. | Removal is a later cleanup |
+| req-tap-cares-runconfig-reconcile-5 | Migration Lists Each Configuration | Proposed | The migration sets `reconcile_authority` false and `reconcile_budget` 0 on each stored configuration, and its output lists each one by id and name. | Rollout item 1 |
+| req-tap-cares-runconfig-reconcile-6 | Seeds Staged, Then Required | Proposed | During steps 1 and 2 a plugin seed without the fields loads as undeclared and runs with authority off. From step 3 a seed without them is refused. User configurations, the editor, the API and boot-profile entries require them from step 1. | Rollout item 2 and 3 |
+| req-tap-cares-runconfig-reconcile-7 | No Repeat Probing | Proposed | A run probes each candidate at most once within the budget. No second probe of the same candidate is made to confirm an answer. | Confirmation is `req-grid-reconcile-hysteresis`; the breaker stays in backlog |
+| req-tap-cares-runconfig-reconcile-8 | Falsifiers Get The Run's Configuration | Proposed | The run's `FalsifyContext.extra` carries its configuration: the configuration id, and its `secret_ref` and settings. A falsifier probes with the same credential and account as the run, without walking batch to job to configuration. | Requested by the anchore plugin, via atc2. `FalsifyContext` is `tap_grid/falsifiers.py:272`. |
 
 ## Deferred Configuration Work
 ----
@@ -765,7 +814,7 @@ Status: `Backlog`
 - **A collector-side analogue of emitter arming**, and options such as no self-approval (the person who edits a configuration may not arm it) (Issue# 1204 - tap).
 - **Per-configuration `SIDE_EFFECTS`** (Issue# 1371 - tap).
 - **Operations, in Issue# 1394 - tap** (owner ruling 2026-11-27): pausing or disabling a configuration; failure notifications; job retention; export and promotion of configurations made in the UI; a test-before-save self-test of a candidate configuration; the rolling-deploy schema-skew case, where old and new workers see different `CONFIG_SCHEMA_VERSION`s.
-- **Staying on Issue# 907 - tap**, out of this spec: edge authority; the actor or role a run executes as (Issue# 1204 - tap); dangling-edge and rejection policy; reconcile authority fields, which stay on `Collector` (`req-tap-cares-collector-model-12`); file-based operator settings.
+- **Staying on Issue# 907 - tap**, out of this spec: edge authority; the actor or role a run executes as (Issue# 1204 - tap); dangling-edge and rejection policy; the collector's reconcile switch, which stays on `Collector` (`req-tap-cares-collector-model-12`); the reconcile breaker and repeat probing, in backlog (`req-grid-reconcile-breaker`); file-based operator settings.
 
 ### Acceptance Criteria
 
