@@ -53,6 +53,10 @@
       "type": "boolean",
       "description": "The type is bookkeeping that only subsystem code writes (req-grid-edge-internal): the generic edge verbs and GRIFT import refuse it, and GRIFT export leaves it out. Defaults to false."
     },
+    "at_most_one_live_per_source": {
+      "type": "boolean",
+      "description": "A source may hold at most one live edge of this type (req-grid-edge-one-live-per-source). Absent means undeclared, which step 1 of the rollout accepts and logs."
+    },
     "version": {
       "type": "integer",
       "minimum": 1,

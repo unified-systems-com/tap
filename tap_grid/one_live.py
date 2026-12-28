@@ -1,0 +1,112 @@
+"""At most one live edge per source (req-grid-edge-one-live-per-source, tap_grid/specs/spec-grid-edge.md).
+
+The write pipeline's count and refusal for every edge type that declares ``at_most_one_live_per_source``
+true. It is a registered pre-commit consistency check (`tap_grid.batch_consistency`), so it runs in the
+same phase as every other cross-row invariant: after every operation has landed, before commit, inside
+the batch transaction, and it rolls the whole batch back on failure.
+
+Order matters. For each (type, source) pair the batch touched, the check first claims the identity-lock
+key ``one-live:<type>:<source>`` (`claim_identity_keys`, READ COMMITTED, so two writers of one source
+serialise), and only then counts the live edges. The count therefore sees everything the previous holder
+committed.
+
+Live means ``spine_deleted_at`` is empty, the database's copy of ``Entity.deleted_at``. A tombstone never
+occupies the slot (-5).
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+
+from tap_grid.batch_consistency import ConsistencyFailure, TouchedEntities, register_batch_check
+from tap_grid.constraints import is_one_live_per_source, true_one_live_types, undeclared_one_live_types
+from tap_grid.identity_lock import claim_identity_keys
+
+logger = logging.getLogger(__name__)
+
+CHECK_NAME = "tap_grid.one_live_per_source"
+VIOLATION_CODE = "edge_one_live_per_source_violated"
+
+
+def one_live_key(edge_type: str, source_id: uuid.UUID | str) -> str:
+    """The identity-lock key that serialises writers of one (type, source) pair."""
+    return f"one-live:{edge_type}:{source_id}"
+
+
+def check_one_live_per_source(touched: TouchedEntities) -> list[ConsistencyFailure]:
+    """Refuse the batch if any touched (declared-true type, source) pair leaves two live edges."""
+    from tap_grid.models import Edge
+
+    pairs: dict[tuple[str, uuid.UUID], list[uuid.UUID]] = {}
+    for edge_id, (edge_type, source_id, _target_id) in touched.edges.items():
+        if is_one_live_per_source(edge_type):
+            pairs.setdefault((edge_type, source_id), []).append(edge_id)
+    if not pairs:
+        return []
+
+    failures: list[ConsistencyFailure] = []
+    for (edge_type, source_id), edge_ids in sorted(pairs.items(), key=lambda item: (item[0][0], str(item[0][1]))):
+        # The claim comes before the count, inside the batch transaction (READ COMMITTED).
+        claim_identity_keys([one_live_key(edge_type, source_id)])
+        live = sorted(
+            str(pk)
+            for pk in Edge.objects.filter(
+                from_entity_id=source_id,
+                edge_type=edge_type,
+                spine_deleted_at__isnull=True,
+            ).values_list("pk", flat=True)
+        )
+        if len(live) > 1:
+            failures.append(
+                ConsistencyFailure(
+                    entity_id=sorted(edge_ids, key=str)[0],
+                    code=VIOLATION_CODE,
+                    message=(
+                        f"edge type {edge_type} allows one live edge per source, and source {source_id} "
+                        f"would hold {len(live)}: {', '.join(live)}"
+                    ),
+                )
+            )
+    return failures
+
+
+def report_one_live_at_boot() -> dict[str, object]:
+    """Log, never refuse: the undeclared types and the sources holding more than one live edge of a
+    true type (req-grid-edge-one-live-per-source-1 and -7). Read-only; returns what it logged."""
+    from django.db.models import Count
+
+    from tap_grid.models import Edge
+
+    undeclared = undeclared_one_live_types()
+    if undeclared:
+        logger.warning(
+            "one-live-per-source: %d edge type(s) omit at_most_one_live_per_source (undeclared): %s",
+            len(undeclared),
+            ", ".join(undeclared),
+        )
+
+    duplicates: list[dict[str, object]] = []
+    true_types = true_one_live_types()
+    if true_types:
+        rows = (
+            Edge.objects.filter(edge_type__in=true_types, spine_deleted_at__isnull=True)
+            .values("edge_type", "from_entity_id")
+            .annotate(n=Count("pk"))
+            .filter(n__gt=1)
+        )
+        for row in rows:
+            duplicates.append({"edge_type": row["edge_type"], "source": str(row["from_entity_id"]), "count": row["n"]})
+        for dup in duplicates:
+            logger.warning(
+                "one-live-per-source: source %s holds %s live %s edges; its next write is refused until one is retired",
+                dup["source"],
+                dup["count"],
+                dup["edge_type"],
+            )
+    return {"undeclared": undeclared, "duplicates": duplicates}
+
+
+def register() -> None:
+    """Attach the check to the batch consistency phase. Called once from TapCoreConfig.ready()."""
+    register_batch_check(CHECK_NAME, check_one_live_per_source)

@@ -26,6 +26,8 @@ def register_edge_types_from_list(edge_types: list[dict[str, Any]]) -> None:
     from tap_grid.constraints import (
         register_edge_default_dimensions,
         register_edge_internal_only,
+        register_edge_one_live_undeclared,
+        register_edge_one_live_per_source,
         register_edge_property_schema,
         register_edge_type_constraints,
     )
@@ -48,6 +50,11 @@ def register_edge_types_from_list(edge_types: list[dict[str, Any]]) -> None:
             register_edge_default_dimensions(slug, et["default_dimensions"])
         if et.get("internal_only"):
             register_edge_internal_only(slug)
+
+        if "at_most_one_live_per_source" in et:
+            register_edge_one_live_per_source(slug, bool(et["at_most_one_live_per_source"]))
+        else:
+            register_edge_one_live_undeclared(slug)
 
         if "identity" in et:
             register_edge_identity(slug, et["identity"], property_schema=et.get("property_schema"))
@@ -75,7 +82,7 @@ class TapPluginConfig(AppConfig):
     name respectively) so they don't need to be declared here.  Explicit class
     attributes still take precedence if you need to override them.
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-django@036206fef0e7/e1bd119e9973 (derivation) — every
+    TAP-IMPLEMENTS: req-tap-plugin-arch-django@036206fef0e7/e42df417754a (derivation) — every
         TAP plugin is a Django app built on this base config; the plugin contract IS
         this class's surface.
     """
@@ -199,6 +206,8 @@ class TapPluginConfig(AppConfig):
         from tap_grid.constraints import (
             register_edge_default_dimensions,
             register_edge_internal_only,
+            register_edge_one_live_undeclared,
+            register_edge_one_live_per_source,
             register_edge_property_schema,
             register_edge_type_constraints,
         )
@@ -225,6 +234,11 @@ class TapPluginConfig(AppConfig):
 
             if edge.internal_only:
                 register_edge_internal_only(edge.slug)
+
+            if edge.at_most_one_live_per_source is not None:
+                register_edge_one_live_per_source(edge.slug, edge.at_most_one_live_per_source)
+            else:
+                register_edge_one_live_undeclared(edge.slug)
 
             if edge.event_time is not None:
                 from tap_grid.event_time import register_edge_event_time

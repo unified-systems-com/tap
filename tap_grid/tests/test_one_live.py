@@ -1,0 +1,192 @@
+"""At most one live edge per source (step 1 of the rollout), tap_grid/specs/spec-grid-edge.md.
+
+The count runs in the batch consistency phase, inside the transaction, after the claim. These tests
+drive it through ``write_batch``, the same path GRIFT and the verbs use.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+from tap_auth.actors import COLLECTOR, get_builtin_actor
+from tap_grid.batch_consistency import registered_batch_checks
+from tap_grid.caller_context import CallerContext
+from tap_grid.constraints import (
+    _ONE_LIVE_PER_SOURCE,
+    _ONE_LIVE_UNDECLARED,
+    is_one_live_per_source,
+    register_edge_one_live_per_source,
+    register_edge_one_live_undeclared,
+    true_one_live_types,
+    undeclared_one_live_types,
+)
+from tap_grid.models import Edge, Entity
+from tap_grid.one_live import CHECK_NAME, VIOLATION_CODE
+from tap_grid.service_types import WriteOperation
+from tap_grid.services import create_node, write_batch
+
+pytestmark = pytest.mark.django_db
+
+TYPE = "ONE_LIVE_TEST"
+
+DECLARED = pytest.mark.spec("req-grid-edge-one-live-per-source-1")
+REFUSED = pytest.mark.spec("req-grid-edge-one-live-per-source-2")
+MOVE = pytest.mark.spec("req-grid-edge-one-live-per-source-4")
+TOMBSTONE = pytest.mark.spec("req-grid-edge-one-live-per-source-5")
+TYPE_CHANGE = pytest.mark.spec("req-grid-edge-one-live-per-source-6")
+ENDPOINTS = pytest.mark.spec("req-grid-edge-one-live-per-source-4")
+
+
+@pytest.fixture
+def registry() -> Iterator[None]:
+    """Declare TYPE true for the test and restore the registry afterwards."""
+    before_true, before_undeclared = dict(_ONE_LIVE_PER_SOURCE), set(_ONE_LIVE_UNDECLARED)
+    register_edge_one_live_per_source(TYPE, True)
+    yield
+    _ONE_LIVE_PER_SOURCE.clear()
+    _ONE_LIVE_PER_SOURCE.update(before_true)
+    _ONE_LIVE_UNDECLARED.clear()
+    _ONE_LIVE_UNDECLARED.update(before_undeclared)
+
+
+def _program() -> CallerContext:
+    return CallerContext(user=get_builtin_actor(COLLECTOR))
+
+
+def _node(name: str) -> Entity:
+    made = create_node("grid_fixtures__node", {"name": name, "description": ""}, caller_context=_program())
+    assert made.success, made.errors
+    assert made.entity_id is not None
+    return Entity.objects.get(pk=made.entity_id)
+
+
+def _create(source: Entity, target: Entity, edge_type: str = TYPE) -> WriteOperation:
+    return WriteOperation(
+        verb="create_edge",
+        from_target=str(source.id),
+        to_target=str(target.id),
+        edge_type=edge_type,
+        payload={"properties": {}},
+    )
+
+
+def _write(ops: list[WriteOperation], name: str = "one-live") -> Any:
+    return write_batch(ops, caller_context=_program(), batch_name=name, batch_description=f"{name} test")
+
+
+def _codes(result: Any) -> list[str]:
+    """Each error's code and detail: a batch consistency failure carries its own code as the detail."""
+    errors = [e for r in result.results for e in r.errors]
+    return [str(e.code) for e in errors] + [str(e.detail) for e in errors if getattr(e, "detail", None)] + [
+        str(e.field) for e in errors if getattr(e, "field", None)
+    ]
+
+
+def _live_count(source: Entity, edge_type: str = TYPE) -> int:
+    return Edge.objects.filter(from_entity=source, edge_type=edge_type, spine_deleted_at__isnull=True).count()
+
+
+@DECLARED
+class TestDeclaration:
+    def test_the_check_is_registered_at_ready(self) -> None:
+        assert CHECK_NAME in registered_batch_checks()
+
+    def test_true_is_read_and_false_and_undeclared_are_not(self) -> None:
+        register_edge_one_live_per_source("ONE_LIVE_TRUE_X", True)
+        register_edge_one_live_per_source("ONE_LIVE_FALSE_X", False)
+        register_edge_one_live_undeclared("ONE_LIVE_UNDECL_X")
+        try:
+            assert is_one_live_per_source("ONE_LIVE_TRUE_X")
+            assert not is_one_live_per_source("ONE_LIVE_FALSE_X")
+            assert not is_one_live_per_source("ONE_LIVE_UNDECL_X")
+            assert "ONE_LIVE_UNDECL_X" in undeclared_one_live_types()
+            assert "ONE_LIVE_TRUE_X" in true_one_live_types()
+        finally:
+            for t in ("ONE_LIVE_TRUE_X", "ONE_LIVE_FALSE_X", "ONE_LIVE_UNDECL_X"):
+                _ONE_LIVE_PER_SOURCE.pop(t, None)
+                _ONE_LIVE_UNDECLARED.discard(t)
+
+
+@DECLARED
+@REFUSED
+def test_a_second_live_pointer_from_one_source_is_refused(registry: None) -> None:
+    source, first, second = _node("s"), _node("a"), _node("b")
+    assert _write([_create(source, first)]).success
+    result = _write([_create(source, second)], name="second")
+    assert not result.success
+    assert any(VIOLATION_CODE in code for code in _codes(result)), _codes(result)
+    assert _live_count(source) == 1
+
+
+@MOVE
+def test_a_move_retires_and_creates_in_one_batch(registry: None) -> None:
+    source, first, second = _node("s"), _node("a"), _node("b")
+    assert _write([_create(source, first)]).success
+    old = Edge.objects.get(from_entity=source, edge_type=TYPE, spine_deleted_at__isnull=True)
+    retire = WriteOperation(verb="delete_edge", target=str(old.entity_id), payload={}, reason="operator")
+    result = _write([retire, _create(source, second)], name="move")
+    assert result.success, _codes(result)
+    assert _live_count(source) == 1
+
+
+@TOMBSTONE
+def test_a_tombstoned_edge_does_not_occupy_the_slot(registry: None) -> None:
+    source, first, second = _node("s"), _node("a"), _node("b")
+    assert _write([_create(source, first)]).success
+    old = Edge.objects.get(from_entity=source, edge_type=TYPE, spine_deleted_at__isnull=True)
+    assert _write([WriteOperation(verb="delete_edge", target=str(old.entity_id), payload={}, reason="operator")], name="retire").success
+    assert _write([_create(source, second)], name="again").success
+    assert _live_count(source) == 1
+
+
+def test_undeclared_and_false_types_are_not_counted() -> None:
+    source, first, second = _node("s"), _node("a"), _node("b")
+    register_edge_one_live_undeclared("ONE_LIVE_UNDECLARED_T")
+    try:
+        assert _write([_create(source, first, "ONE_LIVE_UNDECLARED_T")]).success
+        assert _write([_create(source, second, "ONE_LIVE_UNDECLARED_T")], name="again").success
+        assert _live_count(source, "ONE_LIVE_UNDECLARED_T") == 2
+    finally:
+        _ONE_LIVE_UNDECLARED.discard("ONE_LIVE_UNDECLARED_T")
+
+
+@ENDPOINTS
+def test_an_endpoint_key_on_patch_is_refused(registry: None) -> None:
+    """Endpoints do not change (spec 'Endpoints do not change'): a patch naming one writes nothing."""
+    source, other, target = _node("s"), _node("o"), _node("t")
+    assert _write([_create(source, target)]).success
+    edge = Edge.objects.get(from_entity=source, edge_type=TYPE, spine_deleted_at__isnull=True)
+    op = WriteOperation(
+        verb="patch_edge",
+        target=str(edge.entity_id),
+        payload={"properties": {}, "from_entity": str(other.id)},
+    )
+    result = _write([op], name="endpoint")
+    assert not result.success
+    assert "validation_error" in _codes(result), _codes(result)
+    edge.refresh_from_db()
+    assert edge.from_entity_id == source.pk
+
+
+@TYPE_CHANGE
+def test_an_edge_type_change_is_refused_today(registry: None) -> None:
+    """`_impl.py:1066-1068` refuses an edge_type change; the count is not the guard for it."""
+    source, target = _node("s"), _node("t")
+    assert _write([_create(source, target)]).success
+    edge = Edge.objects.get(from_entity=source, edge_type=TYPE, spine_deleted_at__isnull=True)
+    op = WriteOperation(verb="patch_edge", target=str(edge.entity_id), payload={"properties": {}, "edge_type": "OTHER"})
+    result = _write([op], name="type")
+    assert not result.success
+    edge.refresh_from_db()
+    assert edge.edge_type == TYPE
+
+
+def test_the_uuid_helper_is_stable() -> None:
+    from tap_grid.one_live import one_live_key
+
+    u = uuid.UUID("12345678-1234-5678-1234-567812345678")
+    assert one_live_key("T", u) == f"one-live:T:{u}"
