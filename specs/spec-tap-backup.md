@@ -359,8 +359,11 @@ at `tap/schemas/backup-manifest.schema.json` with a description on every field.
   ([`spec-grid-keystone.md`](../tap_grid/specs/spec-grid-keystone.md)), oldest first, with its name and
   description, so a reader can tell what an archive is without loading it. The keystones are read
   inside the dump's snapshot, like the row counts.
-  The database facts (Postgres versions, extensions, migration heads, row counts, keystones) are null
-  in an archive that holds no database (`--only files`), and `instance.unknown` says why. The block
+  Under `--only files` with the file store, the same facts are read in one `REPEATABLE READ`
+  transaction with no dump, the read the file store is checked against, and
+  `acquisition.facts_read_at` records its time (`instance.postgres.pg_dump` is null: no `pg_dump`
+  runs). They are null only when the database is not read at all (`--only files --skip file-store`),
+  and `instance.unknown` says why. The block
   also holds what the installation volume records about this installation's start
   (`instance.installation`, [`req-tap-backup-installation`](#installation-volume)) and the secret
   inventory's counts by form (`instance.secrets`, [`req-tap-backup-secrets`](#secrets)).
@@ -660,6 +663,15 @@ inventory is rewritten when it gains a version, so the tool copies each object b
 inventory first, then exactly the version directories that inventory names. It then validates every
 copied object with the store's own check. Objects the snapshot does not refer to are recorded in the
 manifest as `after_snapshot` and kept.
+
+The copy is taken from each object's newest complete version: a version directory enters the store
+whole, its own inventory already written, so the highest version whose inventory pair reads cleanly
+names exactly the versions to copy, and that pair becomes the copy's root inventory. Nothing is
+opened through a link: a link anywhere in the store refuses `create`, naming it. The archive's
+`files/` holds the store root's `ocfl/` tree, so the copy is itself a store root the store's own check
+can read. The backup tool holds the store read-only ([`spec-tap-file-store.md`](spec-tap-file-store.md),
+`req-tap-files-gateway-5`): it never writes to the live store, and it finds the root through the
+settings-free `tap_files/root.py`, because it runs without Django settings.
 
 #### Acceptance Criteria
 
@@ -1040,9 +1052,11 @@ Status: `Proposed`
 3. When the database is `included`: `pg_restore --list` succeeds on `db/tap.dump`.
 
 An archive taken with `--only files` has no dump. It passes `verify` on steps 1 and 2, and the output
-says the database was not in it. Under `--only files`, `db_snapshot_at` is null; the grid id, the
-keystones and the migration heads are read in one `REPEATABLE READ` transaction and recorded with
-that read's time. `verify --restore` and restore prepare `--as-restore` refuse an archive without a
+says the database was not in it. Under `--only files`, `db_snapshot_at` is null; when the file store
+is taken, the keystones, the migration heads and the file entities are read in one `REPEATABLE READ`
+transaction, through the same read the dump's snapshot uses, and recorded with that read's time as
+`facts_read_at`. A database that cannot be reached then refuses `create`, naming `--skip file-store`
+as the way to take the other file components without it. `verify --restore` and restore prepare `--as-restore` refuse an archive without a
 database, naming the omission.
 
 All reading goes through the checked reader ([`req-tap-backup-safe-read`](#safe-archive-reading)). An encrypted archive is

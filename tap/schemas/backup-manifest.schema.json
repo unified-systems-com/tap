@@ -199,6 +199,14 @@
           ],
           "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
         },
+        "facts_read_at": {
+          "description": "--only files with the file store: when the database's facts and file references were read, in one REPEATABLE READ transaction with no dump (UTC). Null otherwise; db_snapshot_at stays null under --only files. Absent in archives taken before phase 2b.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+        },
         "finished_at": {
           "description": "When the capture finished, before the archive was sealed (UTC).",
           "type": "string",
@@ -303,7 +311,7 @@
           }
         },
         "postgres": {
-          "description": "Postgres versions. Null when the database is not in the archive (--only files).",
+          "description": "Postgres versions. Null when the database was not read (--only files with --skip file-store).",
           "type": [
             "object",
             "null"
@@ -319,13 +327,16 @@
               "type": "string"
             },
             "pg_dump": {
-              "description": "The pg_dump client's version line.",
-              "type": "string"
+              "description": "The pg_dump client's version line; null under --only files, which runs no pg_dump.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           }
         },
         "extensions": {
-          "description": "Installed Postgres extensions and their versions. Null when the database is not in the archive (--only files).",
+          "description": "Installed Postgres extensions and their versions. Null when the database was not read (--only files with --skip file-store).",
           "type": [
             "object",
             "null"
@@ -336,7 +347,7 @@
           }
         },
         "migrations": {
-          "description": "The latest applied migration per Django app, read inside the dump's snapshot. Null when the database is not in the archive (--only files).",
+          "description": "The latest applied migration per Django app, read inside the dump's snapshot. Null when the database was not read (--only files with --skip file-store).",
           "type": [
             "object",
             "null"
@@ -347,7 +358,7 @@
           }
         },
         "tables": {
-          "description": "Every table (schema.table), with its row count inside the dump's snapshot. Null when the database is not in the archive (--only files).",
+          "description": "Every table (schema.table), with its row count inside the dump's snapshot. Null when the database was not read (--only files with --skip file-store).",
           "type": [
             "object",
             "null"
@@ -380,7 +391,7 @@
           ]
         },
         "keystones": {
-          "description": "Every keystone, oldest first, read inside the dump's snapshot. Null when the database is not in the archive (--only files).",
+          "description": "Every keystone, oldest first, read inside the dump's snapshot. Null when the database was not read (--only files with --skip file-store).",
           "type": [
             "array",
             "null"
@@ -948,7 +959,11 @@
               "additionalProperties": false,
               "required": [
                 "state",
-                "members"
+                "members",
+                "scanned",
+                "objects",
+                "referenced",
+                "after_snapshot"
               ],
               "properties": {
                 "state": {
@@ -962,6 +977,29 @@
                   "items": {
                     "description": "An archive member path.",
                     "type": "string"
+                  }
+                },
+                "scanned": {
+                  "description": "Object contents are not pattern-scanned; only member names are checked for secret-store files.",
+                  "const": "names-only"
+                },
+                "objects": {
+                  "description": "How many objects the archived store holds.",
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "referenced": {
+                  "description": "How many file entities the database read refers to; every one resolves to an archived object whose version digest matches.",
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "after_snapshot": {
+                  "description": "Objects in the archived store that no file entity in the database read refers to: written after it, kept.",
+                  "type": "array",
+                  "items": {
+                    "description": "An object identifier (urn:uuid:).",
+                    "type": "string",
+                    "pattern": "^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                   }
                 }
               }

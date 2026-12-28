@@ -15,7 +15,7 @@ from tap_files.store.local import LocalBackend
 def get_store() -> LocalBackend:
     """The store's backend, or :class:`FileStoreNotEnabled` when no root is configured.
 
-    TAP-IMPLEMENTS: req-tap-files-root@5d8973c4f0c3/4d9645409e81 (derivation) — enabled exactly when the
+    TAP-IMPLEMENTS: req-tap-files-root@84548d5b517a/4d9645409e81 (derivation) — enabled exactly when the
         setting is set; unset raises one clear error and touches no path.
     """
     root = configured_root()

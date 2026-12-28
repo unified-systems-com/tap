@@ -74,6 +74,9 @@ Current groups (authoritative list is the code — `grep -rn "TAP-KNOWN-DUPE("`)
 - `TAP-KNOWN-DUPE(secrets-root)` — the two canonical `TAP_SECRETS_ROOT` lookups
   (`tap/settings.py` inside Django, `tap/secrets_root.py` outside), owned by
   `req-tap-cares-secrets-root-resolution` in `tap_cares/specs/spec-tap-cares-secrets.md`.
+- `TAP-KNOWN-DUPE(files-root)` — the two `TAP_FILES_ROOT` reads (`tap/settings.py` inside Django,
+  `tap_files/root.py` outside, for the backup tool, which runs without settings), owned by
+  `req-tap-files-root` in `specs/spec-tap-file-store.md` (owner ruling Q344a, 2026-12-28).
 - `TAP-KNOWN-DUPE(admin-role)` — the two spellings of the `tap_admin` role name
   (`tap_auth/roles.py` `ADMIN_ROLE` in Django, `tap_auth/boot.py` `_ADMIN_ROLE` at
   settings time, where the role registry cannot be imported), owned by

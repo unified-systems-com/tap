@@ -1633,3 +1633,275 @@ def test_a_directory_that_cannot_be_read_stops_the_backup(
             _create_files(tmp_path, environ, monkeypatch)
     finally:
         sealed.chmod(0o700)
+
+
+# =============================================================================
+# Phase 2b: the file store (req-tap-backup-file-store) and the files-only database read
+# =============================================================================
+
+
+def _live_store(root: Path, *bodies: bytes) -> tuple[Any, list[dict[str, Any]]]:
+    """A live store with one object per body; returns it and a database reference to each object."""
+    import io
+    import uuid
+
+    from tap_files.store.layout import urn
+    from tap_files.store.local import LocalBackend
+
+    root.mkdir(parents=True)
+    live = LocalBackend(root)
+    live.initialise()
+    refs = []
+    for body in bodies:
+        entity = str(uuid.uuid4())
+        live.create(urn(entity), "report.txt", io.BytesIO(body), "test")
+        refs.append({"entity_id": entity, "version": 1, "sha256": hashlib.sha256(body).hexdigest()})
+    return live, refs
+
+
+@pytest.mark.spec("req-tap-backup-file-store-1")
+@pytest.mark.spec("req-tap-backup-file-store-3")
+def test_the_store_is_copied_checked_and_resolved(tmp_path: Path) -> None:
+    import io
+
+    from tap_files.store.layout import urn
+    from tap_files.store.local import LocalBackend
+
+    live, refs = _live_store(tmp_path / "store", b"first", b"second")
+    later = "urn:uuid:" + "0" * 8 + "-0000-4000-8000-" + "0" * 12
+    live.create(later, "later.txt", io.BytesIO(b"written after the read"), "test")
+    copy = backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs)
+    assert copy.objects == 3 and copy.referenced == 2
+    assert copy.after_snapshot == [later]
+    copied = LocalBackend(tmp_path / "files")
+    for ref in refs:
+        assert copied.verify(urn(ref["entity_id"]), deep=True).ok
+    assert all(m.startswith("files/ocfl/") for m in copy.members)
+    assert "files/ocfl/0=ocfl_1.1" in copy.members
+    assert all((tmp_path / m).is_file() for m in copy.members)
+
+
+@pytest.mark.spec("req-tap-backup-file-store-1")
+def test_a_referenced_object_missing_from_the_store_refuses(tmp_path: Path) -> None:
+    _live, refs = _live_store(tmp_path / "store", b"kept")
+    missing = {"entity_id": "11111111-1111-4111-8111-111111111111", "version": 1, "sha256": "0" * 64}
+    with pytest.raises(backup.BackupError, match="11111111-1111-4111-8111-111111111111 has no object"):
+        backup.copy_file_store(tmp_path / "store", tmp_path / "files", [*refs, missing])
+
+
+@pytest.mark.spec("req-tap-backup-file-store-1")
+def test_a_reference_whose_digest_differs_refuses(tmp_path: Path) -> None:
+    _live, refs = _live_store(tmp_path / "store", b"kept")
+    with pytest.raises(backup.BackupError, match="does not resolve to its recorded digest"):
+        backup.copy_file_store(tmp_path / "store", tmp_path / "files", [{**refs[0], "sha256": "f" * 64}])
+    with pytest.raises(backup.BackupError, match="does not resolve to its recorded digest"):
+        backup.copy_file_store(tmp_path / "store", tmp_path / "files2", [{**refs[0], "version": 2}])
+
+
+@pytest.mark.spec("req-tap-backup-file-store-2")
+def test_a_version_arriving_during_the_copy_leaves_one_consistent_set(tmp_path: Path) -> None:
+    """A version directory present but not yet committed (no root inventory names it) is not copied."""
+    import io
+    import shutil as sh
+
+    from tap_files.store.layout import object_path, urn
+    from tap_files.store.local import LocalBackend
+
+    live, refs = _live_store(tmp_path / "store", b"v1 body")
+    identifier = urn(refs[0]["entity_id"])
+    live.add_version(identifier, 1, "report.txt", io.BytesIO(b"v2 body"), "test")
+    objdir = live.ocfl / object_path(identifier)
+    # Roll the root pair back to v1's while v2's directory stays: a writer between moving the version in
+    # and replacing the root inventory. Then make v2's own inventory unreadable, as if mid-write.
+    for name in ("inventory.json", "inventory.json.sha256"):
+        sh.copy(objdir / "v1" / name, objdir / name)
+    (objdir / "v2" / "inventory.json.sha256").unlink()
+    copy = backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs)
+    copied = LocalBackend(tmp_path / "files")
+    assert copied.verify(identifier, deep=True).ok
+    assert not any("/v2/" in m for m in copy.members)
+
+
+@pytest.mark.spec("req-tap-backup-file-store-2")
+def test_a_committed_later_version_is_copied_whole(tmp_path: Path) -> None:
+    import io
+
+    from tap_files.store.layout import urn
+    from tap_files.store.local import LocalBackend
+
+    live, refs = _live_store(tmp_path / "store", b"v1 body")
+    identifier = urn(refs[0]["entity_id"])
+    live.add_version(identifier, 1, "report.txt", io.BytesIO(b"v2 body"), "test")
+    copy = backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs)
+    assert LocalBackend(tmp_path / "files").verify(identifier, deep=True).ok
+    assert any("/v2/" in m for m in copy.members) and copy.after_snapshot == []
+
+
+@pytest.mark.spec("req-tap-backup-secrets-8")
+def test_a_secret_store_name_in_the_store_refuses(tmp_path: Path) -> None:
+    from tap_files.store.layout import object_path, urn
+
+    live, refs = _live_store(tmp_path / "store", b"body")
+    content = live.ocfl / object_path(urn(refs[0]["entity_id"])) / "v1" / "content"
+    (content / "stray.secret.json").write_text("{}")
+    with pytest.raises(backup.BackupError, match=r"stray\.secret\.json has a secret-store file name"):
+        backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs)
+
+
+def test_a_link_in_the_store_refuses(tmp_path: Path) -> None:
+    from tap_files.store.layout import object_path, urn
+
+    live, refs = _live_store(tmp_path / "store", b"body")
+    content = live.ocfl / object_path(urn(refs[0]["entity_id"])) / "v1" / "content"
+    secret = tmp_path / "outside.key"
+    secret.write_text("not for the archive")
+    (content / "pointer").symlink_to(secret)
+    with pytest.raises(backup.Refused, match="is a link"):
+        backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs)
+
+
+def test_a_linked_object_directory_refuses(tmp_path: Path) -> None:
+    from tap_files.store.layout import object_path, urn
+
+    live, refs = _live_store(tmp_path / "store", b"body")
+    objdir = live.ocfl / object_path(urn(refs[0]["entity_id"]))
+    moved = tmp_path / "elsewhere"
+    objdir.rename(moved)
+    objdir.symlink_to(moved, target_is_directory=True)
+    with pytest.raises((backup.Refused, backup.BackupError)):
+        backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs)
+
+
+def test_no_store_and_no_references_is_none_exists(tmp_path: Path) -> None:
+    assert backup.copy_file_store(None, tmp_path / "files", []).none_exists
+    assert backup.copy_file_store(tmp_path / "empty", tmp_path / "files", []).none_exists
+
+
+@pytest.mark.spec("req-tap-backup-file-store-1")
+def test_references_with_no_store_refuse(tmp_path: Path) -> None:
+    ref = {"entity_id": "11111111-1111-4111-8111-111111111111", "version": 1, "sha256": "0" * 64}
+    with pytest.raises(backup.BackupError, match="refers to 1 file"):
+        backup.copy_file_store(None, tmp_path / "files", [ref])
+
+
+#: The backend's methods the backup may call (Q344b): it reads the store and checks its copy, nothing else.
+_READ_ONLY_CALLS = {"identifiers", "verify"}
+
+
+def test_backup_never_calls_a_write_method_of_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Q344b: statically, every method backup.py calls on a LocalBackend is a read; and at run time a
+    copy succeeds with every write method of the backend replaced by one that fails."""
+    import ast
+
+    from tap_files.store.local import LocalBackend
+
+    tree = ast.parse(Path(backup.__file__).read_text(encoding="utf-8"))
+    bound: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            func = node.value.func
+            if isinstance(func, ast.Name) and func.id == "LocalBackend":
+                bound.update(t.id for t in node.targets if isinstance(t, ast.Name))
+    called = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in bound:
+            called.add(node.attr)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Call):
+            func = node.value.func
+            if isinstance(func, ast.Name) and func.id == "LocalBackend":
+                called.add(node.attr)
+    assert bound and called, "the scan found no LocalBackend use; it must be looking at the wrong thing"
+    methods = {name for name in vars(LocalBackend) if callable(getattr(LocalBackend, name))}
+    assert called & methods <= _READ_ONLY_CALLS, sorted(called & methods)
+
+    _live, refs = _live_store(tmp_path / "store", b"body")
+    reads = _READ_ONLY_CALLS | {"__init__", "_object_dir", "_refuse_links", "_linked", "_read_pair", "_hash",
+                                "_ancestors_through_ocfl"}
+
+    def refuse(name: str) -> Any:
+        def fail(*_a: Any, **_k: Any) -> Any:
+            raise AssertionError(f"backup called LocalBackend.{name}")
+
+        return fail
+
+    for name in methods - reads:
+        if not name.startswith("__"):
+            monkeypatch.setattr(LocalBackend, name, refuse(name))
+    assert backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs).referenced == 1
+
+
+@pytest.mark.spec("req-tap-backup-consistency-1")
+def test_both_roads_read_the_database_through_one_function(
+    django_db_blocker: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    real = backup._read_facts
+
+    def recorded(cur: Any, **kwargs: Any) -> Any:
+        calls.append("read")
+        return real(cur, **kwargs)
+
+    monkeypatch.setattr(backup, "_read_facts", recorded)
+    with django_db_blocker.unblock():
+        dumped = backup.capture_database(
+            _test_database_url(), tmp_path / "tap.dump", exclude_history=False, exclude_transient=False
+        )
+        read = backup.read_database(_test_database_url())
+    assert calls == ["read", "read"]
+    assert read.migrations == dumped.migrations and read.keystones == dumped.keystones
+    assert read.toc == "" and read.client_version == ""
+
+
+def test_files_only_with_the_database_down_names_the_way_out() -> None:
+    with pytest.raises(backup.BackupError) as caught:
+        backup.read_database("postgresql://nobody@127.0.0.1:1/none?connect_timeout=2")
+    assert "cannot connect to the database" in str(caught.value)
+    assert "--skip file-store" in str(caught.value)
+
+
+@pytest.mark.spec("req-tap-backup-forensic-default-5")
+@pytest.mark.spec("req-tap-backup-consistency-1")
+@pytest.mark.spec("req-tap-backup-secrets-8")
+def test_only_files_takes_the_store_and_records_the_read(
+    django_db_blocker: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _live, _refs = _live_store(tmp_path / "store", b"unreferenced in the test database")
+    # core_dev reaches the test database with the environment's own URL; the scene's operator record would
+    # build it from the fixture volume's canary password.
+    environ = _environ(TAP_FILES_ROOT=str(tmp_path / "store"))
+    (tmp_path / "logs").mkdir()
+    monkeypatch.setattr(backup, "LOGS_DIR", tmp_path / "logs")
+    monkeypatch.delenv("TAP_SECRETS_ROOT", raising=False)
+    with django_db_blocker.unblock():
+        args = backup.build_parser().parse_args(
+            ["create", *DECLARED, "--only", "files", "--skip", "plugin-data", "--skip", "local-plugins",
+             "--output", str(tmp_path / "out")]
+        )  # fmt: skip
+        archive = backup.create(backup.plan_create(args, environ), environ, ["test"], print_=lambda _l: None)
+    members = _members(archive)
+    manifest = json.loads(members[backup.MANIFEST])
+    store = manifest["contents"]["file-store"]
+    assert store["state"] == "included" and store["scanned"] == "names-only"
+    assert store["objects"] == 1 and store["referenced"] == 0 and len(store["after_snapshot"]) == 1
+    assert all(m in members for m in store["members"])
+    acquisition, instance = manifest["acquisition"], manifest["instance"]
+    assert acquisition["db_snapshot_at"] is None and acquisition["facts_read_at"]
+    assert instance["migrations"] and instance["keystones"] is not None
+    assert instance["postgres"]["pg_dump"] is None
+    for name in ("postgres", "extensions", "migrations", "tables", "keystones"):
+        assert name not in instance["unknown"]
+    assert not backup.verify(archive, expected_digest=None).database_included
+
+
+@pytest.mark.spec("req-tap-backup-file-store-1")
+def test_a_corrupt_object_fails_the_stores_check_and_refuses(tmp_path: Path) -> None:
+    from tap_files.store.layout import object_path, urn
+
+    live, refs = _live_store(tmp_path / "store", b"original bytes")
+    content = live.ocfl / object_path(urn(refs[0]["entity_id"])) / "v1" / "content"
+    stored = next(content.iterdir())
+    stored.chmod(0o640)
+    stored.write_bytes(b"rotted bytes!!")
+    stored.chmod(0o440)
+    with pytest.raises(backup.BackupError, match="fails the store's check: .*does not match its digest"):
+        backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs)

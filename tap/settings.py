@@ -368,7 +368,9 @@ TAP_PLUGIN_DATA_ROOT = os.environ.get("TAP_PLUGIN_DATA_ROOT") or ""
 # File store root (specs/spec-tap-file-store.md, req-tap-files-root). NO default, for the same reason
 # as the plugin data root: unset or empty means the file store is not enabled and every store
 # operation raises FileStoreNotEnabled; set means the operator provided a volume, and boot's mount
-# gate then requires it to be usable. Read here and nowhere else (guard: files-root-resolution).
+# gate then requires it to be usable. Read here and in tap_files/root.py (guard: files-root-resolution).
+# TAP-KNOWN-DUPE(files-root): the settings-free partner lookup is tap_files/root.py, for callers that
+# run without settings (python -m tap.backup). Editing this line means putting eyes on the partner.
 TAP_FILES_ROOT = os.environ.get("TAP_FILES_ROOT") or ""
 # The store's backend. "local" (an OCFL 1.1 storage root on the local filesystem) is the only
 # accepted value in this release (req-tap-files-interface-3).
