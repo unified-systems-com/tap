@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import contextvars
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import Any, cast
 
 from tap_grid.exceptions import CodedServiceValidationError
 
@@ -55,7 +55,7 @@ class SourcelessWriteRefused(CodedServiceValidationError):
         )
 
 
-def tracked_fields(model_cls: type) -> frozenset[str]:
+def tracked_fields(model_cls: Any) -> frozenset[str]:
     """The object fields of ``model_cls`` tracked per key.
 
     An edge's ``properties`` always is (rule 2). A node model lists its own (rule 1); a name that is
@@ -183,7 +183,7 @@ def identities(batch_ids: Iterable[str], *, writing_batch: str | None) -> dict[s
     unread = {canonical for canonical in wanted.values() if canonical is not None and canonical not in held}
     if unread:
         # A FLIP entry is the batch's entity id, the id every batch pointer names.
-        for entity_id, identity in Batch.objects.filter(entity_id__in=unread).values_list(
+        for entity_id, identity in Batch.objects.filter(entity_id__in=unread).values_list(  # type: ignore[misc]  # django-stubs reads Batch's manager as BaseModel's
             "entity_id", "write_identity"
         ):
             held[str(entity_id)] = identity
@@ -239,7 +239,7 @@ def owned_view(
     if not absent:
         return out
     known = identities(
-        (entry_batch(entries[key]) for key in absent if key in entries and entry_batch(entries[key])),
+        (batch for key in absent if key in entries and (batch := entry_batch(entries[key]))),
         writing_batch=writing_batch,
     )
     for key in absent:
@@ -333,8 +333,9 @@ def _confirmed_yielded(
     ]
     if not candidates:
         return frozenset()
-    known = identities((entry_batch(entries[key]) for key in candidates), writing_batch=batch_id)
-    return frozenset(key for key in candidates if not same_source(known.get(entry_batch(entries[key])), writer))
+    named = {key: entry_batch(entries[key]) for key in candidates}
+    known = identities((batch for batch in named.values() if batch), writing_batch=batch_id)
+    return frozenset(key for key in candidates if not same_source(known.get(named[key] or ""), writer))
 
 
 # --- The dimensions map (rule 12) -------------------------------------------------------------
@@ -421,11 +422,11 @@ def kept_dimensions(
         model = get_model_class(entity_type)
     except KeyError:
         return dict(settled)
-    flip_map = model.all_objects.filter(entity_id=entity_id).values_list("flip_map", flat=True).first()
+    flip_map = cast(Any, model).all_objects.filter(entity_id=entity_id).values_list("flip_map", flat=True).first()
     entries = key_entries(flip_map, SPINE_DIMENSIONS, None)
     writer = identities([batch_id], writing_batch=batch_id).get(batch_id) if batch_id else None
     known = identities(
-        (entry_batch(entries[key]) for key in candidates if key in entries and entry_batch(entries[key])),
+        (batch for key in candidates if key in entries and (batch := entry_batch(entries[key]))),
         writing_batch=batch_id,
     )
     out = dict(settled)

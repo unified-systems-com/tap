@@ -73,6 +73,11 @@ BELOW_PIPELINE_WRITERS: dict[str, str] = {
         "the re-derive pass that brings a spine row's event time in step with its model's declaration; "
         "no typed value changes, so it writes no version and no history, and records a maintenance event"
     ),
+    "flip_cutover": (
+        "the one-time FLIP cutover pass that gives every key existing before per-key ownership the FLIP "
+        "migration owner: it writes a typed row's `flip_map` and nothing else, so no value, version or "
+        "history changes, and it records a maintenance event per row (req-grid-flip-nested rule 12)"
+    ),
     "version_migration": (
         "the adapter that carries a type's stored rows to its next version inside a migration: it moves the "
         "revision, names its batch as the last to change the row and re-derives the grid's own spine values, "
@@ -85,6 +90,9 @@ BELOW_PIPELINE_WRITERS: dict[str, str] = {
 # can create a row is allowed only where ``ROW_INSERT`` is listed; a queryset update is checked
 # against its keyword arguments; a delete writes no fields. No writer may change ``entity_type``.
 ROW_INSERT = "<insert>"
+# Any typed row (a node type's or an edge's, never a batch's): a write table key for a writer that may
+# write one named field on every registered type, whose model labels no table here could list.
+TYPED_ROW = "<typed row>"
 # The spine fields a BaseModel save keeps in step on its own Entity row (`BaseModel.save`).
 _SPINE_SYNC_FIELDS = frozenset({"updated_at", "version", "name"})
 BELOW_PIPELINE_WRITES: dict[str, dict[tuple[str, str], frozenset[str]]] = {
@@ -107,6 +115,7 @@ BELOW_PIPELINE_WRITES: dict[str, dict[tuple[str, str], frozenset[str]]] = {
         # The three event columns, and `dimensions` for the `tap.time` dimension the kind is stamped as.
         ("queryset update", "tap_grid.Entity"): frozenset({"event_start", "event_end", "event_precision", "dimensions"})
     },
+    "flip_cutover": {("queryset update", TYPED_ROW): frozenset({"flip_map"})},
     "version_migration": {
         # The revision and its time, the batch that last changed the row, and the name and event
         # time the grid derives from a typed row. Not the observation pointers, the collection
@@ -163,6 +172,7 @@ def _writer_gates() -> dict[str, frozenset[str]]:
         # scheduler); test_write_guard checks each name here is a registered capability.
         "scheduler_cursor": frozenset({"cares.run_scheduler", "cares.toggle_schedules", "cares.schedule_emitters"}),
         "event_time_rederive": frozenset({caps.WRITE_CAPABILITY}),
+        "flip_cutover": frozenset({caps.WRITE_CAPABILITY}),
         "version_migration": frozenset({caps.WRITE_CAPABILITY}),
     }
 
@@ -393,6 +403,8 @@ def _writer_permits(
     if not _writer_gates()[writer].intersection(_open_gates.get()):
         return False
     allowed_fields = BELOW_PIPELINE_WRITES[writer].get((operation, model_label))
+    if allowed_fields is None and _is_typed_row(model_label):
+        allowed_fields = BELOW_PIPELINE_WRITES[writer].get((operation, TYPED_ROW))
     if allowed_fields is None:
         return False
     if not _fields_permitted(operation, allowed_fields, fields, may_insert, may_update):
@@ -402,6 +414,19 @@ def _writer_permits(
         return True
     # A writer held to some entity types must be able to show the rows are of those types.
     return row_types is not None and set(row_types()) <= allowed_types
+
+
+def _is_typed_row(model_label: str) -> bool:
+    """True iff the label names a registered typed row: a node type's or an edge's model, not a batch's."""
+    from django.apps import apps
+
+    from tap_grid.models import BaseModel, Batch
+
+    try:
+        model = apps.get_model(model_label)
+    except (LookupError, ValueError):
+        return False
+    return issubclass(model, BaseModel) and not issubclass(model, Batch)
 
 
 def _fields_permitted(

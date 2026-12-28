@@ -9,6 +9,8 @@ the default then becomes false, so every batch opened from here on is marked as 
 cutover. No code reads or rewrites a row.
 """
 
+from typing import Any
+
 from django.db import migrations, models
 
 from tap.migration_transforms import Transform
@@ -19,7 +21,7 @@ HELP = (
 )
 
 
-def _field(default: bool) -> models.BooleanField:
+def _field(default: bool) -> Any:
     return models.BooleanField(default=default, editable=False, help_text=HELP)
 
 

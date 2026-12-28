@@ -24,7 +24,7 @@ _CFG = "01a2bdec-0000-7000-8000-00000000c0f1"
 _CFG2 = "01a2bdec-0000-7000-8000-00000000c0f2"
 
 
-def collector_scope(key: str, configuration: str = _CFG):  # type: ignore[no-untyped-def]
+def collector_scope(key: str, configuration: str = _CFG):
     return run_write_scope(RUN_COLLECTOR, key, configuration)
 
 RECORDED = pytest.mark.spec("req-grift-yield-13")

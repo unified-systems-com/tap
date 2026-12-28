@@ -2095,7 +2095,7 @@ class BaseModel(models.Model):
             if spine_intent and settled_dims != stored_dims:
                 # The envelope's map is settled here, in the write that stamps its entries and under
                 # the row lock the pipeline holds, so the map and its per-key entries move together
-                # (req-grid-import-grift "Spine Sync For Replaced Entities"; req-grid-flip-nested
+                # (req-grid-import-grift-batch "Spine Sync For Replaced Entities"; req-grid-flip-nested
                 # rule 12). It already carries the grid-derived keys worked out above.
                 spine_updates["dimensions"] = settled_dims
                 event_updates["dimensions"] = settled_dims

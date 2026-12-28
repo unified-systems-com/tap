@@ -327,4 +327,4 @@ def route_configuration_id(api_label: str) -> uuid.UUID | None:
             f"route /api/{api_label}/ has more than one live run configuration, so a reception cannot name the one "
             "it writes under; remove all but one CONFIGURES edge to its Receiver (req-grift-yield rule 1, Q375)"
         )
-    return cast("uuid.UUID", ids[0]) if ids else None
+    return ids[0] if ids else None

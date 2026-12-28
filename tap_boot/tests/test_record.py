@@ -66,6 +66,7 @@ def test_success_run_writes_validating_record(tmp_path, monkeypatch):
         "files",
         "spine_columns",
         "auth",
+        "flip_cutover",
         "grid_infra",
         "core_vocabulary",
         "population",

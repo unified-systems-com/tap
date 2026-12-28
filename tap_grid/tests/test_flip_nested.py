@@ -15,7 +15,7 @@ from __future__ import annotations
 import contextlib
 import uuid
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from tap_plugin.grid_fixtures.models.pg_node import PgNode
@@ -74,7 +74,7 @@ def _as(source: str | None) -> Iterator[None]:
 
 
 def _doc(batch_id: str, nodes: list[dict[str, Any]], edges: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    document = {
+    document: dict[str, Any] = {
         "metadata": {},
         "_reserved": {},
         "batches": [
@@ -118,7 +118,7 @@ def _refused(source: str | None, nodes: list[dict[str, Any]]) -> Any:
 
 
 def _row(entity_id: str) -> PgNode:
-    return PgNode.objects.get(entity_id=uuid.UUID(entity_id))
+    return cast(PgNode, PgNode.objects.get(entity_id=uuid.UUID(entity_id)))
 
 
 def _codes(result: Any) -> set[str]:
@@ -246,7 +246,7 @@ class TestEdgeProperties:
 @pytest.mark.django_db
 class TestDimensions:
     def _ids(self, nid: str) -> dict[str, Any]:
-        return Entity.objects.get(pk=uuid.UUID(nid)).dimensions
+        return dict(Entity.objects.get(pk=uuid.UUID(nid)).dimensions)
 
     @pytest.mark.spec("req-grid-flip-nested-14")
     def test_another_sources_dimension_survives(self, dims: dict[str, str]) -> None:
@@ -346,7 +346,7 @@ def _sourceless_batch() -> str:
     # is set to the one a write with no run and no user records (test_write_identity pins that).
     batch = create_batch(source="flipnest.sourceless")
     with unguarded_write():
-        Batch.objects.filter(pk=batch.pk).update(write_identity={"kind": "none"})
+        Batch.objects.filter(pk=batch.pk).update(**{"write_identity": {"kind": "none"}})
     return str(batch.entity_id)
 
 

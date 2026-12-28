@@ -442,7 +442,7 @@ def write_batch(
             except CodedServiceValidationError as refused:
                 if refused.code == BATCH_IDENTITY_MISMATCH:
                     raise _JoinIdentityRefused(refused) from None
-                logger.exception("[fc60] Failed to ensure Batch entity for batch_id=%s", effective_batch_id)
+                logger.exception("[444b] Failed to ensure Batch entity for batch_id=%s", effective_batch_id)
             except Exception:
                 logger.exception("[fc60] Failed to ensure Batch entity for batch_id=%s", effective_batch_id)
 

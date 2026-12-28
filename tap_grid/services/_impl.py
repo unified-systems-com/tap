@@ -1159,7 +1159,7 @@ def _execute_write_pipeline(
 
         if op.verb == "create_edge":
             try:
-                _validate_edge_constraint(from_entity.entity_type, to_entity.entity_type, op.edge_type)  # type: ignore[union-attr]
+                _validate_edge_constraint(from_entity.entity_type, to_entity.entity_type, op.edge_type)  # type: ignore[union-attr, arg-type]
             except InvalidEdgeError as exc:
                 raise ServiceConstraintError(str(exc)) from exc
 
@@ -1659,8 +1659,8 @@ def _execute_write_pipeline(
             # by the nearest class mapped.
             errors=[
                 ServiceError(
-                    code=(exc.code if isinstance(exc, CodedServiceValidationError) else None)
-                    or next(code_map[klass] for klass in type(exc).__mro__ if klass in code_map),  # type: ignore[index]
+                    code=(exc.code if isinstance(exc, CodedServiceValidationError) else None)  # type: ignore[arg-type]
+                    or next(code_map[klass] for klass in type(exc).__mro__ if klass in code_map),
                     message=str(exc),
                 )
             ],

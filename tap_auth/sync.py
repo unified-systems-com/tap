@@ -105,9 +105,9 @@ _ACTOR_DESCRIPTIONS: dict[str, str] = {
     ),
     ACTOR_FLIP_MIGRATION: (
         "The FLIP migration owner: the one writer that owns a dimension or tracked-field key whose batch is "
-        "unknown or recorded no source, given to it by the migration that builds nested FLIP rule 12. No other "
+        "unknown or recorded no source, given to it by the one-time FLIP cutover pass that boot runs for nested FLIP rule 12. No other "
         "writer runs as it, so no writer's source matches it (req-grid-flip-nested rule 12, rule 13; Q368, "
-        "Q377). It opens that one migration batch and nothing else."
+        "Q377, Q387a). It opens that one cutover batch and nothing else."
     ),
     ACTOR_TEST: (
         "Test-only program actor (TAP_TEST_MODE): a tap_admin member used as the authorized actor "

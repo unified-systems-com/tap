@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/7888c34315dc (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/b3328864fd61 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/7888c34315dc (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@aac24bad42a4/b3328864fd61 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -289,6 +289,13 @@ def run_boot(
         # running needs the program actors; never fails the boot.
         _sweep_run_storage(say)
 
+        # The FLIP cutover, once per grid: every key that existed before per-key ownership gets the FLIP
+        # migration owner, before any write of this boot (req-grid-flip-nested rule 12, "Existing rows";
+        # owner ruling Q387a, 2026-12-28). After auth, which mints the owner; after migrate, which marks
+        # every batch it finds as opened before the cutover. A later boot finds its batch and runs nothing.
+        with rec.phase("flip_cutover"):
+            _phase_flip_cutover(say)
+
         with rec.phase("grid_infra"):
             _phase_grid_infra(say)
 
@@ -538,6 +545,24 @@ def _phase_grid_infra(say: Echo) -> None:
     )
     logger.info("[0075] boot grid-infra: search role %s granted SELECT on %d tables", search_role_name(), len(tables))
     say(f"Grid-infra phase: provisioned {search_role_name()} (SELECT on {len(tables)} tables).")
+
+
+def _phase_flip_cutover(say: Echo) -> None:
+    """FLIP cutover phase: give every key existing before per-key ownership the FLIP migration owner, once."""
+    from tap_auth.actors import FLIP_MIGRATION
+    from tap_grid.caller_context import CallerContext
+    from tap_grid.flip_cutover import run_flip_cutover
+
+    owner = get_builtin_actor(FLIP_MIGRATION)
+    with acting_as(owner):
+        report = run_flip_cutover(caller_context=CallerContext(user=owner))
+    if not report.ran:
+        say("FLIP cutover phase: already ran on this grid.")
+        return
+    say(
+        f"FLIP cutover phase: {report.keys} key(s) on {report.rows_changed} row(s) given to the FLIP "
+        f"migration owner (batch {report.batch_id})."
+    )
 
 
 def _phase_core_vocabulary(say: Echo) -> None:
