@@ -105,6 +105,31 @@ class TestCheckPin:
 
         assert check_pin(URL, "v1.0.0", COMMIT, runner=runner).state == TAG_NOT_OBSERVABLE
 
+    @pytest.mark.parametrize(
+        "result",
+        [
+            _answer("", 128, "fatal: unable to access 'https://forge.example/org/x/': Could not resolve host: forge.example"),
+            _answer("", 128, "fatal: remote error: could not resolve host: elsewhere.example"),
+            _answer("", 128, "ssh: connect to host forge.example port 22: Connection refused"),
+            _answer("", 128, "fatal: something git has never said before"),
+        ],
+        ids=["dns-is-an-answer-not-a-cache-entry", "forged-remote-error", "ssh-refusal", "unclassifiable"],
+    )
+    def test_a_failure_that_is_not_our_own_timeout_is_never_flagged_unreachable(self, result: _Answer) -> None:
+        """tap#2122 round 3: the cache is fed only by our own subprocess timing out. Every stderr is forge-writable
+        or ambiguous, so no stderr phrase flags a host; a refusal costs milliseconds per plugin instead."""
+        found = check_pin(URL, "v1.0.0", COMMIT, runner=result)
+        assert found.state == TAG_NOT_OBSERVABLE
+        assert found.unreachable is False
+
+    def test_a_timeout_is_flagged_unreachable(self) -> None:
+        def runner(args: list[str], env: dict[str, str], timeout: float) -> subprocess.CompletedProcess[str]:
+            raise subprocess.TimeoutExpired(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — constructs a result/exception object for a stub, runs nothing
+                args, timeout
+            )
+
+        assert check_pin(URL, "v1.0.0", COMMIT, runner=runner).unreachable is True
+
     def test_no_git_binary_is_not_observable(self) -> None:
         def runner(args: list[str], env: dict[str, str], timeout: float) -> subprocess.CompletedProcess[str]:
             raise FileNotFoundError("git")
