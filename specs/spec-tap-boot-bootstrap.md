@@ -137,6 +137,7 @@ them rather than invent.
   root-level file does **not** ship in the wheel and so cannot be fetched from an index or
   wheelhouse install. `req-boot-bootstrap-records-in-package` moves records *into* the
   package (`tap_plugin/<slug>/boot/`) so they ride the artifact.
+- **Relied on by `spec-tap-boot-offline.md`.** An offline record (`install.offline: true`) can satisfy a git install entry only by its pinned `commit` (`req-boot-bootstrap-install-commit-pin`): a tag-only pin is named by the offline preflight (`req-boot-offline-preflight`) as needing the forge, and the forge tag check is not attempted (`req-boot-offline-forge-check`).
 - **Sits under `spec-security-posture.md`.** The pointer is a **supply-chain root of trust** —
   the whole instance unrolls from it. The hash-floor / sigstore / TUF ladder
   (`req-boot-bootstrap-signing`) is the honest-risk register for that surface: cheap edge
