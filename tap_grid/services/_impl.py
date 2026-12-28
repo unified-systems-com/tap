@@ -178,6 +178,27 @@ def _apply_replace(instance: Any, payload: dict[str, Any], model_cls: type) -> N
                 pass
 
 
+def _confirm_yielded_entries(instance: Any, payload: dict[str, Any], op: Any, batch_id: str) -> list[dict[str, Any]]:
+    """Move the yielded entries an unchanged write confirms, rewriting `flip_map` alone (req-grift-yield rule 8).
+
+    No typed save, so no history row, no revision and no `updated_at`: the value did not change, only
+    who answers for it. Returns the moves, for the operation's observe event.
+    """
+    from tap_grid.flip_keys import confirming_transfers
+
+    if not batch_id or getattr(type(instance), "INTERNAL_ONLY", False):
+        return []
+    intent = op.spine_intent or {}
+    envelope = intent.get("envelope_dims") if isinstance(intent, dict) else None
+    flip_map, moves = confirming_transfers(
+        instance, payload, envelope.keys() if isinstance(envelope, dict) else None, str(batch_id)
+    )
+    if moves:
+        type(instance)._base_manager.filter(pk=instance.pk).update(flip_map=flip_map)  # TAP-WRITE-COV: rule 8 provenance-only write
+        instance.flip_map = flip_map
+    return moves
+
+
 def _carried_keys(instance: Any, payload: dict[str, Any]) -> dict[str, list[str]]:
     """The keys a keep-absent replace sent for each field tracked per key (req-grid-flip-nested rule 4).
 
@@ -1530,12 +1551,21 @@ def _execute_write_pipeline(
                         _spine_intent=op.spine_intent,
                     )
                 # A re-observed-unchanged operation does not save the typed row, so it writes
-                # no history row, no version and no FLIP entry, and leaves updated_at alone
-                # (req-grid-history-reobservation rule 3). The batch still records that it saw
-                # the object, as an `observe` event, which batch-scoped sweeps and
-                # reconciliation read beside create and update.
+                # no history row, no version, and leaves updated_at alone (req-grid-history-reobservation
+                # rule 3). It may still confirm yielded entries of another source, which then move to
+                # this batch: only `flip_map` is rewritten, on the row as locked for the write, and the
+                # observe event lists each move (req-grift-yield rules 7 and 8; owner ruling Q383a).
+                # The batch still records that it saw the object, as an `observe` event, which
+                # batch-scoped sweeps and reconciliation read beside create and update.
+                moves = _confirm_yielded_entries(instance, payload, op, batch_id) if unchanged else []
                 _record_provenance(
-                    op.verb, instance.entity, batch_id, user, observed_unchanged=unchanged, collected=collected
+                    op.verb,
+                    instance.entity,
+                    batch_id,
+                    user,
+                    {"flip_transfers": moves} if moves else None,
+                    observed_unchanged=unchanged,
+                    collected=collected,
                 )
                 if unchanged:
                     _stamp_observed(instance.entity, batch_id, collected)

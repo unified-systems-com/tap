@@ -417,3 +417,80 @@ def test_no_service_write_reaches_a_batch_that_recorded_no_source(tracked: None)
     assert refused.value.code == "batch_identity_mismatch"
     assert _row(nid).tags == {"a": 1}
 
+
+
+def _yield(entity_id: str, field: str, key: str) -> str:
+    """Rewrite one per-key entry in rule 10's yielded form, as the FLIP cutover pass writes the migration
+    owner's entries (owner ruling Q383a). Returns the batch the entry names."""
+    from tap_grid.write_guard import unguarded_write
+
+    row = _row(entity_id)
+    flip_map = dict(row.flip_map)
+    entries = dict(flip_map[field])
+    batch = str(entries[key])
+    entries[key] = {"batch": batch, "yielded": True}
+    flip_map[field] = entries
+    with unguarded_write():
+        PgNode.objects.filter(pk=row.pk).update(flip_map=flip_map)
+    return batch
+
+
+def _observe_metadata(batch_id: str, entity_id: str) -> Any:
+    from tap_grid.models import BatchEvent
+
+    event = BatchEvent.objects.get(batch__entity_id=batch_id, entity_id=entity_id, event_type="observe")
+    return event.metadata
+
+
+@pytest.mark.django_db
+class TestAConfirmingWriteTakesAYieldedEntry:
+    """req-grift-yield rules 7 and 8: a different source sending the same value takes a yielded entry,
+    in a provenance-only write. The FLIP cutover writes the migration owner's entries yielded, so a run
+    that reloads its data takes them back (owner ruling Q383a)."""
+
+    def test_a_different_source_takes_a_yielded_key_without_a_revision(self, tracked: None) -> None:
+        nid = str(uuid.uuid4())
+        _import("b", [_node(nid, {"tags": {"a": 1, "k": 2}})])
+        yielded = _yield(nid, "tags", "a")
+        before = _row(nid)
+        version, history = before.entity.version, before.history.count()
+
+        confirming = _import("a", [_node(nid, {"tags": {"a": 1, "k": 2}})])
+        row = _row(nid)
+        assert row.tags == {"a": 1, "k": 2}
+        assert row.flip_map["tags"]["a"] == confirming  # moved, and no longer yielded
+        assert row.flip_map["tags"]["k"] == before.flip_map["tags"]["k"]  # a plain entry never moves
+        assert (row.entity.version, row.history.count()) == (version, history)  # no revision, no history
+        assert _observe_metadata(confirming, nid)["flip_transfers"] == [
+            {"field": "tags", "key": "a", "from": {"batch": yielded, "yielded": True}, "to": confirming}
+        ]
+
+    def test_the_source_that_yielded_keeps_its_yielded_entry(self, tracked: None) -> None:
+        nid = str(uuid.uuid4())
+        _import("b", [_node(nid, {"tags": {"a": 1}})])
+        yielded = _yield(nid, "tags", "a")
+        _import("b", [_node(nid, {"tags": {"a": 1}})])
+        assert _row(nid).flip_map["tags"]["a"] == {"batch": yielded, "yielded": True}
+
+    def test_the_new_owner_drops_the_key_it_took_by_omitting_it(self, tracked: None) -> None:
+        nid = str(uuid.uuid4())
+        _import("b", [_node(nid, {"tags": {"a": 1}})])
+        _yield(nid, "tags", "a")
+        _import("a", [_node(nid, {"tags": {"a": 1}})])
+        _import("a", [_node(nid, {"tags": {}})])
+        row = _row(nid)
+        assert row.tags == {}
+        assert "a" not in row.flip_map["tags"]
+
+    def test_a_different_source_takes_a_yielded_dimension(self, dims: dict[str, str]) -> None:
+        nid = str(uuid.uuid4())
+        _import("b", [_node(nid, {}, dimensions={"flipnest.region": "eu"})])
+        [key] = list(_row(nid).flip_map["spine_dimensions"])
+        yielded = _yield(nid, "spine_dimensions", key)
+
+        confirming = _import("a", [_node(nid, {}, dimensions={"flipnest.region": "eu"})])
+        row = _row(nid)
+        assert row.flip_map["spine_dimensions"][key] == confirming
+        assert _observe_metadata(confirming, nid)["flip_transfers"] == [
+            {"field": "spine_dimensions", "key": key, "from": {"batch": yielded, "yielded": True}, "to": confirming}
+        ]

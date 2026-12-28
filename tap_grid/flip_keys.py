@@ -270,6 +270,8 @@ def stamp_keys(
     ``carried`` names the keys the writer sent, when it is known: a stored key the writer left
     out and that stayed (another source's, or one with no entry yet) is not the writer's, so it
     keeps what it had and is never stamped. With ``carried`` unknown, every key is treated as sent.
+    A yielded entry on an unchanged key the writer sent moves to ``batch_id`` when the writer is a
+    different source (``req-grift-yield`` rule 7).
     A writer with no source that would stamp or remove a key is refused (rule 13), before anything
     is returned.
     """
@@ -279,9 +281,15 @@ def stamp_keys(
     out: dict[str, Any] = {}
     sent = None if carried is None else frozenset(carried)
     stamped: list[str] = []
+    confirmed = _confirmed_yielded(entries, before, after or {}, sent, writer=writer, batch_id=batch_id)
     for key, value in (after or {}).items():
         unchanged = key in before and values_equal(before[key], value)
-        if unchanged and key in entries:
+        if unchanged and key in entries and key in confirmed:
+            # A different source sending the same value takes a yielded entry; the moved entry is not
+            # yielded (req-grift-yield rules 7 and 8). Entries the FLIP cutover gave the migration owner
+            # are written yielded, so a run that reloads its data takes them back (owner ruling Q383a).
+            out[key] = batch_id
+        elif unchanged and key in entries:
             out[key] = entries[key]
         elif unchanged and sent is not None and key not in sent:
             continue  # left out and kept: not this writer's key
@@ -292,6 +300,41 @@ def stamp_keys(
     if is_sourceless(writer) and (stamped or removed):
         raise SourcelessWriteRefused(where, [*stamped, *removed])
     return out
+
+
+
+def _confirmed_yielded(
+    entries: Mapping[str, Any],
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    sent: frozenset[str] | None,
+    *,
+    writer: Any,
+    batch_id: str,
+) -> frozenset[str]:
+    """The unchanged keys whose yielded entry this writer takes (``req-grift-yield`` rule 7).
+
+    A key the writer sent, with the value it already holds, whose entry was written yielded and
+    whose source is not the writer's. A writer with no source, or none known, takes nothing.
+    """
+    from tap_grid.write_classification import values_equal
+    from tap_grid.write_identity import same_source
+
+    if not isinstance(writer, Mapping) or is_sourceless(writer):
+        return frozenset()
+    candidates = [
+        key
+        for key, value in after.items()
+        if key in entries
+        and _yielded(entries[key])
+        and (sent is None or key in sent)
+        and key in before
+        and values_equal(before[key], value)
+    ]
+    if not candidates:
+        return frozenset()
+    known = identities((entry_batch(entries[key]) for key in candidates), writing_batch=batch_id)
+    return frozenset(key for key in candidates if not same_source(known.get(entry_batch(entries[key])), writer))
 
 
 # --- The dimensions map (rule 12) -------------------------------------------------------------
@@ -405,3 +448,52 @@ def unasserted_keys(entries: Mapping[str, Any], value: Any) -> frozenset[str]:
     if not isinstance(value, Mapping):
         return frozenset()
     return frozenset(key for key in value if key not in entries)
+
+
+# --- A confirming write that changed no value (req-grift-yield rule 8) ------------------------
+
+
+def confirming_transfers(
+    instance: Any,
+    sent_fields: Mapping[str, Any],
+    sent_dimensions: Iterable[str] | None,
+    batch_id: str,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The ``flip_map`` an unchanged write leaves when it confirms yielded entries, and the moves.
+
+    A write that changes no value still takes the yielded entries of the keys it sent from another
+    source (``req-grift-yield`` rule 7). Nothing else of the row changes, so the caller rewrites
+    ``flip_map`` alone: no typed save, no history row, no revision (rule 8). Each move is returned as
+    ``{"field", "key", "from", "to"}`` for the batch's observe event. Covers the fields tracked per
+    key and the dimensions map; a whole field's yielded entry comes only from the ``yield`` clause.
+
+    Args:
+        instance: The typed row as locked for the write.
+        sent_fields: The payload: each tracked field it names, with the value it sent.
+        sent_dimensions: The dimension keys the write's envelope carried, or ``None`` for none.
+        batch_id: The writing batch.
+    """
+    flip_map = dict(instance.flip_map) if isinstance(instance.flip_map, dict) else {}
+    writer = identities([batch_id], writing_batch=batch_id).get(batch_id)
+    moves: list[dict[str, Any]] = []
+
+    def take(field: str, stored: Mapping[str, Any], sent: Iterable[str]) -> None:
+        entries = key_entries(flip_map, field, stored)
+        keys = frozenset(sent)
+        taken = _confirmed_yielded(entries, stored, stored, keys, writer=writer, batch_id=batch_id)
+        if not taken:
+            return
+        moved = dict(entries)
+        for key in sorted(taken):
+            moves.append({"field": field, "key": key, "from": entries[key], "to": batch_id})
+            moved[key] = batch_id
+        flip_map[field] = moved
+
+    for field in sorted(tracked_fields(type(instance)) & set(sent_fields)):
+        stored = getattr(instance, field, None)
+        sent = sent_fields[field]
+        if isinstance(stored, Mapping) and isinstance(sent, Mapping):
+            take(field, stored, sent.keys())
+    if sent_dimensions is not None and not getattr(type(instance), "INTERNAL_ONLY", False):
+        take(SPINE_DIMENSIONS, ownable_dimensions(instance.entity.dimensions), sent_dimensions)
+    return flip_map, moves
