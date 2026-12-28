@@ -55,7 +55,7 @@ downloading or cloning anything. A plugin's own build code, such as a hatch buil
 plugin wrote it, and uv's `--offline` does not stop it from opening a connection. Pre-boot adds no
 in-process tripwire for that (owner ruling 2026-12-28, Q343c). It is caught instead by the CI lane,
 whose network has no route anywhere ([`req-boot-offline-ci-lane`](#proved-in-ci)), and the preflight
-names every entry that declares hatch build hooks.
+names every entry that declares hatch build hooks, as a warning (`req-boot-offline-preflight-7`).
 
 ## Requirements
 
@@ -201,11 +201,20 @@ What counts as satisfiable, by source:
 
 An entry that cannot be satisfied is named with what it needs and the fixes that would satisfy it:
 
-- A `git` entry not installed and not cached, or pinned by tag alone, needs the forge. A tag-only pin
-  is never satisfied, because it reinstalls on every boot until it pins a `commit` (tap#512,
-  [`req-boot-bootstrap-install-commit-pin`](spec-tap-boot-bootstrap.md#commit-pinned-install-entries)).
-  The fixes: install it ahead of time, pin a `commit`, or use a `wheelhouse` source. It is never
-  fetched (owner ruling 2026-12-28, Q342a).
+- A `git` entry not installed and not cached, or pinned by tag alone, needs the forge. It is never
+  fetched (owner ruling 2026-12-28, Q342a). The verdict gives the fix that fits the case:
+  - A commit-pinned entry that is not installed and not cached: install it ahead of time, or bring
+    the commit and its install closure into the uv cache, or use a `wheelhouse` source.
+  - A tag-only entry, other than a record's self entry: pin a `commit`, or use a `wheelhouse` source.
+    Installing it ahead of time does not help, because a tag-only pin is never satisfied: it
+    reinstalls on every boot until it pins a `commit` (tap#512,
+    [`req-boot-bootstrap-install-commit-pin`](spec-tap-boot-bootstrap.md#commit-pinned-install-entries)).
+  - A tag-only self entry of a record shipped inside a plugin: use a `wheelhouse` or `path` source
+    for it. Such an entry may omit `commit` by design, because the record cannot contain the commit
+    that contains it (owner ruling Q62, `req-boot-bootstrap-install-commit-pin`), so pinning one
+    cannot be the fix. Pre-boot cannot tell a self entry from any other, so the verdict names both
+    remedies for any tag-only entry. Handing the commit that stage-0 fetched the record from to the
+    self entry would close this case; that is not built.
 - An entry pre-boot would build in isolation needs the package index for its build backend whenever
   that backend is not in the uv cache. Pre-boot builds in isolation for any of these reasons: no usable
   `[project] name`, a build backend other than `hatchling.build`, hatch build hooks or target
@@ -223,16 +232,17 @@ example an offline dry run of the install each entry would perform.
 | --- | --- | :---: | --- | --- |
 | req-boot-offline-preflight-1 | All Named Before Any Install | Proposed | With the flag on and two entries that cannot be satisfied, pre-boot aborts naming both, and no install has run. | |
 | req-boot-offline-preflight-2 | Installed Git Entry Satisfied | Proposed | A git entry installed at its pinned commit passes the preflight with no forge contact. | Q342a |
-| req-boot-offline-preflight-3 | Cached Git Commit Satisfied | Proposed | A git entry not installed, whose pinned commit and whole install closure are in the uv cache, passes the preflight and installs with no forge or index contact; the same entry with one dependency or its build backend missing from the cache is named by the preflight, with the missing package. | Open with the owner (Q348) |
-| req-boot-offline-preflight-4 | Tag-Only Pin Named | Proposed | A git entry with no `commit` is named as needing the forge, with the three fixes. | |
+| req-boot-offline-preflight-3 | Cached Git Commit Satisfied | Proposed | A git entry not installed, whose pinned commit and whole install closure are in the uv cache, passes the preflight and installs with no forge or index contact; the same entry with one dependency or its build backend missing from the cache is named by the preflight, with the missing package. | Q348, ruled 2026-12-28 |
+| req-boot-offline-preflight-4 | Tag-Only Pin Named | Proposed | A git entry with no `commit` is named as needing the forge, with the fixes for a tag-only entry: pin a `commit` or use a `wheelhouse` source, and for a record's self entry, which may omit `commit` (Q62), a `wheelhouse` or `path` source. It does not offer installing ahead of time. | |
 | req-boot-offline-preflight-5 | Isolated Build Named | Proposed | An entry that would build in isolation and whose backend is not cached is named with its isolation reason. | |
 | req-boot-offline-preflight-6 | Flag Off Unchanged | Proposed | With the flag off, the preflight does not run and pre-boot behaves as today. | |
+| req-boot-offline-preflight-7 | Build Hooks Named | Proposed | With the flag on, every entry whose `pyproject.toml` declares hatch build hooks or target dependencies is named in the verdict as code that may make its own outside call. It is a warning, and it does not fail the preflight. | The in-process limit is Q343c; the CI lane is the catch |
 
 #### Status Details
 
-Open with the owner (Q348): whether a git commit already in the uv cache counts as "locally installed"
-under Q342a. Written as the recommendation, yes: installing it makes no outside call, which is the
-test Q341a set. If the owner rules no, `-3` changes to name such an entry as needing the forge.
+Ruled by the owner on 2026-12-28 (Q348, "348 yes"): a git entry whose pinned commit and whole install
+closure are in the host's uv cache counts as locally installed under Q342a. Installing it makes no
+outside call, which is the test Q341a set.
 
 ### No Outside Call, No Fallback
 ----
@@ -346,7 +356,7 @@ The same lane can later prove the product-image case,
 | req-boot-offline-ci-lane-2 | Boot Completes | Proposed | The lane goes red unless pre-boot completes, migrations run, the instance serves and every readiness probe reads ok. | |
 | req-boot-offline-ci-lane-3 | Catches A Regression | Proposed | Removing a plugin's cached dependency before the boot turns the lane red with the preflight's verdict naming it. | |
 | req-boot-offline-ci-lane-4 | No Attempt, Not Just No Failure | Proposed | The lane goes red if the boot log carries a forge tag-check WARNING (log site `[2e67]`) or an online-retry line (log site `[bfb6]`), so an outside call that fails and is ignored still fails the lane. | If either log site changes, this criterion's test changes with it |
-| req-boot-offline-ci-lane-5 | Something Is Installed | Proposed | The lane's record has at least one plugin entry that is not already satisfied, so the boot really installs from the uv cache or a wheelhouse rather than only checking what is present. | |
+| req-boot-offline-ci-lane-5 | Something Is Installed | Proposed | The lane's record has at least one `editable`, `path` or `git` entry that is not already satisfied and installs from the uv cache, so the boot exercises the install paths that carry the online retry and the forge contact. A record whose only installs are `wheelhouse` entries does not meet this, since those were already offline before this spec. | |
 
 ## Relationship To Other Specs
 
