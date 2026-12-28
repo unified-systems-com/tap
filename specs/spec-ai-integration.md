@@ -41,7 +41,7 @@ It has two faces, and they are deliberately held in one spec because they are on
 | req-ai-machine-legible | [Machine-Legible By Default](#machine-legible-by-default) | In Force | Structured routable signals + queryable metadata over human-only prose / code-reading |
 | req-ai-name-the-consumer | [Name The AI Consumer](#name-the-ai-consumer) | In Force | A surface/signal built for an AI names which AI monitors/acts and what it does |
 | req-ai-operable-procedures | [AI-Operable Procedures](#ai-operable-procedures) | In Force | Skills/runbooks as first-class AI-executable procedures; `/diagnose-failed-session-spawn` is the first instance |
-| req-ai-readonly-v0 | [Read-Only v0](#read-only-v0) | In Force | `tap_ai` reads/summarizes/suggests; never writes core graph state; future writes ride the service layer under a named actor |
+| req-ai-readonly-v0 | [Read-Only v0](#read-only-v0) | In Force | `tap_ai` reads/summarizes/suggests; never writes core graph state; future writes ride the service layer under a named actor. Amended 2026-12-28 (`-4`, Proposed): an agent's write goes through a registered write tool as the delegating human's act; nothing lifts until `req-tap-ai-write-tools` is built |
 | req-ai-roles | [AI Role Taxonomy](#ai-role-taxonomy) | Proposed | Internal / integrated / external assistants — named, not all built |
 | req-ai-surface | [The tap_ai Surface](#the-tap_ai-surface) | Proposed | The read-only graph-reasoning app: RAG/traversal, Claude-backed, capability-gated, actor-bound |
 | req-ai-first-integration | [First Integration — User-Simulating Guide](#first-integration--user-simulating-guide) | Proposed | The launch-ready demo wow: a read-only guide that walks the 20x story |
