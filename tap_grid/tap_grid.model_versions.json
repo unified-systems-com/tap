@@ -419,6 +419,141 @@
         },
         "fingerprint": "cca09dd96dfff183576e1ae09f9444d16b63291ced9e4e39010a3e8de452ded0",
         "version": 3
+      },
+      {
+        "definition": {
+          "constraints": [],
+          "edge_rules": {
+            "inbound": null,
+            "outbound": null
+          },
+          "event_time": {
+            "shape": "none"
+          },
+          "fields": {
+            "actor": {
+              "null": true,
+              "to": "tap_auth.user",
+              "type": "ForeignKey"
+            },
+            "closed_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "description": {
+              "null": false,
+              "type": "TextField"
+            },
+            "description_json": {
+              "null": true,
+              "type": "JSONField"
+            },
+            "error_message": {
+              "null": false,
+              "type": "TextField"
+            },
+            "id": {
+              "null": false,
+              "primary_key": true,
+              "type": "BigAutoField"
+            },
+            "metadata": {
+              "null": false,
+              "type": "JSONField"
+            },
+            "name": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "opened_before_cutover": {
+              "null": false,
+              "type": "BooleanField"
+            },
+            "source": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "started_at": {
+              "null": false,
+              "type": "DateTimeField"
+            },
+            "status": {
+              "choices": [
+                "closed",
+                "failed",
+                "open"
+              ],
+              "max_length": 20,
+              "null": false,
+              "type": "CharField"
+            },
+            "write_identity": {
+              "null": true,
+              "type": "JSONField"
+            }
+          },
+          "key": "keyless",
+          "service_schema": {
+            "create_required": [],
+            "fields": {
+              "description": {
+                "type": "string"
+              },
+              "description_json": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "object"
+                  }
+                ]
+              },
+              "metadata": {
+                "type": "object"
+              },
+              "name": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              }
+            },
+            "validation": {
+              "description_json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "data": {
+                          "type": "object"
+                        },
+                        "format": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "format",
+                        "data"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "validation": "jsonschema"
+              }
+            }
+          }
+        },
+        "fingerprint": "2e426bfdeb9aaf3f9b068a56d3002a3307085c40cf706cea9b79859941901535",
+        "version": 4
       }
     ],
     "dimension": [
