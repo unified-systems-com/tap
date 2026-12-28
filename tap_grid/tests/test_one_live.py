@@ -190,3 +190,27 @@ def test_the_uuid_helper_is_stable() -> None:
 
     u = uuid.UUID("12345678-1234-5678-1234-567812345678")
     assert one_live_key("T", u) == f"one-live:T:{u}"
+
+
+def test_boot_report_logs_existing_duplicates_and_never_refuses(caplog: pytest.LogCaptureFixture) -> None:
+    """Read-only boot report (req-grid-edge-one-live-per-source-7): a duplicate that already exists is
+    logged with its source and count; the report returns and nothing is refused or changed."""
+    import logging
+
+    from tap_grid.one_live import report_one_live_at_boot
+
+    dup_type = "ONE_LIVE_DUP_T"
+    source, first, second = _node("s"), _node("a"), _node("b")
+    register_edge_one_live_undeclared(dup_type)
+    try:
+        assert _write([_create(source, first, dup_type)]).success
+        assert _write([_create(source, second, dup_type)], name="dup").success
+        register_edge_one_live_per_source(dup_type, True)
+        with caplog.at_level(logging.WARNING, logger="tap_grid.one_live"):
+            report = report_one_live_at_boot()
+        assert {"edge_type": dup_type, "source": str(source.id), "count": 2} in report["duplicates"]
+        assert f"source {source.id} holds 2 live {dup_type} edges" in caplog.text
+        assert _live_count(source, dup_type) == 2  # nothing retired or refused
+    finally:
+        _ONE_LIVE_PER_SOURCE.pop(dup_type, None)
+        _ONE_LIVE_UNDECLARED.discard(dup_type)
