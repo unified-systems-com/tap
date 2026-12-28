@@ -954,27 +954,42 @@ _HASH_TUPLE: Final = re.compile(r"[0-9a-f]{3}")
 
 
 def _declared_storage_root() -> dict[str, Any]:
-    """What the store writes at its storage root, as a tree: a name maps to None for a file, or to the
-    tree under a directory. Taken from the store's own constants, so it cannot drift from initialise().
-    It writes no copy of the OCFL specification text there, so none is allowed."""
-    from tap_files.store import inventory as inv
-    from tap_files.store.layout import LAYOUT_EXTENSION
-    from tap_files.store.local import LAYOUT_FILE
+    """What the store writes at its storage root, as a tree: a name maps to the exact bytes of a file, or
+    to the tree under a directory. Built from :func:`tap_files.store.local.storage_root_files`, the one
+    description ``initialise`` writes from, so the two cannot drift. No OCFL specification text is written
+    there, so none is allowed."""
+    from tap_files.store.local import storage_root_files
 
-    return {
-        inv.STORAGE_ROOT_MARKER: None,
-        LAYOUT_FILE: None,
-        "extensions": {LAYOUT_EXTENSION: {"config.json": None}},
-    }
+    tree: dict[str, Any] = {}
+    for rel, body in storage_root_files().items():
+        *dirs, leaf = PurePosixPath(rel).parts
+        node = tree
+        for part in dirs:
+            node = node.setdefault(part, {})
+        node[leaf] = body
+    return tree
 
 
 def _copy_declared(
-    parent_fd: int, name: str, tree: dict[str, Any] | None, dst_dir: Path, member_prefix: str, members: list[str]
+    parent_fd: int, name: str, tree: dict[str, Any] | bytes, dst_dir: Path, member_prefix: str, members: list[str]
 ) -> None:
-    """Copy one declared storage-root entry; under a declared directory any undeclared name refuses."""
+    """Copy one declared storage-root entry. A file must hold exactly the bytes the store writes there: its
+    contents are not otherwise scanned, so anything else refuses. Under a declared directory any undeclared
+    name refuses."""
     member = f"{member_prefix}/{name}"
-    if tree is None:
-        _copy_file_at(parent_fd, name, dst_dir, member_prefix, members)
+    if isinstance(tree, bytes):
+        with _open_file_at(parent_fd, name, member) as source:
+            mode = stat.S_IMODE(os.fstat(source.fileno()).st_mode)
+            body = source.read(len(tree) + 1)
+        if body != tree:
+            raise Refused(
+                f"file store: {member} does not hold what the store writes there; "
+                "the backup takes nothing from the store unscanned beyond its objects"
+            )
+        target = dst_dir / name
+        _write_private(target, body)
+        os.chmod(target, mode)
+        members.append(member)
         return
     fd = _open_dir_at(parent_fd, name, member)
     try:
@@ -990,18 +1005,37 @@ def _copy_declared(
         os.close(fd)
 
 
-def _store_root_absent(root: Path) -> bool:
-    """True only when the store has no ``ocfl/`` storage root; a root that cannot be read is an error,
-    never taken for an absent one (an unreadable store would otherwise seal as none-exists)."""
+def _open_store_root(root: Path) -> int | None:
+    """The store root opened without following a link, or None when the store has no ``ocfl/`` storage root.
+
+    The no-link rule starts at the configured root itself, so the root is opened ``O_NOFOLLOW`` before
+    ``ocfl/`` is looked for, relative to it. Only a missing root or a missing ``ocfl/`` is absence; any other
+    error refuses, naming it: a store that cannot be read is never taken for one that does not exist.
+    """
     try:
-        os.lstat(root / "ocfl")
+        fd = os.open(root, _DIR_FLAGS)
     except FileNotFoundError:
-        return True
+        return None
     except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise Refused(
+                f"file store: the store root {root} is not a real directory; the backup takes no link"
+            ) from None
+        raise BackupError(
+            f"file store: the store root {root} cannot be read ({type(exc).__name__}: {exc.strerror}); "
+            "no archive was written"
+        ) from None
+    try:
+        os.stat("ocfl", dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        os.close(fd)
+        return None
+    except OSError as exc:
+        os.close(fd)
         raise BackupError(
             f"file store: {root}/ocfl cannot be read ({type(exc).__name__}: {exc.strerror}); no archive was written"
         ) from None
-    return False
+    return fd
 
 
 def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, Any]]) -> FileStoreCopy:
@@ -1018,10 +1052,11 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
     (`req-tap-backup-file-store-1`); objects nothing refers to are kept and listed
     (`req-tap-backup-file-store-3`). Nothing is written to the live store.
 
-    TAP-IMPLEMENTS: req-tap-backup-file-store@51fa452b91c1/684306d1202e (derivation) — the one copy of the file
+    TAP-IMPLEMENTS: req-tap-backup-file-store@5ab591e5b6b6/ece4e84e4a81 (derivation) — the one copy of the file
         store, object by object, checked by the store itself and against the database read.
     """
-    if root is None or _store_root_absent(root):
+    root_fd = None if root is None else _open_store_root(root)
+    if root is None or root_fd is None:
         if refs:
             raise BackupError(
                 f"the database refers to {len(refs)} file(s), but "
@@ -1037,7 +1072,6 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
     live = LocalBackend(root)
     members: list[str] = []
     prefix = f"{FILES_DIR}/ocfl"
-    root_fd = _open_dir_at(None, root, "the store root")
     try:
         ocfl_fd = _open_dir_at(root_fd, "ocfl", prefix)
     finally:
@@ -1108,25 +1142,29 @@ def _copy_object(obj_fd: int, identifier: str, objdst: Path, member_prefix: str,
     the root pair, and every version up to that one. Returns the inventory's versions block."""
     from tap_files.store import inventory as inv
 
-    numbers = sorted((inv.vnumber(n) for n in os.listdir(obj_fd) if _VERSION_DIR.match(n)), reverse=True)
-    head, data, pair = 0, None, None
-    for number in numbers:
-        vname = inv.vname(number)
-        # Opened without following a link before anything under it is read: a linked version directory,
-        # or a link or FIFO in an inventory's place, would choose what becomes the copy's root inventory.
-        vdir_fd = _open_dir_at(obj_fd, vname, f"{member_prefix}/{vname}")
-        try:
-            pair = _read_inventory_pair(vdir_fd, f"{member_prefix}/{vname}", inv.INVENTORY, inv.SIDECAR)
-        finally:
-            os.close(vdir_fd)
-        if pair is None:
-            continue
-        data = inv.parse(*pair)
-        if data is not None and data.get("id") == identifier and len(data["versions"]) == number:
-            head = number
-            break
-    if not head or data is None or pair is None:
-        raise BackupError(f"file store: object {identifier} has no complete version to copy")
+    numbers = sorted(inv.vnumber(n) for n in os.listdir(obj_fd) if _VERSION_DIR.match(n))
+    if not numbers:
+        raise BackupError(f"file store: object {identifier} has no version to copy")
+    # The newest version listed is the head. The store writes a version's own inventory pair before it moves
+    # the version directory into the object, so a listed version whose pair is absent or does not parse is
+    # damage, never a write in progress: it refuses, naming the version, instead of an older version being
+    # sealed in its place. A version moved in after this listing is not seen, and the object stays one set.
+    head = numbers[-1]
+    vname = inv.vname(head)
+    # Opened without following a link before anything under it is read: a linked version directory, or a
+    # link or FIFO in an inventory's place, would choose what becomes the copy's root inventory.
+    vdir_fd = _open_dir_at(obj_fd, vname, f"{member_prefix}/{vname}")
+    try:
+        pair = _read_inventory_pair(vdir_fd, f"{member_prefix}/{vname}", inv.INVENTORY, inv.SIDECAR)
+    finally:
+        os.close(vdir_fd)
+    data = inv.parse(*pair) if pair is not None else None
+    if pair is None or data is None or data.get("id") != identifier or len(data["versions"]) != head:
+        raise BackupError(
+            f"file store: {member_prefix}/{vname}, the newest version of {identifier}, has no complete inventory; "
+            "the store moves a version in only after writing it, so this is damage. Repair or quarantine the "
+            "object with the store's own check; no archive was written"
+        )
     objdst.mkdir(mode=0o700, parents=True)
     _copy_file_at(obj_fd, inv.OBJECT_MARKER, objdst, member_prefix, members)
     for name, body in ((inv.INVENTORY, pair[0]), (inv.SIDECAR, pair[1])):

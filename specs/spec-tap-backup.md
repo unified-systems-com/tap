@@ -664,15 +664,19 @@ object from its newest complete version, as below, and then validates every copi
 store's own check. Objects the snapshot does not refer to are recorded in the
 manifest as `after_snapshot` and kept.
 
-The copy is taken from each object's newest complete version: a version directory enters the store
-whole, its own inventory already written, so the highest version whose inventory pair reads cleanly
-names exactly the versions to copy, and that pair becomes the copy's root inventory. Nothing is read
+The copy is taken from each object's newest version: a version directory enters the store whole,
+its own inventory already written, so the highest version listed names exactly the versions to copy,
+and its inventory pair becomes the copy's root inventory. A listed version whose own pair is missing
+or does not read cleanly is therefore damage, never a write in progress: it refuses `create`, naming
+the version, and an older version is never sealed in its place. Nothing is read
 through a link: every source open is made relative to a directory already opened without following
 one, so a directory cannot be swapped for a link between being checked and being read, and a link
-met on the way refuses `create`, naming it. The configured root path itself is trusted operator configuration: the
-rule starts at it, and its ancestors are not checked. The storage root may hold only what the store
-writes there (its marker, its layout file and its layout extension's configuration; it writes no copy
-of the OCFL specification text) and the hash-tuple directories holding objects. Any other entry would
+met on the way refuses `create`, naming it. The configured root path's ancestors are trusted operator configuration
+and are not checked; the rule starts at the configured root itself, which is opened without
+following a link before `ocfl/` is looked for. The storage root may hold only what the store
+writes there (its marker, its layout file and its layout extension's configuration, each with exactly
+the bytes the store writes; it writes no copy of the OCFL specification text) and the hash-tuple
+directories holding objects. Any other entry would
 leave in the archive unscanned, so it refuses `create`, naming it. A store root that cannot be read is
 an error, never taken for one that does not exist. The archive's
 `files/` holds the store root's `ocfl/` tree, so the copy is itself a store root the store's own check
