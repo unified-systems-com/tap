@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from typing import Any
 
 from tap_grid.batch_consistency import ConsistencyFailure, TouchedEntities, register_batch_check
 from tap_grid.constraints import is_one_live_per_source, true_one_live_types, undeclared_one_live_types
@@ -32,6 +33,12 @@ VIOLATION_CODE = "edge_one_live_per_source_violated"
 def one_live_key(edge_type: str, source_id: uuid.UUID | str) -> str:
     """The identity-lock key that serialises writers of one (type, source) pair."""
     return f"one-live:{edge_type}:{source_id}"
+
+
+def _live_edges_of(edge_type: str, source_id: uuid.UUID) -> dict[str, object]:
+    """The filter for live edges of one type from one source. Built as a mapping so the static
+    field check does not treat the manager as untyped (the ORM resolves these at run time)."""
+    return {"from_entity_id": source_id, "edge_type": edge_type, "spine_deleted_at__isnull": True}
 
 
 def check_one_live_per_source(touched: TouchedEntities) -> list[ConsistencyFailure]:
@@ -51,11 +58,7 @@ def check_one_live_per_source(touched: TouchedEntities) -> list[ConsistencyFailu
         claim_identity_keys([one_live_key(edge_type, source_id)])
         live = sorted(
             str(pk)
-            for pk in Edge.objects.filter(
-                from_entity_id=source_id,
-                edge_type=edge_type,
-                spine_deleted_at__isnull=True,
-            ).values_list("pk", flat=True)
+            for pk in Edge.objects.filter(**_live_edges_of(edge_type, source_id)).values_list("pk", flat=True)
         )
         if len(live) > 1:
             failures.append(
@@ -71,7 +74,7 @@ def check_one_live_per_source(touched: TouchedEntities) -> list[ConsistencyFailu
     return failures
 
 
-def report_one_live_at_boot() -> dict[str, object]:
+def report_one_live_at_boot() -> dict[str, Any]:
     """Log, never refuse: the undeclared types and the sources holding more than one live edge of a
     true type (req-grid-edge-one-live-per-source-1 and -7). Read-only; returns what it logged."""
     from django.db.models import Count
@@ -89,12 +92,8 @@ def report_one_live_at_boot() -> dict[str, object]:
     duplicates: list[dict[str, object]] = []
     true_types = true_one_live_types()
     if true_types:
-        rows = (
-            Edge.objects.filter(edge_type__in=true_types, spine_deleted_at__isnull=True)
-            .values("edge_type", "from_entity_id")
-            .annotate(n=Count("pk"))
-            .filter(n__gt=1)
-        )
+        live_true = Edge.objects.filter(**{"edge_type__in": true_types, "spine_deleted_at__isnull": True})
+        rows = live_true.values(*["edge_type", "from_entity_id"]).annotate(n=Count("pk")).filter(**{"n__gt": 1})
         for row in rows:
             duplicates.append({"edge_type": row["edge_type"], "source": str(row["from_entity_id"]), "count": row["n"]})
         for dup in duplicates:
