@@ -151,10 +151,10 @@ def classify(
     Returns:
         The classification every later step of the operation reads.
 
-    TAP-IMPLEMENTS: req-grid-flip-change@e20cc3805533/8a9b44fc800c (derivation) — the one
+    TAP-IMPLEMENTS: req-grid-flip-change@e20cc3805533/4da14a65faab (derivation) — the one
         stored-versus-written comparison, and the stamped set it yields: changed fields, plus
         named fields asserted for the first time.
-    TAP-IMPLEMENTS: req-grid-history-reobservation@c613b5f23bfe/8a9b44fc800c (derivation) — the one
+    TAP-IMPLEMENTS: req-grid-history-reobservation@c613b5f23bfe/4da14a65faab (derivation) — the one
         place an update-shaped operation is ruled changed or re-observed unchanged; the save, the
         version, FLIP and the batch's record all read this result.
     """

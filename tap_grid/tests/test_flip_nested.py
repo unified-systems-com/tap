@@ -442,6 +442,7 @@ def _observe_metadata(batch_id: str, entity_id: str) -> Any:
     return event.metadata
 
 
+@pytest.mark.spec("req-grid-flip-nested-22")
 @pytest.mark.django_db
 class TestAConfirmingWriteTakesAYieldedEntry:
     """req-grift-yield rules 7 and 8: a different source sending the same value takes a yielded entry,
