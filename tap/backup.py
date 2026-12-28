@@ -906,7 +906,7 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
     the recorded digest (`req-tap-backup-file-store-1`); objects nothing refers to are kept and listed
     (`req-tap-backup-file-store-3`). Nothing is written to the live store.
 
-    TAP-IMPLEMENTS: req-tap-backup-file-store@7da95114249f/710c1b48947e (derivation) — the one copy of the file
+    TAP-IMPLEMENTS: req-tap-backup-file-store@7da95114249f/6188ffdbd4ba (derivation) — the one copy of the file
         store, object by object, checked by the store itself and against the database read.
     """
     if root is None or not os.path.lexists(root / "ocfl"):
@@ -943,10 +943,12 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
         numbers = sorted((inv.vnumber(n) for n in os.listdir(src) if _VERSION_DIR.match(n)), reverse=True)
         head, data, pair = 0, None, None
         for number in numbers:
-            vdir = src / inv.vname(number)
-            try:
-                pair = ((vdir / inv.INVENTORY).read_bytes(), (vdir / inv.SIDECAR).read_bytes())
-            except FileNotFoundError:
+            vname = inv.vname(number)
+            # Refused before anything under it is read: a linked version directory, or a link or FIFO in
+            # an inventory's place, would choose what becomes the copy's root inventory.
+            _refuse_linked_path(src, vname, f"object {identifier} {vname}")
+            pair = _read_inventory_pair(src / vname, f"{prefix}/{rel}/{vname}", inv.INVENTORY, inv.SIDECAR)
+            if pair is None:
                 continue
             data = inv.parse(*pair)
             if data is not None and data.get("id") == identifier and len(data["versions"]) == number:
@@ -991,6 +993,31 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
         referenced=len(refs),
         after_snapshot=sorted(set(states) - referenced),
     )
+
+
+def _read_inventory_pair(vdir: Path, member_prefix: str, *names: str) -> tuple[bytes, bytes] | None:
+    """A version directory's inventory and sidecar, each opened relative to the directory without following a
+    link and checked to be a regular file before a byte is read; None when either is absent (mid-write)."""
+    dirfd = os.open(vdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        bodies = []
+        for name in names:
+            member = f"{member_prefix}/{name}"
+            try:
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dirfd)
+            except FileNotFoundError:
+                return None
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise Refused(f"file store: {member} is a link; the backup takes regular files only") from None
+                raise BackupError(f"file store: {member} cannot be read ({type(exc).__name__})") from None
+            with os.fdopen(fd, "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    raise Refused(f"file store: {member} is not a regular file")
+                bodies.append(handle.read())
+        return bodies[0], bodies[1]
+    finally:
+        os.close(dirfd)
 
 
 def _copy_tree_file(src_dir: Path, name: str, dst_dir: Path, member_prefix: str, members: list[str]) -> None:
@@ -1320,7 +1347,7 @@ def build_manifest(
     """MANIFEST.json: acquisition, instance and contents. Facts that cannot be read are null, and
     ``instance.unknown`` says why for each.
 
-    TAP-IMPLEMENTS: req-tap-backup-manifest@be664d6f0b95/7271bebef4df (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-manifest@be664d6f0b95/911d7606f34d (derivation) —
         the one place MANIFEST.json is built.
     """
     unknown: dict[str, str] = {}
@@ -1376,9 +1403,14 @@ def build_manifest(
             "command_line": list(argv),
             "consistency": consistency,
             "leak_gate": (
-                "every member but the database dump and SHA256SUMS (the other members' hashes) passed the "
-                "repository's credential-pattern scanner, the secret-store file-name check and the envelope-shape "
-                "check; the scanner knows credential shapes, not every secret"
+                "every member but the database dump and SHA256SUMS (the other members' hashes)"
+                + (
+                    ", and but the file store's objects, whose names alone were checked (scanned: names-only),"
+                    if store is not None and not store.none_exists
+                    else ""
+                )
+                + " passed the repository's credential-pattern scanner, the secret-store file-name check and the "
+                "envelope-shape check; the scanner knows credential shapes, not every secret"
             ),
         },
         "instance": {

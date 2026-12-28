@@ -749,12 +749,15 @@ store is format-blind, and the node is written by the helper through the grid's 
 
 **What reaches the store, and how** (ruled 2026-11-17). Every operation a program or a request makes
 on stored bytes goes through this gateway, and every write of a grid file node goes through the grid
-service layer. Four things reach the store below the gate, on purpose, and nothing else does: boot's
+service layer. Five things reach the store below the gate, on purpose, and nothing else does: boot's
 initialisation of an empty root (`req-tap-files-mount-gate`), recovery (`req-tap-files-write`), the
-operator's `manage.py files check` (`req-tap-files-check`), and the health probe, which reads the
-root's markers and the quarantine count and no object (`req-tap-files-health`). Boot runs before the
-capability system exists, the check is an operator command, as `manage.py health` is, and the probe
-runs without an actor, as every health probe does. Plugin data directories are
+operator's `manage.py files check` (`req-tap-files-check`), the health probe, which reads the
+root's markers and the quarantine count and no object (`req-tap-files-health`), and the backup tool,
+read-only (owner ruling Q344b, 2026-12-28): it lists objects, copies them and runs the store's deep
+check on its own copy, and never writes to the live store (`req-tap-backup-file-store` in
+[`spec-tap-backup.md`](spec-tap-backup.md)). Boot runs before the capability system exists, the check
+and the backup are operator commands, as `manage.py health` is, and the probe runs without an actor,
+as every health probe does. Plugin data directories are
 not part of this store and are outside the service layer by their own specification.
 
 **Writers in this release are programs** (ruled 2026-11-16): collectors and other processes running

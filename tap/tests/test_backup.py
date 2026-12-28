@@ -1888,6 +1888,8 @@ def test_only_files_takes_the_store_and_records_the_read(
     assert acquisition["db_snapshot_at"] is None and acquisition["facts_read_at"]
     assert instance["migrations"] and instance["keystones"] is not None
     assert instance["postgres"]["pg_dump"] is None
+    # PR #2140 round 1: the archive-wide scan sentence names the store's names-only exception.
+    assert "the file store's objects, whose names alone were checked" in acquisition["leak_gate"]
     for name in ("postgres", "extensions", "migrations", "tables", "keystones"):
         assert name not in instance["unknown"]
     assert not backup.verify(archive, expected_digest=None).database_included
@@ -1905,3 +1907,51 @@ def test_a_corrupt_object_fails_the_stores_check_and_refuses(tmp_path: Path) -> 
     stored.chmod(0o440)
     with pytest.raises(backup.BackupError, match="fails the store's check: .*does not match its digest"):
         backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs)
+
+
+def test_a_linked_version_directory_is_refused_before_any_read(tmp_path: Path) -> None:
+    """PR #2140 round 1: the newest version's inventory is never read through a link."""
+    from tap_files.store.layout import object_path, urn
+
+    live, refs = _live_store(tmp_path / "store", b"body")
+    objdir = live.ocfl / object_path(urn(refs[0]["entity_id"]))
+    elsewhere = tmp_path / "elsewhere-v2"
+    elsewhere.mkdir()
+    (elsewhere / "inventory.json").write_text("{}")
+    (objdir / "v2").symlink_to(elsewhere, target_is_directory=True)
+    with pytest.raises(backup.Refused, match="v2 is not a real directory"):
+        backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs)
+
+
+def test_a_fifo_in_an_inventorys_place_is_refused_not_waited_on(tmp_path: Path) -> None:
+    """PR #2140 round 1: a FIFO where an inventory belongs refuses at once; the read never blocks."""
+    from tap_files.store.layout import object_path, urn
+
+    live, refs = _live_store(tmp_path / "store", b"body")
+    v1 = live.ocfl / object_path(urn(refs[0]["entity_id"])) / "v1"
+    (v1 / "inventory.json").chmod(0o640)
+    (v1 / "inventory.json").unlink()
+    os.mkfifo(v1 / "inventory.json")
+    with pytest.raises(backup.Refused, match=r"v1/inventory\.json is not a regular file"):
+        backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs)
+
+
+def test_a_linked_inventory_is_refused(tmp_path: Path) -> None:
+    from tap_files.store.layout import object_path, urn
+
+    live, refs = _live_store(tmp_path / "store", b"body")
+    v1 = live.ocfl / object_path(urn(refs[0]["entity_id"])) / "v1"
+    real = tmp_path / "real-inventory.json"
+    real.write_bytes((v1 / "inventory.json").read_bytes())
+    (v1 / "inventory.json").unlink()
+    (v1 / "inventory.json").symlink_to(real)
+    with pytest.raises(backup.Refused, match=r"v1/inventory\.json is a link"):
+        backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs)
+
+
+def test_without_the_store_the_scan_sentence_claims_no_exception(
+    files_taken: tuple[Path, dict[str, bytes], dict[str, Any]],
+) -> None:
+    _archive, _members_, manifest = files_taken
+    assert manifest["contents"]["file-store"]["state"] == "omitted"
+    assert "names alone" not in manifest["acquisition"]["leak_gate"]
