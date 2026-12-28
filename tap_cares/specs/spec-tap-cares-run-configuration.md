@@ -51,7 +51,8 @@ Owner rulings 2026-11-25 on Issue# 907 - tap set every rule here; this spec is w
 | req-tap-cares-runconfig-web | [Web Surfaces](#web-surfaces) | In Development | Configuration list and page, typed editor, "Not configurable" label, seeded warning, Run per configuration on the CARES landing page, configuration column on job tables |
 | req-tap-cares-runconfig-boot | [Boot Profile Configurations](#boot-profile-configurations) | In Development | Profile `configurations` section addressed by uuid and validated offline in preflight; plugins seed configurations; step `secrets` stays strings |
 | req-tap-cares-runconfig-action | [Actions Are A Third Component Kind](#actions-are-a-third-component-kind) | Proposed | Every rule here that names a collector or an emitter as the component applies to an action; an action follows the collector wherever the two differ, and has no arming |
-| req-tap-cares-runconfig-backlog | [Deferred Configuration Work](#deferred-configuration-work) | Backlog | Seeded-configuration ownership, cloning, one-off configurations, refinements in Issue# 1394 - tap, the configuration reference as a dimension, scoped grants (Issue# 1204 - tap), SIDE_EFFECTS (Issue# 1371 - tap), the rest of Issue# 907 - tap |
+| req-tap-cares-runconfig-stamp-dimensions | [Stamp Dimensions](#stamp-dimensions) | Proposed | A configuration's `stamp_dimensions` map is stamped on every node and edge its runs write, through `stamp_document`, for collectors, actions and receivers; the configuration's value wins; the batch records the applied stamp; staged rollout for plugin seeds; the required step is breaking |
+| req-tap-cares-runconfig-backlog | [Deferred Configuration Work](#deferred-configuration-work) | Backlog | Seeded-configuration ownership, cloning, one-off configurations, refinements in Issue# 1394 - tap, scoped grants (Issue# 1204 - tap), SIDE_EFFECTS (Issue# 1371 - tap), the rest of Issue# 907 - tap |
 
 ## RunConfiguration Model
 ----
@@ -660,6 +661,95 @@ Where collectors and emitters differ, an action follows the collector:
 | req-tap-cares-runconfig-action-3 | Never Armed | Proposed | No write path sets an arming field on a configuration that `CONFIGURES` an `Action`, and `arm_emitter` refuses one. | |
 | req-tap-cares-runconfig-action-4 | Seed Guard Accepts Actions | Proposed | The `schedule-grift-targets` guard and boot preflight accept a seeded configuration that `CONFIGURES` a registered action, and a bundle schedule that targets it; they refuse a `NOT_CONFIGURABLE` action with no seeded configuration or with two, and a configurable action with any bundle-seeded configuration. | |
 
+## Stamp Dimensions
+
+RID: `req-tap-cares-runconfig-stamp-dimensions`
+
+Status: `Proposed`
+
+#### Status Details
+
+Proposed. Decided by the owner on 2026-12-28, in George's words as relayed by atc2: a configuration stamps a set of dimensions on the nodes and edges its runs write, applied by core as a default for every CARES component that writes grid data, not per collector. The decisions:
+
+- The field is required. Configurations created by users, and every write path that takes one, require it from the first step of the rollout. Only plugin seeds get a staged window.
+- The configuration's value wins over the component's.
+- The batch node is not stamped; the applied stamp is recorded in the batch's run-configuration metadata.
+- Values are fixed strings, with no templating.
+- Mistakes between configurations are the user's to settle, and history records each change.
+
+This replaces Issue# 907 - tap item 1 ("Dimensions per collection") and the backlog line "The configuration reference as a dimension".
+
+#### Implementation
+
+**The field.** `RunConfiguration` gains `stamp_dimensions`, a JSON object.
+
+- Each member's name is a dimension, given by name or id and resolved as a dimension reference resolves in an envelope (`req-grid-dimension-reference-5`, `tap_grid/specs/spec-grid-dimension.md`).
+- Each value is a non-empty string.
+- `{}` declares that the configuration stamps nothing.
+- An omitted field is refused, never read as `{}` (explicit over silent, Q85c).
+- A member that does not resolve, names a reserved grid key (`tap.*`, including `tap.time`), or has a value that is not a non-empty string is refused on the field, naming the member.
+- Two members that resolve to the same dimension, one given by name and one by id, are refused on the field, naming both, when their values differ. When the values are equal the two members are one stamp entry, and nothing is refused (explicit over silent, Q85c).
+- Validation runs on every write path that already validates a configuration: the configuration service and editor, the API, a boot profile entry (in preflight, before any write), and a GRIFT or seed import (`req-tap-cares-runconfig-validation`).
+- Values are fixed strings: nothing in a value is expanded from the run, the account or the document.
+
+**Which components.** Every component kind whose runs write grid data through a GRIFT document: collectors, actions and receivers. An emitter writes no grid data of its own: its import, submit and reject entry points raise `ParallelImportRefused` (`tap_cares/run_context.py:145-153`), and the `tap_cares.emitter` role writes only core's own bookkeeping (`tap_cares/emission.py:255`, `:668`). Its configuration still carries the field, and a non-empty value is refused, naming the reason (ACID 9).
+
+**Where it is applied.** `stamp_document` (`tap_cares/run_record.py`) already puts the run's batch-metadata stamp (`run_configuration` and the component's identity) on every batch of a component's document. It gains a second step: the configuration's `stamp_dimensions` is merged into the envelope `dimensions` of every node and edge record the document writes. That one function is called by every run's documents:
+
+- the collector run context (`run_context.py`, `import_grift`, which both `submit_grift` and `submit_grift_batches` use);
+- the action context (`action_run.py`, `submit_grift`);
+- a reception (`receivers/reception.py`).
+
+The component's code does not apply the stamp and cannot skip it.
+
+**What is stamped.**
+
+- **Stamped:** every node and edge record that carries an entity envelope, in every section that writes one: `nodes`, `edges`, and the `nodes` and `edges` of `inserts`, `updates` and `replaces` (`req-grift-write-sections`). Each stamp member is merged into the record's envelope `dimensions`.
+- **Not stamped:**
+  - a reference that only resolves an existing entity and writes nothing;
+  - a removal (`remove` lists, deletes, retirements);
+  - the batch node (owner decision).
+
+**The configuration wins.** Where a record's envelope already carries a stamped dimension, the configuration's value replaces the component's. Nothing is refused for it.
+
+- The batch event for the record records the replaced value with its key, so the component's value is not lost from the record of what the run sent.
+- Two configurations that stamp one key with different values on one entity overwrite each other on each run. That is the configuration author's to settle, and history records each change.
+
+**Recorded on the batch.** The applied stamp is copied into the batch's reserved `run_configuration` metadata as `stamp_dimensions`, beside the configuration id and revision (`req-tap-cares-runconfig-traceability`). History therefore shows which labels a run applied and under which revision of its configuration. A document that sets `run_configuration` is already refused as a reserved key (`RESERVED_BATCH_KEYS`), so the stamp cannot be set by a component.
+
+**Ownership.** A stamped key is written by the run's batch, so under nested FLIP rule 12 it is owned by the run's source. With the write identity amendment (part B of the same ruling, a separate spec), that source is the configuration.
+
+- **A key dropped from the stamp:** the configuration's next run writes records without it. A format "1" `nodes` or `edges` write removes the absent keys its source owns, so the label comes off.
+- **A key changed in value:** the next run's write changes the value and keeps the owner.
+- **An `updates` record:** keeps absent keys, as for any key it does not carry.
+
+**Rollout.** Two windows, one for seeds and one for everything else.
+
+1. *Existing configurations.* The migration that adds the field sets `{}` on each stored configuration created by a user or seeded from a boot-profile entry. The migration lists each configuration it sets, by id and name, in its output. Nothing else is inferred.
+2. *Staged, for plugin seeds* (George, verbatim: "staged rollout, send it to atc2"). This follows the shape Q329a used for edge definitions.
+   - **Step 1.** Tap accepts the field. A seed that omits it still loads, and its configuration is recorded and listed as **undeclared**. Undeclared is a state of its own: it is never read as `{}`, and an undeclared configuration stamps nothing.
+   - **Step 2.** Every plugin's seed declares the field, through the plugin housekeeping epic (tap#1760).
+   - **Step 3.** Tap requires the field. A seed without it is refused. **This is the breaking step**, taken in a later release, and it is not part of this spec's first release.
+3. *Required from step 1.* The field is required on user-created configurations, the editor, the API and boot-profile entries from step 1 of the seed rollout. A boot-profile entry without the field is refused in preflight, before any write. Only plugin seeds get the staged window, and only from step 3 of that window is a plugin seed without the field refused.
+4. `RunConfiguration`'s `MODEL_VERSION` rises with its `apply_version` migration (the version-raise rule, tap#1717).
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-runconfig-stamp-dimensions-1 | Required And Validated | Proposed | The field is required on user-created configurations, the editor, the API and boot-profile entries from step 1, and on plugin seeds only from step 3. On those paths a configuration without `stamp_dimensions` is refused on the field, and nothing is written. During steps 1 and 2 a plugin seed without the field loads and is recorded as undeclared, stamping nothing. A member that does not resolve to a dimension, names a `tap.*` key, has a value that is not a non-empty string, or collides with another member that resolves to the same dimension with a different value, is refused on the field, naming the member. This holds on the service, the API, a boot profile entry (in preflight, before any write) and a GRIFT or seed import, and nothing is written. `{}` is accepted. | Q85c; owner decision (required); staged rollout |
+| req-tap-cares-runconfig-stamp-dimensions-2 | Every Written Record Is Stamped | Proposed | A run of a configuration whose stamp is non-empty writes every stamp member on every node and edge record its documents write, in every section that carries an envelope. This holds for a collector (through `submit_grift` and `submit_grift_batches`), an action and a receiver. | One test per component kind |
+| req-tap-cares-runconfig-stamp-dimensions-3 | Not The Component's Choice | Proposed | A component's code cannot apply, skip or change the stamp. A run whose code sends records without the stamped keys still lands them stamped. | Applied in `stamp_document` |
+| req-tap-cares-runconfig-stamp-dimensions-4 | The Configuration Wins | Proposed | A record whose envelope carries a stamped key with a different value lands with the configuration's value. The batch event records the component's replaced value with its key. Nothing is refused. | Owner decision (configuration wins) |
+| req-tap-cares-runconfig-stamp-dimensions-5 | Not Stamped: References, Removals, The Batch Node | Proposed | A reference that only resolves an entity, a removal, and the batch node itself carry no stamp member after the run. | Owner decision (batch node) |
+| req-tap-cares-runconfig-stamp-dimensions-6 | Recorded On The Batch | Proposed | Every batch a run writes holds the applied stamp in its `run_configuration` metadata as `stamp_dimensions`. A document that sets `run_configuration` is refused as a reserved key. | `req-tap-cares-runconfig-traceability` |
+| req-tap-cares-runconfig-stamp-dimensions-7 | A Dropped Key Comes Off | Proposed | After a key is removed from a configuration's stamp, the configuration's next format "1" `nodes` or `edges` write removes that key from the entities it writes, because the configuration's source owns it. A key another configuration or a user owns stays. | Needs part B (write identity) and nested FLIP rule 12 (tap#2067); built after tap#1173 step 2 |
+| req-tap-cares-runconfig-stamp-dimensions-8 | Fixed Values | Proposed | A value containing text that looks like a template (for example `${account}`) is stored and stamped exactly as written. | Owner decision (fixed strings) |
+| req-tap-cares-runconfig-stamp-dimensions-9 | Emitters Stamp Nothing | Proposed | An emitter's configuration with a non-empty `stamp_dimensions` is refused on the field, naming the reason. The emitter's import, submit and reject entry points raise `ParallelImportRefused` (`tap_cares/run_context.py:145-153`), and the `tap_cares.emitter` role's writes are core's own bookkeeping only (`tap_cares/emission.py:255`, `:668`). | `tap_cares/run_context.py`; `tap_cares/emission.py` |
+| req-tap-cares-runconfig-stamp-dimensions-10 | Existing Configurations Migrated Explicitly | Proposed | The migration that adds the field sets `{}` on each stored configuration that was created by a user or seeded from a boot-profile entry, and lists each one by id and name. A configuration seeded from a plugin's seed gets its value from that seed, or is recorded as undeclared during the staged window. | Rollout; boot-profile entries require the field from step 1 |
+
+---
+
 ## Deferred Configuration Work
 ----
 RID: `req-tap-cares-runconfig-backlog`
@@ -671,12 +761,11 @@ Status: `Backlog`
 - **One-off run configurations.** A likely shape: clone a configuration, edit it, run it, and mark it temporary or one-off. Not designed.
 - **Refinements in Issue# 1394 - tap:** a cap lowered while a job is queued; resetting watermarks when a scope is widened (in v0, run a full refresh, `req-tap-cares-progressive-watermark-9`); a `secret_ref` changed A→B→A; cross-configuration caps and rate limits; further race tests.
 - **A history version column** comes back as its own fleet wave if the history-count invariant (`req-grid-history-version`) cannot be held.
-- **The configuration reference as a dimension.** The reference a run and its batches carry feels adjacent to a dimension (owner ruling 2026-11-25). It stays a standard column and metadata field for now; whether it should become one is open.
 - **Scoped grants** (Issue# 1204 - tap): grants per component or per configuration, and a per-credential "use" grant.
 - **A collector-side analogue of emitter arming**, and options such as no self-approval (the person who edits a configuration may not arm it) (Issue# 1204 - tap).
 - **Per-configuration `SIDE_EFFECTS`** (Issue# 1371 - tap).
 - **Operations, in Issue# 1394 - tap** (owner ruling 2026-11-27): pausing or disabling a configuration; failure notifications; job retention; export and promotion of configurations made in the UI; a test-before-save self-test of a candidate configuration; the rolling-deploy schema-skew case, where old and new workers see different `CONFIG_SCHEMA_VERSION`s.
-- **Staying on Issue# 907 - tap**, out of this spec: dimensions per collection; edge authority; the actor or role a run executes as (Issue# 1204 - tap); dangling-edge and rejection policy; reconcile authority fields, which stay on `Collector` (`req-tap-cares-collector-model-12`); file-based operator settings.
+- **Staying on Issue# 907 - tap**, out of this spec: edge authority; the actor or role a run executes as (Issue# 1204 - tap); dangling-edge and rejection policy; reconcile authority fields, which stay on `Collector` (`req-tap-cares-collector-model-12`); file-based operator settings.
 
 ### Acceptance Criteria
 
