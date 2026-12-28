@@ -135,28 +135,34 @@ def test_the_approved_fork_bot_exempts_the_range_as_its_recorded_user_type(repo:
 @pytest.mark.spec("req-cicd-issue-link-6")
 @pytest.mark.spec("req-cicd-issue-link-7")
 @pytest.mark.parametrize(
-    ("login", "ident", "kind", "why"),
+    ("login", "ident", "kind", "why", "reason"),
     [
-        (TAP_RENOVATE[0], "424242", "Bot", "matching login, wrong id"),
-        ("tap-renovate-runner", "347434375", "Bot", "approved User id arriving as Bot"),
-        (TAP_RENOVATE[0], TAP_RENOVATE[1], "User", "matching id, wrong type"),
-        (STOCK_RENOVATE[0], STOCK_RENOVATE[1], "Bot", "stock renovate[bot] is not ours"),
-        ("github-actions[bot]", "41898282", "Bot", "never authored a PR here; removed from the list"),
-        ("octocat", "583231", "User", "an outside contributor"),
-        ("criticalsec", "25269251", "User", "the approver account is deliberately not a session account"),
+        (TAP_RENOVATE[0], "424242", "Bot", "matching login, wrong id", "is not an approved bot identity"),
+        ("tap-renovate-runner", "347434375", "Bot", "approved User id arriving as Bot", "is approved but type is 'Bot', not 'User'"),
+        (TAP_RENOVATE[0], TAP_RENOVATE[1], "User", "matching id, wrong type", "is approved but type is 'User'"),
+        (STOCK_RENOVATE[0], STOCK_RENOVATE[1], "Bot", "stock renovate[bot] is not ours", "is not an approved bot identity"),
+        ("github-actions[bot]", "41898282", "Bot", "never authored a PR here; removed from the list", "is not an approved bot identity"),
+        ("octocat", "583231", "User", "an outside contributor", "is not an approved bot identity"),
+        ("criticalsec", "25269251", "User", "the approver account is deliberately not a session account", "is not an approved bot identity"),
     ],
 )
-def test_a_well_formed_identity_that_is_not_a_session_account_needs_no_trailer(
-    repo: Path, login: str, ident: str, kind: str, why: str
+def test_an_outside_pull_request_needs_a_trailer_like_any_other(
+    repo: Path, login: str, ident: str, kind: str, why: str, reason: str
 ) -> None:
-    """Since 2026-10-09 the trailer is a session convention (req-cicd-issue-link-7). These
-    identities are still NOT approved bots, and the output must not say they are: they pass
-    because they are outside contributors, on the session-scope path."""
+    """tap#2119 (req-cicd-issue-link-7, owner Q318b): every pull request meets the same trailer rule, outside
+    accounts included. These identities are NOT approved bots, so the output must not say they are, and a
+    trailer is what lets them pass."""
     _commit(repo, "fix: x")
     result = _as(repo, login, ident, kind)
-    assert result.returncode == 0, why
-    assert "not a session account" in result.stdout, why
-    assert "approved bot" not in result.stdout, why
+    # Refused for the missing trailer (the REQUIRED-TRAILER block), and not exempt: the reason names why the
+    # identity is not an approved bot (per case: unknown identity, or a known id with the wrong account type),
+    # and no OK line is printed.
+    assert result.returncode == 1, why
+    assert "REQUIRED-TRAILER" in result.stdout, why
+    assert reason in result.stdout, why
+    assert "check-issue-link: OK" not in result.stdout, why
+    _commit(repo, "fix: y\n\nNo-issue: an outside change with a stated reason")
+    assert _as(repo, login, ident, kind).returncode == 0, why
 
 
 @pytest.mark.spec("req-cicd-issue-link-6")
@@ -189,6 +195,22 @@ def test_a_human_pr_carrying_bot_authored_commits_still_needs_a_trailer(repo: Pa
     # The session account's PR is not the bot's PR: carried bot commits need a trailer.
     result = _as(repo, *SESSION_ACCOUNT, "User")
     assert result.returncode == 1 and SESSION_ACCOUNT[0] in result.stdout
+
+
+@pytest.mark.spec("req-cicd-issue-link-7")
+@pytest.mark.parametrize(
+    ("login", "ident", "why"),
+    [("tap-renovate[bot]", "", "no id at all"), ("tap-renovate[bot]", "not-a-number", "malformed id")],
+)
+def test_a_missing_or_malformed_id_takes_the_ordinary_trailer_rule(repo: Path, login: str, ident: str, why: str) -> None:
+    """tap#2119 review round 1: an unusable identity cannot earn the bot exemption, and then the ordinary trailer rule
+    applies. Both outcomes are tested: without a trailer the range is refused, with one it passes."""
+    _commit(repo, "chore(deps): bump x")
+    refused = _as(repo, login, ident, "Bot")
+    assert refused.returncode == 1, why
+    assert "REQUIRED-TRAILER" in refused.stdout, why
+    _commit(repo, "chore(deps): bump y\n\nNo-issue: a dependency bump with a stated reason")
+    assert _as(repo, login, ident, "Bot").returncode == 0, why
 
 
 @pytest.mark.spec("req-cicd-issue-link-6")
