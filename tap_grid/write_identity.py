@@ -209,13 +209,23 @@ def assert_may_join(batch: Any, actor: Any, *, how: str) -> None:
     Raises:
         tap_grid.exceptions.CodedServiceValidationError: The identities differ, naming the batch,
             its identity and the writer's. Nothing is written; the batch is never restamped.
+            Also when the batch was opened before the cutover, whoever writes.
     """
     recorded = getattr(batch, "write_identity", None)
     writer = resolve_write_identity(actor)
-    if may_join(recorded, writer):
-        return
     from tap_grid.exceptions import CodedServiceValidationError
 
+    if getattr(batch, "opened_before_cutover", False):
+        # Its identity is unknown, its own writer's included: a batch opened before the release that
+        # records ownership per key is joined or re-executed by no write after it, so no new FLIP
+        # entry names a batch whose source is untrusted (req-grift-yield rule 1; Q373b, Q376b).
+        raise CodedServiceValidationError(
+            BATCH_IDENTITY_MISMATCH,
+            f"batch {batch.entity_id} was opened before the cutover, so its identity is unknown and a {how} "
+            f"by {writer} cannot land in it; open a new batch (req-grift-yield rule 1)",
+        )
+    if may_join(recorded, writer):
+        return
     raise CodedServiceValidationError(
         BATCH_IDENTITY_MISMATCH,
         f"batch {batch.entity_id} was opened as {recorded if recorded is not None else 'an unknown identity'} "

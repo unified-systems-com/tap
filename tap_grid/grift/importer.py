@@ -436,6 +436,9 @@ _ERROR_CODES = frozenset(
         "tracked_field_whole_null_refused",
         # A write whose batch has no source carrying an ownable key (req-grid-flip-nested rule 13).
         "sourceless_write_refused",
+        # A join or force re-import by an identity other than the batch's, or into a batch opened before
+        # the cutover (req-grift-yield rule 1; Q376b).
+        "batch_identity_mismatch",
         "duplicate_entity_id",
         "duplicate_batch_id",
         "unknown_entity_type",

@@ -352,6 +352,18 @@ def _sourceless_batch() -> str:
 
 @pytest.mark.django_db
 class TestNoUnownedData:
+    """Rule 13 refuses a write whose batch recorded no source.
+
+    No service write reaches such a batch: every write names an actor, and a batch opened with no
+    source is joined only by a write with none (req-grift-yield rule 1), so the join is refused first
+    (the test after this class). The other tests set the join rule aside to show rule 13 refusing on its own, so
+    the refusal holds if a later path ever joins one.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _join_rule_set_aside(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("tap_grid.write_identity.assert_may_join", lambda *args, **kwargs: None)
+
     @pytest.mark.spec("req-grid-flip-nested-20")
     def test_a_sourceless_write_of_a_tracked_key_is_refused(self, tracked: None) -> None:
         nid = str(uuid.uuid4())
@@ -388,4 +400,20 @@ class TestNoUnownedData:
         )
         assert result.success, result.errors
         assert _row(nid).kind == "down"
+
+
+@pytest.mark.django_db
+def test_no_service_write_reaches_a_batch_that_recorded_no_source(tracked: None) -> None:
+    """The join rule refuses first: a write names an actor, and the batch was opened with none."""
+    from tap_grid.exceptions import CodedServiceValidationError
+
+    nid = str(uuid.uuid4())
+    _import("b", [_node(nid, {"tags": {"a": 1}})])
+    with pytest.raises(CodedServiceValidationError, match="cannot land in it") as refused:
+        replace_node(
+            uuid.UUID(nid), {"name": "n", "tags": {"x": 2}},
+            caller_context=CallerContext(batch_id=_sourceless_batch()), absent="keep",
+        )
+    assert refused.value.code == "batch_identity_mismatch"
+    assert _row(nid).tags == {"a": 1}
 

@@ -53,6 +53,7 @@ from tap_grid.caller_context import (
 )
 from tap_grid.constraints import validate_edge as _validate_edge_constraint
 from tap_grid.exceptions import (
+    CodedServiceValidationError,
     EdgePropertyValidationError,
     InvalidEdgeError,
     ServiceConflictError,
@@ -96,6 +97,7 @@ from tap_grid.services._impl import (
     _run_registered_batch_checks_into_results,
 )
 from tap_grid.write_guard import below_pipeline_write, service_write_scope
+from tap_grid.write_identity import BATCH_IDENTITY_MISMATCH
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +184,16 @@ class _JoinedBatchRenameRefused(Exception):
     """Raised inside write_batch's transaction when a caller's batch_name /
     batch_description disagrees with the batch it joins; re-raised as ValueError
     once the transaction has rolled back (req-grid-service-batch-caller-name-4)."""
+
+
+class _JoinIdentityRefused(Exception):
+    """Carries `batch_identity_mismatch` out of write_batch's transaction: a join by another identity, or
+    into a batch opened before the cutover (req-grift-yield rule 1; Q376b, Q373b). Re-raised as the
+    coded refusal once the transaction has rolled back, never logged as a failure to ensure the batch."""
+
+    def __init__(self, refusal: Exception) -> None:
+        super().__init__(str(refusal))
+        self.refusal = refusal
 
 
 def _refuse_renaming_an_existing_batch(batch_id: str, name: str | None, description: str | None) -> None:
@@ -397,6 +409,7 @@ def write_batch(
     from tap_grid.batch_provenance import ForeignBatchJoinError
 
     foreign_join: ForeignBatchJoinError | None = None
+    identity_refused: Exception | None = None
 
     try:
         with transaction.atomic():
@@ -426,6 +439,10 @@ def write_batch(
                     description=mint_description or "",
                     metadata=mint_metadata,
                 )
+            except CodedServiceValidationError as refused:
+                if refused.code == BATCH_IDENTITY_MISMATCH:
+                    raise _JoinIdentityRefused(refused) from None
+                logger.exception("[fc60] Failed to ensure Batch entity for batch_id=%s", effective_batch_id)
             except Exception:
                 logger.exception("[fc60] Failed to ensure Batch entity for batch_id=%s", effective_batch_id)
 
@@ -506,6 +523,8 @@ def write_batch(
         rename_refused = refused  # atomic() rolled back; nothing was written.
     except ForeignBatchJoinError as refused:
         foreign_join = refused  # atomic() rolled back; nothing was written (Q13b).
+    except _JoinIdentityRefused as refused:
+        identity_refused = refused.refusal  # atomic() rolled back; nothing was written.
     except _DryRunRollback:
         pass  # Expected; DB changes rolled back; results already collected.
     except _BailOut:
@@ -535,6 +554,9 @@ def write_batch(
     if foreign_join is not None:
         # Refused, like a rename: raised once the transaction has rolled back, never an internal error.
         raise foreign_join
+    if identity_refused is not None:
+        # Refused like a foreign join: raised once the transaction has rolled back.
+        raise identity_refused
 
     overall_success = not batch_errors and all(r.success for r in results)
     return BatchWriteResult(

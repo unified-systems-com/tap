@@ -29,5 +29,7 @@ LINKS: dict[str, TypeLinks] = {
     # batch 2 at the floor: its event-time declaration (none), by the owner's ruling on Issue# 1284 - tap.
     # batch 3: the core-set `write_identity` column (req-grift-yield rule 1). No document carries a
     # value for it, so a version-2 record is already a version-3 record.
-    "batch": TypeLinks({3: Step(_unchanged)}, oldest=2),
+    # batch 4: the migration-set `opened_before_cutover` column (req-grift-yield rule 1). No document
+    # carries a value for it either: the step is the identity.
+    "batch": TypeLinks({3: Step(_unchanged), 4: Step(_unchanged)}, oldest=2),
 }

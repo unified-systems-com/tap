@@ -768,6 +768,30 @@ class TestGriftForceReimport:
         assert evt is not None
         assert evt.metadata.get("purge") is False
 
+    def test_a_batch_opened_before_the_cutover_is_never_force_reimported(self):
+        """A batch the cutover found is re-executed by no write, its own writer's included (Q373b, Q376b).
+
+        req-grift-yield rule 1: its identity is unknown, so a force re-import is refused with
+        ``batch_identity_mismatch`` and the batch's rows are as they were.
+        """
+        bid = _batch_entity_id()
+        nid = _node_entity_id()
+        assert grift_import(self._initial_doc(bid, [nid])).success
+        _mark_opened_before_cutover(bid)
+
+        revised = _minimal_doc(
+            [_batch_container(bid, nodes=[_character_node(nid, name="Renamed", description="New bio")])]
+        )
+        result = grift_import(revised, force_batches=[bid])
+        assert not result.success
+        assert "batch_identity_mismatch" in {getattr(issue, "code", None) for issue in result.errors}, result.errors
+        assert any("opened before the cutover" in str(getattr(issue, "message", "")) for issue in result.errors)
+        assert result.counts.batches_force_reimported == 0
+
+        from tap_plugin.grid_fixtures.models import ConstrainedSource
+
+        assert ConstrainedSource.objects.get(entity_id=uuid.UUID(nid)).name == "char-0"
+
     def test_force_reimport_refused_without_debug(self, settings):
         """DEBUG=False rejects force re-import with a dedicated error code."""
         settings.DEBUG = False
@@ -1950,3 +1974,14 @@ class TestImporterNullSemantics:
         result = grift_import(_minimal_doc([_batch_container(_batch_entity_id(), nodes=[node])]))
         assert not result.success
         assert any(i.code == "payload_validation_failed" for i in result.errors)
+
+
+def _mark_opened_before_cutover(batch_entity_id: str) -> None:
+    """Mark a batch as the cutover migration marks every batch it finds (0005_batch_opened_before_cutover).
+
+    The migration fills the column through its default; no service writes it, so neither does this.
+    """
+    from django.db import connection
+
+    with connection.cursor() as cursor:
+        cursor.execute("UPDATE tap_batch SET opened_before_cutover = true WHERE entity_id = %s", [batch_entity_id])

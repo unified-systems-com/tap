@@ -229,3 +229,75 @@ class TestRunConfigurationIdentity:
             new = resolve_write_identity(None)
         assert not same_source(old, new)
         assert not same_source(new, old)
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-grift-yield-12")
+class TestJoiningABatch:
+    """A batch is joined only by the identity it was opened with (req-grift-yield rule 1; Q376b).
+
+    And by no write at all once it was opened before the cutover (Q373b): its identity is unknown.
+    """
+
+    @pytest.fixture
+    def writer(self, django_user_model: Any) -> Any:
+        """A user who holds `grid.write`, so a refusal is the join rule and never a missing grant."""
+        from django.contrib.auth.models import Group, Permission
+        from django.contrib.contenttypes.models import ContentType
+
+        from tap_auth import capabilities as caps
+        from tap_auth import sync
+        from tap_auth.models import Capability
+
+        sync.sync_auth()
+        group = Group.objects.create(name="join-writers")
+        content_type = ContentType.objects.get_for_model(Capability)
+        for capability in (caps.READ_CAPABILITY, caps.WRITE_CAPABILITY):
+            group.permissions.add(
+                Permission.objects.get(content_type=content_type, codename=caps.codename_for(capability))
+            )
+
+        def make(username: str) -> Any:
+            user = django_user_model.objects.create_user(username=username)
+            user.groups.add(group)
+            return user
+
+        return make
+
+    def _join(self, user: Any, batch: Batch) -> Any:
+        from tap_grid.service_types import WriteOperation
+        from tap_grid.services import write_batch
+
+        return write_batch(
+            [WriteOperation(verb="create_node", type_slug="grid_fixtures__node", payload={"name": "j", "kind": "j"})],
+            caller_context=CallerContext(user=user, batch_id=str(batch.entity_id)),
+        )
+
+    def test_the_opener_joins_and_another_user_is_refused(self, writer: Any) -> None:
+        from tap_grid.exceptions import CodedServiceValidationError
+
+        opener = writer("join-opener")
+        other = writer("join-other")
+        batch = create_batch(name="joined", source="test", actor=opener)
+
+        assert self._join(opener, batch).success
+        with pytest.raises(CodedServiceValidationError, match="cannot land in it") as refused:
+            self._join(other, batch)
+        assert refused.value.code == "batch_identity_mismatch"
+        assert _identity(batch.entity_id) == {"kind": "user", "user": str(opener.pk)}  # never restamped
+
+    @pytest.mark.spec("req-grift-yield-15")
+    def test_a_batch_opened_before_the_cutover_is_joined_by_no_write(self, writer: Any) -> None:
+        from tap_grid.exceptions import CodedServiceValidationError
+        from tap_grid.tests.test_grift import _mark_opened_before_cutover
+
+        opener = writer("pre-cutover-opener")
+        batch = create_batch(name="before", source="test", actor=opener)
+        _mark_opened_before_cutover(str(batch.entity_id))
+
+        with pytest.raises(CodedServiceValidationError, match="opened before the cutover") as refused:
+            self._join(opener, batch)
+        assert refused.value.code == "batch_identity_mismatch"
+        # A batch the same writer opens after the cutover is joined as before.
+        fresh = create_batch(name="after", source="test", actor=opener)
+        assert self._join(opener, fresh).success
