@@ -164,7 +164,7 @@ def _strict_bool(section: str, key: str, raw: object, layer: str) -> bool:
     A word that is neither a true nor a false word is refused, never read as false: a typo such as
     ``ture`` must not silently turn a safety setting off (`req-boot-offline-bool-values-1`, `-2`).
 
-    TAP-IMPLEMENTS: req-boot-offline-bool-values@45c59f15f23d/8761708cd506 (enforcement) — every layer of a
+    TAP-IMPLEMENTS: req-boot-offline-bool-values@45c59f15f23d/0b826d0a1b4d (enforcement) — every layer of a
         boolean setting resolved through ``resolve_var`` passes here, so no layer reads an unknown word as false.
     """
     if isinstance(raw, bool):
@@ -180,9 +180,25 @@ def _strict_bool(section: str, key: str, raw: object, layer: str) -> bool:
         "env": f"the environment variable {env_var_name(section, key)}",
         "profile": f"the record's {record}",
     }[layer]
+    # A word is named as given. Anything else is named by its JSON type only: the record is read before
+    # its schema is checked, and an object pasted into a boolean field may carry a credential.
+    shown = repr(raw) if isinstance(raw, str) else f"a JSON {_json_type(raw)}"
     raise BootSettingValueError(
-        f"{section}.{key}: {where} is {raw!r}, which is not one of {', '.join(boot_settings.BOOL_WORDS)}"
+        f"{section}.{key}: {where} is {shown}, which is not one of {', '.join(boot_settings.BOOL_WORDS)}"
     )
+
+
+def _json_type(value: object) -> str:
+    """The JSON type name of a value read from a record, for a message that must not show the value."""
+    if value is None:
+        return "null"
+    if isinstance(value, dict):
+        return "object"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, (int, float)):
+        return "number"
+    return type(value).__name__
 
 
 def resolve_var(

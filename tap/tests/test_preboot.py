@@ -163,6 +163,34 @@ def test_a_record_string_that_is_not_boolean_is_refused(monkeypatch: pytest.Monk
     assert "'ture'" in str(excinfo.value)
 
 
+_LEAK_CANARY = "bool-values-leak-canary-7f3a"
+
+
+@pytest.mark.spec("req-boot-offline-bool-values-2")
+@pytest.mark.parametrize(
+    "raw,kind",
+    [({"token": _LEAK_CANARY}, "object"), ([_LEAK_CANARY], "array"), (7, "number"), (None, "null")],
+)
+def test_a_record_value_that_is_not_a_word_is_named_by_type_only(
+    monkeypatch: pytest.MonkeyPatch, raw: object, kind: str
+) -> None:
+    """The record is read before its schema is checked: an object in a boolean field must not reach the log."""
+    monkeypatch.delenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", raising=False)
+    with pytest.raises(preboot.BootSettingValueError) as excinfo:
+        preboot.resolve_var(
+            "install",
+            "snapshot_before_migrate",
+            profile_section={"snapshot_before_migrate": raw},
+            default=True,
+            is_bool=True,
+        )
+    message = str(excinfo.value)
+    assert "the record's install.snapshot_before_migrate" in message
+    assert f"a JSON {kind}" in message
+    assert _LEAK_CANARY not in message
+    assert "is 7" not in message
+
+
 @pytest.mark.spec("req-boot-offline-bool-values-2")
 def test_a_record_boolean_word_string_reads_as_its_boolean(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", raising=False)
