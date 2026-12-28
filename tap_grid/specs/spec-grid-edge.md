@@ -719,6 +719,8 @@ A batch that clears `spine_deleted_at` on an edge (a revival) is refused before 
 
 Under READ COMMITTED the count runs after the claim is held, so it sees everything the previous holder committed. That is the property the identity lock already depends on (`req-grid-entity-identity-lock` rule 5a).
 
+**Endpoints do not change.** An edge's `from_entity` and `to_entity` are fixed at creation. The patch and replace verbs accept only the `properties` field: the edge model exposes no other field to them (`tap_grid/models.py`, `Edge.FIELD_CRUD_SCHEMA`), and the pipeline validates every non-delete payload with `additionalProperties: false` (`tap_grid/services/_impl.py`, the schema step after the `edge_type` refusal). A payload that names an endpoint is therefore refused and nothing is written. Moving an edge's source is a retirement and a create in one batch, which the count in the enforcement covers (`req-grid-edge-one-live-per-source-4`). No test currently pins the refusal of an endpoint key; the schema is the enforcement.
+
 **Existing data and declaration changes.** There is no adoption step, no transition matrix and no version rule.
 
 - A type that changes from `false` or `undeclared` to `true` is enforced from the next write. A source that already has two live edges is refused on its next write until an operator retires one. Core never chooses which edge to keep.
