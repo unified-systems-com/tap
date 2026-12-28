@@ -1121,14 +1121,28 @@ def load_schema() -> dict[str, Any]:
 
 
 def validate_manifest(manifest: Any) -> None:
-    """Raise :class:`BackupError` naming the first violation of ``backup-manifest.schema.json``."""
+    """Raise :class:`BackupError` naming the first violation of ``backup-manifest.schema.json``.
+
+    The message names the place, the schema rule and the schema path, never the rejected value:
+    ``jsonschema``'s own message quotes the instance, and a manifest carries text read from the
+    installation volume and typed by the operator.
+    """
     import jsonschema
 
     validator = jsonschema.Draft202012Validator(load_schema())
-    errors = sorted(validator.iter_errors(manifest), key=lambda e: list(e.absolute_path))
+    errors = sorted(validator.iter_errors(manifest), key=lambda e: tuple(str(p) for p in e.absolute_path))
     if errors:
-        where = "/".join(str(p) for p in errors[0].absolute_path) or "(root)"
-        raise BackupError(f"MANIFEST.json does not match its schema at {where}: {errors[0].message}")
+        error = errors[0]
+        where = "/".join(str(p) for p in error.absolute_path) or "(root)"
+        rule = "/".join(str(p) for p in error.schema_path)
+        detail = ""
+        if error.validator == "required" and isinstance(error.instance, dict):
+            # The missing names come from the schema, not from the manifest.
+            missing = [name for name in error.validator_value if name not in error.instance]
+            detail = f" (missing {', '.join(missing)})"
+        raise BackupError(
+            f"MANIFEST.json does not match its schema at {where}: fails '{error.validator}'{detail} at schema {rule}"
+        )
 
 
 # =============================================================================

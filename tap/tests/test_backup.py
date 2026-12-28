@@ -757,6 +757,31 @@ def test_the_schema_requires_the_core(manifest: dict[str, Any], component: str) 
         backup.validate_manifest(manifest)
 
 
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("instance", "grid_id"), 4271),
+        (("instance", "grid_id"), "schema-echo-canary"),
+        (("acquisition", "reason"), ["schema-echo-canary"]),
+        (("contents", "boot-profile"), "schema-echo-canary"),
+    ],
+)
+def test_a_schema_error_never_echoes_the_value(manifest: dict[str, Any], path: tuple[str, str], value: Any) -> None:
+    manifest[path[0]][path[1]] = value
+    with pytest.raises(backup.BackupError, match="does not match its schema") as caught:
+        backup.validate_manifest(manifest)
+    message = str(caught.value)
+    assert "schema-echo-canary" not in message
+    assert "4271" not in message
+    assert f"at {path[0]}/{path[1]}" in message
+
+
+def test_a_missing_field_is_named_from_the_schema(manifest: dict[str, Any]) -> None:
+    del manifest["acquisition"]["reason"]
+    with pytest.raises(backup.BackupError, match=r"fails 'required' \(missing reason\)"):
+        backup.validate_manifest(manifest)
+
+
 @pytest.mark.spec("req-tap-backup-env-7")
 def test_no_password_reaches_the_environment_member() -> None:
     url = "postgresql://svc:userinfo-canary@db:5432/tap?sslmode=require&password=query-canary&sslpassword=key-canary"
