@@ -32,7 +32,7 @@ see what the boot still relies on. It never refuses them (Q343b).
 | 1. | Declared | Every boot record says whether its boot may rely on an outside system to install plugins, and no record leaves it to be inferred. |
 | 2. | No Bail-Out | With the setting on, the plugin install path in pre-boot never fails a boot for want of an outside system it could have done without, and never reaches for one. |
 | 3. | One Verdict First | A record that cannot boot offline is named, with every plugin entry that stops it, before any install runs. |
-| 4. | Tested Ahead | The claim is proved by booting a flagged record with no network at all, in CI and on a staging host, before the record reaches the constrained environment. |
+| 4. | Tested Ahead | The claim is proved in CI by booting a flagged record with no network at all, and a record author can read the offline preflight's verdict on a staging host before the record reaches the constrained environment. |
 
 ## Scope
 
@@ -50,13 +50,20 @@ lane ([`req-boot-offline-ci-lane`](#proved-in-ci)) does.
 Also out of scope: anything the record itself configures to reach out. Those stay as configured and
 are listed, never refused ([`req-boot-offline-warn-configured`](#configured-dependencies-listed)).
 
+"No outside call" means TAP's and uv's own fetches: pre-boot's forge check, and uv resolving,
+downloading or cloning anything. A plugin's own build code, such as a hatch build hook, runs as the
+plugin wrote it, and uv's `--offline` does not stop it from opening a connection. Pre-boot adds no
+in-process tripwire for that (owner ruling 2026-12-28, Q343c). It is caught instead by the CI lane,
+whose network has no route anywhere ([`req-boot-offline-ci-lane`](#proved-in-ci)), and the preflight
+names every entry that declares hatch build hooks.
+
 ## Requirements
 
 | RID | Name | Status | Notes |
 | --- | --- | :---: | --- |
 | req-boot-offline-declared | [Offline Is Declared](#offline-is-declared) | Proposed | `install.offline` is required in every boot record, with no default; it rides the ladder. Breaking minor (Q341b) |
 | req-boot-offline-bool-values | [Boolean Settings Refuse Unknown Words](#boolean-settings-refuse-unknown-words) | Proposed | Every boolean boot setting refuses a value that is neither a true nor a false word, from any layer, naming the layer |
-| req-boot-offline-recorded | [The Mode Is Recorded](#the-mode-is-recorded) | Proposed | The resolved value and its source reach the boot run record's `variables`. Open with the owner (Q347a) |
+| req-boot-offline-recorded | [The Mode Is Recorded](#the-mode-is-recorded) | Proposed | The resolved value and its source reach the boot run record's `variables` (Q347a) |
 | req-boot-offline-preflight | [One Verdict Before Any Install](#one-verdict-before-any-install) | Proposed | With the flag on, every plugin entry is checked against the host first; every one that cannot be satisfied is named in one verdict before any install |
 | req-boot-offline-no-fetch | [No Outside Call, No Fallback](#no-outside-call-no-fallback) | Proposed | With the flag on, no plugin install contacts a forge or a package index, and a cache miss is fatal and named |
 | req-boot-offline-forge-check | [Tag Check Not Attempted](#tag-check-not-attempted) | Proposed | With the flag on, the forge tag check is not attempted, and says so once at INFO |
@@ -105,15 +112,17 @@ records declare `false` in the same release, through the fleet bump.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-boot-offline-declared-1 | Missing Key Refused | Proposed | Pre-boot refuses a record with no `install.offline`, naming the key, before any install; the same record fails schema validation. | |
-| req-boot-offline-declared-2 | Missing Section Refused | Proposed | A record with no `install` section is refused the same way, naming `install.offline`. | Owner confirmation pending (Q347b) |
+| req-boot-offline-declared-2 | Missing Section Refused | Proposed | A record with no `install` section is refused the same way, naming `install.offline`. | Q347b, ruled 2026-12-28 |
 | req-boot-offline-declared-3 | Layers Do Not Excuse The Record | Proposed | A record with no `install.offline` is refused even when `--set install.offline=` or `TAP_BOOT_INSTALL__OFFLINE` is given. | |
 | req-boot-offline-declared-4 | Ladder Both Ways | Proposed | A record declaring `false` boots offline under `--set install.offline=true`, and a record declaring `true` boots with today's fallbacks under `--set install.offline=false`; the environment does the same when no flag is given. | Q341c |
 | req-boot-offline-declared-5 | Flag On The Reader Only | Proposed | `--set install.offline=` is accepted by `python -m tap.preboot` and refused by `manage.py boot` with the message that names pre-boot. | Existing `parse_set_flags` behaviour once the row exists |
+| req-boot-offline-declared-6 | Never Accepted Before It Is Enforced | Proposed | No release accepts `install.offline: true` from any layer unless the same release enforces [`req-boot-offline-preflight`](#one-verdict-before-any-install), [`req-boot-offline-no-fetch`](#no-outside-call-no-fallback) and [`req-boot-offline-forge-check`](#tag-check-not-attempted). A release that took `true` while still falling back online would be the failure this setting exists to rule out. | See Build Order |
 
 #### Status Details
 
-Q341b settled that the key is required. Q347b, with the owner, confirms the consequence that
-`install` itself becomes required, since records for fully baked instances may omit it today.
+Q341b settled that the key is required. The consequence, that `install` itself becomes required
+even though records for fully baked instances may omit it today, was confirmed by the owner on
+2026-12-28 (Q347b, "b yes").
 
 ### Boolean Settings Refuse Unknown Words
 ----
@@ -162,14 +171,13 @@ shape does not change: `section`, `key`, `value`, `source`.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-boot-offline-recorded-1 | Logged By Pre-Boot | Proposed | Pre-boot logs the resolved value and its source once, before the preflight. | |
-| req-boot-offline-recorded-2 | In The Run Record | Proposed | A boot run record carries one `variables` entry for `install` / `offline` with the value pre-boot resolved and its source. | Open with the owner (Q347a) |
+| req-boot-offline-recorded-2 | In The Run Record | Proposed | A boot run record carries one `variables` entry for `install` / `offline` with the value pre-boot resolved and its source. | Q347a, ruled 2026-12-28 |
 
 #### Status Details
 
-Open with the owner (Q347a): whether the mode is recorded in the run record, as written here, or only
-logged by pre-boot as other pre-boot settings are today. Written as the recommendation: the run
-record is what proves which mode a boot ran in, which is the point of the flag. If the owner rules
-for logging only, `-2` is retired.
+Ruled by the owner on 2026-12-28 (Q347a, "a yes"): the mode is recorded in the run record, handed
+on from pre-boot, and not only logged as other pre-boot settings are today. The run record is what
+proves which mode a boot ran in, which is the point of the flag.
 
 ### One Verdict Before Any Install
 ----
@@ -186,7 +194,7 @@ What counts as satisfiable, by source:
 
 | Source | Satisfiable offline when |
 | --- | --- |
-| `git` | The plugin is installed at the pinned `commit` (no install needed, as today), or the pinned commit is already in the uv cache on the host so it installs with no forge contact |
+| `git` | The plugin is installed at the pinned `commit` (no install needed, as today), or the pinned commit and its whole install closure (its dependencies and, where it builds in isolation, its build backend) resolve from the uv cache, so it installs with no forge or index contact |
 | `editable`, `path` | The directory is present, and the install, including its dependencies and its build, resolves from the uv cache and the venv alone |
 | `wheelhouse` | As today: the wheel and its dependencies are in the wheelhouse directory |
 | Product image | Unchanged: the install manifest decides and nothing installs |
@@ -215,7 +223,7 @@ example an offline dry run of the install each entry would perform.
 | --- | --- | :---: | --- | --- |
 | req-boot-offline-preflight-1 | All Named Before Any Install | Proposed | With the flag on and two entries that cannot be satisfied, pre-boot aborts naming both, and no install has run. | |
 | req-boot-offline-preflight-2 | Installed Git Entry Satisfied | Proposed | A git entry installed at its pinned commit passes the preflight with no forge contact. | Q342a |
-| req-boot-offline-preflight-3 | Cached Git Commit Satisfied | Proposed | A git entry not installed, whose pinned commit is in the uv cache, passes the preflight and installs with no forge contact. | Open with the owner (Q348) |
+| req-boot-offline-preflight-3 | Cached Git Commit Satisfied | Proposed | A git entry not installed, whose pinned commit and whole install closure are in the uv cache, passes the preflight and installs with no forge or index contact; the same entry with one dependency or its build backend missing from the cache is named by the preflight, with the missing package. | Open with the owner (Q348) |
 | req-boot-offline-preflight-4 | Tag-Only Pin Named | Proposed | A git entry with no `commit` is named as needing the forge, with the three fixes. | |
 | req-boot-offline-preflight-5 | Isolated Build Named | Proposed | An entry that would build in isolation and whose backend is not cached is named with its isolation reason. | |
 | req-boot-offline-preflight-6 | Flag Off Unchanged | Proposed | With the flag off, the preflight does not run and pre-boot behaves as today. | |
@@ -236,6 +244,9 @@ With the flag on, no plugin install contacts a forge or a package index. Every i
 `--offline`, and the online retry pre-boot makes today after a cache miss (Issue# 1551 - tap) is not
 made. A cache miss that the preflight did not foresee is fatal and names the entry and the missing
 package or commit; it is never retried with the network.
+
+This covers TAP's and uv's own fetches. A plugin's own build code is not stopped in process (see
+Scope); the CI lane's network, with no route anywhere, is what catches it.
 
 | Source | Today | With the flag on |
 | --- | --- | --- |
@@ -318,9 +329,10 @@ pre-boot completes, migrations run, the instance serves, and every readiness pro
 There is no in-process tripwire and no network isolation in normal running (Q343c). Configured
 processes may use whatever network they have.
 
-A record author can make the same check on a staging host before shipping, with
-`python -m tap.preboot --set install.offline=true`, and read the verdict of
-[`req-boot-offline-preflight`](#one-verdict-before-any-install).
+Ahead of the lane, a record author can run the offline preflight on a staging host before shipping,
+with `python -m tap.preboot --set install.offline=true`, and read the verdict of
+[`req-boot-offline-preflight`](#one-verdict-before-any-install). That is an earlier, weaker check, not
+the no-network proof: the host still has its network, and the boot does not run to serving.
 
 The same lane can later prove the product-image case,
 [`req-tap-bake-immutable-env-3`](spec-tap-baked-instance.md#the-deployed-environment-is-the-images)
@@ -333,6 +345,8 @@ The same lane can later prove the product-image case,
 | req-boot-offline-ci-lane-1 | No Route Anywhere | Proposed | The lane's compose network is `internal: true`, and a step in the lane proves a connection to an outside address fails. | |
 | req-boot-offline-ci-lane-2 | Boot Completes | Proposed | The lane goes red unless pre-boot completes, migrations run, the instance serves and every readiness probe reads ok. | |
 | req-boot-offline-ci-lane-3 | Catches A Regression | Proposed | Removing a plugin's cached dependency before the boot turns the lane red with the preflight's verdict naming it. | |
+| req-boot-offline-ci-lane-4 | No Attempt, Not Just No Failure | Proposed | The lane goes red if the boot log carries a forge tag-check WARNING (log site `[2e67]`) or an online-retry line (log site `[bfb6]`), so an outside call that fails and is ignored still fails the lane. | If either log site changes, this criterion's test changes with it |
+| req-boot-offline-ci-lane-5 | Something Is Installed | Proposed | The lane's record has at least one plugin entry that is not already satisfied, so the boot really installs from the uv cache or a wheelhouse rather than only checking what is present. | |
 
 ## Relationship To Other Specs
 
@@ -355,6 +369,9 @@ The same lane can later prove the product-image case,
    through the fleet bump on tap#1760.
 3. The preflight, the no-fetch install, the skipped tag check, the configured-dependency warning and
    the recorded mode, in `tap/preboot.py` and the boot.
+
+Steps 2 and 3 ship in one release (`req-boot-offline-declared-6`): no release accepts
+`install.offline: true` while pre-boot still falls back online.
 4. The CI lane. Making it a required check is a branch-protection change, made once the lane is green.
 
 ## Later
