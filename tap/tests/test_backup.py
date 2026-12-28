@@ -1699,8 +1699,9 @@ def test_a_reference_whose_digest_differs_refuses(tmp_path: Path) -> None:
 
 
 @pytest.mark.spec("req-tap-backup-file-store-2")
-def test_a_version_arriving_during_the_copy_leaves_one_consistent_set(tmp_path: Path) -> None:
-    """A version directory present but not yet committed (no root inventory names it) is not copied."""
+def test_a_version_moved_in_before_the_root_inventory_is_copied_with_its_own_pair(tmp_path: Path) -> None:
+    """A writer between moving a version in and replacing the root inventory: the version's own pair is
+    already written (the store writes it first), so that version is the head and the copy is one set."""
     import io
     import shutil as sh
 
@@ -1711,15 +1712,33 @@ def test_a_version_arriving_during_the_copy_leaves_one_consistent_set(tmp_path: 
     identifier = urn(refs[0]["entity_id"])
     live.add_version(identifier, 1, "report.txt", io.BytesIO(b"v2 body"), "test")
     objdir = live.ocfl / object_path(identifier)
-    # Roll the root pair back to v1's while v2's directory stays: a writer between moving the version in
-    # and replacing the root inventory. Then make v2's own inventory unreadable, as if mid-write.
     for name in ("inventory.json", "inventory.json.sha256"):
         sh.copy(objdir / "v1" / name, objdir / name)
-    (objdir / "v2" / "inventory.json.sha256").unlink()
     copy = backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs)
-    copied = LocalBackend(tmp_path / "files")
-    assert copied.verify(identifier, deep=True).ok
-    assert not any("/v2/" in m for m in copy.members)
+    assert LocalBackend(tmp_path / "files").verify(identifier, deep=True).ok
+    assert any("/v2/" in m for m in copy.members)
+
+
+@pytest.mark.parametrize("damage", ["sidecar missing", "inventory altered"])
+def test_a_damaged_newest_version_refuses_rather_than_falling_back(tmp_path: Path, damage: str) -> None:
+    """tap#2143: the store writes a version's own inventory pair before moving the version in, so a listed
+    version without a valid pair is damage. It refuses, naming the version, rather than an older version
+    being sealed in its place with nothing recorded (an unreferenced version would otherwise be lost)."""
+    import io
+
+    from tap_files.store.layout import object_path, urn
+
+    live, refs = _live_store(tmp_path / "store", b"v1 body")
+    identifier = urn(refs[0]["entity_id"])
+    live.add_version(identifier, 1, "report.txt", io.BytesIO(b"v2 body"), "test")
+    v2 = live.ocfl / object_path(identifier) / "v2"
+    if damage == "sidecar missing":
+        (v2 / "inventory.json.sha256").unlink()
+    else:
+        (v2 / "inventory.json").chmod(0o644)
+        (v2 / "inventory.json").write_bytes((v2 / "inventory.json").read_bytes() + b" ")
+    with pytest.raises(backup.BackupError, match=r"/v2, the newest version of urn:uuid:[0-9a-f-]+, has no complete"):
+        backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs)
 
 
 @pytest.mark.spec("req-tap-backup-file-store-2")
@@ -2032,14 +2051,14 @@ def test_a_store_that_cannot_be_read_refuses_rather_than_reading_as_none(
     import errno
 
     _live_store(tmp_path / "store", b"body")
-    real_lstat = os.lstat
+    real_stat = os.stat
 
     def denied(path: Any, *args: Any, **kwargs: Any) -> Any:
-        if str(path).endswith("/ocfl"):
+        if str(path) == "ocfl" or str(path).endswith("/ocfl"):
             raise PermissionError(errno.EACCES, "Permission denied", str(path))
-        return real_lstat(path, *args, **kwargs)
+        return real_stat(path, *args, **kwargs)
 
-    monkeypatch.setattr(os, "lstat", denied)
+    monkeypatch.setattr(os, "stat", denied)
     with pytest.raises(backup.BackupError, match=r"ocfl cannot be read \(PermissionError"):
         backup.copy_file_store(tmp_path / "store", tmp_path / "files", [])
 
@@ -2073,10 +2092,83 @@ def test_the_declared_storage_root_is_what_the_store_writes(tmp_path: Path) -> N
     LocalBackend(root).initialise()
     written = {p.relative_to(root / "ocfl").as_posix() for p in (root / "ocfl").rglob("*") if p.is_file()}
 
-    def flatten(tree: dict[str, Any], prefix: str = "") -> set[str]:
-        out: set[str] = set()
+    def flatten(tree: dict[str, Any], prefix: str = "") -> dict[str, bytes]:
+        out: dict[str, bytes] = {}
         for name, sub in tree.items():
-            out |= {prefix + name} if sub is None else flatten(sub, f"{prefix}{name}/")
+            out |= {prefix + name: sub} if isinstance(sub, bytes) else flatten(sub, f"{prefix}{name}/")
         return out
 
-    assert flatten(backup._declared_storage_root()) == written
+    declared = flatten(backup._declared_storage_root())
+    assert set(declared) == written
+    for rel, body in declared.items():
+        assert (root / "ocfl" / rel).read_bytes() == body, rel
+
+
+@pytest.mark.parametrize("name", ["0=ocfl_1.1", "ocfl_layout.json", "extensions/0003-hash-and-id-n-tuple-storage-layout/config.json"])
+def test_a_storage_root_file_that_differs_from_what_the_store_writes_refuses(tmp_path: Path, name: str) -> None:
+    """tap#2143: the storage root's own files are not otherwise scanned, so each must hold exactly the bytes
+    the store writes there; a key appended to one refuses, naming it, and nothing of it is copied."""
+    live, refs = _live_store(tmp_path / "store", b"body")
+    target = live.ocfl / name
+    target.chmod(0o644)
+    leak_canary = "appended-key-" + "Q" * 16
+    target.write_bytes(target.read_bytes() + leak_canary.encode())
+    with pytest.raises(backup.Refused, match=rf"files/ocfl/{name} does not hold what the store writes there"):
+        backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs)
+    for path in (tmp_path / "files").rglob("*"):
+        if path.is_file():
+            assert leak_canary not in path.read_text(errors="replace"), path
+
+
+@pytest.mark.parametrize("with_store", [False, True])
+def test_a_store_root_that_is_a_link_refuses_even_with_no_storage_root(tmp_path: Path, with_store: bool) -> None:
+    """tap#2143: the no-link rule starts at the configured root itself, so a root that is a link refuses
+    before ocfl/ is looked for; with nothing behind it, it is not read as none-exists."""
+    real = tmp_path / "real"
+    if with_store:
+        _live_store(real, b"body")
+    else:
+        real.mkdir()
+    linked = tmp_path / "store"
+    linked.symlink_to(real, target_is_directory=True)
+    with pytest.raises(backup.Refused, match="the store root .* is not a real directory"):
+        backup.copy_file_store(linked, tmp_path / "files", [])
+
+
+@pytest.mark.parametrize("name", ["0=ocfl_1.1", "ocfl_layout.json", "extensions/0003-hash-and-id-n-tuple-storage-layout/config.json"])
+def test_a_missing_storage_root_file_refuses(tmp_path: Path, name: str) -> None:
+    """PR #2148 round 1: every file the store writes at its storage root must be present, even in a store
+    with no objects; a copy without one could not be reopened, so it refuses, naming the file."""
+    from tap_files.store.local import LocalBackend
+
+    root = tmp_path / "store"
+    root.mkdir()
+    LocalBackend(root).initialise()
+    (root / "ocfl" / name).unlink()
+    with pytest.raises(backup.Refused, match=rf"files/ocfl/{name} is missing"):
+        backup.copy_file_store(root, tmp_path / "files", [])
+
+
+def test_initialise_never_adopts_a_directory_that_appears_during_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #2148 round 1: initialise creates each storage-root directory itself; one that appears after the
+    empty-root check (here, the layout extension's directory) fails it rather than being written through."""
+    from tap_files.store import local
+    from tap_files.store.layout import LAYOUT_EXTENSION
+
+    root = tmp_path / "store"
+    root.mkdir()
+    real_write = local._write_new
+    planted: list[bool] = []
+
+    def plants_the_directory(path: Path, *args: Any, **kwargs: Any) -> None:
+        if not planted:
+            (root / "ocfl" / "extensions" / LAYOUT_EXTENSION).mkdir(parents=True)
+            planted.append(True)
+        real_write(path, *args, **kwargs)
+
+    monkeypatch.setattr(local, "_write_new", plants_the_directory)
+    with pytest.raises(FileExistsError):
+        local.LocalBackend(root).initialise()
+    assert planted

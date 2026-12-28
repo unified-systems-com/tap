@@ -98,6 +98,21 @@ def _fsync_file(path: Path) -> None:
         os.close(fd)
 
 
+def storage_root_files() -> dict[str, bytes]:
+    """Every file this store writes at its storage root, by path below ``ocfl/``, with its exact bytes.
+
+    The one description of the storage root: :meth:`LocalBackend.initialise` writes from it, and the backup
+    tool takes from a store's root exactly these files with exactly these bytes and nothing else
+    (`specs/spec-tap-backup.md`, The File Store). No copy of the OCFL specification text is written.
+    """
+    layout = {"extension": LAYOUT_EXTENSION, "description": "OCFL hash and identifier n-tuple storage layout"}
+    return {
+        inv.STORAGE_ROOT_MARKER: inv.STORAGE_ROOT_MARKER_TEXT.encode("ascii"),
+        LAYOUT_FILE: (json.dumps(layout, indent=2) + "\n").encode("ascii"),
+        f"extensions/{LAYOUT_EXTENSION}/config.json": (json.dumps(LAYOUT_CONFIG, indent=2) + "\n").encode("ascii"),
+    }
+
+
 def _write_new(path: Path, data: bytes, mode: int = 0o644) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
     try:
@@ -136,7 +151,7 @@ class LocalBackend:
     def initialise(self) -> str:
         """Initialise an empty root, accept this store's own, refuse anything else.
 
-        TAP-IMPLEMENTS: req-tap-files-mount-gate@58499b9fbc79/d039358d6d68 (derivation) — core never adopts
+        TAP-IMPLEMENTS: req-tap-files-mount-gate@58499b9fbc79/047755c825f1 (derivation) — core never adopts
             content it did not create and never initialises over existing files.
 
         Returns ``"initialised"`` or ``"existing"``; raises :class:`StoreRootRefused` naming what it found.
@@ -145,12 +160,18 @@ class LocalBackend:
         if not entries:
             for name in ROOT_DIRS:
                 os.mkdir(self.root / name, 0o750)
-            _write_new(self.ocfl / inv.STORAGE_ROOT_MARKER, inv.STORAGE_ROOT_MARKER_TEXT.encode("ascii"))
-            layout = {"extension": LAYOUT_EXTENSION, "description": "OCFL hash and identifier n-tuple storage layout"}
-            _write_new(self.ocfl / LAYOUT_FILE, (json.dumps(layout, indent=2) + "\n").encode("ascii"))
+            made: set[str] = set()
+            for rel, body in storage_root_files().items():
+                # Each directory is created once, in order, and never adopted: one that appears after the
+                # empty-root check fails initialisation instead of being written through.
+                parts = rel.split("/")[:-1]
+                for depth in range(1, len(parts) + 1):
+                    directory = "/".join(parts[:depth])
+                    if directory not in made:
+                        os.mkdir(self.ocfl / directory)
+                        made.add(directory)
+                _write_new(self.ocfl / rel, body)
             ext = self.ocfl / "extensions" / LAYOUT_EXTENSION
-            ext.mkdir(parents=True)
-            _write_new(ext / "config.json", (json.dumps(LAYOUT_CONFIG, indent=2) + "\n").encode("ascii"))
             for path in (ext, ext.parent, self.ocfl, self.root):
                 _fsync_dir(path)
             logger.info("[1d69] files: initialised an empty store root at %s", self.root)
