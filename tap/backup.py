@@ -1052,7 +1052,7 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
     (`req-tap-backup-file-store-1`); objects nothing refers to are kept and listed
     (`req-tap-backup-file-store-3`). Nothing is written to the live store.
 
-    TAP-IMPLEMENTS: req-tap-backup-file-store@5ab591e5b6b6/7cf4df3ed1e6 (derivation) — the one copy of the file
+    TAP-IMPLEMENTS: req-tap-backup-file-store@a2e00fd46c63/d18dbdce5565 (derivation) — the one copy of the file
         store, object by object, checked by the store itself and against the database read.
     """
     root_fd = None if root is None else _open_store_root(root)
@@ -1065,11 +1065,9 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
             )
         return FileStoreCopy(members=[], objects=0, referenced=0, after_snapshot=[], none_exists=True)
     from tap_files.store import inventory as inv
-    from tap_files.store.errors import InvalidIdentifier
-    from tap_files.store.layout import check_identifier, object_path, urn
+    from tap_files.store.layout import object_path, urn
     from tap_files.store.local import LocalBackend, storage_root_files
 
-    live = LocalBackend(root)
     members: list[str] = []
     prefix = f"{FILES_DIR}/ocfl"
     try:
@@ -1105,11 +1103,7 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
                     "and a copy without it cannot be reopened"
                 )
         # The listing only names objects; each is then opened component by component from ocfl/.
-        for identifier in live.identifiers():
-            try:
-                check_identifier(identifier)
-            except InvalidIdentifier:
-                raise Refused(f"file store: an object directory under {prefix} is not named for a urn:uuid") from None
+        for identifier in _list_objects(ocfl_fd, prefix):
             rel = object_path(identifier)
             obj_fd = _open_dir_chain(ocfl_fd, rel, prefix)
             try:
@@ -1144,6 +1138,66 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
         referenced=len(refs),
         after_snapshot=sorted(set(states) - referenced),
     )
+
+
+def _list_objects(ocfl_fd: int, prefix: str) -> list[str]:
+    """Every object identifier under the open ``ocfl/`` directory, found by walking it through directory fds.
+
+    The objects are listed from the same opened directory they are read from, never by walking the
+    configured path again, so a root path replaced during ``create`` cannot change what is listed
+    (tap#2150). Each hash-tuple level must be a hex tuple directory and each object directory must hold
+    the object marker, be named for a ``urn:uuid`` and sit where the layout puts it; anything else refuses,
+    naming it, rather than being passed over. An empty tuple directory is left by the store's own create
+    and delete, and holds nothing to copy.
+    """
+    from urllib.parse import unquote
+
+    from tap_files.store import inventory as inv
+    from tap_files.store.errors import InvalidIdentifier
+    from tap_files.store.layout import LAYOUT_CONFIG, check_identifier, object_path
+
+    depth = LAYOUT_CONFIG["numberOfTuples"]
+    assert isinstance(depth, int)  # nosec B101 — a constant of the layout
+    found: list[str] = []
+
+    def walk(dir_fd: int, rel: tuple[str, ...]) -> None:
+        for name in sorted(os.listdir(dir_fd)):
+            path = (*rel, name)
+            member = f"{prefix}/{'/'.join(path)}"
+            if len(rel) < depth:
+                if not _HASH_TUPLE.fullmatch(name):
+                    raise Refused(f"file store: {member} is not a hash-tuple directory of the store's layout")
+                child = _open_dir_at(dir_fd, name, member)
+                try:
+                    walk(child, path)
+                finally:
+                    os.close(child)
+                continue
+            obj_fd = _open_dir_at(dir_fd, name, member)
+            try:
+                os.stat(inv.OBJECT_MARKER, dir_fd=obj_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                raise Refused(f"file store: {member} holds no object marker; it is not an object") from None
+            finally:
+                os.close(obj_fd)
+            identifier = unquote(name)
+            try:
+                check_identifier(identifier)
+            except InvalidIdentifier:
+                raise Refused(f"file store: {member} is not named for a urn:uuid") from None
+            if object_path(identifier) != "/".join(path):
+                raise Refused(f"file store: {member} is not where the store's layout puts {identifier}")
+            found.append(identifier)
+
+    for name in sorted(os.listdir(ocfl_fd)):
+        # The root's own entries were checked by the caller; only its hash-tuple directories hold objects.
+        if _HASH_TUPLE.fullmatch(name):
+            child = _open_dir_at(ocfl_fd, name, f"{prefix}/{name}")
+            try:
+                walk(child, (name,))
+            finally:
+                os.close(child)
+    return found
 
 
 def _copy_object(obj_fd: int, identifier: str, objdst: Path, member_prefix: str, members: list[str]) -> dict[str, Any]:
