@@ -15,7 +15,8 @@ Rules:
   CallerContext is active).
 """
 
-from typing import TYPE_CHECKING
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from tap_grid.models import BaseModel
@@ -46,7 +47,12 @@ def clear_registry() -> None:
     """No-op. Retained for test compatibility during the config-deprecation pass."""
 
 
-def update_flip_map(instance: BaseModel, changed_fields: list[str] | None, batch_id: str | None) -> bool:
+def update_flip_map(
+    instance: BaseModel,
+    changed_fields: list[str] | None,
+    batch_id: str | None,
+    before: Mapping[str, Any] | None = None,
+) -> bool:
     """Mutate instance.flip_map in memory for all service-writeable fields.
 
     Default-on: derives tracked fields from SERVICE_CRUD_SCHEMA rather than an
@@ -85,7 +91,24 @@ def update_flip_map(instance: BaseModel, changed_fields: list[str] | None, batch
     if not target:
         return False
 
+    from tap_grid.flip_keys import identities, key_entries, stamp_keys, tracked_fields, writer_stamps
+
+    per_key = tracked_fields(instance.__class__) & target
+    if per_key:
+        # A tracked field is stamped key by key (req-grid-flip-nested rules 4 and 9): its entry is
+        # an object of per-key entries, and a key a source-less writer sets may stay unowned (Q362).
+        writer = identities([batch_id], writing_batch=batch_id).get(batch_id)
+        stamp = writer_stamps(writer)
     for field in target:
-        instance.flip_map[field] = batch_id
+        if field in per_key:
+            prior = before.get(field) if before is not None else None
+            value = getattr(instance, field, None)
+            entries = key_entries(instance.flip_map, field, prior)
+            instance.flip_map[field] = stamp_keys(
+                entries, prior if isinstance(prior, Mapping) else None, value if isinstance(value, Mapping) else None,
+                batch_id, stamp=stamp,
+            )
+        else:
+            instance.flip_map[field] = batch_id
 
     return True

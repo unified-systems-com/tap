@@ -58,6 +58,7 @@ from tap_grid.service_types import (
     WriteOperation,
     WriteResult,
 )
+from tap_grid.flip_keys import unasserted_dimensions
 from tap_grid.spine_copies import write_retirement_history
 from tap_grid.write_classification import (
     SYSTEM_MANAGED_FIELDS,
@@ -183,7 +184,39 @@ def _apply_replace_keep(instance: Any, payload: dict[str, Any], reset_to_default
     is never merged. A field in ``reset_to_default`` was sent as an explicit null on a field that does not permit
     null, and takes its model default (req-grid-service-write-keepabsent-3 and -4).
     """
+    from tap_grid.caller_context import get_caller_context
+    from tap_grid.flip_keys import identities, key_entries, owned_view, tracked_fields
+
+    tracked = tracked_fields(type(instance))
+    # A tracked field sent whole as null is refused, nullable or not: its per-key entries have no
+    # place for an assertion about the container (req-grift-partial-update rule 10).
+    whole_null = sorted(
+        name for name in tracked if (name in payload and payload[name] is None) or name in reset_to_default
+    )
+    if whole_null:
+        raise ServiceValidationError(
+            f"tracked_field_whole_null_refused: {', '.join(whole_null)} is tracked per key and cannot be sent "
+            "as null; send null per key instead (req-grift-partial-update rule 10)."
+        )
+    writer: Any = None
+    batch_id: str | None = None
+    if tracked & set(payload):
+        ctx = get_caller_context()
+        batch_id = ctx.batch_id if ctx else None
+        writer = identities([batch_id], writing_batch=batch_id).get(batch_id) if batch_id else None
     for field_name, value in payload.items():
+        if field_name in tracked and isinstance(value, dict):
+            # The writer's whole view of its own keys: another source's keys stay
+            # (req-grid-flip-nested rule 5; owner ruling Q355b for a keep-absent replace).
+            stored = getattr(instance, field_name, None)
+            stored = stored if isinstance(stored, dict) else {}
+            value = owned_view(
+                stored,
+                value,
+                key_entries(instance.flip_map, field_name, stored),
+                writer=writer,
+                writing_batch=batch_id,
+            )
         setattr(instance, field_name, value)
     for field_name in reset_to_default:
         setattr(instance, field_name, _model_default(instance, field_name))
@@ -1160,7 +1193,13 @@ def _execute_write_pipeline(
                 # Read here, not where the operation was built: the target's row has been locked
                 # since it was loaded, so no other writer can move the spine between this
                 # comparison and the caller's write of it.
-                caller_spine_change=bool(spine_delta(op.spine_intent)),
+                # A dimension key the envelope carries with no entry yet is asserted for the first
+                # time, although its value did not move (req-grid-flip-nested rule 12).
+                caller_spine_change=bool(spine_delta(op.spine_intent))
+                or bool(
+                    op.spine_intent
+                    and unasserted_dimensions(instance.flip_map, op.spine_intent.get("envelope_dims"))
+                ),
             )
 
         # Steps 10 & 11: Persistence and provenance recording.
@@ -1465,6 +1504,7 @@ def _execute_write_pipeline(
                         skip_validation=True,
                         _spine_just_created=spine_just_created,
                         flip_changed_fields=_flip_stamped(payload, classification),
+                        _flip_before=before.values if before is not None else None,
                         _collected=collected.as_columns(),
                         _spine_intent=op.spine_intent,
                     )

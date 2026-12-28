@@ -1,0 +1,320 @@
+"""Nested FLIP as plain writes use it: per-key provenance (req-grid-flip-nested, Issue# 1171 - tap).
+
+Covers what `nodes` and `edges` writes of a format "1" document need (owner ruling Q355a,
+2026-12-28): a tracked field's per-key entries, a writer removing only its own or unowned keys,
+change judged per key, the conversion of a field's single entry, every edge's `properties`, and
+the dimensions map (rule 12). The `updates`, `remove`, `yield` and `replaces` clauses arrive with
+their sections.
+
+Two sources are two collector runs (`req-grift-yield` rule 1). Uses the neutral grid_fixtures
+PgNode, whose `tags` is a JSON object, opted in per test.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from tap_plugin.grid_fixtures.models.pg_node import PgNode
+
+from tap_grid import flip_keys
+from tap_grid.caller_context import CallerContext
+from tap_grid.dimension_names import declared
+from tap_grid.flip_keys import SPINE_DIMENSIONS
+from tap_grid.grift import grift_import
+from tap_grid.grift.upgrade import build_header
+from tap_grid.models import Edge, Entity
+from tap_grid.service_types import WriteOperation
+from tap_grid.services import replace_node, write_batch
+from tap_grid.write_identity import collector_write_scope
+
+_TYPE = "grid_fixtures__node"
+_EDGE = "SCHEMA_LINK__grid_fixtures"
+
+
+@pytest.fixture
+def tracked(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(PgNode, "FLIP_PER_KEY_FIELDS", ("tags",), raising=False)
+
+
+@pytest.fixture
+def dims() -> dict[str, str]:
+    """Two declared dimensions, by name, with their node ids."""
+    out = {}
+    for name in ("flipnest.region", "flipnest.owner"):
+        result = write_batch(
+            [
+                WriteOperation(
+                    verb="create_node",
+                    type_slug="dimension",
+                    payload={"name": name, "usable_in_keys": False},
+                    dimensions={"tap.graph": "web"},
+                )
+            ]
+        )
+        assert result.success, result.errors
+        out[name] = declared(name).id
+    return out
+
+
+@contextlib.contextmanager
+def _as(source: str | None) -> Iterator[None]:
+    if source is None:
+        yield
+        return
+    with collector_write_scope(f"flipnest:{source}"):
+        yield
+
+
+def _doc(batch_id: str, nodes: list[dict[str, Any]], edges: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    document = {
+        "metadata": {},
+        "_reserved": {},
+        "batches": [
+            {
+                "batch_entity": {"entity_id": batch_id, "entity_type": "batch", "name": "b", "dimensions": {}},
+                "batch_node": {"name": "b", "description": "", "description_json": None, "source": "t", "metadata": {}},
+                "nodes": nodes,
+                "edges": edges or [],
+            }
+        ],
+    }
+    document["metadata"] = build_header(document, unversioned=True)
+    return document
+
+
+def _node(entity_id: str, node: dict[str, Any], dimensions: Any = None) -> dict[str, Any]:
+    return {
+        "entity": {
+            "entity_id": entity_id,
+            "entity_type": _TYPE,
+            "name": node.get("name", "n"),
+            "dimensions": {} if dimensions is None else dimensions,
+        },
+        "node": {"name": "n", **node},
+    }
+
+
+def _import(source: str | None, nodes: list[dict[str, Any]], edges: list[dict[str, Any]] | None = None) -> str:
+    batch_id = str(uuid.uuid4())
+    with _as(source):
+        result = grift_import(_doc(batch_id, nodes, edges))
+    assert result.success, result.errors
+    return batch_id
+
+
+def _refused(source: str | None, nodes: list[dict[str, Any]]) -> Any:
+    with _as(source):
+        result = grift_import(_doc(str(uuid.uuid4()), nodes))
+    assert not result.success
+    return result
+
+
+def _row(entity_id: str) -> PgNode:
+    return PgNode.objects.get(entity_id=uuid.UUID(entity_id))
+
+
+def _codes(result: Any) -> set[str]:
+    return {getattr(issue, "code", None) or issue.get("code") for issue in result.errors}
+
+
+@pytest.mark.django_db
+class TestTrackedField:
+    @pytest.mark.spec("req-grid-flip-nested-2")
+    def test_unlisted_field_keeps_one_entry_and_replaces_whole(self) -> None:
+        nid = str(uuid.uuid4())
+        _import("a", [_node(nid, {"tags": {"a": 1}})])
+        second = _import("b", [_node(nid, {"tags": {"b": 2}})])
+        row = _row(nid)
+        assert row.tags == {"b": 2}
+        assert row.flip_map["tags"] == second
+
+    @pytest.mark.spec("req-grid-flip-nested-3")
+    def test_each_source_key_has_its_own_entry(self, tracked: None) -> None:
+        nid = str(uuid.uuid4())
+        first = _import("b", [_node(nid, {"tags": {"a": 1}})])
+        second = _import("a", [_node(nid, {"tags": {"x": 9}})])
+        row = _row(nid)
+        assert row.tags == {"a": 1, "x": 9}
+        assert row.flip_map["tags"] == {"a": first, "x": second}
+
+    def test_another_sources_key_survives_a_nodes_write(self, tracked: None) -> None:
+        # Rule 5 in `nodes`: the end state of -4, with source A writing through `nodes`.
+        nid = str(uuid.uuid4())
+        _import("b", [_node(nid, {"tags": {"a": 1}})])
+        a_batch = _import("a", [_node(nid, {"tags": {"x": 9}})])
+        b_batch = _import("b", [_node(nid, {"tags": {"a": 2}})])
+        row = _row(nid)
+        assert row.tags == {"a": 2, "x": 9}
+        assert row.flip_map["tags"] == {"a": b_batch, "x": a_batch}
+
+    @pytest.mark.spec("req-grid-flip-nested-5")
+    def test_own_keys_are_removed(self, tracked: None) -> None:
+        nid = str(uuid.uuid4())
+        first = _import("b", [_node(nid, {"tags": {"a": 1, "b": 2}})])
+        _import("b", [_node(nid, {"tags": {"a": 1}})])
+        row = _row(nid)
+        assert row.tags == {"a": 1}
+        assert row.flip_map["tags"] == {"a": first}
+
+    def test_a_repeat_by_another_source_moves_no_entry(self, tracked: None) -> None:
+        # Rule 4 per key, in `nodes`: the `nodes` part of -8.
+        nid = str(uuid.uuid4())
+        first = _import("b", [_node(nid, {"tags": {"a": 1}})])
+        _import("a", [_node(nid, {"tags": {"a": 1}})])
+        assert _row(nid).flip_map["tags"] == {"a": first}
+
+    def test_a_changed_key_moves_to_its_writer(self, tracked: None) -> None:
+        nid = str(uuid.uuid4())
+        _import("b", [_node(nid, {"tags": {"a": 1}})])
+        second = _import("a", [_node(nid, {"tags": {"a": 5}})])
+        row = _row(nid)
+        assert row.tags == {"a": 5}
+        assert row.flip_map["tags"] == {"a": second}
+
+    def test_a_single_entry_becomes_every_keys_entry(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Rule 11: the field was written before it was tracked.
+        nid = str(uuid.uuid4())
+        first = _import("b", [_node(nid, {"tags": {"a": 1, "b": 2}})])
+        assert _row(nid).flip_map["tags"] == first
+        monkeypatch.setattr(PgNode, "FLIP_PER_KEY_FIELDS", ("tags",), raising=False)
+        second = _import("a", [_node(nid, {"tags": {"x": 3}})])
+        row = _row(nid)
+        assert row.tags == {"a": 1, "b": 2, "x": 3}
+        assert row.flip_map["tags"] == {"a": first, "b": first, "x": second}
+
+    @pytest.mark.spec("req-grift-partial-update-14")
+    def test_whole_null_is_refused_in_nodes(self, tracked: None) -> None:
+        nid = str(uuid.uuid4())
+        first = _import("b", [_node(nid, {"tags": {"a": 1}})])
+        result = _refused("a", [_node(nid, {"tags": None})])
+        assert "tracked_field_whole_null_refused" in _codes(result)
+        row = _row(nid)
+        assert row.tags == {"a": 1}
+        assert row.flip_map["tags"] == {"a": first}
+
+    def test_whole_null_is_refused_in_a_keep_absent_replace(self, tracked: None) -> None:
+        nid = str(uuid.uuid4())
+        _import("b", [_node(nid, {"tags": {"a": 1}})])
+        result = replace_node(
+            uuid.UUID(nid), {"name": "n", "tags": None}, caller_context=CallerContext(batch_id=str(uuid.uuid7())),
+            absent="keep",
+        )
+        assert not result.success
+        assert "tracked_field_whole_null_refused" in str(result.errors)
+        assert _row(nid).tags == {"a": 1}
+
+    def test_a_full_replace_replaces_the_field_whole(self, tracked: None) -> None:
+        # Owner ruling Q355b: only a keep-absent replace keeps other sources' keys.
+        nid = str(uuid.uuid4())
+        _import("b", [_node(nid, {"tags": {"a": 1}})])
+        result = replace_node(
+            uuid.UUID(nid), {"name": "n", "tags": {"x": 2}}, caller_context=CallerContext(batch_id=str(uuid.uuid7()))
+        )
+        assert result.success, result.errors
+        row = _row(nid)
+        assert row.tags == {"x": 2}
+        assert set(row.flip_map["tags"]) == {"x"}
+
+
+@pytest.mark.django_db
+class TestEdgeProperties:
+    @pytest.mark.spec("req-grid-flip-nested-7")
+    def test_every_edge_types_properties_are_tracked_per_key(self) -> None:
+        a, b, eid = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+
+        def edge(properties: dict[str, Any]) -> dict[str, Any]:
+            body = {"from_entity_id": a, "to_entity_id": b, "edge_type": _EDGE, "properties": properties}
+            return {"entity": {"entity_id": eid, "entity_type": "edge", "dimensions": {}}, "edge": body}
+
+        nodes = [_node(a, {"name": "a"}), _node(b, {"name": "b"})]
+        first = _import("b", nodes, [edge({"x": 1, "y": 2})])
+        second = _import("a", nodes, [edge({"z": 3})])
+        row = Edge.objects.get(entity_id=uuid.UUID(eid))
+        assert row.properties == {"x": 1, "y": 2, "z": 3}
+        assert row.flip_map["properties"] == {"x": first, "y": first, "z": second}
+        assert flip_keys.tracked_fields(Edge) == frozenset({"properties"})
+
+
+@pytest.mark.django_db
+class TestDimensions:
+    def _ids(self, nid: str) -> dict[str, Any]:
+        return Entity.objects.get(pk=uuid.UUID(nid)).dimensions
+
+    @pytest.mark.spec("req-grid-flip-nested-14")
+    def test_another_sources_dimension_survives(self, dims: dict[str, str]) -> None:
+        nid = str(uuid.uuid4())
+        _import("b", [_node(nid, {}, {"flipnest.region": "eu"})])
+        _import("a", [_node(nid, {}, {"flipnest.region": "eu", "flipnest.owner": "ops"})])
+        _import("b", [_node(nid, {}, {"flipnest.region": "eu"})])
+        stored = self._ids(nid)
+        assert stored[dims["flipnest.owner"]]["v"] == "ops"
+        assert stored[dims["flipnest.region"]]["v"] == "eu"
+
+    @pytest.mark.spec("req-grid-flip-nested-15")
+    def test_a_source_clears_its_own_dimensions(self, dims: dict[str, str]) -> None:
+        nid = str(uuid.uuid4())
+        _import("b", [_node(nid, {}, {"flipnest.region": "eu"})])
+        _import("a", [_node(nid, {}, {"flipnest.region": "eu", "flipnest.owner": "ops"})])
+        _import("b", [_node(nid, {}, {})])
+        stored = self._ids(nid)
+        assert dims["flipnest.region"] not in stored
+        assert stored[dims["flipnest.owner"]]["v"] == "ops"
+        assert dims["flipnest.region"] not in _row(nid).flip_map.get(SPINE_DIMENSIONS, {})
+
+    @pytest.mark.spec("req-grid-flip-nested-16")
+    def test_dimension_entries_live_under_spine_dimensions(self, dims: dict[str, str]) -> None:
+        nid = str(uuid.uuid4())
+        b_batch = _import("b", [_node(nid, {}, {"flipnest.region": "eu"})])
+        a_batch = _import("a", [_node(nid, {}, {"flipnest.owner": "ops"})])
+        entries = _row(nid).flip_map[SPINE_DIMENSIONS]
+        assert entries == {dims["flipnest.region"]: b_batch, dims["flipnest.owner"]: a_batch}
+        default_id = declared("tap.playground").id
+        assert default_id in self._ids(nid)
+        assert default_id not in entries
+
+    def test_defaults_are_no_writers(self, dims: dict[str, str]) -> None:
+        # The `nodes` part of -17: `{}` leaves the type's default in place.
+        nid = str(uuid.uuid4())
+        _import("b", [_node(nid, {}, {"flipnest.region": "eu"})])
+        _import("b", [_node(nid, {}, {})])
+        stored = self._ids(nid)
+        default_id = declared("tap.playground").id
+        assert stored[default_id]["src"] == "default"
+        assert dims["flipnest.region"] not in stored
+
+    def test_a_null_dimension_is_refused_in_nodes(self, dims: dict[str, str]) -> None:
+        # The `nodes` part of -18.
+        nid = str(uuid.uuid4())
+        _import("b", [_node(nid, {}, {"flipnest.region": "eu"})])
+        result = _refused("b", [_node(nid, {"kind": "moved"}, {"flipnest.region": None})])
+        assert "dimension_null_refused" in _codes(result)
+        assert _row(nid).kind == ""
+        assert self._ids(nid)[dims["flipnest.region"]]["v"] == "eu"
+
+    def test_a_null_map_is_refused_in_nodes(self, dims: dict[str, str]) -> None:
+        nid = str(uuid.uuid4())
+        _import("b", [_node(nid, {}, {"flipnest.region": "eu"})])
+        document = _doc(str(uuid.uuid4()), [_node(nid, {"kind": "moved"})])
+        document["batches"][0]["nodes"][0]["entity"]["dimensions"] = None
+        with _as("b"):
+            result = grift_import(document)
+        assert not result.success
+        assert "dimension_null_refused" in _codes(result)
+        assert _row(nid).kind == ""
+
+    def test_an_unowned_key_is_removed_and_a_carried_one_taken(self, dims: dict[str, str]) -> None:
+        # The `nodes` part of -19: a row whose keys have no entry, as before rule 12.
+        nid = str(uuid.uuid4())
+        _import("b", [_node(nid, {}, {"flipnest.region": "eu", "flipnest.owner": "ops"})])
+        row = _row(nid)
+        row.flip_map.pop(SPINE_DIMENSIONS)
+        PgNode.objects.filter(pk=row.pk).update(flip_map=row.flip_map)
+        second = _import("a", [_node(nid, {}, {"flipnest.region": "eu"})])
+        stored = self._ids(nid)
+        assert dims["flipnest.owner"] not in stored
+        assert _row(nid).flip_map[SPINE_DIMENSIONS] == {dims["flipnest.region"]: second}
+

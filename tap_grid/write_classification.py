@@ -9,6 +9,7 @@ batch's record of the operation all read that one result; none re-derives it
 import copy
 import uuid
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from typing import Any
 
 from tap_grid.flip import _get_service_writeable_fields, is_flip_enabled
@@ -88,6 +89,8 @@ class Snapshot:
     name: str
     derived_key: Any
     flip_keys: frozenset[str]
+    #: The per-key entries of each tracked field as stored (req-grid-flip-nested rule 3).
+    key_entries: dict[str, dict[str, Any]] = dataclass_field(default_factory=dict)
 
 
 def snapshot(instance: Any, named: frozenset[str] = frozenset()) -> Snapshot:
@@ -97,14 +100,22 @@ def snapshot(instance: Any, named: frozenset[str] = frozenset()) -> Snapshot:
     fields outside ``compared_fields``; they are compared too, so a write is never dropped as
     unchanged because the field it moved was not on the published surface.
     """
+    from tap_grid.flip_keys import key_entries, tracked_fields
+
+    values = {
+        name: copy.deepcopy(_stored(instance, name))
+        for name in compared_fields(type(instance)) | stored_fields(type(instance)) | named
+    }
     return Snapshot(
-        values={
-            name: copy.deepcopy(_stored(instance, name))
-            for name in compared_fields(type(instance)) | stored_fields(type(instance)) | named
-        },
+        values=values,
         name=instance.get_name(),
         derived_key=instance.derive_natural_key(),
         flip_keys=frozenset(instance.flip_map or {}),
+        key_entries={
+            field: key_entries(instance.flip_map, field, values.get(field))
+            for field in tracked_fields(type(instance))
+            if field in values
+        },
     )
 
 
@@ -155,6 +166,15 @@ def classify(
         # A named field with no entry yet is asserted for the first time, although its value did
         # not move: a null nobody had looked at becomes a null a source asserted (rule 4).
         first_asserted = frozenset(name for name in (named & fields) - changed if name not in before.flip_keys)
+        # A field tracked per key is asserted for the first time where a key it carries has no
+        # entry, although the field has entries for others (req-grid-flip-nested rule 4, per key).
+        from tap_grid.flip_keys import unasserted_keys
+
+        first_asserted |= frozenset(
+            name
+            for name in (named & fields) - changed
+            if name in before.key_entries and unasserted_keys(before.key_entries[name], _stored(instance, name))
+        )
     spine_changed = (
         caller_spine_change or instance.get_name() != before.name or instance.derive_natural_key() != before.derived_key
     )
@@ -245,4 +265,11 @@ def intent_dimensions(intent: dict[str, Any], persisted: dict[str, Any]) -> dict
         type_defaults = dict(getattr(get_model_class(intent.get("entity_type") or ""), "DEFAULT_DIMENSIONS", {}) or {})
     except KeyError:
         type_defaults = {}
-    return dict(settle(type_defaults, intent.get("envelope_dims") or {}, persisted=persisted))
+    settled = dict(settle(type_defaults, intent.get("envelope_dims") or {}, persisted=persisted))
+    # The envelope is the writer's whole view of its own keys, not of the map: a key another source
+    # set stays (req-grid-flip-nested rule 12, `nodes` of a format "1" document).
+    from tap_grid.flip_keys import kept_dimensions
+
+    return kept_dimensions(
+        settled, persisted, entity_type=intent.get("entity_type") or "", entity_id=intent.get("entity_id")
+    )

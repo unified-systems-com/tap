@@ -460,9 +460,13 @@ def verify(version: int | None = None, exempt: Mapping[str, Iterable[str]] | Non
                 problems.append(f"{label}: {name} {getattr(row, name)!r}, expected {value!r}")
             if history and getattr(history[-1], name) != value:
                 problems.append(f"{label}: latest history row has {name} {getattr(history[-1], name)!r}")
-        for name, batch in (row.flip_map or {}).items():
+        from tap_grid.flip_keys import flat_entries
+
+        # A field tracked per key has an entry per key (req-grid-flip-nested rule 3); each names a batch.
+        for name, key, batch, _yielded in flat_entries(row.flip_map):
+            where = name if key is None else f"{name} key {key!r}"
             if str(batch) not in batches:
-                problems.append(f"{label}: FLIP names batch {batch} for {name}, and no such batch exists")
+                problems.append(f"{label}: FLIP names batch {batch} for {where}, and no such batch exists")
         if want.fields and not row.flip_map:
             problems.append(f"{label}: no FLIP map")
         if want.dimension is not None:

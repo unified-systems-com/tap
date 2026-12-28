@@ -423,6 +423,10 @@ _ERROR_CODES = frozenset(
         # apart from a step's own refusal above.
         "upgrade_step_failed",
         "schema_validation_failed",
+        # A null dimension, key or map (req-grid-flip-nested rule 12), and a tracked field sent whole
+        # as null (req-grift-partial-update rule 10).
+        "dimension_null_refused",
+        "tracked_field_whole_null_refused",
         "duplicate_entity_id",
         "duplicate_batch_id",
         "unknown_entity_type",
@@ -732,7 +736,34 @@ def _validate_envelope(
 
     if "dimensions" in envelope:
         dims = envelope["dimensions"]
-        if not isinstance(dims, dict):
+        # A dimension value is a string and null is never stored, so a null is refused, never read
+        # as a removal; the remedy named is one this section can use (req-grid-flip-nested rule 12).
+        null_keys = sorted(key for key, value in dims.items() if value is None) if isinstance(dims, dict) else []
+        if dims is None:
+            issues.append(
+                _issue(
+                    "dimension_null_refused",
+                    f"dimensions may not be null at {path}.dimensions; send {{}} to carry no dimension "
+                    "(req-grid-flip-nested rule 12)",
+                    "schema",
+                    f"{path}.dimensions",
+                    batch_entity_id=batch_entity_id,
+                )
+            )
+        elif null_keys:
+            for key in null_keys:
+                issues.append(
+                    _issue(
+                        "dimension_null_refused",
+                        f"dimension {key!r} may not be null at {path}.dimensions; leave it out of the map, "
+                        "which removes it where the writer's source owns it or it has no owner "
+                        "(req-grid-flip-nested rule 12)",
+                        "schema",
+                        f"{path}.dimensions.{key}",
+                        batch_entity_id=batch_entity_id,
+                    )
+                )
+        elif not isinstance(dims, dict):
             issues.append(
                 _issue(
                     "schema_validation_failed",
@@ -1066,6 +1097,27 @@ def _validate_node_payload(
                 entity_type=entity_type,
             )
         )
+        return False
+
+    # A field tracked per key sent whole as null is refused, nullable or not: its per-key entries
+    # have no place for an assertion about the container (req-grift-partial-update rule 10).
+    from tap_grid.flip_keys import tracked_fields
+
+    whole_null = sorted(name for name in tracked_fields(model_cls) if name in payload and payload[name] is None)
+    if whole_null:
+        for name in whole_null:
+            issues.append(
+                _issue(
+                    "tracked_field_whole_null_refused",
+                    f"{name} is tracked per key and cannot be sent as null at {path}; send null per key, "
+                    "or leave a key out to remove it (req-grift-partial-update rule 10)",
+                    "validation",
+                    f"{path}.{name}",
+                    entity_id=entity_id,
+                    batch_entity_id=batch_entity_id,
+                    entity_type=entity_type,
+                )
+            )
         return False
 
     replace_schema = model_cls.SERVICE_CRUD_SCHEMA.get("replace", {})
@@ -1792,6 +1844,31 @@ def _load_grift_schema() -> dict[str, Any]:
     return load_schema(_GRIFT_SCHEMA_PATH)
 
 
+def _null_dimension_refusal(exc: jsonschema.ValidationError) -> GriftIssue | None:
+    """The schema's refusal of a null dimension, as the refusal rule 12 names (req-grid-flip-nested).
+
+    A dimension value is a string and null is never stored, so a null is refused, never read as a
+    removal, and the refusal names a remedy the section can use. The schema already refuses it; this
+    gives it its own code. Only an envelope's map in `nodes` or `edges`, or one key of it, qualifies.
+    """
+    path = list(exc.absolute_path)
+    if exc.instance is not None or len(path) not in (6, 7):
+        return None
+    if path[0] != "batches" or path[2] not in ("nodes", "edges") or path[4:6] != ["entity", "dimensions"]:
+        return None
+    where = exc.json_path if hasattr(exc, "json_path") else "$"
+    if len(path) == 6:
+        message = (
+            f"dimensions may not be null at {where}; send {{}} to carry no dimension (req-grid-flip-nested rule 12)"
+        )
+    else:
+        message = (
+            f"dimension {path[6]!r} may not be null at {where}; leave it out of the map, which removes it "
+            "where the writer's source owns it (req-grid-flip-nested rule 12)"
+        )
+    return _issue("dimension_null_refused", message, "schema", where)
+
+
 def _validate_document_schema(document: dict[str, Any], issues: list[GriftIssue]) -> bool:
     """Validate document against the GRIFT JSON Schema. Returns True if valid."""
     schema = _load_grift_schema()
@@ -1813,6 +1890,10 @@ def _validate_document_schema(document: dict[str, Any], issues: list[GriftIssue]
         )
         return False
     except jsonschema.ValidationError as exc:
+        null_dimension = _null_dimension_refusal(exc)
+        if null_dimension is not None:
+            issues.append(null_dimension)
+            return False
         message = exc.message
         if exc.validator == "oneOf" and exc.context:
             # The envelope's entity_id XOR ref rule (and the edge endpoints' twin) is a
