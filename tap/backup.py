@@ -1052,7 +1052,7 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
     (`req-tap-backup-file-store-1`); objects nothing refers to are kept and listed
     (`req-tap-backup-file-store-3`). Nothing is written to the live store.
 
-    TAP-IMPLEMENTS: req-tap-backup-file-store@a2e00fd46c63/d18dbdce5565 (derivation) — the one copy of the file
+    TAP-IMPLEMENTS: req-tap-backup-file-store@a2e00fd46c63/0821f15ec550 (derivation) — the one copy of the file
         store, object by object, checked by the store itself and against the database read.
     """
     root_fd = None if root is None else _open_store_root(root)
@@ -1082,13 +1082,18 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
         (dest / "ocfl").mkdir(mode=0o700, parents=True)
         declared = _declared_storage_root()
         declared_files = storage_root_files()
-        for name in sorted(os.listdir(ocfl_fd)):
+        # One listing of the root: the entries checked here are the entries the object walk takes, so
+        # nothing can appear between a check and the walk unchecked.
+        root_names = sorted(os.listdir(ocfl_fd))
+        tuples: list[str] = []
+        for name in root_names:
             if name in declared:
                 _copy_declared(ocfl_fd, name, declared[name], dest / "ocfl", prefix, members)
             elif _HASH_TUPLE.fullmatch(name):
                 kind = os.stat(name, dir_fd=ocfl_fd, follow_symlinks=False).st_mode
                 if not stat.S_ISDIR(kind):
                     raise Refused(f"file store: {prefix}/{name} is not a real directory; the backup takes no link")
+                tuples.append(name)
             else:
                 raise Refused(
                     f"file store: {prefix}/{name} is not part of the storage root this store writes; "
@@ -1103,7 +1108,7 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
                     "and a copy without it cannot be reopened"
                 )
         # The listing only names objects; each is then opened component by component from ocfl/.
-        for identifier in _list_objects(ocfl_fd, prefix):
+        for identifier in _list_objects(ocfl_fd, tuples, prefix):
             rel = object_path(identifier)
             obj_fd = _open_dir_chain(ocfl_fd, rel, prefix)
             try:
@@ -1140,12 +1145,13 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
     )
 
 
-def _list_objects(ocfl_fd: int, prefix: str) -> list[str]:
+def _list_objects(ocfl_fd: int, tuples: Sequence[str], prefix: str) -> list[str]:
     """Every object identifier under the open ``ocfl/`` directory, found by walking it through directory fds.
 
     The objects are listed from the same opened directory they are read from, never by walking the
     configured path again, so a root path replaced during ``create`` cannot change what is listed
-    (tap#2150). Each hash-tuple level must be a hex tuple directory and each object directory must hold
+    (tap#2150). The root's own hash-tuple names come from the caller's one listing of ``ocfl/``, the one
+    whose every entry it checked, so no root entry is walked that was not checked. Each hash-tuple level must be a hex tuple directory and each object directory must hold
     the object marker, be named for a ``urn:uuid`` and sit where the layout puts it; anything else refuses,
     naming it, rather than being passed over. An empty tuple directory is left by the store's own create
     and delete, and holds nothing to copy.
@@ -1189,14 +1195,12 @@ def _list_objects(ocfl_fd: int, prefix: str) -> list[str]:
                 raise Refused(f"file store: {member} is not where the store's layout puts {identifier}")
             found.append(identifier)
 
-    for name in sorted(os.listdir(ocfl_fd)):
-        # The root's own entries were checked by the caller; only its hash-tuple directories hold objects.
-        if _HASH_TUPLE.fullmatch(name):
-            child = _open_dir_at(ocfl_fd, name, f"{prefix}/{name}")
-            try:
-                walk(child, (name,))
-            finally:
-                os.close(child)
+    for name in tuples:
+        child = _open_dir_at(ocfl_fd, name, f"{prefix}/{name}")
+        try:
+            walk(child, (name,))
+        finally:
+            os.close(child)
     return found
 
 

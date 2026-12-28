@@ -2208,10 +2208,39 @@ def test_objects_are_listed_from_the_opened_root_not_the_configured_path(
     assert copy.objects == 2 and copy.after_snapshot == [urn(refs[1]["entity_id"])]
 
 
-@pytest.mark.parametrize("stray", ["not-a-tuple", "object-without-marker", "misplaced-object"])
+def test_the_storage_root_is_listed_once_and_the_walk_takes_only_what_was_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """tap#2150 round 1: the opened ``ocfl/`` is listed once. An entry that appears after that listing is not
+    walked unchecked by a second listing; the walk takes the hash-tuple names the root check passed."""
+    live, refs = _live_store(tmp_path / "store", b"body")
+    ocfl = (tmp_path / "store" / "ocfl").stat()
+    real_listdir = os.listdir
+    listings: list[int] = []
+
+    def listdir(path: Any = ".") -> list[str]:
+        names = real_listdir(path)
+        if isinstance(path, int):
+            st = os.fstat(path)
+            if (st.st_dev, st.st_ino) == (ocfl.st_dev, ocfl.st_ino):
+                listings.append(path)
+                if len(listings) == 1:
+                    (tmp_path / "store" / "ocfl" / "zz-appeared").mkdir()
+        return names
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    copy = backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs)
+    assert len(listings) == 1
+    assert copy.objects == 1
+    assert not [m for m in copy.members if "zz-appeared" in m]
+
+
+@pytest.mark.parametrize("stray", ["not-a-tuple", "object-without-marker", "misplaced-object", "not-a-urn"])
 def test_a_stray_below_the_storage_root_refuses(tmp_path: Path, stray: str) -> None:
     """tap#2150: what lies under the hash-tuple directories is walked, not passed over: a non-tuple directory,
-    a directory without an object marker, or an object outside its layout path refuses, naming it."""
+    a directory without an object marker, an object outside its layout path, or an object directory not named
+    for a urn:uuid refuses, naming it. Each case requires its own refusal, so none can pass on another's."""
+    from tap_files.store import inventory as inv
     from tap_files.store.layout import object_path, urn
 
     live, refs = _live_store(tmp_path / "store", b"body")
@@ -2222,8 +2251,16 @@ def test_a_stray_below_the_storage_root_refuses(tmp_path: Path, stray: str) -> N
     elif stray == "object-without-marker":
         (objdir.parent / "urn%3auuid%3a00000000-0000-4000-8000-000000000000").mkdir()
         expected = "holds no object marker"
+    elif stray == "misplaced-object":
+        # The same, valid object name, moved into another valid tuple directory: only the layout check catches it.
+        other = objdir.parents[1] / ("000" if objdir.parent.name != "000" else "fff")
+        other.mkdir(exist_ok=True)
+        objdir.rename(other / objdir.name)
+        expected = "is not where the store's layout puts"
     else:
-        objdir.rename(objdir.parent / objdir.name.replace(objdir.name[-4:], "0000"))
-        expected = "not where the store's layout puts|is not named for a urn:uuid"
+        named = objdir.parent / "not-a-urn"
+        named.mkdir()
+        (named / inv.OBJECT_MARKER).write_text("ocfl_object_1.1\n")
+        expected = "is not named for a urn:uuid"
     with pytest.raises(backup.Refused, match=expected):
         backup.copy_file_store(tmp_path / "store", tmp_path / "files", [])
