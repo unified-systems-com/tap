@@ -53,9 +53,12 @@ are listed, never refused ([`req-boot-offline-warn-configured`](#configured-depe
 "No outside call" means TAP's and uv's own fetches: pre-boot's forge check, and uv resolving,
 downloading or cloning anything. A plugin's own build code, such as a hatch build hook, runs as the
 plugin wrote it, and uv's `--offline` does not stop it from opening a connection. Pre-boot adds no
-in-process tripwire for that (owner ruling 2026-12-28, Q343c). It is caught instead by the CI lane,
-whose network has no route anywhere ([`req-boot-offline-ci-lane`](#proved-in-ci)), and the preflight
-names every entry that declares hatch build hooks, as a warning (`req-boot-offline-preflight-7`).
+in-process tripwire for that (owner ruling 2026-12-28, Q343c). What covers it is narrower:
+the preflight names every entry that declares hatch build hooks, as a warning
+(`req-boot-offline-preflight-7`), and the CI lane ([`req-boot-offline-ci-lane`](#proved-in-ci))
+proves the boot completes on a network with no route anywhere, so a hook whose failed connection
+fails the boot turns the lane red. A hook that ignores a failed connection and carries on is not
+detected by the lane or by pre-boot.
 
 ## Requirements
 
@@ -256,7 +259,8 @@ made. A cache miss that the preflight did not foresee is fatal and names the ent
 package or commit; it is never retried with the network.
 
 This covers TAP's and uv's own fetches. A plugin's own build code is not stopped in process (see
-Scope); the CI lane's network, with no route anywhere, is what catches it.
+Scope). The CI lane turns red only when such a call makes the boot fail; a call whose failure is
+ignored is not detected.
 
 | Source | Today | With the flag on |
 | --- | --- | --- |
@@ -355,8 +359,8 @@ The same lane can later prove the product-image case,
 | req-boot-offline-ci-lane-1 | No Route Anywhere | Proposed | The lane's compose network is `internal: true`, and a step in the lane proves a connection to an outside address fails. | |
 | req-boot-offline-ci-lane-2 | Boot Completes | Proposed | The lane goes red unless pre-boot completes, migrations run, the instance serves and every readiness probe reads ok. | |
 | req-boot-offline-ci-lane-3 | Catches A Regression | Proposed | Removing a plugin's cached dependency before the boot turns the lane red with the preflight's verdict naming it. | |
-| req-boot-offline-ci-lane-4 | No Attempt, Not Just No Failure | Proposed | The lane goes red if the boot log carries a forge tag-check WARNING (log site `[2e67]`) or an online-retry line (log site `[bfb6]`), so an outside call that fails and is ignored still fails the lane. | If either log site changes, this criterion's test changes with it |
-| req-boot-offline-ci-lane-5 | Something Is Installed | Proposed | The lane's record has at least one `editable`, `path` or `git` entry that is not already satisfied and installs from the uv cache, so the boot exercises the install paths that carry the online retry and the forge contact. A record whose only installs are `wheelhouse` entries does not meet this, since those were already offline before this spec. | |
+| req-boot-offline-ci-lane-4 | Known Fallbacks Absent | Proposed | The lane goes red if the boot log carries a forge tag-check WARNING (log site `[2e67]`) or an online-retry line (log site `[bfb6]`), so those two known fallbacks fail the lane even when their outside call fails and is ignored. Other ignored connection attempts are not detected (see Scope). | If either log site changes, this criterion's test changes with it |
+| req-boot-offline-ci-lane-5 | Something Is Installed | Proposed | The lane's record has at least one commit-pinned `git` entry that is not installed and whose pinned commit and whole install closure are in the uv cache, so the boot exercises both the skipped forge check and an install from the cache. It may also have `editable`, `path` or `wheelhouse` entries; without the git entry it does not meet this. | A lane with no git entry never reaches the forge check |
 
 ## Relationship To Other Specs
 
