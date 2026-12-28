@@ -1955,3 +1955,69 @@ def test_without_the_store_the_scan_sentence_claims_no_exception(
     _archive, _members_, manifest = files_taken
     assert manifest["contents"]["file-store"]["state"] == "omitted"
     assert "names alone" not in manifest["acquisition"]["leak_gate"]
+
+
+def test_a_directory_swapped_for_a_link_after_the_check_brings_nothing_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #2140 round 2: after an object's directories are opened, its parent tuple directory is swapped for a
+    link to an outside tree holding a key. Every read is anchored to the opened directory fds, so nothing from
+    outside the store lands in the copy. On the path-based reader this archived the outside key."""
+    import shutil as sh
+
+    from tap_files.store import inventory
+    from tap_files.store.layout import object_path, urn
+
+    live, refs = _live_store(tmp_path / "store", b"body")
+    objdir = live.ocfl / object_path(urn(refs[0]["entity_id"]))
+    third = objdir.parent
+    outside = tmp_path / "outside" / third.name
+    sh.copytree(third, outside)
+    leak_canary = "outside-key-" + "Q" * 16
+    (outside / objdir.name / "v1" / "content" / "stolen.key").write_text(leak_canary)
+    real_parse = inventory.parse
+    swapped: list[bool] = []
+
+    def swaps_after_the_check(*args: Any) -> Any:
+        """Hooked between opening the object and copying its versions."""
+        if not swapped:
+            third.rename(third.with_name(third.name + "-moved"))
+            third.symlink_to(outside, target_is_directory=True)
+            swapped.append(True)
+        return real_parse(*args)
+
+    monkeypatch.setattr(inventory, "parse", swaps_after_the_check)
+    try:
+        copy = backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs)
+    except (backup.Refused, backup.BackupError):
+        copy = None
+    assert swapped, "the hook never ran; the test is not exercising the race"
+    assert copy is None or not any(m.endswith("stolen.key") for m in copy.members)
+    for path in (tmp_path / "files").rglob("*"):
+        if path.is_file():
+            assert leak_canary not in path.read_text(errors="replace"), path
+
+
+@pytest.mark.spec("req-tap-backup-file-store-1")
+def test_a_file_held_through_the_grid_is_found_and_resolved(
+    transactional_db: Any, tmp_path: Path, settings: Any
+) -> None:
+    """PR #2140 round 2: a real file node, written through the holding service and committed, is read by
+    the files-only database read and resolves to its object; it is not listed as after_snapshot."""
+    import io
+
+    from tap_files.holding import hold_file
+    from tap_files.store.layout import urn
+    from tap_files.store.local import LocalBackend
+
+    root = tmp_path / "store"
+    root.mkdir()
+    LocalBackend(root).initialise()
+    settings.TAP_FILES_ROOT = str(root)
+    held = hold_file("/reports/held.txt", io.BytesIO(b"held through the grid"))
+    facts = backup.read_database(_test_database_url())
+    identifier = urn(str(held.entity_id))
+    assert {r["entity_id"] for r in facts.file_refs} >= {str(held.entity_id)}
+    mine = [r for r in facts.file_refs if r["entity_id"] == str(held.entity_id)]
+    copy = backup.copy_file_store(root, tmp_path / "files", mine)
+    assert copy.referenced == 1 and identifier not in copy.after_snapshot and copy.objects == 1
