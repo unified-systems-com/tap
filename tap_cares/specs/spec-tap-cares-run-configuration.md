@@ -52,6 +52,7 @@ Owner rulings 2026-11-25 on Issue# 907 - tap set every rule here; this spec is w
 | req-tap-cares-runconfig-boot | [Boot Profile Configurations](#boot-profile-configurations) | In Development | Profile `configurations` section addressed by uuid and validated offline in preflight; plugins seed configurations; step `secrets` stays strings |
 | req-tap-cares-runconfig-action | [Actions Are A Third Component Kind](#actions-are-a-third-component-kind) | Proposed | Every rule here that names a collector or an emitter as the component applies to an action; an action follows the collector wherever the two differ, and has no arming |
 | req-tap-cares-runconfig-stamp-dimensions | [Stamp Dimensions](#stamp-dimensions) | Proposed | A configuration's `stamp_dimensions` map is stamped on every node and edge its runs write, through `stamp_document`, for collectors, actions and receivers; the configuration's value wins; the batch records the applied stamp; staged rollout for plugin seeds; the required step is breaking |
+| req-tap-cares-runconfig-reconcile | [Reconcile Authority And Budget](#reconcile-authority-and-budget) | Proposed | A run retires only when both the collector and its configuration allow it; the budget is the configuration's, required, with no default; the collector's budget field stays and is not read; staged rollout for plugin seeds; the required step is breaking, pending owner confirmation |
 | req-tap-cares-runconfig-backlog | [Deferred Configuration Work](#deferred-configuration-work) | Backlog | Seeded-configuration ownership, cloning, one-off configurations, refinements in Issue# 1394 - tap, scoped grants (Issue# 1204 - tap), SIDE_EFFECTS (Issue# 1371 - tap), the rest of Issue# 907 - tap |
 
 ## RunConfiguration Model
@@ -750,6 +751,53 @@ The component's code does not apply the stamp and cannot skip it.
 
 ---
 
+## Reconcile Authority And Budget
+
+RID: `req-tap-cares-runconfig-reconcile`
+
+Status: `Proposed`
+
+#### Status Details
+
+Proposed. Decided by the owner on 2026-12-28, as relayed by atc2. A run retires what it no longer observes only when the collector and the configuration that runs it both allow it, and the budget that bounds its probing is set per configuration, with no default. The decisions:
+
+- Authority needs both switches on. The collector's switch is the master: it stays on the `Collector` node (`req-tap-cares-collector-model-12`), and turning it off disarms every configuration of that collector. The configuration's switch is per configuration.
+- The budget is per configuration and is required. It is the most candidates one run hands to falsifiers; candidates beyond it are recorded as undetermined for budget. Each grid and each configuration sets it. Core supplies no value.
+- The budget chain on the collector is removed. The `Collector`'s `reconcile_budget` field stays in the model and is no longer read.
+- No repeat probing. Confirmation stays as `req-grid-reconcile-hysteresis` defines it. The breaker stays in backlog (`req-grid-reconcile-breaker`).
+
+The breaking shape, a required field from the first release for user-created configurations, is pending the owner's confirmation. Nothing here is built until that confirmation.
+
+#### Implementation
+
+**Authority.** `RunConfiguration` gains `reconcile_authority`, a boolean that defaults to false. A run retires candidates only when `Collector.reconcile_authority` and the configuration's `reconcile_authority` are both true. Otherwise the run stays additive-only and records each candidate as not judged. The run's lifecycle batch names the switch that was off as `reconcile.authority_off`: `collector`, `configuration`, or `none` when both are on.
+
+**Budget.** `RunConfiguration` gains `reconcile_budget`, an integer of at least 0, with no default. It is required on every collector configuration. An omitted value is refused on the field, and nothing is written. The run reads the budget from its configuration only. The fallback chain in `_reconcile_config` (`tap_cares/services/__init__.py`), which reads the collector node, then the class's `RECONCILE_BUDGET_DEFAULT`, then 100, is removed. The `Collector` field `reconcile_budget` stays on the model and is not read. Removing it is a later cleanup.
+
+**Carried into the run.** The run carries both values into its lifecycle batch when it opens, as it does today. The verb reads them from the batch and takes no authority or budget argument (`req-grid-reconcile-verb`).
+
+**Rollout.** The same shape as the stamp dimensions rollout (`req-tap-cares-runconfig-stamp-dimensions`).
+
+1. *Existing configurations.* The migration that adds the fields sets `reconcile_authority` to false and `reconcile_budget` to 0 on each stored configuration. It lists each configuration it sets, by id and name. This matches what those configurations do today, where the collector switch is off and the budget defaults to 0 for some collectors.
+2. *Staged, for plugin seeds.*
+   - **Step 1.** Tap accepts both fields. A seed that omits them still loads, and its configuration is recorded as **undeclared**. An undeclared configuration runs with authority off, so it never retires, and no budget is read from it or defaulted.
+   - **Step 2.** Every plugin's seed declares both fields, through the plugin housekeeping epic (tap#1760).
+   - **Step 3.** Tap requires both fields. A seed without them is refused. **This is the breaking step**, taken in a later release, and it is not part of this spec's first release.
+3. *Required from step 1.* Both fields are required on user-created configurations, the editor, the API and boot-profile entries from step 1 of the seed rollout. A boot-profile entry without them is refused in preflight, before any write. **Operator note:** before upgrading, add `reconcile_authority: false` and `reconcile_budget: 0` to each existing boot-profile entry. A profile that omits them fails preflight on upgrade, before any write.
+4. `RunConfiguration`'s `MODEL_VERSION` rises with its `apply_version` migration (the version-raise rule, tap#1717).
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-runconfig-reconcile-1 | Both Switches Required For Retirement | Proposed | A run retires a candidate only when the collector's and the configuration's `reconcile_authority` are both true. When either is false the run records every candidate as not judged, and the lifecycle batch names the switch that was off in `reconcile.authority_off`. | Owner decision 2026-12-28 |
+| req-tap-cares-runconfig-reconcile-2 | Budget Required, No Default | Proposed | A collector configuration without `reconcile_budget` is refused on the field, on every write path, and nothing is written. No value is filled in. | Owner decision 2026-12-28; breaking shape pending owner confirmation |
+| req-tap-cares-runconfig-reconcile-3 | Budget From The Configuration Only | Proposed | A run's budget is the configuration's `reconcile_budget`. The collector's `reconcile_budget`, the class's `RECONCILE_BUDGET_DEFAULT` and the value 100 are never read. A test sets the collector to one value and the configuration to another and sees the configuration's value used. | Removes the chain in `tap_cares/services/__init__.py` |
+| req-tap-cares-runconfig-reconcile-4 | Collector Field Kept And Unread | Proposed | The `Collector` model keeps `reconcile_budget`, and no code path reads it. | Removal is a later cleanup |
+| req-tap-cares-runconfig-reconcile-5 | Migration Lists Each Configuration | Proposed | The migration sets `reconcile_authority` false and `reconcile_budget` 0 on each stored configuration, and its output lists each one by id and name. | Rollout item 1 |
+| req-tap-cares-runconfig-reconcile-6 | Seeds Staged, Then Required | Proposed | During steps 1 and 2 a plugin seed without the fields loads as undeclared and runs with authority off. From step 3 a seed without them is refused. User configurations, the editor, the API and boot-profile entries require them from step 1. | Rollout item 2 and 3 |
+| req-tap-cares-runconfig-reconcile-7 | No Repeat Probing | Proposed | A run probes each candidate at most once within the budget. No second probe of the same candidate is made to confirm an answer. | Confirmation is `req-grid-reconcile-hysteresis`; the breaker stays in backlog |
+
 ## Deferred Configuration Work
 ----
 RID: `req-tap-cares-runconfig-backlog`
@@ -765,7 +813,7 @@ Status: `Backlog`
 - **A collector-side analogue of emitter arming**, and options such as no self-approval (the person who edits a configuration may not arm it) (Issue# 1204 - tap).
 - **Per-configuration `SIDE_EFFECTS`** (Issue# 1371 - tap).
 - **Operations, in Issue# 1394 - tap** (owner ruling 2026-11-27): pausing or disabling a configuration; failure notifications; job retention; export and promotion of configurations made in the UI; a test-before-save self-test of a candidate configuration; the rolling-deploy schema-skew case, where old and new workers see different `CONFIG_SCHEMA_VERSION`s.
-- **Staying on Issue# 907 - tap**, out of this spec: edge authority; the actor or role a run executes as (Issue# 1204 - tap); dangling-edge and rejection policy; reconcile authority fields, which stay on `Collector` (`req-tap-cares-collector-model-12`); file-based operator settings.
+- **Staying on Issue# 907 - tap**, out of this spec: edge authority; the actor or role a run executes as (Issue# 1204 - tap); dangling-edge and rejection policy; the collector's reconcile switch, which stays on `Collector` (`req-tap-cares-collector-model-12`); the reconcile breaker and repeat probing, in backlog (`req-grid-reconcile-breaker`); file-based operator settings.
 
 ### Acceptance Criteria
 
