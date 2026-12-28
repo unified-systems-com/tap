@@ -1052,7 +1052,7 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
     (`req-tap-backup-file-store-1`); objects nothing refers to are kept and listed
     (`req-tap-backup-file-store-3`). Nothing is written to the live store.
 
-    TAP-IMPLEMENTS: req-tap-backup-file-store@5ab591e5b6b6/ece4e84e4a81 (derivation) — the one copy of the file
+    TAP-IMPLEMENTS: req-tap-backup-file-store@5ab591e5b6b6/7cf4df3ed1e6 (derivation) — the one copy of the file
         store, object by object, checked by the store itself and against the database read.
     """
     root_fd = None if root is None else _open_store_root(root)
@@ -1067,7 +1067,7 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
     from tap_files.store import inventory as inv
     from tap_files.store.errors import InvalidIdentifier
     from tap_files.store.layout import check_identifier, object_path, urn
-    from tap_files.store.local import LocalBackend
+    from tap_files.store.local import LocalBackend, storage_root_files
 
     live = LocalBackend(root)
     members: list[str] = []
@@ -1083,6 +1083,7 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
         # the manifest states (the objects, whose names alone are checked), so it refuses create.
         (dest / "ocfl").mkdir(mode=0o700, parents=True)
         declared = _declared_storage_root()
+        declared_files = storage_root_files()
         for name in sorted(os.listdir(ocfl_fd)):
             if name in declared:
                 _copy_declared(ocfl_fd, name, declared[name], dest / "ocfl", prefix, members)
@@ -1094,6 +1095,14 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
                 raise Refused(
                     f"file store: {prefix}/{name} is not part of the storage root this store writes; "
                     "the backup takes nothing from the store unscanned beyond its objects"
+                )
+        # Every file the store writes at its storage root must be there: a copy without one cannot be
+        # reopened by the store.
+        for rel in sorted(declared_files):
+            if f"{prefix}/{rel}" not in members:
+                raise Refused(
+                    f"file store: {prefix}/{rel} is missing; the store writes it at its storage root, "
+                    "and a copy without it cannot be reopened"
                 )
         # The listing only names objects; each is then opened component by component from ocfl/.
         for identifier in live.identifiers():

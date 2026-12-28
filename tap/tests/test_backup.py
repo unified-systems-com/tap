@@ -2133,3 +2133,42 @@ def test_a_store_root_that_is_a_link_refuses_even_with_no_storage_root(tmp_path:
     linked.symlink_to(real, target_is_directory=True)
     with pytest.raises(backup.Refused, match="the store root .* is not a real directory"):
         backup.copy_file_store(linked, tmp_path / "files", [])
+
+
+@pytest.mark.parametrize("name", ["0=ocfl_1.1", "ocfl_layout.json", "extensions/0003-hash-and-id-n-tuple-storage-layout/config.json"])
+def test_a_missing_storage_root_file_refuses(tmp_path: Path, name: str) -> None:
+    """PR #2148 round 1: every file the store writes at its storage root must be present, even in a store
+    with no objects; a copy without one could not be reopened, so it refuses, naming the file."""
+    from tap_files.store.local import LocalBackend
+
+    root = tmp_path / "store"
+    root.mkdir()
+    LocalBackend(root).initialise()
+    (root / "ocfl" / name).unlink()
+    with pytest.raises(backup.Refused, match=rf"files/ocfl/{name} is missing"):
+        backup.copy_file_store(root, tmp_path / "files", [])
+
+
+def test_initialise_never_adopts_a_directory_that_appears_during_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #2148 round 1: initialise creates each storage-root directory itself; one that appears after the
+    empty-root check (here, the layout extension's directory) fails it rather than being written through."""
+    from tap_files.store import local
+    from tap_files.store.layout import LAYOUT_EXTENSION
+
+    root = tmp_path / "store"
+    root.mkdir()
+    real_write = local._write_new
+    planted: list[bool] = []
+
+    def plants_the_directory(path: Path, *args: Any, **kwargs: Any) -> None:
+        if not planted:
+            (root / "ocfl" / "extensions" / LAYOUT_EXTENSION).mkdir(parents=True)
+            planted.append(True)
+        real_write(path, *args, **kwargs)
+
+    monkeypatch.setattr(local, "_write_new", plants_the_directory)
+    with pytest.raises(FileExistsError):
+        local.LocalBackend(root).initialise()
+    assert planted

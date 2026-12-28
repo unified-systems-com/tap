@@ -151,7 +151,7 @@ class LocalBackend:
     def initialise(self) -> str:
         """Initialise an empty root, accept this store's own, refuse anything else.
 
-        TAP-IMPLEMENTS: req-tap-files-mount-gate@58499b9fbc79/8ed5809c9563 (derivation) — core never adopts
+        TAP-IMPLEMENTS: req-tap-files-mount-gate@58499b9fbc79/047755c825f1 (derivation) — core never adopts
             content it did not create and never initialises over existing files.
 
         Returns ``"initialised"`` or ``"existing"``; raises :class:`StoreRootRefused` naming what it found.
@@ -160,10 +160,17 @@ class LocalBackend:
         if not entries:
             for name in ROOT_DIRS:
                 os.mkdir(self.root / name, 0o750)
+            made: set[str] = set()
             for rel, body in storage_root_files().items():
-                target = self.ocfl / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                _write_new(target, body)
+                # Each directory is created once, in order, and never adopted: one that appears after the
+                # empty-root check fails initialisation instead of being written through.
+                parts = rel.split("/")[:-1]
+                for depth in range(1, len(parts) + 1):
+                    directory = "/".join(parts[:depth])
+                    if directory not in made:
+                        os.mkdir(self.ocfl / directory)
+                        made.add(directory)
+                _write_new(self.ocfl / rel, body)
             ext = self.ocfl / "extensions" / LAYOUT_EXTENSION
             for path in (ext, ext.parent, self.ocfl, self.root):
                 _fsync_dir(path)
