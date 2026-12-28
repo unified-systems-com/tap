@@ -306,15 +306,71 @@ class TestDimensions:
         assert "dimension_null_refused" in _codes(result)
         assert _row(nid).kind == ""
 
-    def test_an_unowned_key_is_removed_and_a_carried_one_taken(self, dims: dict[str, str]) -> None:
-        # The `nodes` part of -19: a row whose keys have no entry, as before rule 12.
+    def test_a_key_with_no_entry_is_kept_and_a_carried_one_taken(self, dims: dict[str, str]) -> None:
+        # Rule 13: no key is removed for having no entry. A row whose keys lost their entries (as
+        # before rule 12, until the migration owns them) keeps them under any writer's omission.
         nid = str(uuid.uuid4())
         _import("b", [_node(nid, {}, {"flipnest.region": "eu", "flipnest.owner": "ops"})])
         row = _row(nid)
         row.flip_map.pop(SPINE_DIMENSIONS)
         PgNode.objects.filter(pk=row.pk).update(flip_map=row.flip_map)
+
         second = _import("a", [_node(nid, {}, {"flipnest.region": "eu"})])
         stored = self._ids(nid)
-        assert dims["flipnest.owner"] not in stored
+        assert stored[dims["flipnest.owner"]]["v"] == "ops"
         assert _row(nid).flip_map[SPINE_DIMENSIONS] == {dims["flipnest.region"]: second}
+
+
+def _sourceless_batch() -> str:
+    """A batch that recorded no source: opened with no collector run, no actor and no bound user."""
+    from tap_grid.batch import create_batch
+    from tap_grid.models import Batch
+    from tap_grid.write_guard import unguarded_write
+
+    # Opening one through the write gate always records the acting user, so the recorded identity
+    # is set to the one a write with no run and no user records (test_write_identity pins that).
+    batch = create_batch(source="flipnest.sourceless")
+    with unguarded_write():
+        Batch.objects.filter(pk=batch.pk).update(write_identity={"kind": "none"})
+    return str(batch.entity_id)
+
+
+@pytest.mark.django_db
+class TestNoUnownedData:
+    @pytest.mark.spec("req-grid-flip-nested-20")
+    def test_a_sourceless_write_of_a_tracked_key_is_refused(self, tracked: None) -> None:
+        nid = str(uuid.uuid4())
+        _import("b", [_node(nid, {"tags": {"a": 1}})])
+        result = replace_node(
+            uuid.UUID(nid), {"name": "n", "tags": {"x": 2}},
+            caller_context=CallerContext(batch_id=_sourceless_batch()), absent="keep",
+        )
+        assert not result.success
+        assert [error.code for error in result.errors] == ["sourceless_write_refused"]
+        row = _row(nid)
+        assert row.tags == {"a": 1}
+        assert "x" not in row.flip_map["tags"]
+
+    def test_a_sourceless_write_of_a_dimension_is_refused(self, dims: dict[str, str]) -> None:
+        result = write_batch(
+            [
+                WriteOperation(
+                    verb="create_node", type_slug=_TYPE, payload={"name": "n"},
+                    dimensions={"flipnest.region": "eu"},
+                )
+            ],
+            caller_context=CallerContext(batch_id=_sourceless_batch()),
+        )
+        assert not result.success
+        assert "sourceless_write_refused" in str(result.errors) + str([r.errors for r in result.results])
+
+    def test_a_sourceless_write_with_no_ownable_key_is_accepted(self) -> None:
+        nid = str(uuid.uuid4())
+        _import("b", [_node(nid, {"kind": "up"})])
+        result = replace_node(
+            uuid.UUID(nid), {"name": "n", "kind": "down"},
+            caller_context=CallerContext(batch_id=_sourceless_batch()), absent="keep",
+        )
+        assert result.success, result.errors
+        assert _row(nid).kind == "down"
 

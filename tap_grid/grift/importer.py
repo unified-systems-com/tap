@@ -355,6 +355,10 @@ def _settled_dimensions(raw: Any) -> Any:
     return supplied(_without_default_entries(raw or {}))
 
 
+#: Service refusals a GRIFT issue reports under their own code, not as `execution_failed`: each is a
+#: rule the spec names, so a caller can act on it.
+_PASSTHROUGH_WRITE_CODES = frozenset({"sourceless_write_refused", "tracked_field_whole_null_refused"})
+
 _ENVELOPE_REQUIRED = frozenset(["entity_id", "entity_type", "dimensions"])
 # `entity_expected_version` is the optional OCC declaration on upsert
 # envelopes (req-grift-concurrency-version). The importer parses and
@@ -427,6 +431,8 @@ _ERROR_CODES = frozenset(
         # as null (req-grift-partial-update rule 10).
         "dimension_null_refused",
         "tracked_field_whole_null_refused",
+        # A write whose batch has no source carrying an ownable key (req-grid-flip-nested rule 13).
+        "sourceless_write_refused",
         "duplicate_entity_id",
         "duplicate_batch_id",
         "unknown_entity_type",
@@ -3401,6 +3407,10 @@ def _execute_grift_batch(
                         "entity_type": entity_type,
                         "envelope_name": envelope_name,
                         "envelope_dims": envelope_dims,
+                        # The writing batch, named here rather than read from the caller context: the
+                        # spine post-pass settles the same map outside the write, and must judge each
+                        # key's owner against the same writer (req-grid-flip-nested rule 12).
+                        "batch_id": batch_entity_id,
                     }
                     ops.append(
                         WriteOperation(
@@ -3709,7 +3719,9 @@ def _execute_grift_batch(
                                 continue
                             issues.append(
                                 _issue(
-                                    "execution_failed",
+                                    # A refusal the spec names keeps its own code (req-grid-flip-nested
+                                    # rule 13, req-grift-partial-update rule 10); any other is an execution failure.
+                                    err.code if err.code in _PASSTHROUGH_WRITE_CODES else "execution_failed",
                                     f"{err.code} while executing {op_result.operation} at {meta['path']}: {err.message}",
                                     "execution",
                                     meta["path"],

@@ -35,6 +35,7 @@ from tap_grid.compound_edges import EMPTY_INDEX, DependentsIndex
 from tap_grid.constraints import validate_edge as _validate_edge_constraint
 from tap_grid.event_time import derive_for_instance
 from tap_grid.exceptions import (
+    CodedServiceValidationError,
     EdgePropertyValidationError,
     InvalidEdgeError,
     ServiceAuthzError,
@@ -58,7 +59,7 @@ from tap_grid.service_types import (
     WriteOperation,
     WriteResult,
 )
-from tap_grid.flip_keys import unasserted_dimensions
+from tap_grid.flip_keys import tracked_fields, unasserted_dimensions
 from tap_grid.spine_copies import write_retirement_history
 from tap_grid.write_classification import (
     SYSTEM_MANAGED_FIELDS,
@@ -177,6 +178,19 @@ def _apply_replace(instance: Any, payload: dict[str, Any], model_cls: type) -> N
                 pass
 
 
+def _carried_keys(instance: Any, payload: dict[str, Any]) -> dict[str, list[str]]:
+    """The keys a keep-absent replace sent for each field tracked per key (req-grid-flip-nested rule 4).
+
+    The applied value also holds the stored keys the writer left out and that stayed; those are
+    not the writer's, so only the keys sent are stamped as its.
+    """
+    return {
+        name: list(value)
+        for name, value in payload.items()
+        if name in tracked_fields(type(instance)) and isinstance(value, dict)
+    }
+
+
 def _apply_replace_keep(instance: Any, payload: dict[str, Any], reset_to_default: frozenset[str]) -> None:
     """Apply a keep-absent replace (``WriteOperation.absent == "keep"``).
 
@@ -194,9 +208,10 @@ def _apply_replace_keep(instance: Any, payload: dict[str, Any], reset_to_default
         name for name in tracked if (name in payload and payload[name] is None) or name in reset_to_default
     )
     if whole_null:
-        raise ServiceValidationError(
-            f"tracked_field_whole_null_refused: {', '.join(whole_null)} is tracked per key and cannot be sent "
-            "as null; send null per key instead (req-grift-partial-update rule 10)."
+        raise CodedServiceValidationError(
+            "tracked_field_whole_null_refused",
+            f"{', '.join(whole_null)} is tracked per key and cannot be sent as null; send null per key instead "
+            "(req-grift-partial-update rule 10).",
         )
     writer: Any = None
     batch_id: str | None = None
@@ -1505,6 +1520,7 @@ def _execute_write_pipeline(
                         _spine_just_created=spine_just_created,
                         flip_changed_fields=_flip_stamped(payload, classification),
                         _flip_before=before.values if before is not None else None,
+                        _flip_carried=_carried_keys(instance, payload) if op.absent == "keep" else None,
                         _collected=collected.as_columns(),
                         _spine_intent=op.spine_intent,
                     )
@@ -1604,7 +1620,15 @@ def _execute_write_pipeline(
             success=False,
             batch_id=batch_id,
             operation=op.verb,
-            errors=[ServiceError(code=code_map[type(exc)], message=str(exc))],  # type: ignore[arg-type]
+            # A coded refusal reports its own code; any other is reported by its class, a subclass
+            # by the nearest class mapped.
+            errors=[
+                ServiceError(
+                    code=(exc.code if isinstance(exc, CodedServiceValidationError) else None)
+                    or next(code_map[klass] for klass in type(exc).__mro__ if klass in code_map),  # type: ignore[index]
+                    message=str(exc),
+                )
+            ],
         )
     except Exception as exc:
         logger.exception("[95fb] Unhandled error in write pipeline for verb=%s", op.verb)

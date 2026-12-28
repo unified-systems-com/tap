@@ -271,5 +271,9 @@ def intent_dimensions(intent: dict[str, Any], persisted: dict[str, Any]) -> dict
     from tap_grid.flip_keys import kept_dimensions
 
     return kept_dimensions(
-        settled, persisted, entity_type=intent.get("entity_type") or "", entity_id=intent.get("entity_id")
+        settled,
+        persisted,
+        entity_type=intent.get("entity_type") or "",
+        entity_id=intent.get("entity_id"),
+        batch_id=intent.get("batch_id"),
     )

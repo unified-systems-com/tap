@@ -24,6 +24,8 @@ import contextvars
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from tap_grid.exceptions import CodedServiceValidationError
+
 #: The class attribute a node model lists its per-key tracked object fields in (rule 1).
 PER_KEY_ATTR = "FLIP_PER_KEY_FIELDS"
 
@@ -31,16 +33,26 @@ PER_KEY_ATTR = "FLIP_PER_KEY_FIELDS"
 #: is the system field that holds the map's copy on the typed row, so no service field can collide.
 SPINE_DIMENSIONS = "spine_dimensions"
 
-#: Whether a write with no source (``{"kind": "none"}``) stamps the keys it sets. Such a writer is
-#: never the same source as anything, itself included (``req-grift-yield`` rule 1), so a key it
-#: stamps could not be cleared by its own next write. Whether it stamps them, or leaves them unowned
-#: so any next writer's view may remove them, is open with the owner (Q362, 2026-12-28); this one
-#: switch decides it everywhere.
-SOURCELESS_WRITER_STAMPS = True
+#: The refusal code for a write whose batch has no source that would set or remove an ownable key
+#: (rule 13, ruled by the owner as Q362b: "we should not have unowned data").
+SOURCELESS_WRITE_REFUSED = "sourceless_write_refused"
 
 
 class TrackedFieldDeclarationError(Exception):
     """A model's ``FLIP_PER_KEY_FIELDS`` names something that cannot be tracked per key."""
+
+
+class SourcelessWriteRefused(CodedServiceValidationError):
+    """A write whose batch has no source would set or remove an ownable key (rule 13)."""
+
+    def __init__(self, where: str, keys: Iterable[str]) -> None:
+        self.where = where
+        self.keys = sorted(keys)
+        super().__init__(
+            SOURCELESS_WRITE_REFUSED,
+            f"{where} keys {self.keys} would be set or removed by a batch with no "
+            "source; such a write cannot own a key, so it is refused (req-grid-flip-nested rule 13)"
+        )
 
 
 def tracked_fields(model_cls: type) -> frozenset[str]:
@@ -178,13 +190,11 @@ def writer_owns(entry: Any, writer: Any, known: Mapping[str, Any]) -> bool:
     return batch is not None and same_source(known.get(batch), writer)
 
 
-def writer_stamps(writer: Any) -> bool:
-    """Whether a write by this identity stamps the keys it sets (see :data:`SOURCELESS_WRITER_STAMPS`)."""
+def is_sourceless(writer: Any) -> bool:
+    """True for a batch that recorded no source: ``{"kind": "none"}`` (``req-grift-yield`` rule 1)."""
     from tap_grid.write_identity import NONE
 
-    if isinstance(writer, Mapping) and writer.get("kind") == NONE:
-        return SOURCELESS_WRITER_STAMPS
-    return True
+    return isinstance(writer, Mapping) and writer.get("kind") == NONE
 
 
 # --- Writing ----------------------------------------------------------------------------------
@@ -200,8 +210,9 @@ def owned_view(
 ) -> dict[str, Any]:
     """The value a writer's whole view of its own keys leaves (rule 5, ``nodes`` and ``edges``).
 
-    The keys sent are set. A stored key the writer left out is removed when its entry is the
-    writer's source or it has none, and stays when another source set it.
+    The keys sent are set. A stored key the writer left out is removed only when its entry is the
+    writer's source; it stays when another source set it, and no key is removed for having no
+    entry (rule 13).
     """
     out = dict(sent)
     absent = [key for key in (stored or {}) if key not in sent]
@@ -213,7 +224,7 @@ def owned_view(
     )
     for key in absent:
         entry = entries.get(key)
-        if entry is None or writer_owns(entry, writer, known):
+        if entry is not None and writer_owns(entry, writer, known):
             continue
         out[key] = stored[key]  # type: ignore[index]
     # Keep the stored order for keys that stayed, then the writer's keys, so the value reads stably.
@@ -228,25 +239,38 @@ def stamp_keys(
     after: Mapping[str, Any] | None,
     batch_id: str,
     *,
-    stamp: bool = True,
+    writer: Any = None,
+    where: str = "",
+    carried: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """The per-key entries after a write: rule 4 per key, and rule 9 for removed keys.
 
-    A key whose value changed, or that has no entry, is stamped with ``batch_id``; an unchanged
-    key keeps its entry; a key no longer in the value loses its entry. With ``stamp`` false (a
-    source-less writer, while :data:`SOURCELESS_WRITER_STAMPS` is off) nothing is stamped and a
-    changed key is left with no entry.
+    A key the writer carries whose value changed, or that has no entry, is stamped with
+    ``batch_id``; an unchanged key keeps its entry; a key no longer in the value loses its entry.
+    ``carried`` names the keys the writer sent, when it is known: a stored key the writer left
+    out and that stayed (another source's, or one with no entry yet) is not the writer's, so it
+    keeps what it had and is never stamped. With ``carried`` unknown, every key is treated as sent.
+    A writer with no source that would stamp or remove a key is refused (rule 13), before anything
+    is returned.
     """
     from tap_grid.write_classification import values_equal
 
     before = before or {}
     out: dict[str, Any] = {}
+    sent = None if carried is None else frozenset(carried)
+    stamped: list[str] = []
     for key, value in (after or {}).items():
         unchanged = key in before and values_equal(before[key], value)
         if unchanged and key in entries:
             out[key] = entries[key]
-        elif stamp:
+        elif unchanged and sent is not None and key not in sent:
+            continue  # left out and kept: not this writer's key
+        else:
             out[key] = batch_id
+            stamped.append(key)
+    removed = [key for key in before if key not in (after or {})]
+    if is_sourceless(writer) and (stamped or removed):
+        raise SourcelessWriteRefused(where, [*stamped, *removed])
     return out
 
 
@@ -270,7 +294,12 @@ def ownable_dimensions(dims: Mapping[str, Any] | None) -> dict[str, Any]:
 
 
 def stamp_dimension_entries(
-    instance: Any, before: Mapping[str, Any] | None, after: Mapping[str, Any] | None, batch_id: str | None
+    instance: Any,
+    before: Mapping[str, Any] | None,
+    after: Mapping[str, Any] | None,
+    batch_id: str | None,
+    *,
+    carried: Iterable[str] | None = None,
 ) -> bool:
     """Stamp the typed row's ``flip_map["spine_dimensions"]`` for a write that carries a dimensions map.
 
@@ -284,7 +313,9 @@ def stamp_dimension_entries(
     entries = key_entries(flip_map, SPINE_DIMENSIONS, None)
     writer = identities([batch_id], writing_batch=batch_id).get(batch_id)
     stamped = stamp_keys(
-        entries, ownable_dimensions(before), ownable_dimensions(after), batch_id, stamp=writer_stamps(writer)
+        entries, ownable_dimensions(before), ownable_dimensions(after), batch_id, writer=writer,
+        carried=carried,
+        where=f"{type(instance).__name__} dimensions",
     )
     if stamped == entries and (bool(stamped) == (SPINE_DIMENSIONS in flip_map)):
         return False
@@ -297,14 +328,21 @@ def stamp_dimension_entries(
 
 
 def kept_dimensions(
-    settled: Mapping[str, Any], persisted: Mapping[str, Any] | None, *, entity_type: str, entity_id: Any
+    settled: Mapping[str, Any],
+    persisted: Mapping[str, Any] | None,
+    *,
+    entity_type: str,
+    entity_id: Any,
+    batch_id: str | None = None,
 ) -> dict[str, Any]:
     """A replace's settled map with the keys another source owns put back (rule 12, ``nodes``).
 
     ``settled`` is what the envelope, the type's defaults and the grid's derived keys give. A stored
-    key the envelope left out is removed when its entry is the writer's source or it has none, and
-    stays when another source set it. The entries are read from the typed row only when such a key
-    exists, so a replace that keeps every key costs no extra read.
+    key the envelope left out is removed only when its entry is the writer's source; it stays when
+    another source set it, and no key is removed for having no entry (rule 13). The entries are
+    read from the typed row only when such a key exists, so a replace that keeps every key costs no
+    extra read. ``batch_id`` names the writing batch; the caller context's is used when it is not
+    given, and the importer's post-pass always gives it, since it runs outside the write.
     """
     candidates = {key: entry for key, entry in ownable_dimensions(persisted).items() if key not in settled}
     if not candidates:
@@ -312,14 +350,16 @@ def kept_dimensions(
     from tap_grid.caller_context import get_caller_context
     from tap_grid.registry import get_model_class
 
+    if batch_id is None:
+        ctx = get_caller_context()
+        batch_id = ctx.batch_id if ctx else None
+
     try:
         model = get_model_class(entity_type)
     except KeyError:
         return dict(settled)
     flip_map = model.all_objects.filter(entity_id=entity_id).values_list("flip_map", flat=True).first()
     entries = key_entries(flip_map, SPINE_DIMENSIONS, None)
-    ctx = get_caller_context()
-    batch_id = ctx.batch_id if ctx else None
     writer = identities([batch_id], writing_batch=batch_id).get(batch_id) if batch_id else None
     known = identities(
         (entry_batch(entries[key]) for key in candidates if key in entries and entry_batch(entries[key])),
@@ -328,7 +368,7 @@ def kept_dimensions(
     out = dict(settled)
     for key, entry in candidates.items():
         owned = entries.get(key)
-        if owned is None or writer_owns(owned, writer, known):
+        if owned is not None and writer_owns(owned, writer, known):
             continue
         out[key] = dict(entry)
     return out

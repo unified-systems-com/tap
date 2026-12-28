@@ -1875,6 +1875,9 @@ class BaseModel(models.Model):
         # The values the write pipeline compared this save against, so a field tracked per key is
         # stamped only on the keys that moved (req-grid-flip-nested rule 4). Absent on a direct save.
         flip_before: dict[str, Any] | None = kwargs.pop("_flip_before", None)
+        # The keys a keep-absent replace sent for each tracked field: a key it kept without sending
+        # is not the writer's and is never stamped as such (req-grid-flip-nested rule 4).
+        flip_carried: dict[str, Any] | None = kwargs.pop("_flip_carried", None)
         # The collection window the writer stated for this object, already settled by the write
         # pipeline (req-grid-entity-collection-time). Absent means none was stated: where this
         # save names its batch on the spine, the pair is written empty, so a pair is never left
@@ -1915,7 +1918,7 @@ class BaseModel(models.Model):
             changed_fields = flip_changed_fields
         else:
             changed_fields = list(update_fields) if update_fields is not None else None
-        if update_flip_map(self, changed_fields, active_batch_id, before=flip_before):
+        if update_flip_map(self, changed_fields, active_batch_id, before=flip_before, carried=flip_carried):
             if update_fields is not None:
                 kwargs["update_fields"] = list(update_fields) + ["flip_map"]
 
@@ -2040,7 +2043,8 @@ class BaseModel(models.Model):
                 settled_dims = intent_dimensions(spine_intent, settled_dims)
                 # The envelope carries the map, so its keys are stamped on this typed row
                 # (req-grid-flip-nested rule 12), in this same save.
-                if stamp_dimension_entries(self, stored_dims, settled_dims, active_batch_id):
+                carried = (spine_intent.get("envelope_dims") or {}).keys()
+                if stamp_dimension_entries(self, stored_dims, settled_dims, active_batch_id, carried=carried):
                     if kwargs.get("update_fields") is not None and "flip_map" not in kwargs["update_fields"]:
                         kwargs["update_fields"] = list(kwargs["update_fields"]) + ["flip_map"]
             with stash_history_copies(
@@ -2088,6 +2092,13 @@ class BaseModel(models.Model):
             if time_update is not None:
                 spine_updates["dimensions"] = time_update
                 event_updates["dimensions"] = new_dims
+            if spine_intent and settled_dims != stored_dims:
+                # The envelope's map is settled here, in the write that stamps its entries and under
+                # the row lock the pipeline holds, so the map and its per-key entries move together
+                # (req-grid-import-grift "Spine Sync For Replaced Entities"; req-grid-flip-nested
+                # rule 12). It already carries the grid-derived keys worked out above.
+                spine_updates["dimensions"] = settled_dims
+                event_updates["dimensions"] = settled_dims
             Entity.objects.filter(pk=self.entity_id).update(**spine_updates)
             for name, value in event_updates.items():
                 setattr(self.entity, name, value)
