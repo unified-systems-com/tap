@@ -1276,7 +1276,7 @@ def _read_as_of(
 ) -> list[dict[str, Any]]:
     """Rule 4: every candidate subject's last history row recorded at or before ``as_of``, in ONE statement.
 
-    TAP-IMPLEMENTS: req-grid-history-as-of@4faff0cdb06f/f16b24efd302 (derivation) — the one reader both as-of
+    TAP-IMPLEMENTS: req-grid-history-as-of@9b5b837ee70b/f16b24efd302 (derivation) — the one reader both as-of
         listings and the endpoint flags are answered from.
 
     The statement is driven from the entity rows of the candidates, so a subject with no

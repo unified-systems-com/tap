@@ -178,7 +178,8 @@ def as_of_admitted_ids(scope: ReadScope, *, using: str) -> tuple[str, tuple[Any,
     """The spine ids :func:`as_of_admission` admits, as a compiled subquery and its values.
 
     ``None`` when the scope filters on nothing but liveness: every subject is then admitted
-    and the listing adds no clause. The spine manager is unfiltered, so a tombstoned row is
+    and the listing adds no clause. A scope that admits nobody gives a subquery with no rows,
+    never ``None``. The spine manager is unfiltered, so a tombstoned row is
     a candidate here; whether it existed at the instant is the listing's to decide.
     """
     filters = as_of_admission(scope, "")
@@ -186,7 +187,12 @@ def as_of_admitted_ids(scope: ReadScope, *, using: str) -> tuple[str, tuple[Any,
         return None
     # Django's own compilation of filter kwargs that come from the scope's definition, never from a
     # caller: the text holds placeholders only, and every value is returned beside it to be bound.
-    text, params = Entity.objects.using(using).filter(**filters).values("pk").query.sql_with_params()
+    try:
+        text, params = Entity.objects.using(using).filter(**filters).values("pk").query.sql_with_params()
+    except EmptyResultSet:
+        # The scope admits nobody (an empty ``__in``, for one). A live read answers that with no
+        # rows; the listing gets a subquery that holds no id, so it admits nobody too.
+        return "SELECT NULL::uuid WHERE FALSE", ()
     return str(text), tuple(params)
 
 

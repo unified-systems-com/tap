@@ -387,6 +387,12 @@ def test_an_empty_input_reads_nothing(as_actor: Any) -> None:  # noqa: F811
         assert (answer.rows, answer.incomplete) == ([], [])
         assert not captured.captured_queries
 
+    # Rule 8 comes first: an empty input does not excuse a problem elsewhere in the call.
+    with pytest.raises(ValueError, match="edge_types"):
+        edges_as_of(["NO_SUCH_EDGE__nowhere"], as_of=instant, sources=[])
+    with pytest.raises(ValueError, match="no_such_field"):
+        nodes_as_of(NODE, as_of=instant, ids=[], fields=["no_such_field"])
+
     as_actor("listing-empty", caps.READ_CAPABILITY)
     for call in empties:
         with pytest.raises(PermissionDenied, match=caps.READ_HISTORY_CAPABILITY):
@@ -560,6 +566,18 @@ def test_the_listings_follow_the_read_scopes_one_definition(monkeypatch: pytest.
     # with a hidden endpoint comes back by either route.
     assert listed.incomplete == [str(gap_plain.entity_id)]
     assert edges_as_of([LINK], as_of=instant, targets=[marked]).incomplete == []
+
+    # A definition that admits nobody: the live reads are empty, and so are both listings.
+    def admits_nobody(scope: read_scope.ReadScope, entity_path: str) -> dict[str, Any]:
+        key = f"{entity_path}__pk__in" if entity_path else "pk__in"
+        return {**real(scope, entity_path), key: []}
+
+    monkeypatch.setattr(read_scope, "entity_scope_filters", admits_nobody)
+    assert live() == set() and live_edges() == set()
+    nobody = nodes_as_of(NODE, as_of=instant, ids=everything)
+    assert (nobody.rows, nobody.incomplete) == ([], [])
+    no_edges = edges_as_of([LINK], as_of=instant, sources=[a, marked])
+    assert (no_edges.rows, no_edges.incomplete) == ([], [])
 
 
 # ---------------------------------------------------------------------------
