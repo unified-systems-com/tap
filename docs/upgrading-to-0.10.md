@@ -42,10 +42,14 @@ compose should read its own `docker compose config`.
    portable across Postgres versions.
 
 2. Copy the named volumes. Each is named `<compose project>_<name>`; `docker volume ls` lists them.
-   For each volume below:
+   For each volume below, check that it exists first: `docker run -v` creates a volume it cannot
+   find, so a mistyped name copies an empty one without complaint. Then copy it, and check that the
+   archive holds files before going on:
 
    ```sh
+   docker volume inspect <project>_<name> >/dev/null    # fails if the name is wrong
    docker run --rm -v <project>_<name>:/v -v "$PWD":/out alpine tar -C /v -cpf /out/<name>.tar .
+   tar -tf <name>.tar | head                              # must list files, not only ./
    ```
 
    - `postgres_data` (the `db` service, at `/var/lib/postgresql/data`): the database. It is a raw

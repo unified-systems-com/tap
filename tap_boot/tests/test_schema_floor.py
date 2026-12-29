@@ -303,3 +303,19 @@ def test_the_same_database_without_the_marker_is_refused_with_the_refusal_status
         call_command("check_schema_floor")
     assert refused.value.returncode == schema_floor.REFUSED_EXIT_CODE
     assert "docs/upgrading-to-0.10.md" in str(refused.value)
+
+
+@pytest.mark.spec("req-boot-schema-floor-10")
+@pytest.mark.django_db
+def test_a_migrate_run_by_hand_is_refused_before_it_records_the_marker() -> None:
+    """A hand-run migrate on a 0.9 grid would apply the empty marker and pass every later boot."""
+    from django.db import connection
+    from django.db.migrations.recorder import MigrationRecorder
+
+    recorder = MigrationRecorder(connection)
+    recorder.record_unapplied(*schema_floor.GRID_DATA_MARKER)
+    with pytest.raises(CommandError) as refused:
+        call_command("migrate", "tap_grid", verbosity=0)
+    assert refused.value.returncode == schema_floor.REFUSED_EXIT_CODE
+    assert "older than 0.10.0" in str(refused.value)
+    assert schema_floor.GRID_DATA_MARKER not in recorder.applied_migrations()
