@@ -159,19 +159,23 @@ def env_var_name(section: str, key: str) -> str:
 
 
 def _strict_bool(section: str, key: str, raw: object, layer: str) -> bool:
-    """The boolean ``raw`` means, or _BootSettingValueError naming the setting and the layer, never the value.
+    """The boolean ``raw`` means, or _BootSettingValueError naming the setting, the layer and the value.
 
     A word that is neither a true nor a false word is refused, never read as false: a typo such as
-    ``ture`` must not silently turn a safety setting off (`req-boot-offline-bool-values-1`, `-2`). The
-    refusal never repeats the value (owner ruling Q396): a value in the wrong place may be a credential,
-    and the message already names the variable or record path to look at.
+    ``ture`` must not silently turn a safety setting off (`req-boot-offline-bool-values-1`, `-2`). A flag
+    or the environment is text, so it takes the boolean words. The record is JSON read before its schema
+    is checked, so it takes only a JSON true or false: a string there, even ``"false"``, is refused rather
+    than allowed to switch a safety setting off on a record the schema would reject.
 
-    TAP-IMPLEMENTS: req-boot-offline-bool-values@3a7aebd4a003/401e9b51bd92 (enforcement) — every layer of a
+    The refusal shows the value as given (owner ruling Q400): a string, a number or null. An object or list
+    is named by its JSON type only, so a configuration block pasted into a boolean field stays out of the log.
+
+    TAP-IMPLEMENTS: req-boot-offline-bool-values@b7f6f94a976b/082fa7b8793b (enforcement) — every layer of a
         boolean setting resolved through ``resolve_var`` passes here, so no layer reads an unknown word as false.
     """
     if isinstance(raw, bool):
         return raw
-    if isinstance(raw, str):
+    if isinstance(raw, str) and layer != "profile":
         meant = boot_settings.bool_word(raw)
         if meant is not None:
             return meant
@@ -182,10 +186,18 @@ def _strict_bool(section: str, key: str, raw: object, layer: str) -> bool:
         "env": f"the environment variable {env_var_name(section, key)}",
         "profile": f"the record's {record}",
     }[layer]
-    raise _BootSettingValueError(
-        f"{section}.{key}: the value of {where} is not a boolean; use one of {', '.join(boot_settings.BOOL_WORDS)}"
-        " (the value is not shown)"
+    if isinstance(raw, (dict, list)):
+        shown = f"a JSON {'object' if isinstance(raw, dict) else 'array'}"
+    elif raw is None:
+        shown = "null"
+    else:
+        shown = repr(raw)
+    wanted = (
+        "the record takes a JSON true or false"
+        if layer == "profile"
+        else f"which is not one of {', '.join(boot_settings.BOOL_WORDS)}"
     )
+    raise _BootSettingValueError(f"{section}.{key}: {where} is {shown}, {wanted}")
 
 
 def resolve_var(

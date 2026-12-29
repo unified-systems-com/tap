@@ -135,13 +135,19 @@ Status: `Implemented`
 
 Every boolean boot setting refuses a value that is neither one of the true words (`true`, `1`,
 `yes`, `on`) nor one of the false words (`false`, `0`, `no`, `off`), case ignored, whichever layer
-supplied it. The refusal names the setting and the layer (flag, environment or record, with the
-variable or record path) and lists the words the setting takes. It never repeats the value: a value
-in the wrong place may be a credential, and the message already names where to look (owner ruling
-2026-12-28, Q396, "never show it").
+supplied it. The refusal names the setting, the layer (flag, environment or record, with the
+variable or record path) and the value. A string, a number or null is shown as given, so a typo can
+be fixed from the message; an object or list in the record is named by its JSON type only, so a
+configuration block pasted into a boolean field stays out of the log (owner ruling 2026-12-28, Q400,
+which replaced Q396).
 
-Before this requirement, only the flag layer did this (`tap.boot_settings.parse_set_flags`). The
-environment layer read any word it did not recognise as false, so
+The record takes only a JSON `true` or `false`; a string there, even `"false"`, is refused. Pre-boot
+reads the record before its schema is checked, and the schema types these settings as booleans, so a
+string would otherwise let a record the schema refuses switch a safety setting, such as the pre-migrate
+snapshot, off first. No record the schema accepts is affected.
+
+Before this requirement, only the flag layer refused an unknown word
+(`tap.boot_settings.parse_set_flags`). The environment layer read any word it did not recognise as false, so
 `TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE=ture` silently turned the pre-migrate snapshot off. For
 `install.offline` the same typo would silently boot with every outside fallback on, which is the
 failure this spec exists to remove. So the rule is written for every boolean setting, not this one
@@ -152,8 +158,8 @@ alone. An empty environment value still means unset (the compose `${VAR:-}` case
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-boot-offline-bool-values-1 | Environment Typo Refused | Implemented | A boolean setting whose environment value is not a boolean word aborts the stage that reads it, naming the setting and the environment variable, never the value. | |
-| req-boot-offline-bool-values-2 | Record Typo Refused | Implemented | A boolean setting whose record value is a string that is not a boolean word aborts the same way, naming the record path, never the value. | The schema already types these as booleans; this covers a stage that reads before validation |
+| req-boot-offline-bool-values-1 | Environment Typo Refused | Implemented | A boolean setting whose environment value is not a boolean word aborts the stage that reads it, naming the setting, the environment variable and the value. | Q400 |
+| req-boot-offline-bool-values-2 | Record Typo Refused | Implemented | A boolean setting whose record value is not a JSON `true` or `false` aborts the same way, naming the record path; a string, even a boolean word, is refused and shown as given, as is a number or null, and an object or list is named by its JSON type only. | The schema already types these as booleans; this covers a stage that reads before validation. Q400 |
 | req-boot-offline-bool-values-3 | Empty Still Unset | Implemented | An empty or whitespace-only environment value is still read as unset and falls through to the record. | |
 
 ### The Mode Is Recorded
