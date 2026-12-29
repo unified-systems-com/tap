@@ -730,9 +730,10 @@ A `state` directory may hold a live SQLite database or another file a plugin wri
 records in the directory's description file
 ([`spec-tap-plugin-data-directory.md` § Manifest Declaration](../tap_plugins/specs/spec-tap-plugin-data-directory.md#manifest-declaration)).
 The declaration names a method from a fixed list that TAP implements, today `sqlite`, and a list of
-file patterns (owner ruling Q398a). TAP copies each matching file through SQLite's online backup API,
-on a read-only connection, and leaves out its `-wal`, `-shm` and `-journal` companions, whose content
-the copy already holds. The rest of the directory is copied as plain files while the instance serves,
+file patterns (owner ruling Q398a). Only a regular file can match, and never core's own names. TAP
+copies each matching file through SQLite's online backup API, on a read-only connection, requires the
+copy to pass SQLite's integrity check, and leaves out its `-wal`, `-shm` and `-journal` companions,
+whose content the copy already holds. The name check applies to these files as to every other. The rest of the directory is copied as plain files while the instance serves,
 and the manifest records that for each plugin (owner ruling Q398b). The declaration is data. TAP runs
 its own copier and never imports or runs plugin code
 ([`req-tap-backup-plugins`](#plugins-that-cannot-be-downloaded)). A plugin that keeps a `state`

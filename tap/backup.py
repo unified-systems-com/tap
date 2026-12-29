@@ -904,12 +904,17 @@ def _open_file_at(dir_fd: int, name: str, member: str) -> Any:
     return handle
 
 
+def _refuse_secret_name(name: str, member: str) -> None:
+    """Refuse a secret-store file name. The file store's and plugin data's contents are not pattern-scanned;
+    their names are, whichever copier takes the file (req-tap-backup-secrets-8, -secrets-9)."""
+    if name.endswith(SECRET_STORE_SUFFIXES) or name == DEV_CREDENTIALS_FILE:
+        raise BackupError(f"{_label(member)}: {member} has a secret-store file name; no archive was written")
+
+
 def _copy_file_at(dir_fd: int, name: str, dst_dir: Path, member_prefix: str, members: list[str]) -> None:
     """Copy one regular file from the directory *dir_fd*, keeping its mode; its name is checked first."""
     member = f"{member_prefix}/{name}"
-    if name.endswith(SECRET_STORE_SUFFIXES) or name == DEV_CREDENTIALS_FILE:
-        # The store's contents are not pattern-scanned; their names are (req-tap-backup-secrets-8).
-        raise BackupError(f"{_label(member)}: {member} has a secret-store file name; no archive was written")
+    _refuse_secret_name(name, member)
     with _open_file_at(dir_fd, name, member) as source:
         mode = stat.S_IMODE(os.fstat(source.fileno()).st_mode)
         target = dst_dir / name
@@ -1415,6 +1420,12 @@ def _matches(rel: str, patterns: Sequence[str]) -> bool:
     )
 
 
+def _sqlite_integrity(conn: Any) -> str:
+    """SQLite's own verdict on a database: ``ok``, or the first problem it reports (`-plugin-data-3`)."""
+    rows = conn.execute("PRAGMA integrity_check").fetchall()
+    return "ok" if rows == [("ok",)] else str(rows[0][0] if rows else "no verdict")
+
+
 def _sqlite_copy(dir_fd: int, name: str, dst_dir: Path, member: str, members: list[str]) -> None:
     """Copy one SQLite database through SQLite's online backup API, opened read-only.
 
@@ -1431,6 +1442,8 @@ def _sqlite_copy(dir_fd: int, name: str, dst_dir: Path, member: str, members: li
     """
     import sqlite3
     from urllib.parse import quote
+
+    _refuse_secret_name(name, member)
 
     def same(path: str, ref: os.stat_result) -> bool:
         try:
@@ -1452,8 +1465,13 @@ def _sqlite_copy(dir_fd: int, name: str, dst_dir: Path, member: str, members: li
                 dest = sqlite3.connect(target)
                 try:
                     source.backup(dest)
+                    verdict = _sqlite_integrity(dest)
                 finally:
                     dest.close()
+                if verdict != "ok":
+                    raise BackupError(
+                        f"plugin data: the copy of {member} fails SQLite's integrity check; no archive was written"
+                    )
                 if not same(opened, before):
                     raise BackupError(replaced)
             finally:
@@ -1497,7 +1515,16 @@ def _copy_plugin_tree(
         raise BackupError(f"plugin data: {member_prefix} cannot be listed ({type(exc).__name__})") from None
     if not rel:
         names = [n for n in names if not n.startswith(RESERVED_PREFIX) or n == DESCRIPTION_FILENAME]
-    declared = {name for name in names if _matches(f"{rel}{name}", patterns)}
+    kinds = {name: os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode for name in names}
+    # Only a regular file the plugin writes can be a declared database: a directory a pattern matches is
+    # walked, and core's own names at the top (the description file) are never the plugin's to declare.
+    declared = {
+        name
+        for name in names
+        if stat.S_ISREG(kinds[name])
+        and not (not rel and name.startswith(RESERVED_PREFIX))
+        and _matches(f"{rel}{name}", patterns)
+    }
     for name in names:
         member = f"{member_prefix}/{name}"
         if name in declared:
@@ -1506,7 +1533,7 @@ def _copy_plugin_tree(
             continue
         if any(name == f"{db}{suffix}" for db in declared for suffix in _SQLITE_COMPANIONS):
             continue  # the database's consistent copy already holds it
-        kind = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
+        kind = kinds[name]
         if stat.S_ISLNK(kind):
             raise Refused(f"plugin data: {member} is a link; the backup takes no link")
         if stat.S_ISDIR(kind):
@@ -1528,7 +1555,7 @@ def copy_plugin_data(survey: PluginDataSurvey, dest: Path, mode: str) -> PluginD
     ruling Q398b), which the manifest records; in ``maintenance`` mode nothing writes, so every file is
     copied plain.
 
-    TAP-IMPLEMENTS: req-tap-backup-plugin-data@f2855702434b/f64d72b9739d (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-plugin-data@563dc59a4eae/f64d72b9739d (derivation) —
         the one place a plugin's state directory becomes archive members.
     """
     members: list[str] = []

@@ -2534,3 +2534,67 @@ def test_a_database_replaced_after_it_is_checked_refuses(tmp_path: Path, monkeyp
     ):
         backup.copy_plugin_data(survey, tmp_path / "out" / "plugin-data", "live")
     assert not (tmp_path / "out" / "plugin-data" / "alpha" / "state" / "db.sqlite").exists()
+
+
+def _sqlite_file(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE t (v TEXT)")
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.spec("req-tap-backup-secrets-9")
+def test_a_declared_database_with_a_secret_store_name_refuses(tmp_path: Path) -> None:
+    """PR #2171 round 1: the name check runs before either copier, so a pattern cannot carry a
+    secret-store file past it."""
+    volume = tmp_path / "plugin-data"
+    alpha = _plugin_dir(volume, "alpha", "state", {"method": "sqlite", "files": ["*"]})
+    _sqlite_file(alpha / "cloud.secret.json")
+    survey = backup.survey_plugin_data(volume, "live")
+    with pytest.raises(
+        backup.BackupError, match=r"plugin-data/alpha/state/cloud\.secret\.json has a secret-store file name"
+    ):
+        backup.copy_plugin_data(survey, tmp_path / "out" / "plugin-data", "live")
+
+
+@pytest.mark.spec("req-tap-backup-plugin-data-3")
+def test_a_copy_that_fails_the_integrity_check_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """PR #2171 round 1: the staged copy is checked before it is accepted; a verdict other than ok refuses."""
+    volume = tmp_path / "plugin-data"
+    alpha = _plugin_dir(volume, "alpha", "state", {"method": "sqlite", "files": ["db.sqlite"]})
+    _sqlite_file(alpha / "db.sqlite")
+    checked: list[str] = []
+    real = backup._sqlite_integrity
+
+    def says_corrupt(conn: Any) -> str:
+        checked.append(real(conn))
+        return "*** in database main *** Page 2: btreeInitPage() returns error code 11"
+
+    monkeypatch.setattr(backup, "_sqlite_integrity", says_corrupt)
+    survey = backup.survey_plugin_data(volume, "live")
+    with pytest.raises(
+        backup.BackupError, match=r"the copy of plugin-data/alpha/state/db\.sqlite fails SQLite's integrity check"
+    ):
+        backup.copy_plugin_data(survey, tmp_path / "out" / "plugin-data", "live")
+    assert checked == ["ok"]
+    assert not (tmp_path / "out" / "plugin-data" / "alpha" / "state" / "db.sqlite").exists()
+
+
+def test_a_wildcard_takes_only_regular_files_and_never_the_description_file(tmp_path: Path) -> None:
+    """PR #2171 round 1: a root ``*`` matches the databases, not the description file; ``stores/*`` matching a
+    directory walks it."""
+    volume = tmp_path / "plugin-data"
+    alpha = _plugin_dir(volume, "alpha", "state", {"method": "sqlite", "files": ["*.db", "*", "stores/*"]})
+    _sqlite_file(alpha / "top.db")
+    _sqlite_file(alpha / "stores" / "one.sqlite")
+    (alpha / "stores" / "nested").mkdir()
+    (alpha / "stores" / "nested" / "notes.txt").write_text("kept\n")
+    survey = backup.survey_plugin_data(volume, "live")
+    copy = backup.copy_plugin_data(survey, tmp_path / "out" / "plugin-data", "live")
+    prefix = "plugin-data/alpha/state"
+    assert sorted(copy.plugins["alpha"]["copied_by_method"]) == [f"{prefix}/stores/one.sqlite", f"{prefix}/top.db"]
+    assert f"{prefix}/.tap-plugin-dir.json" in copy.members
+    assert f"{prefix}/stores/nested/notes.txt" in copy.members
+    description = tmp_path / "out" / "plugin-data" / "alpha" / "state" / ".tap-plugin-dir.json"
+    assert json.loads(description.read_text())["slug"] == "alpha"
