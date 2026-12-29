@@ -301,6 +301,22 @@ class TestDimensions:
         assert stored[default_id]["src"] == "default"
         assert dims["flipnest.region"] not in stored
 
+    def test_a_default_never_overrides_another_sources_value(self, dims: dict[str, str]) -> None:
+        # Source a overrides the type's default; b's envelope leaves the key out. The default in the
+        # settled map is no writer's, so a's value and entry survive (review round 2). When a itself
+        # leaves it out, the default comes back.
+        nid = str(uuid.uuid4())
+        default_id = declared("tap.playground").id
+        _import("a", [_node(nid, {}, {"tap.playground": "other"})])
+        a_entry = _row(nid).flip_map[SPINE_DIMENSIONS][default_id]
+        _import("b", [_node(nid, {}, {})])
+        stored = self._ids(nid)
+        assert (stored[default_id]["v"], stored[default_id]["src"]) == ("other", "declared")
+        assert _row(nid).flip_map[SPINE_DIMENSIONS][default_id] == a_entry
+        _import("a", [_node(nid, {}, {})])
+        stored = self._ids(nid)
+        assert (stored[default_id]["v"], stored[default_id]["src"]) == ("gridkin", "default")
+
     def test_a_null_dimension_is_refused_in_nodes(self, dims: dict[str, str]) -> None:
         # The `nodes` part of -18.
         nid = str(uuid.uuid4())
@@ -495,3 +511,14 @@ class TestAConfirmingWriteTakesAYieldedEntry:
         assert _observe_metadata(confirming, nid)["flip_transfers"] == [
             {"field": "spine_dimensions", "key": key, "from": {"batch": yielded, "yielded": True}, "to": confirming}
         ]
+
+
+@pytest.mark.django_db
+def test_the_identities_cache_is_never_shared_between_contexts() -> None:
+    # A lookup where no context set the cache, with no writing batch, fills that context's own
+    # cache, never the variable's default, which every context shares (review round 2).
+    import contextvars
+
+    batch_id = str(uuid.uuid4())
+    contextvars.Context().run(flip_keys.identities, [batch_id], writing_batch=None)
+    assert contextvars.Context().run(flip_keys._IDENTITIES.get) is None

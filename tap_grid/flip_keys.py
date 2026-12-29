@@ -157,9 +157,11 @@ def _yielded(entry: Any) -> bool:
 #: at a time and dropped when another batch writes, so it is bounded by the batches one batch's
 #: entries name. A batch's identity is recorded when it opens and never changes, so a held value is
 #: never stale.
-_IDENTITIES: contextvars.ContextVar[tuple[str | None, dict[str, Any]]] = contextvars.ContextVar(
-    "tap_grid_flip_key_identities", default=(None, {})
+_IDENTITIES: contextvars.ContextVar[tuple[str | None, dict[str, Any]] | None] = contextvars.ContextVar(
+    "tap_grid_flip_key_identities", default=None
 )
+# The default is None, never a dict: a mutable default is one object every context shares, so a
+# lookup made where no context had set the variable would fill one process-wide cache (review round 2).
 
 
 def fresh_identities() -> None:
@@ -171,9 +173,10 @@ def identities(batch_ids: Iterable[str], *, writing_batch: str | None) -> dict[s
     """The recorded write identity of each batch named, read in one query for those not yet held."""
     from tap_grid.models import Batch
 
-    held_for, held = _IDENTITIES.get()
+    current = _IDENTITIES.get()
+    held_for, held = current if current is not None else (None, {})
     writing = _canonical(writing_batch) if writing_batch else writing_batch
-    if held_for != writing:
+    if current is None or held_for != writing:
         held = {}
         _IDENTITIES.set((writing, held))
     # An id may arrive in any spelling a UUID allows (upper case, braces); each is held under the
@@ -395,20 +398,29 @@ def kept_dimensions(
     settled: Mapping[str, Any],
     persisted: Mapping[str, Any] | None,
     *,
+    supplied: Iterable[str],
     entity_type: str,
     entity_id: Any,
     batch_id: str | None = None,
 ) -> dict[str, Any]:
     """A replace's settled map with the keys another source owns put back (rule 12, ``nodes``).
 
-    ``settled`` is what the envelope, the type's defaults and the grid's derived keys give. A stored
-    key the envelope left out is removed only when its entry is the writer's source; it stays when
-    another source set it, and no key is removed for having no entry (rule 13). The entries are
-    read from the typed row only when such a key exists, so a replace that keeps every key costs no
-    extra read. ``batch_id`` names the writing batch; the caller context's is used when it is not
-    given, and the importer's post-pass always gives it, since it runs outside the write.
+    ``settled`` is what the envelope, the type's defaults and the grid's derived keys give, and
+    ``supplied`` names the keys the envelope itself carried. A stored key the envelope left out is
+    removed, or reset to the type's default, only when its entry is the writer's source; it stays
+    when another source set it, and no key is removed for having no entry (rule 13). Omission is
+    judged from ``supplied``, not from ``settled``: a type default in ``settled`` is no writer's, so
+    it never overrides another source's value for that key (review round 2). The entries are read
+    from the typed row only when such a key exists, so a replace that keeps every key costs no extra
+    read. ``batch_id`` names the writing batch; the caller context's is used when it is not given,
+    and the importer's post-pass always gives it, since it runs outside the write.
     """
-    candidates = {key: entry for key, entry in ownable_dimensions(persisted).items() if key not in settled}
+    sent = set(supplied)
+    candidates = {
+        key: entry
+        for key, entry in ownable_dimensions(persisted).items()
+        if key not in sent and settled.get(key) != entry
+    }
     if not candidates:
         return dict(settled)
     from tap_grid.caller_context import get_caller_context

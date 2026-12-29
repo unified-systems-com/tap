@@ -273,6 +273,7 @@ def intent_dimensions(intent: dict[str, Any], persisted: dict[str, Any]) -> dict
     return kept_dimensions(
         settled,
         persisted,
+        supplied=(intent.get("envelope_dims") or {}).keys(),
         entity_type=intent.get("entity_type") or "",
         entity_id=intent.get("entity_id"),
         batch_id=intent.get("batch_id"),
