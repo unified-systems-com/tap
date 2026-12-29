@@ -35,6 +35,7 @@ from tap_grid.compound_edges import EMPTY_INDEX, DependentsIndex
 from tap_grid.constraints import validate_edge as _validate_edge_constraint
 from tap_grid.event_time import derive_for_instance
 from tap_grid.exceptions import (
+    CodedServiceValidationError,
     EdgePropertyValidationError,
     InvalidEdgeError,
     ServiceAuthzError,
@@ -48,6 +49,7 @@ from tap_grid.exceptions import (
     ServiceValidationError,
     ServiceVersionConflictError,
 )
+from tap_grid.flip_keys import tracked_fields, unasserted_dimensions
 from tap_grid.models import Edge, Entity
 from tap_grid.null_semantics import prepare_null_payload, schema_permits_null
 from tap_grid.service_types import (
@@ -176,6 +178,40 @@ def _apply_replace(instance: Any, payload: dict[str, Any], model_cls: type) -> N
                 pass
 
 
+def _confirm_yielded_entries(instance: Any, payload: dict[str, Any], op: Any, batch_id: str) -> list[dict[str, Any]]:
+    """Move the yielded entries an unchanged write confirms, rewriting `flip_map` alone (req-grift-yield rule 8).
+
+    No typed save, so no history row, no revision and no `updated_at`: the value did not change, only
+    who answers for it. Returns the moves, for the operation's observe event.
+    """
+    from tap_grid.flip_keys import confirming_transfers
+
+    if not batch_id or getattr(type(instance), "INTERNAL_ONLY", False):
+        return []
+    intent = op.spine_intent or {}
+    envelope = intent.get("envelope_dims") if isinstance(intent, dict) else None
+    flip_map, moves = confirming_transfers(
+        instance, payload, envelope.keys() if isinstance(envelope, dict) else None, str(batch_id)
+    )
+    if moves:
+        type(instance)._base_manager.filter(pk=instance.pk).update(flip_map=flip_map)  # TAP-WRITE-COV: rule 8 provenance-only write
+        instance.flip_map = flip_map
+    return moves
+
+
+def _carried_keys(instance: Any, payload: dict[str, Any]) -> dict[str, list[str]]:
+    """The keys a keep-absent replace sent for each field tracked per key (req-grid-flip-nested rule 4).
+
+    The applied value also holds the stored keys the writer left out and that stayed; those are
+    not the writer's, so only the keys sent are stamped as its.
+    """
+    return {
+        name: list(value)
+        for name, value in payload.items()
+        if name in tracked_fields(type(instance)) and isinstance(value, dict)
+    }
+
+
 def _apply_replace_keep(instance: Any, payload: dict[str, Any], reset_to_default: frozenset[str]) -> None:
     """Apply a keep-absent replace (``WriteOperation.absent == "keep"``).
 
@@ -183,7 +219,40 @@ def _apply_replace_keep(instance: Any, payload: dict[str, Any], reset_to_default
     is never merged. A field in ``reset_to_default`` was sent as an explicit null on a field that does not permit
     null, and takes its model default (req-grid-service-write-keepabsent-3 and -4).
     """
+    from tap_grid.caller_context import get_caller_context
+    from tap_grid.flip_keys import identities, key_entries, owned_view, tracked_fields
+
+    tracked = tracked_fields(type(instance))
+    # A tracked field sent whole as null is refused, nullable or not: its per-key entries have no
+    # place for an assertion about the container (req-grift-partial-update rule 10).
+    whole_null = sorted(
+        name for name in tracked if (name in payload and payload[name] is None) or name in reset_to_default
+    )
+    if whole_null:
+        raise CodedServiceValidationError(
+            "tracked_field_whole_null_refused",
+            f"{', '.join(whole_null)} is tracked per key and cannot be sent as null; send null per key instead "
+            "(req-grift-partial-update rule 10).",
+        )
+    writer: Any = None
+    batch_id: str | None = None
+    if tracked & set(payload):
+        ctx = get_caller_context()
+        batch_id = ctx.batch_id if ctx else None
+        writer = identities([batch_id], writing_batch=batch_id).get(batch_id) if batch_id else None
     for field_name, value in payload.items():
+        if field_name in tracked and isinstance(value, dict):
+            # The writer's whole view of its own keys: another source's keys stay
+            # (req-grid-flip-nested rule 5; owner ruling Q355b for a keep-absent replace).
+            stored = getattr(instance, field_name, None)
+            stored = stored if isinstance(stored, dict) else {}
+            value = owned_view(
+                stored,
+                value,
+                key_entries(instance.flip_map, field_name, stored),
+                writer=writer,
+                writing_batch=batch_id,
+            )
         setattr(instance, field_name, value)
     for field_name in reset_to_default:
         setattr(instance, field_name, _model_default(instance, field_name))
@@ -778,8 +847,13 @@ def _ensure_batch(
     """
     from tap_grid.batch import AUTO_BATCH_SOURCE, create_batch
     from tap_grid.models import Batch
+    from tap_grid.write_identity import assert_may_join
 
-    if Batch.objects.filter(entity_id=batch_id).exists():
+    existing = Batch.objects.filter(entity_id=batch_id).first()
+    if existing is not None:
+        # A write that joins an existing batch must resolve to the identity it was opened with, before
+        # anything is written (req-grift-yield rule 1, owner ruling Q376b).
+        assert_may_join(existing, user, how="join")
         return
 
     create_batch(
@@ -1085,7 +1159,7 @@ def _execute_write_pipeline(
 
         if op.verb == "create_edge":
             try:
-                _validate_edge_constraint(from_entity.entity_type, to_entity.entity_type, op.edge_type)  # type: ignore[union-attr]
+                _validate_edge_constraint(from_entity.entity_type, to_entity.entity_type, op.edge_type)  # type: ignore[union-attr, arg-type]
             except InvalidEdgeError as exc:
                 raise ServiceConstraintError(str(exc)) from exc
 
@@ -1160,7 +1234,15 @@ def _execute_write_pipeline(
                 # Read here, not where the operation was built: the target's row has been locked
                 # since it was loaded, so no other writer can move the spine between this
                 # comparison and the caller's write of it.
-                caller_spine_change=bool(spine_delta(op.spine_intent)),
+                # A dimension key the envelope carries with no entry yet is asserted for the first
+                # time, although its value did not move (req-grid-flip-nested rule 12).
+                caller_spine_change=bool(spine_delta(op.spine_intent))
+                or bool(
+                    op.spine_intent
+                    and unasserted_dimensions(instance.flip_map, op.spine_intent.get("envelope_dims"))
+                ),
+                # Under keep-absent only the keys sent are this writer's to assert (review round 3).
+                sent_keys=_carried_keys(instance, payload) if op.absent == "keep" else None,
             )
 
         # Steps 10 & 11: Persistence and provenance recording.
@@ -1465,16 +1547,27 @@ def _execute_write_pipeline(
                         skip_validation=True,
                         _spine_just_created=spine_just_created,
                         flip_changed_fields=_flip_stamped(payload, classification),
+                        _flip_before=before.values if before is not None else None,
+                        _flip_carried=_carried_keys(instance, payload) if op.absent == "keep" else None,
                         _collected=collected.as_columns(),
                         _spine_intent=op.spine_intent,
                     )
                 # A re-observed-unchanged operation does not save the typed row, so it writes
-                # no history row, no version and no FLIP entry, and leaves updated_at alone
-                # (req-grid-history-reobservation rule 3). The batch still records that it saw
-                # the object, as an `observe` event, which batch-scoped sweeps and
-                # reconciliation read beside create and update.
+                # no history row, no version, and leaves updated_at alone (req-grid-history-reobservation
+                # rule 3). It may still confirm yielded entries of another source, which then move to
+                # this batch: only `flip_map` is rewritten, on the row as locked for the write, and the
+                # observe event lists each move (req-grift-yield rules 7 and 8; owner ruling Q383a).
+                # The batch still records that it saw the object, as an `observe` event, which
+                # batch-scoped sweeps and reconciliation read beside create and update.
+                moves = _confirm_yielded_entries(instance, payload, op, batch_id) if unchanged else []
                 _record_provenance(
-                    op.verb, instance.entity, batch_id, user, observed_unchanged=unchanged, collected=collected
+                    op.verb,
+                    instance.entity,
+                    batch_id,
+                    user,
+                    {"flip_transfers": moves} if moves else None,
+                    observed_unchanged=unchanged,
+                    collected=collected,
                 )
                 if unchanged:
                     _stamp_observed(instance.entity, batch_id, collected)
@@ -1564,7 +1657,15 @@ def _execute_write_pipeline(
             success=False,
             batch_id=batch_id,
             operation=op.verb,
-            errors=[ServiceError(code=code_map[type(exc)], message=str(exc))],  # type: ignore[arg-type]
+            # A coded refusal reports its own code; any other is reported by its class, a subclass
+            # by the nearest class mapped.
+            errors=[
+                ServiceError(
+                    code=(exc.code if isinstance(exc, CodedServiceValidationError) else None)  # type: ignore[arg-type]
+                    or next(code_map[klass] for klass in type(exc).__mro__ if klass in code_map),
+                    message=str(exc),
+                )
+            ],
         )
     except Exception as exc:
         logger.exception("[95fb] Unhandled error in write pipeline for verb=%s", op.verb)
