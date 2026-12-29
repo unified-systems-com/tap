@@ -332,8 +332,9 @@ def test_an_input_that_needs_it_is_refused_before_any_write(tool: Tool, ran: _Ra
     assert ran.actors == [], "nothing was written"
 
 
-@pytest.mark.spec("req-tap-ai-tool-may-require-3")
 def test_a_missing_scope_is_refused_as_a_scope_and_is_the_step_up_offer(tool: Tool, ran: _Ran) -> None:
+    """The registry half of may-require `-3`. Unmarked on purpose: `-3` also wants the MCP route's `403`
+    form, which the MCP plugin builds, so this test must not put `-3` in the evidence table as verified."""
     human = _holding("holder", IMPORT, DELETE, DELEGATE)
     with pytest.raises(ToolError) as refused:
         registry.call(NAME, {"removes": True, "lands": 1}, caller=_bearer(human, IMPORT), adapter="mcp", listed=[NAME])
@@ -342,6 +343,9 @@ def test_a_missing_scope_is_refused_as_a_scope_and_is_the_step_up_offer(tool: To
     assert refused.value.code is ErrorCode.INSUFFICIENT_SCOPE
     assert refused.value.details["scopes"] == [DELETE]
     assert ran.actors == []
+    # The wording names no re-authorization, so it is true for an idp_jwt caller too (rule 4).
+    message = str(refused.value).lower()
+    assert "granted" not in message and "authoriz" not in message, message
     # With the scope granted the same call runs.
     registry.call(
         NAME, {"removes": True, "lands": 1}, caller=_bearer(human, IMPORT, DELETE), adapter="mcp", listed=[NAME]

@@ -32,7 +32,7 @@ Any app, core or plugin, registers its own tools from its own ``AppConfig.ready(
 own ``ready()`` marks the registry ready is queued and applied then, through the same checks, so
 the order of apps in ``INSTALLED_APPS`` does not matter.
 
-TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/b109830a6786 (derivation) —
+TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/710d74c343da (derivation) —
     the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
 """
 
@@ -232,7 +232,7 @@ def _apply(tool: Tool, app_label: str) -> Tool:
 
     TAP-IMPLEMENTS: req-tap-ai-write-tools@2f642aba80d9/54a82e28ed6c (enforcement) —
         every tool enters through here: both classes admitted, each declaration field checked.
-    TAP-IMPLEMENTS: req-tap-ai-tool-may-require@8c2eba2205cd/54a82e28ed6c (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-tool-may-require@a64bfb10261a/54a82e28ed6c (enforcement) —
         may_require is checked as the other fields are, and a capability sits in at most one of the three.
 
     Raises:
@@ -459,8 +459,10 @@ def _resolve(name: Any, caller: CallerContext, bound: frozenset[str] | None) -> 
         if missing:
             raise ToolError(
                 ErrorCode.INSUFFICIENT_SCOPE,
+                # Names what is missing and nothing about how to get it: an OAuth client can re-authorize, an
+                # idp_jwt caller cannot, and the registry does not know which it is. `scopes` is the offer.
                 f"the token's scopes do not cover {', '.join(missing)}, which {tool.name!r} requires; "
-                "the person holds them, so a token granted them can call it",
+                "the person holds them and the token's scopes omit them",
                 scopes=missing,
             )
     known = [t.name for t in list_tools(caller, listed=bound)]
@@ -572,7 +574,7 @@ def call(
 ) -> dict[str, Any]:
     """Run one tool for ``caller`` and return its output, or raise :class:`ToolError`.
 
-    TAP-IMPLEMENTS: req-tap-ai-caller@8eb4ec03530e/818ad9605a29 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-caller@8eb4ec03530e/746613d475e9 (enforcement) —
         every adapter's call path: no named actor is missing_actor before anything runs, and the caller
         is bound as the CallerContext the service layer authorizes against.
 
@@ -667,8 +669,10 @@ def call(
                 # OAuth client registered for it can step up (req-tap-ai-tool-may-require rules 4 and 6).
                 raise ToolError(
                     ErrorCode.INSUFFICIENT_SCOPE,
+                    # No re-authorization is named (rule 4): only an OAuth client can do that, and the
+                    # registry does not know the credential kind. `scopes` carries the offer for an adapter.
                     f"the token's scopes do not cover {exc.capability!r}, which this input to {tool.name!r} "
-                    "requires; the person holds it, so a token granted it can make this call",
+                    "requires; the person holds it and the token's scopes omit it",
                     scopes=[exc.capability],
                 ) from exc
             # A nested service call needed a capability the tool does not declare, and the token does not

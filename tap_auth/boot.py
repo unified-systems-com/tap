@@ -504,8 +504,9 @@ def check_idp_jwt(section: dict[str, Any], *, echo: Echo) -> None:
     unique, an id is not also an ``auth.providers`` id (both key ``ExternalIdentity`` rows), and every
     scope is a capability some registered tool declares, read or write (the scope vocabulary,
     ``tap_auth.idp_adapter.tool_scopes``; req-tap-auth-idp-jwt-12). An issuer may be given a write tool's
-    capability; a capability no registered tool declares is refused, so an issuer's scopes can never reach
-    past the agent tools. There is no consent screen on this path: the scopes written here apply to every
+    capability; a capability no registered tool declares is refused. That bounds the vocabulary, not the
+    reach: a scope is a capability, so it applies on every route that accepts this credential, not only to
+    the tool that declares it. There is no consent screen on this path: the scopes written here apply to every
     user linked to the issuer, capped by that user's own capabilities and ``ai.delegate``.
     """
     from tap_auth.idp_adapter import tool_scopes
