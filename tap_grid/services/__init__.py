@@ -233,6 +233,22 @@ def _refuse_renaming_an_existing_batch(batch_id: str, name: str | None, descript
         )
 
 
+def _refuse_another_identity(batch_id: str, user: Any) -> None:
+    """Refuse, with ``batch_identity_mismatch``, a write landing in a batch opened by another identity.
+
+    Runs inside write_batch's transaction, after `_ensure_batch`, against the row the operations will
+    land in (req-grift-yield rule 1). It takes no lock: a batch's write identity is recorded when the
+    batch opens and never changes, so the row that exists now is the one to judge, and a row lock here
+    would serialise every writer of a shared batch against the entity locks they take after it.
+    """
+    from tap_grid.models import Batch
+    from tap_grid.write_identity import assert_may_join
+
+    existing = Batch.objects.filter(entity_id=batch_id).first()
+    if existing is not None:
+        assert_may_join(existing, user, how="join")
+
+
 # ---------------------------------------------------------------------------
 # Public write API
 # ---------------------------------------------------------------------------
@@ -445,6 +461,16 @@ def write_batch(
                 logger.exception("[444b] Failed to ensure Batch entity for batch_id=%s", effective_batch_id)
             except Exception:
                 logger.exception("[fc60] Failed to ensure Batch entity for batch_id=%s", effective_batch_id)
+
+            # The batch this write lands in must have been opened under this write's identity
+            # (req-grift-yield rule 1). `_ensure_batch` checks a batch it finds, but one created
+            # concurrently, between its lookup and a create that then failed, it never sees: so the
+            # row the operations will land in is checked again here, as the label and the provenance
+            # below are (review round 2). A batch this call minted matches by construction.
+            try:
+                _refuse_another_identity(effective_batch_id, user)
+            except CodedServiceValidationError as refused:
+                raise _JoinIdentityRefused(refused) from None
 
             # The batch this write lands in may not carry a different label from the
             # one the caller supplied (req-grid-service-batch-caller-name-4). Checked

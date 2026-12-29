@@ -286,6 +286,28 @@ class TestJoiningABatch:
         assert refused.value.code == "batch_identity_mismatch"
         assert _identity(batch.entity_id) == {"kind": "user", "user": str(opener.pk)}  # never restamped
 
+    def test_a_batch_created_concurrently_is_checked_where_the_write_lands(
+        self, writer: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # `_ensure_batch`'s lookup misses, another writer opens the batch first, and the create then
+        # fails: the failure is only logged, so the identity is checked again on the row the write
+        # lands in (review round 2).
+        import tap_grid.services as services
+        from tap_grid.exceptions import CodedServiceValidationError
+
+        opener = writer("race-opener")
+        other = writer("race-other")
+        batch_id = str(uuid.uuid4())
+
+        def lost_the_race(entity_id: str, user: Any, **_: Any) -> None:
+            create_batch(entity_id=uuid.UUID(entity_id), name="theirs", source="test", actor=opener)
+            raise RuntimeError("duplicate key value violates unique constraint")
+
+        monkeypatch.setattr(services, "_ensure_batch", lost_the_race)
+        with pytest.raises(CodedServiceValidationError, match="cannot land in it") as refused:
+            self._join(other, Batch(entity_id=uuid.UUID(batch_id)))
+        assert refused.value.code == "batch_identity_mismatch"
+
     @pytest.mark.spec("req-grift-yield-15")
     def test_a_batch_opened_before_the_cutover_is_joined_by_no_write(self, writer: Any) -> None:
         from tap_grid.exceptions import CodedServiceValidationError
