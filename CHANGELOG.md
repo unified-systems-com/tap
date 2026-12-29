@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.2](https://github.com/unified-systems-com/tap/compare/v0.9.1...v0.9.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* list file-store objects from the opened storage root [via backup-build] ([fe1f1cc](https://github.com/unified-systems-com/tap/commit/fe1f1cc5b27113b182e06d46039f97b178021151))
+
 ## [0.9.1](https://github.com/unified-systems-com/tap/compare/v0.9.0...v0.9.1) (2026-12-28)
 
 
