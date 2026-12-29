@@ -10,7 +10,7 @@ spec's Prior Art lists:
   through the same runtime-secrets reader the login providers use. It is held in memory and never put
   in settings. An RSA key below 2048 bits is refused, because allauth does not check key size.
 - **The scopes** are capability names (req-tap-auth-oauth-scopes): the capabilities that the
-  registered ``tap_ai`` read tools declare, derived from the registry and never hand-listed.
+  registered ``tap_ai`` tools declare, read and write, derived from the registry and never hand-listed.
 - **Resources** (RFC 8707; contract #2 AUD1-AUD6): a client may name any bearer mount serving right now
   in :mod:`tap_auth.bearer_routes`; :mod:`tap_auth.idp_views` replaces it with the one instance audience
   ``<canonical origin>/api/`` before allauth reads it, and this adapter accepts nothing else.
@@ -149,21 +149,20 @@ def _configured_private_keys() -> tuple[Any, ...]:
 
 
 def tool_scopes() -> list[str]:
-    """The scope vocabulary: every capability in any registered ``tap_ai`` read tool's declared set, sorted.
+    """The scope vocabulary: every capability in any registered ``tap_ai`` tool's declared set, sorted.
 
-    The union of the whole sets (req-tap-ai-tool-capabilities), not each tool's admitting capability alone, so a
-    tool's secondary capability (``grid.read`` for ``grid.history.timeline``) can be granted as a scope.
+    The union of the whole declared sets, read and write tools alike (req-tap-auth-oauth-scopes-11): the
+    admitting capability, ``also_requires`` and ``may_require``. So a tool's secondary capability (``grid.read``
+    for ``grid.history.timeline``) and a capability only some inputs need (``grid.delete`` for
+    ``grid.grift.submit``) can each be granted as a scope. A capability no registered tool declares is in no
+    vocabulary, so it is refused at authorization, at client registration and in an ``auth.idp_jwt`` issuer.
+
+    This is the one place the vocabulary is derived: allauth's scope choices, ``scopes_supported`` in both
+    metadata documents, ``register_oauth_client`` and the ``auth.idp_jwt`` boot check all read it.
     """
     from tap_ai import registry
 
-    return sorted(
-        {
-            capability
-            for tool in registry.all_tools()
-            if tool.tool_class == registry.ToolClass.READ
-            for capability in tool.capabilities
-        }
-    )
+    return sorted({capability for tool in registry.all_tools() for capability in tool.capabilities})
 
 
 try:  # allauth.idp.oidc is importable whether or not it is installed; the adapter is only used when it is.
