@@ -13,8 +13,6 @@ from typing import Any
 
 from django.db import migrations, models
 
-from tap.migration_transforms import Transform
-
 HELP = (
     "True on a batch opened before the release that records ownership per key: its identity is "
     "unknown, so no later write joins it or re-executes it."
@@ -30,15 +28,8 @@ class Migration(migrations.Migration):
         ("tap_grid", "0004_batch_version_3"),
     ]
 
-    # The new column is filled for every existing row, and says so for the upgrade harness
-    # (req-boot-upgrade-parity-3).
-    tap_transforms = (
-        Transform(
-            table="tap_batch",
-            columns=("opened_before_cutover",),
-            reason="every batch that exists at the cutover is marked as opened before it (req-grift-yield rule 1, Q373b)",
-        ),
-    )
+    # A column this migration adds needs no tap_transforms declaration: it had no value to keep
+    # (tap/migration_transforms.py, req-boot-upgrade-parity-3).
 
     operations = [
         # Every batch, and every history row of one, that exists when this runs was opened before
