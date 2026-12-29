@@ -36,7 +36,7 @@ whether the public-id is valid — the POST is the only decision point.
             <p id="status" class="tap-auth-sub" role="status" aria-live="polite"></p>
         </div>
     </main>
-    <script>
+    <script nonce="{{ csp_nonce }}">
     (function () {
         "use strict";
         var PUBLIC_ID = "{{ public_id|escapejs }}";
