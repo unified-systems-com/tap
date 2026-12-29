@@ -290,7 +290,7 @@ _RUNS: dict[str, list[tuple[str, Callable[[dict[str, Any]], dict[str, Any]]]]] =
     "grid.grift.submit": [
         ("adds by id", lambda ctx: _grift_input(grift_docs._adds())),
         ("deletes", lambda ctx: _grift_input(grift_docs._deletes(str(ctx["grift_target"])))),
-        ("ref node", lambda ctx: _grift_input(grift_docs._batch_container(grift_docs._batch_entity_id(), nodes=[grift_docs._ref_node()]))),
+        ("ref node", lambda ctx: _grift_input(grift_docs._batch_container(grift_docs._batch_entity_id(), nodes=[grift_docs._importable_ref_node()]))),
     ],
     "grid.grift.validate": [("adds by id", lambda ctx: _grift_input(grift_docs._adds()))],
 }

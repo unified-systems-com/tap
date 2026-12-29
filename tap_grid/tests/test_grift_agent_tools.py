@@ -24,7 +24,7 @@ from tap_ai import registry
 from tap_ai.errors import ErrorCode, ToolError
 from tap_auth import capabilities as caps
 from tap_auth import policy
-from tap_auth.errors import AuthzError
+from tap_auth.errors import AuthzError, ScopeDenied
 from tap_auth.models import Capability
 from tap_grid import agent_tools
 from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
@@ -43,7 +43,16 @@ from tap_grid.tests.test_grift import (
 pytestmark = pytest.mark.django_db
 
 # Re-exported: the registry and OAuth test modules build their documents from these.
-__all__ = ["_adds", "_batch_container", "_batch_entity_id", "_deletes", "_minimal_doc", "_node_entity_id", "_ref_node"]
+__all__ = [
+    "_adds",
+    "_batch_container",
+    "_batch_entity_id",
+    "_deletes",
+    "_minimal_doc",
+    "_node_entity_id",
+    "_importable_ref_node",
+    "_ref_node",
+]
 
 SUBMIT = agent_tools.SUBMIT_NAME
 VALIDATE = agent_tools.VALIDATE_NAME
@@ -137,9 +146,17 @@ def _ref_node() -> dict[str, Any]:
     return node
 
 
+def _importable_ref_node() -> dict[str, Any]:
+    """A node named by ref of a type that declares a natural key, so the import resolves it and succeeds."""
+    return {
+        "entity": {"ref": "agent-panel", "entity_type": "panel", "name": "Panel", "dimensions": {"tap.graph": "web"}},
+        "node": {"name": "Panel", "slug": "p-agent-panel", "description": "", "view": "tap_web/panel_error.html"},
+    }
+
+
 def _retired_node() -> dict[str, Any]:
     node = _character_node(_node_entity_id())
-    node["retirement"] = {"retired_at": "2026-01-01T00:00:00Z", "reason": "test"}
+    node["retirement"] = {"retired_at": "2026-01-01T00:00:00Z", "batch_id": None, "reason": "test", "metadata": {}}
     return node
 
 
@@ -226,16 +243,24 @@ def test_the_function_runs_no_query() -> None:
 
 
 @pytest.mark.spec("req-grid-import-grift-required-capabilities-2")
-@pytest.mark.parametrize("shape", ["adds", "deletes", "ref-node"])
+@pytest.mark.parametrize("shape", ["adds", "deletes", "ref-node", "retirement", "purge"])
 def test_the_importer_asks_for_nothing_the_function_omits(
-    shape: str, seeded: str, monkeypatch: pytest.MonkeyPatch
+    shape: str, seeded: str, monkeypatch: pytest.MonkeyPatch, settings: Any
 ) -> None:
-    """Import each shape as an actor holding everything and record what ``tap_auth.policy`` is asked."""
+    """Import each shape as an actor holding everything and record what ``tap_auth.policy`` is asked.
+
+    Each import must succeed, so the recording covers the whole path and not an early failure.
+    """
+    settings.DEBUG = True  # a purge executes only where DEBUG is true
+    purge = {"on_missing": "error", "edges": [], "nodes": [_remove_target(seeded, NODE_TYPE)]}
     containers = {
         "adds": _adds,
         "deletes": lambda: _deletes(seeded),
-        "ref-node": lambda: _batch_container(_batch_entity_id(), nodes=[_ref_node()]),
+        "ref-node": lambda: _batch_container(_batch_entity_id(), nodes=[_importable_ref_node()]),
+        "retirement": lambda: _batch_container(_batch_entity_id(), nodes=[_retired_node()]),
+        "purge": lambda: _container_with_removals(_batch_entity_id(), purges=purge),
     }
+    expected_beyond_base = {"deletes": {DELETE}, "retirement": {DELETE}, "purge": {PURGE}}.get(shape, set())
     container: dict[str, Any] = containers[shape]()  # type: ignore[no-untyped-call]
     document = _minimal_doc([container])
     everything = _holding(f"all-{shape}", *(c.name for c in caps.CAPABILITIES))
@@ -252,8 +277,10 @@ def test_the_importer_asks_for_nothing_the_function_omits(
     monkeypatch.setattr(policy, "_evaluate", recording)
     answer = grift_required_capabilities(document)
     with _bound(everything):
-        grift_import(document)
+        result = grift_import(document)
+    assert result.success, result.errors
     assert IMPORT in asked, "not vacuous: the import's own gate was recorded"
+    assert expected_beyond_base <= asked, f"{shape}: the import never reached the check this shape is here for"
     outside = asked - {IMPORT} - answer.capabilities
     assert not outside, f"{shape}: the import authorized {sorted(outside)}, which the function did not name"
 
@@ -295,6 +322,19 @@ def test_the_preflight_writes_nothing() -> None:
     assert report.ok and report.errors == []
     assert (Batch.objects.count(), Entity.objects.count()) == before
     assert not _batch_exists(batch_id)
+
+
+def test_a_tokens_ceiling_reaches_both_entries() -> None:
+    """The entries build their own context from the actor; it inherits the bearer ceiling of the same user."""
+    human = _holding("ceiling", *BASE, DELEGATE)
+    document = _minimal_doc([_adds()])
+    with _bound(_bearer(human, READ)):  # the human holds grid.import_grift; the token does not
+        with pytest.raises(ScopeDenied):
+            grift_preflight(document, dangling_edge_mode="strict")
+        with pytest.raises(ScopeDenied):
+            grift_import(document)
+    with _bound(_bearer(human, *BASE)):
+        assert grift_preflight(document, dangling_edge_mode="strict").ok
 
 
 @pytest.mark.spec("req-grid-import-grift-preflight-only-3")

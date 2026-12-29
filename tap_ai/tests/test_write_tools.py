@@ -249,6 +249,27 @@ def test_a_refusal_after_the_write_names_what_landed(
     assert record["batches"] == [BATCH_A] and record["error_code"] == "result_too_large"
 
 
+@pytest.mark.spec("req-tap-ai-write-tools-7")
+@pytest.mark.parametrize("defect", ["non-finite number", "schema"], ids=["non-finite", "schema"])
+def test_an_output_defect_after_the_write_names_what_landed(
+    detached: None, ran: _Ran, caplog: pytest.LogCaptureFixture, defect: str
+) -> None:
+    """A landed batch is on the error and the record even when the output itself cannot be returned."""
+
+    def fn(inputs: dict[str, Any]) -> ToolResult:
+        output: dict[str, Any] = {"pad": float("nan")} if defect == "non-finite number" else {"pad": 7}
+        return ToolResult(output=output, batches=(BATCH_A,))
+
+    registry.register(_write_tool(ran, fn=fn, may_require=()), app=apps.get_app_config("tap_ai"))
+    caplog.set_level(logging.INFO, logger=audit.__name__)
+    with pytest.raises(ToolError) as refused:
+        registry.call(NAME, {}, caller=_holding(f"defect-{defect[:3]}", IMPORT), adapter="cli", listed=None)
+    assert refused.value.code is ErrorCode.OUTPUT_SCHEMA_VIOLATION
+    assert refused.value.details["landed_batches"] == [BATCH_A]
+    (record,) = _records(caplog)
+    assert record["batches"] == [BATCH_A] and record["error_code"] == "output_schema_violation"
+
+
 def test_a_refused_read_carries_no_landed_batches(tool: Tool, monkeypatch: pytest.MonkeyPatch) -> None:
     """The landed list is added only when something landed, so a read's refusal is unchanged."""
     monkeypatch.setattr(bounds, "BYTES_PER_RESPONSE_BACKSTOP", 40)

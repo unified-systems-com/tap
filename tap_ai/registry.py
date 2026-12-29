@@ -32,7 +32,7 @@ Any app, core or plugin, registers its own tools from its own ``AppConfig.ready(
 own ``ready()`` marks the registry ready is queued and applied then, through the same checks, so
 the order of apps in ``INSTALLED_APPS`` does not matter.
 
-TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/82a8b55d5c61 (derivation) —
+TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/e45183e3ac73 (derivation) —
     the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
 """
 
@@ -572,7 +572,7 @@ def call(
 ) -> dict[str, Any]:
     """Run one tool for ``caller`` and return its output, or raise :class:`ToolError`.
 
-    TAP-IMPLEMENTS: req-tap-ai-caller@8eb4ec03530e/eebf93d19f0d (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-caller@8eb4ec03530e/40cee635c263 (enforcement) —
         every adapter's call path: no named actor is missing_actor before anything runs, and the caller
         is bound as the CallerContext the service layer authorizes against.
 
@@ -687,6 +687,11 @@ def call(
         finally:
             set_caller_context(previous)
 
+        # What a write landed goes on the record before anything below can refuse the call, the encoding
+        # of its output included, and every refusal raised from here on carries it: the grid changed, and
+        # the caller is told which batches (req-tap-ai-write-tools rule 8).
+        landed = list(result.batches)
+        record.batches = landed
         try:
             output_bytes = encoded_size(result.output)
         except ValueError:
@@ -695,14 +700,10 @@ def call(
                 ErrorCode.OUTPUT_SCHEMA_VIOLATION,
                 f"{tool.name} produced a non-finite number (NaN or Infinity), which JSON cannot carry; this "
                 "is a server bug, and no result is returned",
+                **({"landed_batches": landed} if landed else {}),
             ) from None
         record.rows = result.rows
         record.output_bytes = output_bytes
-        # What a write landed goes on the record before either check below can refuse the call, and any
-        # refusal raised from here on carries it: the grid changed, and the caller is told which batches
-        # (req-tap-ai-write-tools rule 8).
-        landed = list(result.batches)
-        record.batches = landed
         try:
             _check_bounds(tool, output_bytes)
         except ToolError as exc:
