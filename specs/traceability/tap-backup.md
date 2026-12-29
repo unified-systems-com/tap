@@ -4,8 +4,8 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 16 |
-| unbuilt | 9 |
+| mapped | 17 |
+| unbuilt | 8 |
 | retired | 1 |
 | 0-ACID (payable) | 0 |
 
@@ -26,6 +26,7 @@
 | `req-tap-backup-logs` | Proposed | Verified | `read_logs` | `req-tap-backup-logs-1` |
 | `req-tap-backup-manifest` | Proposed | Verified | `build_manifest` | `req-tap-backup-manifest-1`, `req-tap-backup-manifest-2`, `req-tap-backup-manifest-3`, `req-tap-backup-manifest-4`, `req-tap-backup-manifest-5` |
 | `req-tap-backup-output` | Proposed | Verified | `create` | `req-tap-backup-output-1`, `req-tap-backup-output-2`, `req-tap-backup-output-4`, `req-tap-backup-output-6` |
+| `req-tap-backup-plugin-data` | Proposed | Verified | `copy_plugin_data` | `req-tap-backup-plugin-data-1`, `req-tap-backup-plugin-data-2`, `req-tap-backup-plugin-data-3` |
 | `req-tap-backup-safe-read` | Proposed | Verified | `extract_checked` | `req-tap-backup-safe-read-1`, `req-tap-backup-safe-read-2`, `req-tap-backup-safe-read-3`, `req-tap-backup-safe-read-4` |
-| `req-tap-backup-secrets` | Proposed | Verified | `leak_gate`, `secrets_inventory` | `req-tap-backup-secrets-1`, `req-tap-backup-secrets-2`, `req-tap-backup-secrets-3`, `req-tap-backup-secrets-5`, `req-tap-backup-secrets-6`, `req-tap-backup-secrets-7`, `req-tap-backup-secrets-8` |
+| `req-tap-backup-secrets` | Proposed | Verified | `leak_gate`, `secrets_inventory` | `req-tap-backup-secrets-1`, `req-tap-backup-secrets-2`, `req-tap-backup-secrets-3`, `req-tap-backup-secrets-5`, `req-tap-backup-secrets-6`, `req-tap-backup-secrets-7`, `req-tap-backup-secrets-8`, `req-tap-backup-secrets-9` |
 | `req-tap-backup-verify` | Proposed | Tested | — | `req-tap-backup-verify-1` |

@@ -185,6 +185,8 @@ a connected machine":
 
 - `--vendor-all`: also bundle source for plugins that *can* be downloaded, for an air-gapped restore.
 - `--include-caches`: also take plugin `cache` directories ([`req-tap-backup-plugin-data`](#plugin-data)).
+  Not built until a consumer needs plugin caches (owner ruling Q398e, 2026-12-28); until then it is
+  refused.
 
 #### Acceptance Criteria
 
@@ -693,7 +695,7 @@ settings-free `tap_files/root.py`, because it runs without Django settings.
 | --- | --- | :---: | --- | --- |
 | req-tap-backup-file-store-1 | Every Referenced File | Proposed | Every file entity in the database read (the dump, or under `--only files` the read without one) resolves to an object in the archived store whose content digest matches. | |
 | req-tap-backup-file-store-2 | Objects Consistent | Proposed | An object that gains a version while `create` is copying the store is archived as one consistent version set that passes the store's check. | |
-| req-tap-backup-file-store-3 | Later Objects Recorded | Proposed | An object written after the database snapshot is in the archive and listed as `after_snapshot` in the manifest. | |
+| req-tap-backup-file-store-3 | Later Objects Recorded | Proposed | An object the copy's walk finds that no file entity in the database read refers to is in the archive and listed as `after_snapshot` in the manifest. The walk's one listing of the storage root is the copy's cut-off: an object published into a new hash-tuple directory after it is not taken. | tap#2163 |
 
 ### Plugin Data
 ----
@@ -708,20 +710,39 @@ each directory's declared durability, a standard cache tag on every cache, and a
 root. The tool reads the report's facts from the description files on disk, without importing a
 plugin.
 
-- `state` directories are included.
-- `cache` directories are `omitted` with `by: default`. `--include-caches` adds them, which a seed
-  build uses ([`req-tap-bake-seed`](spec-tap-baked-instance.md#the-seed)).
-- Per-run scratch (`.tap-runs`, `.tap-staging`) is never included.
+- `state` directories are included, under `plugin-data/<slug>/state/`, with their description file.
+- `cache` directories are `omitted` with `by: default`, and the manifest names them. `--include-caches`
+  would add them, for a seed build ([`req-tap-bake-seed`](spec-tap-baked-instance.md#the-seed)); it is
+  not built until a consumer needs it (owner ruling Q398e).
+- Per-run scratch (`.tap-runs`, `.tap-staging`) and core's other `.tap-*` names are never included;
+  inside a directory, only its description file is taken from them. A `lost+found` directory at the
+  volume root belongs to the filesystem and is not taken.
+- The tool finds the volume from `TAP_PLUGIN_DATA_ROOT`, through its settings-free partner
+  `tap_plugins/data_root.py`. Unset means no volume, and plugin data is `none-exists`. Every directory
+  is opened through its parent's descriptor without following a link, as the file store's are.
+- A directory whose description file is missing or does not match its schema refuses `create`, naming
+  it: nothing else says whether it holds state. So does any entry at the volume root that is not named
+  for a plugin slug.
 
 A `state` directory may hold a live SQLite database or another file a plugin writes in place. In
 `maintenance` mode the plugin's processes are stopped, so a file copy is consistent. In `live` mode, a
-`state` directory is taken only through a consistent-copy method the plugin declares in the
-directory's description file. The method is a name from a fixed list that TAP implements, today
-`sqlite`: TAP copies the declared database file through SQLite's online backup API. The declaration is
-data. TAP runs its own copier and never imports or runs plugin code
-([`req-tap-backup-plugins`](#plugins-that-cannot-be-downloaded)). A plugin that declares a `state`
-directory with no such method is refused in `live` mode, by name, and the operator chooses
-`maintenance` or `--skip plugin-data`.
+`state` directory is taken only when the plugin declares a consistent copy in its manifest, which core
+records in the directory's description file
+([`spec-tap-plugin-data-directory.md` § Manifest Declaration](../tap_plugins/specs/spec-tap-plugin-data-directory.md#manifest-declaration)).
+The declaration names a method from a fixed list that TAP implements, today `sqlite`, and a list of
+file patterns (owner ruling Q398a). TAP copies each matching file through SQLite's online backup API,
+on a read-only connection, and leaves out its `-wal`, `-shm` and `-journal` companions, whose content
+the copy already holds. The rest of the directory is copied as plain files while the instance serves,
+and the manifest records that for each plugin (owner ruling Q398b). The declaration is data. TAP runs
+its own copier and never imports or runs plugin code
+([`req-tap-backup-plugins`](#plugins-that-cannot-be-downloaded)). A plugin that keeps a `state`
+directory with no declared consistent copy is refused in `live` mode, by name, before the output
+directory is touched, and the operator chooses `maintenance` or `--skip plugin-data`.
+
+Plugin data contents are not pattern-scanned (owner ruling Q398d). Like the file store's objects, they
+are data a plugin keeps on purpose, and a dataset that quotes example credentials would trip the
+scanner without holding one. Every file name is checked for the secret-store families, and a hit
+aborts `create`. The manifest records the component as `scanned: names-only`.
 
 #### Acceptance Criteria
 
@@ -729,6 +750,7 @@ directory with no such method is refused in `live` mode, by name, and the operat
 | --- | --- | :---: | --- | --- |
 | req-tap-backup-plugin-data-1 | State In, Cache Out | Proposed | Every `state` directory is in the archive, and every `cache` directory is `omitted, by: default` in the manifest. | |
 | req-tap-backup-plugin-data-2 | Live Needs A Hook | Proposed | In `live` mode, a plugin with a `state` directory and no consistent-copy method makes `create` exit non-zero naming the plugin, before any member is written. | |
+| req-tap-backup-plugin-data-3 | Declared Files Copied Consistently | Proposed | In `live` mode, every file a plugin's consistent-copy patterns match is in the archive as a database that opens and passes SQLite's integrity check, its companions are not, and the manifest lists it under the plugin's `copied_by_method`. | Owner rulings Q398a–b. |
 
 ### Plugins That Cannot Be Downloaded
 ----
@@ -834,13 +856,14 @@ inventory names every file even when it cannot say what one holds.
   it.
 
 **The leak gate is archive-wide.** Every file the tool adds to the archive is scanned before it is
-added, with four exceptions. The database dump is produced by the tool from a controlled source.
+added, with five exceptions. The database dump is produced by the tool from a controlled source.
 `SHA256SUMS` holds only the other members' hashes and names, and every name in it was scanned with
 its member.
 The secret members taken under `--secrets include` or `--secret-key include` are secret by
 declaration. The *contents* of the file store's objects are users' stored files (see below); their
-names are still scanned. That covers boot profiles, run records, the
-environment file, plugin data, file logs, and every plugin artifact
+names are still scanned. The *contents* of plugin data are data a plugin keeps on purpose, and their
+names are still scanned the same way (see [Plugin Data](#plugin-data), owner ruling Q398d). That
+covers boot profiles, run records, the environment file, file logs, and every plugin artifact
 ([`req-tap-backup-plugins`](#plugins-that-cannot-be-downloaded)). The scan uses the repository's
 credential-pattern scanner and also looks for secret-store file names (`*.secret.json` and the
 store's other file families). Files are read as data; nothing is executed. A hit aborts `create`
@@ -868,6 +891,7 @@ lines name `scope:key`, never a value, and no value reaches the manifest, the in
 | req-tap-backup-secrets-4 | Password Required | Proposed | `--secrets include` with `--no-password` exits non-zero before writing anything (`req-tap-backup-declarations-2`). | |
 | req-tap-backup-secrets-5 | Dev Credentials Never | Proposed | `.dev-credentials` is absent from every archive, including with `--secrets include`. | |
 | req-tap-backup-secrets-8 | File Store Names Scanned | Proposed | A `*.secret.json` file placed in the file store makes `create` exit non-zero naming it, and the manifest marks the file store `scanned: names-only`. | |
+| req-tap-backup-secrets-9 | Plugin Data Names Scanned | Proposed | A `*.secret.json` file placed in a plugin's `state` directory makes `create` exit non-zero naming it, and the manifest marks plugin data `scanned: names-only`. | Owner ruling Q398d. |
 | req-tap-backup-secrets-7 | Pointers Named As Pointers | Proposed | For an entry whose source is a cloud store, the inventory marks it `pointer`, and the archived envelope's `data` is empty. | |
 | req-tap-backup-secrets-6 | Archive-Wide Leak Gate | Proposed | A scanner-detectable credential or a `*.secret.json` placed in any scanned component (a file under `logs/`, a boot profile, a plugin artifact) makes `create` exit non-zero with no archive written, naming the component and file but not the value. | |
 
@@ -1465,7 +1489,7 @@ the archived `SHA256SUMS`) and `ciphertext_sha256` for an encrypted archive.
 | Phase | Delivers | Requirements |
 | --- | --- | --- |
 | 1 | The database floor, proven on an initialized installation: `create --only db` with the required declarations, the manifest, hashes and archive digest, packed as tar.zst without encryption; the environment member with the variable registry and its guard, because every archive carries it; `verify` without `--restore`, through the checked reader; the shared dump primitive | `-tiers`, `-forensic-default`, `-command`, `-declarations`, `-output`, `-manifest`, `-integrity`, `-safe-read`, `-database`, `-boot`, `-env`, `-app-logs`, `-consistency` |
-| 2 | The files phase: the file store, plugin data, the installation volume, plugins, file logs, and the secret inventory. Delivered as four pull requests, one at a time: 2a the installation volume, the secret inventory and file logs; 2b the file store; 2c plugin data; 2d plugins. Until 2d lands, `create` without `--only` stays refused, and `--only files` must `--skip` each component a later pull request delivers, so no archive silently lacks one | `-file-store`, `-plugin-data`, `-installation`, `-plugins`, `-logs`, `-secrets` |
+| 2 | The files phase: the file store, plugin data, the installation volume, plugins, file logs, and the secret inventory. Delivered as four pull requests, one at a time: 2a the installation volume, the secret inventory and file logs; 2b the file store; 2c plugin data; 2d plugins. Until 2d lands, `create` without `--only` stays refused, and `--only files` must `--skip` each component a later pull request delivers (after 2c, `local-plugins`), so no archive silently lacks one | `-file-store`, `-plugin-data`, `-installation`, `-plugins`, `-logs`, `-secrets` |
 | 3 | Restore prepare, the initializer's restore road, clone, and `verify --restore` | `-restore-prepare`, `-restore`, `-clone`, `-verify`, and `req-tap-bake-restore` |
 | 4 | Archive encryption and secret values | `-encryption`, `-secrets` (values) |
 | 5 | Scheduled backups, retention and restore drills | `-periodic` |

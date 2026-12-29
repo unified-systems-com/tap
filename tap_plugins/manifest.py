@@ -1,6 +1,6 @@
 """Plugin manifest reader and validator for tap-plugin.toml.
 
-TAP-IMPLEMENTS: req-tap-plugin-manifest-v0-validation@bd65bae7c67d/2c51cc0c40f3 (enforcement)
+TAP-IMPLEMENTS: req-tap-plugin-manifest-v0-validation@bd65bae7c67d/b3dc4fc44e49 (enforcement)
     — the strict raise-on-unknown parse discipline is module-wide here.
 
 Implements req-tap-plugin-manifest-v0-* from spec-tap-plugin-manifest-v0.md.
@@ -20,6 +20,7 @@ from typing import Any
 
 from tap.boot_records import BootRecordManifestError, declared_record_digests
 from tap.jsonfiles import JsonFileError, load_json_file, load_schema
+from tap_plugins.data_root import consistent_copy_pattern_problem
 
 logger = logging.getLogger(__name__)
 
@@ -47,9 +48,14 @@ _DEPENDS_ON_KEYS = {"slug", "min_version", "optional", "note"}
 _BOOT_RECORD_KEYS = {"name", "description", "sha256"}
 _FIPS_KEYS = {"status", "reason", "providers"}
 _FIPS_STATUSES = {"compatible", "uses-nonvalidated"}
-_DATA_DIRECTORY_KEYS = {"purpose", "durability", "max_bytes", "executes"}
+_DATA_DIRECTORY_KEYS = {"purpose", "durability", "max_bytes", "executes", "consistent_copy"}
+_CONSISTENT_COPY_KEYS = {"method", "files"}
 _DATA_DIRECTORY_REQUIRED = ("purpose", "durability", "max_bytes")
 DATA_DIRECTORY_DURABILITIES = ("cache", "state")
+#: The consistent-copy methods TAP implements for a ``state`` directory taken while the instance serves
+#: (`req-tap-plugin-datadir-manifest`, `req-tap-backup-plugin-data`). A name, not code: TAP runs its own
+#: copier and never a plugin's. ``sqlite``: each named file is copied through SQLite's online backup API.
+CONSISTENT_COPY_METHODS = ("sqlite",)
 _PURPOSE_MAX = 255
 _FILE_STORE_KEYS = {"required"}
 _SCRATCH_KEYS = {"peak_bytes"}
@@ -201,6 +207,20 @@ class DataDirectoryDeclaration:
     durability: str
     max_bytes: int
     executes: bool
+    consistent_copy: ConsistentCopyDeclaration | None = None
+
+
+@dataclass(frozen=True)
+class ConsistentCopyDeclaration:
+    """How a backup takes a ``state`` directory's in-place files while the instance serves (Q398a).
+
+    ``method`` is one of :data:`CONSISTENT_COPY_METHODS`. ``files`` are patterns relative to the
+    directory, one path component per level, each component a shell wildcard (``*``, ``?``, ``[...]``);
+    a file they match is copied by the method, and the rest of the directory is copied as plain files.
+    """
+
+    method: str
+    files: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -667,7 +687,7 @@ def _parse_fips(raw_value: Any, manifest_path: Path) -> FipsDeclaration | None:
 def _parse_data_directory(raw_value: Any, manifest_path: Path) -> DataDirectoryDeclaration | None:
     """Parse the optional ``[data_directory]`` table (``req-tap-plugin-datadir-manifest``).
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-manifest@c929911382fe/7556e2b1c10e (enforcement) — the
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-manifest@15757772ef22/43537a16b2a7 (enforcement) — the
         table's keys, types and values are refused here, at manifest load, or not at all.
 
     Strict like every other table: ``purpose``, ``durability`` and ``max_bytes`` are required,
@@ -712,7 +732,45 @@ def _parse_data_directory(raw_value: Any, manifest_path: Path) -> DataDirectoryD
     if not isinstance(executes, bool):
         raise PluginManifestError(f"data_directory.executes must be a boolean in {manifest_path}")
 
-    return DataDirectoryDeclaration(purpose=purpose, durability=durability, max_bytes=max_bytes, executes=executes)
+    consistent_copy = _parse_consistent_copy(raw_value.get("consistent_copy"), durability, manifest_path)
+
+    return DataDirectoryDeclaration(
+        purpose=purpose, durability=durability, max_bytes=max_bytes, executes=executes, consistent_copy=consistent_copy
+    )
+
+
+def _parse_consistent_copy(raw_value: Any, durability: str, manifest_path: Path) -> ConsistentCopyDeclaration | None:
+    """Parse the optional ``data_directory.consistent_copy`` table (owner ruling Q398a).
+
+    Strict like its parent: ``method`` and ``files`` are required, unknown keys are refused by name, the
+    method must be a copier core runs itself, and each pattern must stay inside the directory and off the names
+    core reserves there (``.tap-*``, ``CACHEDIR.TAG``). Only a ``state`` directory declares one: a cache
+    is never taken.
+    """
+    where = f"data_directory.consistent_copy in {manifest_path}"
+    if raw_value is None:
+        return None
+    if not isinstance(raw_value, dict):
+        raise PluginManifestError(f"{where} must be a table")
+    if durability != "state":
+        raise PluginManifestError(f"{where} is declared only for a 'state' directory; a cache is never taken")
+    unknown = set(raw_value) - _CONSISTENT_COPY_KEYS
+    if unknown:
+        raise PluginManifestError(f"{where} has unknown keys {sorted(unknown)}")
+    for key in sorted(_CONSISTENT_COPY_KEYS):
+        if key not in raw_value:
+            raise PluginManifestError(f"{where}: {key} is required")
+    method = raw_value["method"]
+    if method not in CONSISTENT_COPY_METHODS:
+        raise PluginManifestError(f"{where}: method must be one of {list(CONSISTENT_COPY_METHODS)}")
+    files = raw_value["files"]
+    if not isinstance(files, list) or not files:
+        raise PluginManifestError(f"{where}: files must be a non-empty list of patterns")
+    for pattern in files:
+        problem = consistent_copy_pattern_problem(pattern)
+        if problem:
+            raise PluginManifestError(f"{where}: files entry {pattern!r} {problem}")
+    return ConsistentCopyDeclaration(method=method, files=tuple(files))
 
 
 def _parse_file_store(raw_value: Any, manifest_path: Path) -> FileStoreDeclaration | None:

@@ -485,7 +485,7 @@ def _check_ci_record_fips_verdict(
 def _check_data_directory(package_root: Path, manifest: Any, result: ValidationResult) -> None:
     """Report the declared data directory, and a plugin that asks for one without declaring it.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-manifest@c929911382fe/512f320a9bef (surface) — the declaration
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-manifest@15757772ef22/512f320a9bef (surface) — the declaration
         an operator and a reviewer see, and the best-effort static check for an undeclared caller.
 
     The second half is a static scan of the plugin's own Python for a call to the accessor

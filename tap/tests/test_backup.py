@@ -10,7 +10,9 @@ import hashlib
 import io
 import json
 import os
+import re
 import secrets
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -175,7 +177,6 @@ def test_the_core_cannot_be_skipped(name: str) -> None:
         (["--only", "files"], {}, 2),
         (["--only", "files", "--skip", "file-store", "--skip", "plugin-data"], {}, 2),
         (["--only", "db", "--vendor-all"], {}, 2),
-        (["--only", "db", "--include-caches"], {}, 2),
     ],
 )
 def test_later_phase_options_are_refused_naming_the_phase(
@@ -2264,3 +2265,272 @@ def test_a_stray_below_the_storage_root_refuses(tmp_path: Path, stray: str) -> N
         expected = "is not named for a urn:uuid"
     with pytest.raises(backup.Refused, match=expected):
         backup.copy_file_store(tmp_path / "store", tmp_path / "files", [])
+
+
+# --- plugin data (req-tap-backup-plugin-data, owner rulings Q398a-e) --------------------------------
+
+_PLUGIN_ONLY_FILES = ["--only", "files", "--skip", "file-store", "--skip", "local-plugins"]
+
+
+def _plugin_dir(root: Path, slug: str, durability: str, consistent_copy: dict[str, Any] | None = None) -> Path:
+    """A provisioned plugin data directory, its description file as core writes it."""
+    path = root / slug
+    path.mkdir(parents=True, mode=0o700)
+    doc: dict[str, Any] = {
+        "format_version": 1, "slug": slug, "durability": durability, "purpose": "test data", "max_bytes": 1 << 20,
+        "executes": False, "location": "volume", "created_by_plugin_version": "1.0.0",
+        "created_at": "2026-12-28T00:00:00Z",
+    }  # fmt: skip
+    if consistent_copy is not None:
+        doc["consistent_copy"] = consistent_copy
+    (path / ".tap-plugin-dir.json").write_text(json.dumps(doc))
+    if durability == "cache":
+        (path / "CACHEDIR.TAG").write_bytes(b"Signature: 8a477f597d28d172789f06886806bc55\n")
+    return path
+
+
+def _wal_database(path: Path) -> sqlite3.Connection:
+    """A WAL-mode database with committed rows still only in its -wal file; the connection holds it so."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, isolation_level=None)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA wal_autocheckpoint=0")
+    conn.execute("CREATE TABLE t (v TEXT)")
+    conn.executemany("INSERT INTO t VALUES (?)", [(f"row{i}",) for i in range(50)])
+    return conn
+
+
+def _plugin_volume(root: Path) -> tuple[Path, sqlite3.Connection]:
+    """A volume with one state plugin declaring a sqlite copy, one cache plugin, and core's scratch."""
+    volume = root / "plugin-data"
+    alpha = _plugin_dir(volume, "alpha", "state", {"method": "sqlite", "files": ["stores/*.sqlite"]})
+    conn = _wal_database(alpha / "stores" / "one.sqlite")
+    (alpha / "settings.json").write_text('{"refresh": "hourly"}\n')
+    (alpha / "clones" / "repo").mkdir(parents=True)
+    (alpha / "clones" / "repo" / "README").write_text("dataset\n")
+    (alpha / ".tap-staging").mkdir()
+    (alpha / ".tap-staging" / "half-written").write_text("x")
+    beta = _plugin_dir(volume, "beta", "cache")
+    (beta / "blob").write_text("rebuildable\n")
+    (volume / ".tap-runs").mkdir()
+    (volume / ".tap-runs" / "scratch").write_text("x")
+    return volume, conn
+
+
+def _create_plugin_data(root: Path, environ: dict[str, str], monkeypatch: pytest.MonkeyPatch, *extra: str) -> Path:
+    monkeypatch.setattr(backup, "LOGS_DIR", root / "logs")
+    monkeypatch.setenv("TAP_SECRETS_ROOT", environ["TAP_SECRETS_ROOT"])
+    args = backup.build_parser().parse_args(
+        ["create", *DECLARED, *_PLUGIN_ONLY_FILES, "--output", str(root / "out"), *extra]
+    )
+    return backup.create(backup.plan_create(args, environ), environ, ["test"], print_=lambda _l: None)
+
+
+@pytest.mark.spec("req-tap-backup-plugin-data-1")
+@pytest.mark.spec("req-tap-backup-plugin-data-3")
+def test_state_is_taken_consistently_and_caches_are_left_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Live mode: the declared database is a consistent copy holding rows still in its WAL, the rest of the
+    state directory is copied plain and marked so, the cache is omitted by default, and core's scratch stays."""
+    volume, conn = _plugin_volume(tmp_path)
+    try:
+        environ = {**_scene(tmp_path), "TAP_PLUGIN_DATA_ROOT": str(volume)}
+        archive = _create_plugin_data(tmp_path, environ, monkeypatch)
+    finally:
+        conn.close()
+    members = _members(archive)
+    manifest = json.loads(members[backup.MANIFEST])
+    backup.validate_manifest(manifest)
+    prefix = "plugin-data/alpha/state"
+    entry = manifest["contents"]["plugin-data"]
+    assert entry["state"] == "included" and entry["scanned"] == "names-only"
+    assert sorted(entry["members"]) == sorted([
+        f"{prefix}/.tap-plugin-dir.json", f"{prefix}/clones/repo/README", f"{prefix}/settings.json",
+        f"{prefix}/stores/one.sqlite",
+    ])  # fmt: skip
+    assert entry["plugins"] == {"alpha": {
+        "consistent_copy": "sqlite", "copied_by_method": [f"{prefix}/stores/one.sqlite"],
+        "plain_files_copied": "while serving",
+    }}  # fmt: skip
+    assert manifest["contents"]["plugin-caches"] == {
+        "state": "omitted", "by": "default", "note": "cache directories are left out by default: beta",
+    }  # fmt: skip
+    assert not [m for m in members if "beta" in m or ".tap-runs" in m or ".tap-staging" in m or m.endswith("-wal")]
+    copy = tmp_path / "copy.sqlite"
+    copy.write_bytes(members[f"{prefix}/stores/one.sqlite"])
+    check = sqlite3.connect(copy)
+    try:
+        assert check.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert check.execute("SELECT count(*) FROM t").fetchone() == (50,)
+    finally:
+        check.close()
+    assert backup.verify(archive, expected_digest=None).database_included is False
+
+
+@pytest.mark.spec("req-tap-backup-plugin-data-2")
+def test_live_mode_refuses_a_state_directory_without_a_consistent_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Named, every one at once, before the output directory exists."""
+    volume = tmp_path / "plugin-data"
+    for slug in ("gamma", "delta"):
+        (_plugin_dir(volume, slug, "state") / "data.bin").write_text("state\n")
+    _plugin_dir(volume, "beta", "cache")
+    environ = {**_scene(tmp_path), "TAP_PLUGIN_DATA_ROOT": str(volume)}
+    with pytest.raises(backup.Refused, match=r"plugin data: delta, gamma keep a state directory .* --mode maintenance"):
+        _create_plugin_data(tmp_path, environ, monkeypatch)
+    assert not (tmp_path / "out").exists()
+
+
+def test_maintenance_mode_copies_every_file_plain(tmp_path: Path) -> None:
+    """With the services stopped nothing writes, so the database and its WAL are taken as files."""
+    volume, conn = _plugin_volume(tmp_path)
+    try:
+        survey = backup.survey_plugin_data(volume, "maintenance")
+        copy = backup.copy_plugin_data(survey, tmp_path / "staging" / "plugin-data", "maintenance")
+    finally:
+        conn.close()
+    assert "plugin-data/alpha/state/stores/one.sqlite-wal" in copy.members
+    assert copy.plugins["alpha"] == {
+        "consistent_copy": "sqlite", "copied_by_method": [], "plain_files_copied": "services stopped",
+    }  # fmt: skip
+    assert survey.caches == ["beta"]
+
+
+def test_no_volume_means_plugin_data_none_exists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    environ = _scene(tmp_path)
+    archive = _create_plugin_data(tmp_path, environ, monkeypatch)
+    contents = json.loads(_members(archive)[backup.MANIFEST])["contents"]
+    assert contents["plugin-data"] == {"state": "none-exists"}
+    assert contents["plugin-caches"] == {"state": "none-exists"}
+
+
+@pytest.mark.spec("req-tap-backup-secrets-9")
+def test_plugin_data_is_checked_by_name_not_content(tmp_path: Path) -> None:
+    """A dataset quoting a credential shape is taken; a secret-store file name refuses, naming it (Q398d)."""
+    volume = tmp_path / "plugin-data"
+    alpha = _plugin_dir(volume, "alpha", "state")
+    # Assembled at run time so the test file itself holds no credential shape; the scanner flags the result.
+    quoted = "AKIA" + "IOSFODNN7" + "EXAMPLE"
+    assert scan_text(f"key: {quoted}\n", path="advisory.txt")
+    (alpha / "advisory.txt").write_text(f"example key from an advisory: {quoted}\n")
+    survey = backup.survey_plugin_data(volume, "maintenance")
+    copy = backup.copy_plugin_data(survey, tmp_path / "a" / "plugin-data", "maintenance")
+    assert "plugin-data/alpha/state/advisory.txt" in copy.members
+    (alpha / "nested").mkdir()
+    (alpha / "nested" / "cloud.secret.json").write_text("{}")
+    with pytest.raises(
+        backup.BackupError,
+        match=r"plugin data: plugin-data/alpha/state/nested/cloud.secret.json has a secret-store file name",
+    ):
+        backup.copy_plugin_data(survey, tmp_path / "b" / "plugin-data", "maintenance")
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("no-description", "is missing; without it nothing says"),
+        ("bad-description", "does not match its schema"),
+        ("other-slug", "names another slug"),
+        ("stray-root-entry", "is not named for a plugin slug"),
+        ("linked-directory", "is not a real directory"),
+        ("link-inside", "is a link; the backup takes no link"),
+    ],
+)
+def test_what_the_volume_cannot_say_refuses(tmp_path: Path, case: str, expected: str) -> None:
+    volume = tmp_path / "plugin-data"
+    alpha = _plugin_dir(volume, "alpha", "state")
+    if case == "no-description":
+        (alpha / ".tap-plugin-dir.json").unlink()
+    elif case == "bad-description":
+        (alpha / ".tap-plugin-dir.json").write_text(json.dumps({"format_version": 1, "slug": "alpha"}))
+    elif case == "other-slug":
+        doc = json.loads((alpha / ".tap-plugin-dir.json").read_text())
+        (alpha / ".tap-plugin-dir.json").write_text(json.dumps({**doc, "slug": "omega"}))
+    elif case == "stray-root-entry":
+        (volume / "Not-A-Slug").mkdir()
+    elif case == "linked-directory":
+        (volume / "linked").symlink_to(alpha)
+    else:
+        (alpha / "elsewhere").symlink_to(tmp_path)
+    with pytest.raises(backup.Refused, match=expected):
+        survey = backup.survey_plugin_data(volume, "maintenance")
+        backup.copy_plugin_data(survey, tmp_path / "out" / "plugin-data", "maintenance")
+
+
+def test_lost_and_found_and_core_names_at_the_root_are_not_taken(tmp_path: Path) -> None:
+    volume = tmp_path / "plugin-data"
+    _plugin_dir(volume, "alpha", "state")
+    (volume / "lost+found").mkdir()
+    (volume / ".tap-probe-1").write_text("")
+    survey = backup.survey_plugin_data(volume, "maintenance")
+    assert [d.slug for d in survey.directories] == ["alpha"]
+
+
+def test_include_caches_stays_refused_until_a_consumer_needs_it() -> None:
+    assert "--include-caches is not built" in _refusal(["create", *DECLARED, "--only", "db", "--include-caches"])
+
+
+@pytest.mark.parametrize(
+    ("table", "said"),
+    [
+        ({"method": "sqlite", "files": ["db.sqlite"]}, None),
+        ({"method": "sqlite", "files": ["stores/*.sqlite", "x/[ab]?.db"]}, None),
+        ({"method": "rsync", "files": ["db.sqlite"]}, "method must be one of"),
+        ({"method": "sqlite"}, "files is required"),
+        ({"method": "sqlite", "files": []}, "non-empty list"),
+        ({"method": "sqlite", "files": ["../escape.db"]}, "relative path inside the directory"),
+        ({"method": "sqlite", "files": ["/abs.db"]}, "relative path inside the directory"),
+        ({"method": "sqlite", "files": ["**/x.db"]}, "uses '**'"),
+        ({"method": "sqlite", "files": [".tap-plugin-dir.json"]}, "names a file core reserves"),
+        ({"method": "sqlite", "files": ["db.sqlite"], "extra": 1}, "unknown keys"),
+    ],
+)
+def test_the_consistent_copy_declaration_is_strict(tmp_path: Path, table: dict[str, Any], said: str | None) -> None:
+    from tap_plugins.manifest import PluginManifestError, _parse_data_directory
+
+    raw = {"purpose": "p", "durability": "state", "max_bytes": 1, "consistent_copy": table}
+    if said is None:
+        parsed = _parse_data_directory(raw, tmp_path / "tap-plugin.toml")
+        assert parsed is not None and parsed.consistent_copy is not None
+        assert parsed.consistent_copy.files == tuple(table["files"])
+    else:
+        with pytest.raises(PluginManifestError, match=re.escape(said)):
+            _parse_data_directory(raw, tmp_path / "tap-plugin.toml")
+
+
+def test_a_cache_directory_declares_no_consistent_copy(tmp_path: Path) -> None:
+    from tap_plugins.manifest import PluginManifestError, _parse_data_directory
+
+    raw = {"purpose": "p", "durability": "cache", "max_bytes": 1,
+           "consistent_copy": {"method": "sqlite", "files": ["db.sqlite"]}}  # fmt: skip
+    with pytest.raises(PluginManifestError, match="only for a 'state' directory"):
+        _parse_data_directory(raw, tmp_path / "tap-plugin.toml")
+
+
+def test_a_database_replaced_after_it_is_checked_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The entry is swapped for another database after the backup opened and checked it: SQLite, which opens
+    by name, must not copy the newcomer under the checked file's member."""
+    volume = tmp_path / "plugin-data"
+    alpha = _plugin_dir(volume, "alpha", "state", {"method": "sqlite", "files": ["db.sqlite"]})
+    for name in ("db.sqlite", "other.sqlite"):
+        conn = sqlite3.connect(alpha / name)
+        conn.execute("CREATE TABLE t (v TEXT)")
+        conn.commit()
+        conn.close()
+    real_open = backup._open_file_at
+
+    def open_then_swap(dir_fd: int, name: str, member: str) -> Any:
+        handle = real_open(dir_fd, name, member)
+        if name == "db.sqlite":
+            # The checked file moves aside, still linked, and another takes its name.
+            os.rename(alpha / "db.sqlite", alpha / "db.old")
+            os.rename(alpha / "other.sqlite", alpha / "db.sqlite")
+        return handle
+
+    monkeypatch.setattr(backup, "_open_file_at", open_then_swap)
+    survey = backup.survey_plugin_data(volume, "live")
+    with pytest.raises(
+        backup.BackupError, match=r"plugin data: plugin-data/alpha/state/db\.sqlite was replaced while it was copied"
+    ):
+        backup.copy_plugin_data(survey, tmp_path / "out" / "plugin-data", "live")
+    assert not (tmp_path / "out" / "plugin-data" / "alpha" / "state" / "db.sqlite").exists()

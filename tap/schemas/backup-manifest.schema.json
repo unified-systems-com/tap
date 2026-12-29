@@ -1074,7 +1074,9 @@
               "additionalProperties": false,
               "required": [
                 "state",
-                "members"
+                "members",
+                "scanned",
+                "plugins"
               ],
               "properties": {
                 "state": {
@@ -1088,6 +1090,50 @@
                   "items": {
                     "description": "An archive member path.",
                     "type": "string"
+                  }
+                },
+                "scanned": {
+                  "description": "Plugin data contents are not pattern-scanned; only member names are checked for secret-store files (owner ruling Q398d).",
+                  "const": "names-only"
+                },
+                "plugins": {
+                  "description": "One entry per plugin whose state directory was taken, keyed by slug: how its files were copied.",
+                  "type": "object",
+                  "propertyNames": {
+                    "pattern": "^[a-z0-9_]+$"
+                  },
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "consistent_copy",
+                      "copied_by_method",
+                      "plain_files_copied"
+                    ],
+                    "properties": {
+                      "consistent_copy": {
+                        "description": "The consistent-copy method the plugin declared, or null when it declared none.",
+                        "enum": [
+                          "sqlite",
+                          null
+                        ]
+                      },
+                      "copied_by_method": {
+                        "description": "The members copied through the declared method (live mode only); every other member of the directory was copied as a plain file.",
+                        "type": "array",
+                        "items": {
+                          "description": "An archive member path.",
+                          "type": "string"
+                        }
+                      },
+                      "plain_files_copied": {
+                        "description": "When the plain files were copied: while the instance served (live mode, so a file written meanwhile may be mid-change), or with the services stopped (maintenance mode).",
+                        "enum": [
+                          "while serving",
+                          "services stopped"
+                        ]
+                      }
+                    }
                   }
                 }
               }
@@ -1154,7 +1200,7 @@
           ]
         },
         "plugin-caches": {
-          "description": "Plugins' cache directories; taken only with --include-caches (files phase).",
+          "description": "Plugins' cache directories; left out by default, and --include-caches is not built until a consumer needs them (files phase).",
           "oneOf": [
             {
               "description": "Present in the archive.",

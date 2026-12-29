@@ -47,6 +47,16 @@
       "description": "Whether the plugin declared that it runs programs from the directory.",
       "type": "boolean"
     },
+    "consistent_copy": {
+      "description": "Optional; a `state` directory only. How a backup taken while the instance serves copies the directory's in-place files (owner ruling Q398a): `method` names a copier TAP implements, and `files` are patterns relative to the directory, one path component per level with shell wildcards, whose matches that copier takes. The rest of the directory is copied as plain files. Absent: the directory is taken only in maintenance mode.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "files"],
+      "properties": {
+        "method": {"type": "string", "enum": ["sqlite"]},
+        "files": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+      }
+    },
     "location": {
       "description": "`volume`: on the operator's plugin data volume. `ephemeral`: under core's ephemeral root, lost when the container is recreated.",
       "type": "string",

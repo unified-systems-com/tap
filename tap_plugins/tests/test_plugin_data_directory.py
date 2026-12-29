@@ -395,6 +395,29 @@ def test_the_description_file_validates_and_agrees_with_the_manifest(pd: Any) ->
     assert data["location"] == "volume" and data["created_by_plugin_version"] == "1.2.3"
 
 
+def test_a_declared_consistent_copy_is_recorded_and_its_absence_leaves_the_file_as_it_was(pd: Any) -> None:
+    """Q398c: the field is optional at format_version 1; declaring it rewrites the file, and removing it again."""
+    from dataclasses import replace
+
+    from tap_plugins.manifest import ConsistentCopyDeclaration
+
+    pd.enable()
+    plain = pd.declare("alpha", "state")
+    run_gate()
+    target = pd.volume / "alpha" / _provision.DESCRIPTION_FILENAME
+    first = load_json_file(target, schema=_provision.DESCRIPTION_SCHEMA)
+    assert "consistent_copy" not in first
+    copy = ConsistentCopyDeclaration(method="sqlite", files=("stores/*.sqlite",))
+    pd.declared["alpha"] = (replace(plain, consistent_copy=copy), "1.2.4")
+    run_gate()
+    data = load_json_file(target, schema=_provision.DESCRIPTION_SCHEMA)
+    assert data["consistent_copy"] == {"method": "sqlite", "files": ["stores/*.sqlite"]}
+    assert data["format_version"] == 1 and data["created_at"] == first["created_at"]
+    pd.declared["alpha"] = (plain, "1.2.4")
+    run_gate()
+    assert "consistent_copy" not in load_json_file(target, schema=_provision.DESCRIPTION_SCHEMA)
+
+
 @pytest.mark.spec("req-tap-plugin-datadir-provision-6")
 def test_the_cache_tag_follows_durability(pd: Any) -> None:
     pd.enable()

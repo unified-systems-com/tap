@@ -21,13 +21,12 @@ from typing import Any
 
 from tap.jsonfiles import JsonFileError, load_json_file
 from tap.plugin_identity import valid_slug
+from tap_plugins.data_root import CACHE_TAG_FILENAME, DESCRIPTION_FILENAME
 from tap_plugins.datadir._placement import RESERVED_PREFIX, PluginDataDirectoryError
 
-DESCRIPTION_FILENAME = ".tap-plugin-dir.json"
 DESCRIPTION_FORMAT_VERSION = 1
 DESCRIPTION_SCHEMA = Path(__file__).resolve().parent.parent / "schemas" / "plugin-data-directory.schema.json"
 
-CACHE_TAG_FILENAME = "CACHEDIR.TAG"
 #: The Cache Directory Tagging Specification's signature: exactly these 43 octets open the file.
 CACHE_TAG_SIGNATURE = b"Signature: 8a477f597d28d172789f06886806bc55"
 CACHE_TAG_CONTENT = (
@@ -74,7 +73,7 @@ def provision(
 ) -> Path:
     """Create or confirm ``<root>/<slug>`` for one declaring plugin and return its path.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-provision@1e659b121f6b/2bbdd17d2844 (derivation) — the one
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-provision@c516dc2661b6/2bbdd17d2844 (derivation) — the one
         place a plugin data directory is created and its core-owned files are written.
 
     The caller has already passed the mount gate for *root* and holds the plugin's shared lock.
@@ -107,7 +106,7 @@ def provision(
 
 
 def description_for(slug: str, declaration: Any, plugin_version: str, *, ephemeral: bool) -> dict[str, Any]:
-    return {
+    doc: dict[str, Any] = {
         "format_version": DESCRIPTION_FORMAT_VERSION,
         "slug": slug,
         "durability": declaration.durability,
@@ -118,10 +117,16 @@ def description_for(slug: str, declaration: Any, plugin_version: str, *, ephemer
         "created_by_plugin_version": plugin_version,
         "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    # Optional, and written only when declared, so a directory without one keeps the file it has
+    # (format_version stays 1, owner ruling Q398c). A backup reads it with no instance running.
+    copy = getattr(declaration, "consistent_copy", None)
+    if copy is not None:
+        doc["consistent_copy"] = {"method": copy.method, "files": list(copy.files)}
+    return doc
 
 
 #: The fields that make up the declaration; the creation fields are kept from the first write.
-_DECLARED_FIELDS = ("slug", "durability", "purpose", "max_bytes", "executes", "location")
+_DECLARED_FIELDS = ("slug", "durability", "purpose", "max_bytes", "executes", "location", "consistent_copy")
 
 
 def read_description(path: Path) -> dict[str, Any] | None:
@@ -140,7 +145,7 @@ def _write_description(path: Path, slug: str, declaration: Any, plugin_version: 
     wanted = description_for(slug, declaration, plugin_version, ephemeral=ephemeral)
     existing = read_description(path)
     if existing is not None:
-        if all(existing.get(field) == wanted[field] for field in _DECLARED_FIELDS):
+        if all(existing.get(field) == wanted.get(field) for field in _DECLARED_FIELDS):
             return
         wanted["created_by_plugin_version"] = existing["created_by_plugin_version"]
         wanted["created_at"] = existing["created_at"]

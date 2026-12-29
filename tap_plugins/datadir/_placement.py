@@ -22,15 +22,16 @@ from pathlib import Path
 from typing import Any
 
 from tap.volume_mount import VolumeVerdict, check_volume
+from tap_plugins.data_root import RESERVED_PREFIX
 
 #: The ephemeral root: one constant, under the runtime user's data directory, never configurable by a
 #: plugin and never on the configured volume (req-tap-plugin-datadir-root-5). Everything in it is lost
 #: when the container is recreated, and that is its stated contract.
 EPHEMERAL_ROOT = Path.home() / ".local" / "share" / "tap" / "plugin-data-ephemeral"
 
-#: Names directly under a root that belong to core. Every name core reserves under a root or inside a
-#: plugin directory begins with this prefix, apart from CACHEDIR.TAG.
-RESERVED_PREFIX = ".tap-"
+# RESERVED_PREFIX: names directly under a root that belong to core. Every name core reserves under a
+# root or inside a plugin directory begins with it, apart from CACHEDIR.TAG. It is spelled once, in the
+# stdlib-only tap_plugins/data_root.py the backup also reads, and re-exported here.
 LOCKS_DIRNAME = ".tap-locks"
 
 #: Per-process memo of the volume verdict: the write probe is not repeated on every accessor call
@@ -118,7 +119,7 @@ class Placement:
 def place(slug: str, durability: str, *, fresh: bool = False) -> Placement:
     """Apply the mount gate's table to one declaration.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-root@42b5bc3acb7f/35e13d466ab3 (derivation) — which of the two
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-root@c643e6402f13/35e13d466ab3 (derivation) — which of the two
         roots a directory lands under is decided here and nowhere else.
     """
     verdict = volume_verdict(fresh=fresh)

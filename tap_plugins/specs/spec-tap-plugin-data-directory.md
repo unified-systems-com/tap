@@ -131,7 +131,8 @@ whether the operator enabled a volume and by what the plugin declared
   `TAP_PLUGIN_DATA_ROOT` in `tap/settings.py`. It has **no default**. Unset or empty means the plugin
   data volume is not enabled on this instance. Set means the operator has said "this is my volume",
   and from then on it must be usable. Every consumer reads the setting; none reads the environment
-  variable. This follows the rule the secrets root arrived at (`req-tap-cares-secrets-root-resolution`),
+  variable. The one exception is the backup tool, which runs without settings: it reads the variable
+  through `tap_plugins/data_root.py`, the setting's declared partner (`TAP-KNOWN-DUPE(plugin-data-root)`). This follows the rule the secrets root arrived at (`req-tap-cares-secrets-root-resolution`),
   and its absence of a default follows the injection-first stores that spec surveyed: no setting, no
   store.
 - **Why no default.** A built-in default path makes "the operator did not configure a volume" and
@@ -190,6 +191,7 @@ max_bytes = 2147483648
 | `durability` | Yes | `"cache"`: everything in the directory can be fetched or rebuilt, and losing it costs time only. `"state"`: something in the directory cannot be rebuilt and must survive. A directory holding both is `"state"`. |
 | `max_bytes` | Yes | The largest size the author expects the directory to reach, in bytes, as a positive integer. A declared convention in this release: core records and reports it and does nothing else with it (`req-tap-plugin-datadir-size-use`). |
 | `executes` | No | `true` when the plugin runs programs from its directory, such as a tool it downloads. Default `false`. |
+| `consistent_copy` | No | A `"state"` directory only: how a backup taken while the instance serves copies the files the plugin writes in place. A table with `method`, a copier TAP implements (today only `"sqlite"`), and `files`, a non-empty list of patterns relative to the directory, one path component per level, with shell wildcards (`*`, `?`, `[...]`) inside a component; `**`, `.` and `..` components, and names core reserves (`.tap-*`, `CACHEDIR.TAG`) are refused. See *The consistent copy* below. |
 
 The table is absent for a plugin that needs no directory, and such a plugin gets none.
 
@@ -218,6 +220,39 @@ raises its `requires_tap` floor to the first core release that carries this spec
 
 One directory per plugin. A plugin that wants to separate cache from state inside its directory does
 so with its own subdirectories and declares `"state"`.
+
+**The consistent copy.** Added for the full backup (owner rulings Q327c, 2026-12-27, and Q398a–c, 2026-12-28;
+[`req-tap-backup-plugin-data`](../../specs/spec-tap-backup.md#plugin-data)). A `state` directory can
+hold a SQLite database the plugin writes in place, and a plain copy of one being written can mix old
+and new pages. A backup taken while the instance serves therefore takes a `state` directory only when
+the plugin declares how:
+
+```toml
+[data_directory]
+purpose = "Local copies of public vulnerability datasets."
+durability = "state"
+max_bytes = 12884901888
+
+[data_directory.consistent_copy]
+method = "sqlite"
+files = ["stores/*.sqlite"]
+```
+
+- The declaration is data. TAP runs its own copier, here SQLite's online backup API on a read-only
+  connection, and never imports or runs plugin code.
+- Each file a pattern matches is copied by the method. Its `-wal`, `-shm` and `-journal` companions
+  are not copied beside it: the consistent copy already holds what they hold.
+- Every other file in the directory is copied as a plain file while the instance serves, and the backup
+  manifest says so (owner ruling Q398b). A plugin keeps such a file consistent by replacing it
+  whole (write, then rename), which a plain copy then sees either before or after.
+- A `state` directory with no declaration is taken only with the services stopped, or the operator
+  leaves plugin data out of a live backup.
+- Core records the declaration in the description file as `consistent_copy`. The description file
+  stays at `format_version` 1 with the field optional (owner ruling Q398c), so a directory that
+  declares none keeps the file it has.
+- A plugin that declares it cannot load on a core that predates the key (unknown keys in the table are
+  refused), so it raises its `requires_tap` floor to the first release that carries it. The fleet
+  change is tracked on the plugin housekeeping epic.
 
 #### Acceptance Criteria
 
@@ -255,7 +290,7 @@ Core, not the plugin, creates a declared directory.
   and the fact found. Core does not follow the link, replace the file or change ownership.
 - **Description file.** Core writes `.tap-plugin-dir.json` in the directory: the slug, the declared
   durability and purpose, the declared maximum size, the plugin version that first caused the
-  directory to be created, the creation time, whether the plugin declared `executes`, whether the directory is on the volume or ephemeral, and a format version. It is rewritten when the
+  directory to be created, the creation time, whether the plugin declared `executes`, the declared consistent copy when there is one, whether the directory is on the volume or ephemeral, and a format version. It is rewritten when the
   declaration changes and is otherwise left alone. It ships with a JSON Schema and is validated
   against it when read. Its purpose is that a directory found on a volume, with no instance running,
   says what it is.

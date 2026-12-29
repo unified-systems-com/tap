@@ -45,6 +45,7 @@ from tap import env_registry, installation_identity, minted_secrets, pgdump, sec
 from tap.credential_patterns import scan_text
 from tap.secret_naming import SECRET_SUFFIX
 from tap_files import root as files_root
+from tap_plugins import data_root as plugin_data_root
 
 REPO_ROOT: Final = Path(__file__).resolve().parent.parent
 SCHEMA_PATH: Final = Path(__file__).resolve().parent / "schemas" / "backup-manifest.schema.json"
@@ -140,12 +141,11 @@ DEV_CREDENTIALS_NOTE: Final = "a development admin password in plaintext; no fla
 #: so no archive is ever taken that silently lacks one: the manifest records each ``omitted, by:
 #: request``.
 NOT_YET_BUILT: Final[dict[str, str]] = {
-    "plugin-data": "plugin data",
     "local-plugins": "plugins",
 }
 THIS_BUILD: Final = (
-    "this build takes the database (create --only db) and, under --only files with --skip plugin-data "
-    "--skip local-plugins, the file store, the installation volume, the secrets inventory and file logs"
+    "this build takes the database (create --only db) and, under --only files with --skip local-plugins, "
+    "the file store, plugin data, the installation volume, the secrets inventory and file logs"
 )
 
 
@@ -225,7 +225,7 @@ def plan_create(args: argparse.Namespace, environ: Mapping[str, str]) -> Plan:
     hold in every phase (secrets need a password; the core cannot be skipped), then the options a later
     phase of the Build Order delivers, each naming its phase.
 
-    TAP-IMPLEMENTS: req-tap-backup-declarations@e83ba60585fe/323c00e3c367 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-declarations@e83ba60585fe/8c3f13937b66 (derivation) —
         every declaration is checked here, before anything is touched.
     """
     password_sources = [
@@ -291,7 +291,10 @@ def plan_create(args: argparse.Namespace, environ: Mapping[str, str]) -> Plan:
     if args.vendor_all:
         raise phase_refusal("--vendor-all", 2, "plugin vendoring")
     if args.include_caches:
-        raise phase_refusal("--include-caches", 2, "plugin data")
+        # Deferred until a consumer needs plugin caches (owner ruling Q398e); the seed build is the one named.
+        raise Refused(
+            "--include-caches is not built: plugin cache directories are left out until a consumer needs them"
+        )
     if password_sources:
         raise phase_refusal(f"a password ({password_sources[0]})", 4, "archive encryption")
     if "include" in (args.secrets, args.secret_key):
@@ -490,7 +493,7 @@ def leak_gate(component: str, member: str, body: bytes) -> None:
     under another name aborts ``create``, naming the component and the file and never the value. The
     scanner knows credential shapes, not every secret; the manifest says so.
 
-    TAP-IMPLEMENTS: req-tap-backup-secrets@3f5c09fae6b5/1ed92653e9ad (enforcement) —
+    TAP-IMPLEMENTS: req-tap-backup-secrets@ce8ed9218369/1ed92653e9ad (enforcement) —
         the archive-wide leak gate every scanned member passes.
     """
     name = PurePosixPath(member).name
@@ -664,7 +667,7 @@ def secrets_inventory(profile_id: str, minted: Sequence[str]) -> tuple[bytes, di
     (`req-tap-backup-secrets-3`). An envelope that cannot be read is listed by path as ``unreadable``,
     so the inventory still names every file.
 
-    TAP-IMPLEMENTS: req-tap-backup-secrets@3f5c09fae6b5/c65c27c39735 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-secrets@ce8ed9218369/c65c27c39735 (derivation) —
         the secrets inventory, read without keeping a value.
     """
     # The one settings-free lookup (req-tap-cares-secrets-root-resolution). Unset means this process has
@@ -845,6 +848,12 @@ _DIR_FLAGS: Final = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _FILE_FLAGS: Final = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 
 
+def _label(member: str) -> str:
+    """The component an archive member belongs to, as refusals name it: the fd-anchored helpers below
+    copy both the file store (``files/``) and plugin data (``plugin-data/``)."""
+    return "plugin data" if member.startswith("plugin-data/") else "file store"
+
+
 def _open_dir_at(parent_fd: int | None, name: str | Path, member: str) -> int:
     """Open one directory without following a link, relative to *parent_fd* (or by path when None).
 
@@ -856,10 +865,10 @@ def _open_dir_at(parent_fd: int | None, name: str | Path, member: str) -> int:
         return os.open(name, _DIR_FLAGS, dir_fd=parent_fd) if parent_fd is not None else os.open(name, _DIR_FLAGS)
     except OSError as exc:
         if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-            raise Refused(f"file store: {member} is not a real directory; the backup takes no link") from None
+            raise Refused(f"{_label(member)}: {member} is not a real directory; the backup takes no link") from None
         if exc.errno == errno.ENOENT:
-            raise BackupError(f"file store: {member} is missing") from None
-        raise BackupError(f"file store: {member} cannot be read ({type(exc).__name__})") from None
+            raise BackupError(f"{_label(member)}: {member} is missing") from None
+        raise BackupError(f"{_label(member)}: {member} cannot be read ({type(exc).__name__})") from None
 
 
 def _open_dir_chain(parent_fd: int, rel: str, member_prefix: str) -> int:
@@ -884,14 +893,14 @@ def _open_file_at(dir_fd: int, name: str, member: str) -> Any:
         fd = os.open(name, _FILE_FLAGS, dir_fd=dir_fd)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise Refused(f"file store: {member} is a link; the backup takes regular files only") from None
+            raise Refused(f"{_label(member)}: {member} is a link; the backup takes regular files only") from None
         if exc.errno == errno.ENOENT:
             raise
-        raise BackupError(f"file store: {member} cannot be read ({type(exc).__name__})") from None
+        raise BackupError(f"{_label(member)}: {member} cannot be read ({type(exc).__name__})") from None
     handle = os.fdopen(fd, "rb")
     if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
         handle.close()
-        raise Refused(f"file store: {member} is not a regular file")
+        raise Refused(f"{_label(member)}: {member} is not a regular file")
     return handle
 
 
@@ -900,7 +909,7 @@ def _copy_file_at(dir_fd: int, name: str, dst_dir: Path, member_prefix: str, mem
     member = f"{member_prefix}/{name}"
     if name.endswith(SECRET_STORE_SUFFIXES) or name == DEV_CREDENTIALS_FILE:
         # The store's contents are not pattern-scanned; their names are (req-tap-backup-secrets-8).
-        raise BackupError(f"file-store: {member} has a secret-store file name; no archive was written")
+        raise BackupError(f"{_label(member)}: {member} has a secret-store file name; no archive was written")
     with _open_file_at(dir_fd, name, member) as source:
         mode = stat.S_IMODE(os.fstat(source.fileno()).st_mode)
         target = dst_dir / name
@@ -920,12 +929,12 @@ def _copy_dir_at(dir_fd: int, dst: Path, member_prefix: str, members: list[str])
     try:
         names = sorted(os.listdir(dir_fd))
     except OSError as exc:
-        raise BackupError(f"file store: {member_prefix} cannot be listed ({type(exc).__name__})") from None
+        raise BackupError(f"{_label(member_prefix)}: {member_prefix} cannot be listed ({type(exc).__name__})") from None
     for name in names:
         member = f"{member_prefix}/{name}"
         kind = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
         if stat.S_ISLNK(kind):
-            raise Refused(f"file store: {member} is a link; the backup takes no link")
+            raise Refused(f"{_label(member)}: {member} is a link; the backup takes no link")
         if stat.S_ISDIR(kind):
             child = _open_dir_at(dir_fd, name, member)
             try:
@@ -1052,7 +1061,7 @@ def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, A
     (`req-tap-backup-file-store-1`); objects nothing refers to are kept and listed
     (`req-tap-backup-file-store-3`). Nothing is written to the live store.
 
-    TAP-IMPLEMENTS: req-tap-backup-file-store@a2e00fd46c63/0821f15ec550 (derivation) — the one copy of the file
+    TAP-IMPLEMENTS: req-tap-backup-file-store@65fcc77e63bc/0821f15ec550 (derivation) — the one copy of the file
         store, object by object, checked by the store itself and against the database read.
     """
     root_fd = None if root is None else _open_store_root(root)
@@ -1246,6 +1255,313 @@ def _copy_object(obj_fd: int, identifier: str, objdst: Path, member_prefix: str,
             os.close(vdir_fd)
     versions: dict[str, Any] = data["versions"]
     return versions
+
+
+# =============================================================================
+# Plugin data (req-tap-backup-plugin-data)
+# =============================================================================
+
+PLUGIN_DATA_DIR: Final = "plugin-data"
+PLUGIN_DATA: Final = "plugin-data"
+PLUGIN_CACHES: Final = "plugin-caches"
+#: A slug is one directory name (`tap.plugin_identity.SLUG_ALPHABET_PATTERN`).
+_SLUG: Final = re.compile(r"[a-z0-9_]+")
+#: A filesystem's own directory at the top of a mounted volume; it holds no plugin data.
+_LOST_AND_FOUND: Final = "lost+found"
+#: The journal and shared-memory files beside a SQLite database. The consistent copy of the database
+#: already holds what they hold, so a live copy never takes them as plain files beside it.
+_SQLITE_COMPANIONS: Final = ("-wal", "-shm", "-journal")
+
+
+@dataclass(frozen=True)
+class PluginDirectory:
+    """One plugin data directory as its description file states it."""
+
+    slug: str
+    durability: str
+    #: ``{"method": ..., "files": [...]}`` when the plugin declared a consistent copy, else None.
+    consistent_copy: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
+class PluginDataSurvey:
+    """What the plugin data volume holds, read before the output directory is touched."""
+
+    root: Path | None
+    directories: tuple[PluginDirectory, ...]
+
+    @property
+    def state(self) -> list[PluginDirectory]:
+        return [d for d in self.directories if d.durability == "state"]
+
+    @property
+    def caches(self) -> list[str]:
+        return [d.slug for d in self.directories if d.durability == "cache"]
+
+
+@dataclass(frozen=True)
+class PluginDataCopy:
+    """What ``create`` archived of plugin data: member names, and per-plugin facts for the manifest."""
+
+    members: list[str]
+    plugins: dict[str, dict[str, Any]]
+
+
+#: The description file's schema, shipped beside the code that writes it.
+PLUGIN_DIR_SCHEMA_PATH: Final = REPO_ROOT / "tap_plugins" / "schemas" / "plugin-data-directory.schema.json"
+
+
+def _description(dir_fd: int, slug: str, member: str) -> PluginDirectory:
+    """The directory's description file, validated against its schema, or a refusal naming the directory.
+
+    Read with no instance running (`req-tap-plugin-datadir-backup-facts-1`). A directory whose
+    description file is missing, or does not match its schema, refuses: nothing else says whether it
+    holds state, so it can be neither taken nor left out.
+    """
+    import jsonschema
+
+    from tap_plugins.data_root import DESCRIPTION_FILENAME, consistent_copy_pattern_problem
+
+    where = f"plugin data: {member}/{DESCRIPTION_FILENAME}"
+    try:
+        with _open_file_at(dir_fd, DESCRIPTION_FILENAME, f"{member}/{DESCRIPTION_FILENAME}") as handle:
+            doc = json.loads(handle.read().decode("utf-8"))
+    except FileNotFoundError:
+        raise Refused(
+            f"{where} is missing; without it nothing says whether {slug}'s directory holds state, so it "
+            "can be neither taken nor left out"
+        ) from None
+    except ValueError, UnicodeDecodeError:
+        raise Refused(f"{where} is not valid JSON") from None
+    schema = json.loads(PLUGIN_DIR_SCHEMA_PATH.read_text(encoding="utf-8"))
+    error = jsonschema.exceptions.best_match(jsonschema.Draft202012Validator(schema).iter_errors(doc))
+    if error is not None:
+        # Names the place and the rule, never the value: the file is on the volume, not ours.
+        place = "/".join(str(part) for part in error.absolute_path) or "(root)"
+        raise Refused(f"{where} does not match its schema at {place} ('{error.validator}')")
+    if doc["slug"] != slug:
+        raise Refused(f"{where} names another slug than its directory's {slug!r}")
+    copy = doc.get("consistent_copy")
+    if copy is not None:
+        if doc["durability"] != "state":
+            raise Refused(f"{where} declares a consistent copy for a cache directory")
+        for pattern in copy["files"]:
+            problem = consistent_copy_pattern_problem(pattern)
+            if problem:
+                raise Refused(f"{where}: consistent_copy files entry {problem}")
+    return PluginDirectory(slug=slug, durability=doc["durability"], consistent_copy=copy)
+
+
+def survey_plugin_data(root: Path | None, mode: str) -> PluginDataSurvey:
+    """Every plugin data directory on the volume, and the live-mode refusal (`req-tap-backup-plugin-data-2`).
+
+    Runs before the output directory is touched, so a refusal leaves nothing behind. In ``live`` mode
+    every ``state`` directory without a declared consistent copy is named in one refusal.
+    """
+    from tap_plugins.data_root import RESERVED_PREFIX
+
+    if root is None:
+        return PluginDataSurvey(root=None, directories=())
+    root_fd = _open_volume_root(root)
+    directories: list[PluginDirectory] = []
+    try:
+        for name in sorted(os.listdir(root_fd)):
+            if name.startswith(RESERVED_PREFIX) or name == _LOST_AND_FOUND:
+                continue  # core's own run scratch, locks and probes, or the filesystem's
+            member = f"{PLUGIN_DATA_DIR}/{name}"
+            if not _SLUG.fullmatch(name):
+                raise Refused(
+                    f"plugin data: {member} is not named for a plugin slug; the backup takes nothing from "
+                    "the volume it cannot place"
+                )
+            dir_fd = _open_dir_at(root_fd, name, member)
+            try:
+                directories.append(_description(dir_fd, name, member))
+            finally:
+                os.close(dir_fd)
+    finally:
+        os.close(root_fd)
+    if mode == "live":
+        unsafe = [d.slug for d in directories if d.durability == "state" and d.consistent_copy is None]
+        if unsafe:
+            raise Refused(
+                f"plugin data: {', '.join(unsafe)} keep{'s' if len(unsafe) == 1 else ''} a state directory "
+                "with no declared consistent copy, so it cannot be taken while the instance serves; use "
+                "--mode maintenance, or --skip plugin-data"
+            )
+    return PluginDataSurvey(root=root, directories=tuple(directories))
+
+
+def _open_volume_root(root: Path) -> int:
+    """The plugin data volume root, opened without following a link. Configured means it must be there."""
+    try:
+        return os.open(root, _DIR_FLAGS)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise Refused(f"plugin data: the volume root {root} is not a real directory") from None
+        if exc.errno == errno.ENOENT:
+            raise BackupError(f"plugin data: the volume root {root} is configured but missing") from None
+        raise BackupError(f"plugin data: the volume root {root} cannot be read ({type(exc).__name__})") from None
+
+
+def _matches(rel: str, patterns: Sequence[str]) -> bool:
+    """Whether the path *rel* (relative to the plugin directory) is named by one of *patterns*."""
+    import fnmatch
+
+    parts = rel.split("/")
+    return any(
+        len(segs) == len(parts) and all(fnmatch.fnmatchcase(p, s) for p, s in zip(parts, segs, strict=True))
+        for segs in (pattern.split("/") for pattern in patterns)
+    )
+
+
+def _sqlite_copy(dir_fd: int, name: str, dst_dir: Path, member: str, members: list[str]) -> None:
+    """Copy one SQLite database through SQLite's online backup API, opened read-only.
+
+    SQLite opens files by name and cannot be handed a descriptor: given ``/proc/self/fd/<n>`` it resolves
+    the link to the current path of the file behind ``n`` and opens that, and it finds the ``-wal`` and
+    ``-shm`` companions by name beside it (checked in the stack on SQLite 3.55). So the file is first
+    opened here, relative to its directory's descriptor without following a link, and checked to be a
+    regular file; SQLite is given that descriptor's path, which names the checked file wherever it now
+    is. The file SQLite reports it opened (``PRAGMA database_list``) must be that same file (device and
+    inode) before and after the copy, and the directory entry must still be it afterwards; anything else
+    refuses. What remains is a path changed and changed back between SQLite's resolution and its open,
+    inside the plugin's own directory, and the companions, which SQLite finds by name; even then only a
+    valid SQLite database can come out of the backup API.
+    """
+    import sqlite3
+    from urllib.parse import quote
+
+    def same(path: str, ref: os.stat_result) -> bool:
+        try:
+            now = os.stat(path)
+        except OSError:
+            return False
+        return (now.st_dev, now.st_ino) == (ref.st_dev, ref.st_ino)
+
+    replaced = f"plugin data: {member} was replaced while it was copied; no archive was written"
+    with _open_file_at(dir_fd, name, member) as handle:
+        before = os.fstat(handle.fileno())
+        target = dst_dir / name
+        try:
+            source = sqlite3.connect(f"file:{quote(f'/proc/self/fd/{handle.fileno()}')}?mode=ro", uri=True)
+            try:
+                opened = str(source.execute("PRAGMA database_list").fetchone()[2])
+                if not same(opened, before):
+                    raise BackupError(replaced)
+                dest = sqlite3.connect(target)
+                try:
+                    source.backup(dest)
+                finally:
+                    dest.close()
+                if not same(opened, before):
+                    raise BackupError(replaced)
+            finally:
+                source.close()
+        except sqlite3.Error as exc:
+            target.unlink(missing_ok=True)
+            raise BackupError(
+                f"plugin data: {member} is declared a SQLite database and cannot be copied as one ({exc})"
+            ) from None
+        except BackupError:
+            target.unlink(missing_ok=True)
+            raise
+    after = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    if (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino):
+        target.unlink(missing_ok=True)
+        raise BackupError(replaced)
+    os.chmod(target, stat.S_IMODE(before.st_mode))
+    members.append(member)
+
+
+def _copy_plugin_tree(
+    dir_fd: int,
+    dst: Path,
+    member_prefix: str,
+    rel: str,
+    patterns: Sequence[str],
+    members: list[str],
+    by_method: list[str],
+) -> None:
+    """Copy a plugin directory's tree, each declared database by its method and the rest as plain files.
+
+    At the top of the directory (*rel* empty) core's own ``.tap-*`` scratch and staging are never taken,
+    apart from the description file, which says what the directory is.
+    """
+    from tap_plugins.data_root import DESCRIPTION_FILENAME, RESERVED_PREFIX
+
+    dst.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        names = sorted(os.listdir(dir_fd))
+    except OSError as exc:
+        raise BackupError(f"plugin data: {member_prefix} cannot be listed ({type(exc).__name__})") from None
+    if not rel:
+        names = [n for n in names if not n.startswith(RESERVED_PREFIX) or n == DESCRIPTION_FILENAME]
+    declared = {name for name in names if _matches(f"{rel}{name}", patterns)}
+    for name in names:
+        member = f"{member_prefix}/{name}"
+        if name in declared:
+            _sqlite_copy(dir_fd, name, dst, member, members)
+            by_method.append(member)
+            continue
+        if any(name == f"{db}{suffix}" for db in declared for suffix in _SQLITE_COMPANIONS):
+            continue  # the database's consistent copy already holds it
+        kind = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
+        if stat.S_ISLNK(kind):
+            raise Refused(f"plugin data: {member} is a link; the backup takes no link")
+        if stat.S_ISDIR(kind):
+            child = _open_dir_at(dir_fd, name, member)
+            try:
+                _copy_plugin_tree(child, dst / name, member, f"{rel}{name}/", patterns, members, by_method)
+            finally:
+                os.close(child)
+        else:
+            _copy_file_at(dir_fd, name, dst, member_prefix, members)
+
+
+def copy_plugin_data(survey: PluginDataSurvey, dest: Path, mode: str) -> PluginDataCopy:
+    """Copy every ``state`` directory the survey found into ``plugin-data/<slug>/state/``.
+
+    Contents are not pattern-scanned; names are checked for the secret-store families, as the file
+    store's are (owner ruling Q398d). In ``live`` mode each database the plugin declared is copied
+    through its method and the rest of the directory as plain files while the instance serves (owner
+    ruling Q398b), which the manifest records; in ``maintenance`` mode nothing writes, so every file is
+    copied plain.
+
+    TAP-IMPLEMENTS: req-tap-backup-plugin-data@f2855702434b/f64d72b9739d (derivation) —
+        the one place a plugin's state directory becomes archive members.
+    """
+    members: list[str] = []
+    plugins: dict[str, dict[str, Any]] = {}
+    if survey.root is None or not survey.state:
+        return PluginDataCopy(members=members, plugins=plugins)
+    live = mode == "live"
+    root_fd = _open_volume_root(survey.root)
+    try:
+        for directory in survey.state:
+            where = f"{PLUGIN_DATA_DIR}/{directory.slug}"
+            dir_fd = _open_dir_at(root_fd, directory.slug, where)
+            try:
+                if _description(dir_fd, directory.slug, where) != directory:
+                    raise BackupError(
+                        f"plugin data: {directory.slug}'s description file changed during create; no archive "
+                        "was written"
+                    )
+                patterns = directory.consistent_copy["files"] if live and directory.consistent_copy else []
+                by_method: list[str] = []
+                _copy_plugin_tree(
+                    dir_fd, dest / directory.slug / "state", f"{where}/state", "", patterns, members, by_method
+                )
+            finally:
+                os.close(dir_fd)
+            plugins[directory.slug] = {
+                "consistent_copy": directory.consistent_copy["method"] if directory.consistent_copy else None,
+                "copied_by_method": by_method,
+                "plain_files_copied": "while serving" if live else "services stopped",
+            }
+    finally:
+        os.close(root_fd)
+    return PluginDataCopy(members=members, plugins=plugins)
 
 
 # =============================================================================
@@ -1491,10 +1807,12 @@ def contents(
     members: Mapping[str, list[str]],
     none_exists: frozenset[str] = frozenset(),
     store: FileStoreCopy | None = None,
+    plugin_data: PluginDataCopy | None = None,
+    survey: PluginDataSurvey | None = None,
 ) -> dict[str, dict[str, Any]]:
     """One entry per component, each in exactly one of the four states (`req-tap-backup-manifest-3`).
 
-    TAP-IMPLEMENTS: req-tap-backup-forensic-default@90c202a474ce/0cb9b10dcf96 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-forensic-default@f25b85bfc9a4/441c91bc2680 (derivation) —
         every component's state, from the registry and the request.
     """
     out: dict[str, dict[str, Any]] = {}
@@ -1508,6 +1826,23 @@ def contents(
                 "referenced": store.referenced,
                 "after_snapshot": store.after_snapshot,
             }
+        elif name == PLUGIN_DATA and plugin_data is not None and plugin_data.members:
+            out[name] = {
+                "state": "included",
+                "members": plugin_data.members,
+                "scanned": "names-only",
+                "plugins": plugin_data.plugins,
+            }
+        elif name == PLUGIN_DATA and plugin_data is not None:
+            out[name] = {"state": "none-exists"}
+        elif name == PLUGIN_CACHES and survey is not None and survey.caches:
+            out[name] = {
+                "state": "omitted",
+                "by": "default",
+                "note": "cache directories are left out by default: " + ", ".join(survey.caches),
+            }
+        elif name == PLUGIN_CACHES and survey is not None:
+            out[name] = {"state": "none-exists"}
         elif name in members:
             out[name] = {"state": "included", "members": members[name]}
         elif name == "db-roles":
@@ -1546,6 +1881,8 @@ def build_manifest(
     members: Mapping[str, list[str]],
     started_at: str,
     store: FileStoreCopy | None = None,
+    plugin_data: PluginDataCopy | None = None,
+    survey: PluginDataSurvey | None = None,
     services_stopped_at: str | None,
     environ: Mapping[str, str],
     argv: Sequence[str],
@@ -1553,7 +1890,7 @@ def build_manifest(
     """MANIFEST.json: acquisition, instance and contents. Facts that cannot be read are null, and
     ``instance.unknown`` says why for each.
 
-    TAP-IMPLEMENTS: req-tap-backup-manifest@be664d6f0b95/911d7606f34d (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-manifest@be664d6f0b95/4d411ce347df (derivation) —
         the one place MANIFEST.json is built.
     """
     unknown: dict[str, str] = {}
@@ -1646,6 +1983,8 @@ def build_manifest(
             members,
             (files.none_exists if files else frozenset()) | ({FILE_STORE} if store and store.none_exists else set()),
             store,
+            plugin_data,
+            survey,
         ),
     }
 
@@ -1869,7 +2208,7 @@ def create(
 ) -> Path:
     """Take the archive the plan describes and return its path. Leaves nothing behind on failure.
 
-    TAP-IMPLEMENTS: req-tap-backup-output@bc586e65972a/61ca0ffdbdb6 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-output@bc586e65972a/9f5ad4bac9b5 (derivation) —
         staging inside the output directory, packing and publishing, and the clean-up on failure.
     """
     started_at = now()
@@ -1883,6 +2222,12 @@ def create(
     for member, body in profiles:
         leak_gate("boot-profile", member, body)
     files = capture_files(plan, environ, source) if plan.only == FILES_PHASE else None
+    # Before the output directory is touched: a live-mode refusal leaves nothing behind.
+    survey = (
+        survey_plugin_data(plugin_data_root.resolve(environ), plan.mode)
+        if plan.only == FILES_PHASE and PLUGIN_DATA not in plan.skips
+        else None
+    )
 
     stamp = _stamp()
     with output_lock(plan.output):
@@ -1894,6 +2239,7 @@ def create(
             env_text,
             profiles,
             files,
+            survey,
             started_at,
             stamp,
             services_stopped_at,
@@ -1933,6 +2279,7 @@ def _create_locked(
     env_text: str,
     profiles: list[tuple[str, bytes]],
     files: FilesCapture | None,
+    survey: PluginDataSurvey | None,
     started_at: str,
     stamp: str,
     services_stopped_at: str | None,
@@ -1979,6 +2326,10 @@ def _create_locked(
             assert facts is not None  # nosec B101 — read just above under the same condition
             store = copy_file_store(files_root.resolve(environ), out.staging / FILES_DIR, facts.file_refs)
             names += store.members
+        plugin_data = None
+        if survey is not None:
+            plugin_data = copy_plugin_data(survey, out.staging / PLUGIN_DATA_DIR, plan.mode)
+            names += plugin_data.members
         for component, member, body in files.members if files else []:
             _write_private(out.staging / member, body)
             names.append(member)
@@ -2002,6 +2353,8 @@ def _create_locked(
             environ=environ,
             argv=argv,
             store=store,
+            plugin_data=plugin_data,
+            survey=survey,
         )
         validate_manifest(manifest)
         manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
