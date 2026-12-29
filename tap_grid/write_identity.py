@@ -25,8 +25,8 @@ A batch recorded under an earlier shape (``{"kind": "collector", "plugin", "coll
 configuration) is a different source from every identity recorded now; its data is reloaded, not
 mapped (owner decision d, 2026-12-28).
 
-Only the recording is built. Refusing a write that joins or re-executes a batch under another
-identity (``batch_identity_mismatch``) arrives with ``on_other_source: yield``.
+The identity is fixed: a write that joins or re-executes a batch under another identity, or into a
+batch opened before the cutover, is refused with ``batch_identity_mismatch`` (:func:`assert_may_join`).
 """
 
 from __future__ import annotations
@@ -165,7 +165,7 @@ def resolve_write_identity(actor: Any) -> dict[str, str | None]:
     Returns:
         The identity to record on the batch.
 
-    TAP-IMPLEMENTS: req-grift-yield@10ec417bd6c1/3fd8d32e2d92 (derivation) — the one place a write's
+    TAP-IMPLEMENTS: req-grift-yield@1cef46a9e1df/3fd8d32e2d92 (derivation) — the one place a write's
         source is decided, from the write boundary and never from the document.
     """
     run = _RUN.get()
