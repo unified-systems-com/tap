@@ -116,14 +116,14 @@ def test_bool_words_ignore_case_and_space(monkeypatch: pytest.MonkeyPatch, raw: 
 @pytest.mark.spec("req-boot-offline-bool-values-1")
 @pytest.mark.parametrize("raw", ["ture", "flase", "2", "enabled"])
 def test_an_env_word_that_is_not_boolean_is_refused(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
-    """A typo is refused, naming the setting, the variable and the value; it is never read as false."""
+    """A typo is refused, naming the setting and the variable; it is never read as false, nor repeated."""
     monkeypatch.setenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", raw)
-    with pytest.raises(preboot.BootSettingValueError) as excinfo:
+    with pytest.raises(preboot._BootSettingValueError) as excinfo:
         preboot.resolve_var("install", "snapshot_before_migrate", profile_section={}, default=True, is_bool=True)
     message = str(excinfo.value)
     assert "install.snapshot_before_migrate" in message
     assert "TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE" in message
-    assert repr(raw) in message
+    assert repr(raw) not in message  # owner ruling Q396: the value is never shown
 
 
 @pytest.mark.spec("req-boot-offline-bool-values-1")
@@ -151,7 +151,7 @@ def test_an_env_typo_fails_the_schema_from_models_query(
 @pytest.mark.spec("req-boot-offline-bool-values-2")
 def test_a_record_string_that_is_not_boolean_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", raising=False)
-    with pytest.raises(preboot.BootSettingValueError) as excinfo:
+    with pytest.raises(preboot._BootSettingValueError) as excinfo:
         preboot.resolve_var(
             "install",
             "snapshot_before_migrate",
@@ -160,23 +160,32 @@ def test_a_record_string_that_is_not_boolean_is_refused(monkeypatch: pytest.Monk
             is_bool=True,
         )
     assert "the record's install.snapshot_before_migrate" in str(excinfo.value)
-    assert "'ture'" in str(excinfo.value)
+    assert "ture" not in str(excinfo.value)
 
 
 _LEAK_CANARY = "bool-values-leak-canary-7f3a"
 
 
+@pytest.mark.spec("req-boot-offline-bool-values-1")
+def test_a_credential_in_a_boolean_env_var_is_never_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A value in the wrong variable may be a credential: the refusal names the variable, not the value (Q396)."""
+    monkeypatch.setenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", _LEAK_CANARY)
+    with pytest.raises(preboot._BootSettingValueError) as excinfo:
+        preboot.resolve_var("install", "snapshot_before_migrate", profile_section={}, default=True, is_bool=True)
+    assert "TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE" in str(excinfo.value)
+    assert _LEAK_CANARY not in str(excinfo.value)
+
+
 @pytest.mark.spec("req-boot-offline-bool-values-2")
 @pytest.mark.parametrize(
-    "raw,kind",
-    [({"token": _LEAK_CANARY}, "object"), ([_LEAK_CANARY], "array"), (7, "number"), (None, "null")],
+    "raw",
+    [_LEAK_CANARY, {"token": _LEAK_CANARY}, [_LEAK_CANARY], 7, None],
+    ids=["string", "object", "array", "number", "null"],
 )
-def test_a_record_value_that_is_not_a_word_is_named_by_type_only(
-    monkeypatch: pytest.MonkeyPatch, raw: object, kind: str
-) -> None:
-    """The record is read before its schema is checked: an object in a boolean field must not reach the log."""
+def test_a_record_value_that_is_not_a_boolean_is_never_shown(monkeypatch: pytest.MonkeyPatch, raw: object) -> None:
+    """The record is read before its schema is checked; whatever sits in a boolean field stays out of the log."""
     monkeypatch.delenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", raising=False)
-    with pytest.raises(preboot.BootSettingValueError) as excinfo:
+    with pytest.raises(preboot._BootSettingValueError) as excinfo:
         preboot.resolve_var(
             "install",
             "snapshot_before_migrate",
@@ -186,9 +195,8 @@ def test_a_record_value_that_is_not_a_word_is_named_by_type_only(
         )
     message = str(excinfo.value)
     assert "the record's install.snapshot_before_migrate" in message
-    assert f"a JSON {kind}" in message
     assert _LEAK_CANARY not in message
-    assert "is 7" not in message
+    assert "7" not in message
 
 
 @pytest.mark.spec("req-boot-offline-bool-values-2")

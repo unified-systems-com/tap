@@ -135,7 +135,10 @@ Status: `Implemented`
 
 Every boolean boot setting refuses a value that is neither one of the true words (`true`, `1`,
 `yes`, `on`) nor one of the false words (`false`, `0`, `no`, `off`), case ignored, whichever layer
-supplied it. The refusal names the setting, the layer (flag, environment or record) and the value.
+supplied it. The refusal names the setting and the layer (flag, environment or record, with the
+variable or record path) and lists the words the setting takes. It never repeats the value: a value
+in the wrong place may be a credential, and the message already names where to look (owner ruling
+2026-12-28, Q396, "never show it").
 
 Before this requirement, only the flag layer did this (`tap.boot_settings.parse_set_flags`). The
 environment layer read any word it did not recognise as false, so
@@ -149,8 +152,8 @@ alone. An empty environment value still means unset (the compose `${VAR:-}` case
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-boot-offline-bool-values-1 | Environment Typo Refused | Implemented | A boolean setting whose environment value is not a boolean word aborts the stage that reads it, naming the setting, the environment variable and the value. | |
-| req-boot-offline-bool-values-2 | Record Typo Refused | Implemented | A boolean setting whose record value is a string that is not a boolean word aborts the same way, naming the record path. | The schema already types these as booleans; this covers a stage that reads before validation |
+| req-boot-offline-bool-values-1 | Environment Typo Refused | Implemented | A boolean setting whose environment value is not a boolean word aborts the stage that reads it, naming the setting and the environment variable, never the value. | |
+| req-boot-offline-bool-values-2 | Record Typo Refused | Implemented | A boolean setting whose record value is a string that is not a boolean word aborts the same way, naming the record path, never the value. | The schema already types these as booleans; this covers a stage that reads before validation |
 | req-boot-offline-bool-values-3 | Empty Still Unset | Implemented | An empty or whitespace-only environment value is still read as unset and falls through to the record. | |
 
 ### The Mode Is Recorded
