@@ -1829,7 +1829,9 @@ def test_backup_never_calls_a_write_method_of_the_store(tmp_path: Path, monkeypa
             func = node.value.func
             if isinstance(func, ast.Name) and func.id == "LocalBackend":
                 called.add(node.attr)
-    assert bound and called, "the scan found no LocalBackend use; it must be looking at the wrong thing"
+    # Since tap#2150 nothing binds the live store (objects are listed through directory fds); the copy is
+    # still checked with LocalBackend(dest).verify, so the scan must find that call.
+    assert called, "the scan found no LocalBackend use; it must be looking at the wrong thing"
     methods = {name for name in vars(LocalBackend) if callable(getattr(LocalBackend, name))}
     assert called & methods <= _READ_ONLY_CALLS, sorted(called & methods)
 
@@ -2172,3 +2174,93 @@ def test_initialise_never_adopts_a_directory_that_appears_during_it(
     with pytest.raises(FileExistsError):
         local.LocalBackend(root).initialise()
     assert planted
+
+
+def test_objects_are_listed_from_the_opened_root_not_the_configured_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """tap#2150: after ocfl/ is opened, the configured root path is swapped for another valid store that holds
+    only the referenced object. The objects are listed from the opened directory, so the unreferenced object
+    of the opened store is still copied. When the listing walked the path again, it was left out silently."""
+    import shutil as sh
+
+    from tap_files.store.layout import object_path, urn
+
+    root = tmp_path / "store"
+    live, refs = _live_store(root, b"referenced", b"unreferenced")
+    other = tmp_path / "other"
+    sh.copytree(root, other, symlinks=True)
+    sh.rmtree(other / "ocfl" / object_path(urn(refs[1]["entity_id"])))
+    real_declared = backup._declared_storage_root
+    swapped: list[bool] = []
+
+    def swaps_the_root_path() -> Any:
+        """Hooked just after ocfl/ is opened, before objects are listed."""
+        if not swapped:
+            root.rename(tmp_path / "store-opened")
+            other.rename(root)
+            swapped.append(True)
+        return real_declared()
+
+    monkeypatch.setattr(backup, "_declared_storage_root", swaps_the_root_path)
+    copy = backup.copy_file_store(root, tmp_path / "files", refs[:1])
+    assert swapped
+    assert copy.objects == 2 and copy.after_snapshot == [urn(refs[1]["entity_id"])]
+
+
+def test_the_storage_root_is_listed_once_and_the_walk_takes_only_what_was_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """tap#2150 round 1: the opened ``ocfl/`` is listed once. An entry that appears after that listing is not
+    walked unchecked by a second listing; the walk takes the hash-tuple names the root check passed."""
+    live, refs = _live_store(tmp_path / "store", b"body")
+    ocfl = (tmp_path / "store" / "ocfl").stat()
+    real_listdir = os.listdir
+    listings: list[int] = []
+
+    def listdir(path: Any = ".") -> list[str]:
+        names = real_listdir(path)
+        if isinstance(path, int):
+            st = os.fstat(path)
+            if (st.st_dev, st.st_ino) == (ocfl.st_dev, ocfl.st_ino):
+                listings.append(path)
+                if len(listings) == 1:
+                    (tmp_path / "store" / "ocfl" / "zz-appeared").mkdir()
+        return names
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    copy = backup.copy_file_store(tmp_path / "store", tmp_path / "files", refs)
+    assert len(listings) == 1
+    assert copy.objects == 1
+    assert not [m for m in copy.members if "zz-appeared" in m]
+
+
+@pytest.mark.parametrize("stray", ["not-a-tuple", "object-without-marker", "misplaced-object", "not-a-urn"])
+def test_a_stray_below_the_storage_root_refuses(tmp_path: Path, stray: str) -> None:
+    """tap#2150: what lies under the hash-tuple directories is walked, not passed over: a non-tuple directory,
+    a directory without an object marker, an object outside its layout path, or an object directory not named
+    for a urn:uuid refuses, naming it. Each case requires its own refusal, so none can pass on another's."""
+    from tap_files.store import inventory as inv
+    from tap_files.store.layout import object_path, urn
+
+    live, refs = _live_store(tmp_path / "store", b"body")
+    objdir = live.ocfl / object_path(urn(refs[0]["entity_id"]))
+    if stray == "not-a-tuple":
+        (objdir.parents[1] / "zz-not-hex").mkdir()
+        expected = "is not a hash-tuple directory"
+    elif stray == "object-without-marker":
+        (objdir.parent / "urn%3auuid%3a00000000-0000-4000-8000-000000000000").mkdir()
+        expected = "holds no object marker"
+    elif stray == "misplaced-object":
+        # The same, valid object name, moved into another valid tuple directory: only the layout check catches it.
+        other = objdir.parents[1] / ("000" if objdir.parent.name != "000" else "fff")
+        other.mkdir(exist_ok=True)
+        objdir.rename(other / objdir.name)
+        expected = "is not where the store's layout puts"
+    else:
+        named = objdir.parent / "not-a-urn"
+        named.mkdir()
+        (named / inv.OBJECT_MARKER).write_text("ocfl_object_1.1\n")
+        expected = "is not named for a urn:uuid"
+    with pytest.raises(backup.Refused, match=expected):
+        backup.copy_file_store(tmp_path / "store", tmp_path / "files", [])

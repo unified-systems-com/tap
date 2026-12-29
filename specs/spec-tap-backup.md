@@ -660,7 +660,7 @@ The store is write-once: content is never changed or deleted, and a new version 
 ([`req-tap-files-immutable`](spec-tap-file-store.md)). So a copy taken after the database snapshot
 holds every byte the snapshot refers to, plus perhaps a few objects written since. An object's
 root inventory is rewritten when it gains a version, so the tool does not read it: it copies each
-object from its newest complete version, as below, and then validates every copied object with the
+object from its newest listed version, refusing when that version is damaged, as below, and then validates every copied object with the
 store's own check. Objects the snapshot does not refer to are recorded in the
 manifest as `after_snapshot` and kept.
 
@@ -676,8 +676,11 @@ and are not checked; the rule starts at the configured root itself, which is ope
 following a link before `ocfl/` is looked for. The storage root may hold only what the store
 writes there (its marker, its layout file and its layout extension's configuration, each with exactly
 the bytes the store writes; it writes no copy of the OCFL specification text) and the hash-tuple
-directories holding objects. Any other entry would
-leave in the archive unscanned, so it refuses `create`, naming it. A store root that cannot be read is
+directories holding objects. Every one of the declared files must be present, since a copy
+without one cannot be reopened, and any other entry would leave in the archive unscanned; either
+refuses `create`, naming it. The objects are listed by walking the opened storage root through
+directory fds, never the configured path again, and anything under the hash-tuple directories that
+is not an object at its layout path refuses, naming it. A store root that cannot be read is
 an error, never taken for one that does not exist. The archive's
 `files/` holds the store root's `ocfl/` tree, so the copy is itself a store root the store's own check
 can read. The backup tool holds the store read-only ([`spec-tap-file-store.md`](spec-tap-file-store.md),
