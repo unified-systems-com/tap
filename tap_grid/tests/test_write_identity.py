@@ -323,3 +323,82 @@ class TestJoiningABatch:
         # A batch the same writer opens after the cutover is joined as before.
         fresh = create_batch(name="after", source="test", actor=opener)
         assert self._join(opener, fresh).success
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.spec("req-grift-yield-12")
+class TestABatchCreatedConcurrently:
+    """Case (1) of the round-2 review of PR# 2166 - tap, on two real connections: a write's lookup of
+    its batch misses because another writer has opened the batch and not yet committed; the write's
+    own create waits on the batch id's row, and fails when that writer commits. The failure aborts the
+    write's transaction, so the write lands nothing in the other writer's batch: it fails closed."""
+
+    @staticmethod
+    def _writer(username: str) -> Any:
+        from django.contrib.auth import get_user_model
+        from django.contrib.auth.models import Group, Permission
+        from django.contrib.contenttypes.models import ContentType
+
+        from tap_auth import capabilities as caps
+        from tap_auth import sync
+        from tap_auth.models import Capability
+
+        sync.sync_auth()
+        group, _ = Group.objects.get_or_create(name="concurrent-join-writers")
+        content_type = ContentType.objects.get_for_model(Capability)
+        for capability in (caps.READ_CAPABILITY, caps.WRITE_CAPABILITY):
+            group.permissions.add(
+                Permission.objects.get(content_type=content_type, codename=caps.codename_for(capability))
+            )
+        user = get_user_model().objects.create_user(username=username)
+        user.groups.add(group)
+        return user
+
+    def test_the_losing_create_fails_the_write_closed(self) -> None:
+        import threading
+
+        from django.db import transaction
+
+        from tap_grid.cascade_corpus.timing import JOIN_SECONDS, finish, in_thread, wait_until_blocked_by
+        from tap_grid.models import Entity
+        from tap_grid.service_types import WriteOperation
+        from tap_grid.services import write_batch
+
+        opener = self._writer("concurrent-opener")
+        other = self._writer("concurrent-other")
+        batch_id = str(uuid.uuid4())
+        held, go = threading.Event(), threading.Event()
+
+        def open_and_hold() -> None:
+            with transaction.atomic():
+                create_batch(entity_id=uuid.UUID(batch_id), name="theirs", source="test", actor=opener)
+                held.set()
+                if not go.wait(JOIN_SECONDS):
+                    raise AssertionError("the test never released the opener")
+
+        def write_into_it() -> Any:
+            try:
+                return write_batch(
+                    [
+                        WriteOperation(
+                            verb="create_node", type_slug="grid_fixtures__node", payload={"name": "race", "kind": "r"}
+                        )
+                    ],
+                    caller_context=CallerContext(user=other, batch_id=batch_id),
+                )
+            except Exception as raised:  # the outcome is judged below, raised or returned
+                return raised
+
+        holder = in_thread(open_and_hold)
+        assert held.wait(JOIN_SECONDS), "the opener never opened its batch"
+        contender = in_thread(write_into_it)
+        try:
+            wait_until_blocked_by(contender[1], holder[1])
+        finally:
+            go.set()
+        finish(holder, contender)
+
+        outcome = contender[1].value
+        assert isinstance(outcome, Exception) or not outcome.success, outcome
+        assert not Entity.objects.filter(entity_type="grid_fixtures__node", name="race").exists()
+        assert _identity(uuid.UUID(batch_id)) == {"kind": "user", "user": str(opener.pk)}
