@@ -793,7 +793,7 @@ Reconcile 1a and 1b are one 0.10 build.
 | req-tap-cares-runconfig-reconcile-6 | Seeds Required From The First 0.10 Boot | Proposed | A plugin seed without either field is refused at load from the first 0.10 boot, on the same terms as a user configuration. No seed loads undeclared. | Fleet bump, tap#1760 |
 | req-tap-cares-runconfig-reconcile-7 | No Repeat Probing | Proposed | A run probes each candidate at most once within the budget. No second probe of the same candidate is made to confirm an answer. | Confirmation is `req-grid-reconcile-hysteresis`; the breaker stays in backlog |
 
-**Withdrawn requirement.** An earlier draft carried an eighth requirement, a read-only collector context that gives the collector both switch values. It is not in this spec. It lands as its own requirement in the 0.10 reconcile build, with its spec text and code in that build, and no number is reserved for it here.
+**Deferred requirement.** An earlier draft carried an eighth requirement: falsifiers receive the run's configuration id, `secret_ref` and settings, so they probe the same account the run used. It is not in this spec and is not built in the 0.10 release. It is deferred to unified-systems-com/tap#2193, which owns the falsifier contract. Until that issue lands, falsifiers have no same-account guarantee. A read-only collector context that gives the collector both switch values is a separate follow-up and is not the same requirement.
 
 ## Deferred Configuration Work
 ----
