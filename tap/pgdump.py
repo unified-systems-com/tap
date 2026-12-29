@@ -147,7 +147,7 @@ def run_pg_dump(
 ) -> subprocess.CompletedProcess[str]:
     """Run ``pg_dump <args> <connection flags>`` and return it; a non-zero exit raises ``DumpError``.
 
-    TAP-IMPLEMENTS: req-tap-backup-database@0bd4d31b1e12/9894be5e95df (derivation) — the one pg_dump invocation
+    TAP-IMPLEMENTS: req-tap-backup-database@513fc80edcbb/9894be5e95df (derivation) — the one pg_dump invocation
         site in tap/: the pre-migrate snapshot, the backup and the parity tooling all dump here.
     """
     conn = connection(database_url, drop_unsupported=drop_unsupported)
@@ -209,3 +209,30 @@ def dump_custom(
     if not out_path.exists() or out_path.stat().st_size == 0:
         raise DumpError(f"pg_dump produced no/empty file at {out_path}")
     return table_of_contents(out_path)
+
+
+def restore_custom(database_url: str | None, dump: Path) -> None:
+    """Load a custom-format dump into the (empty) database, all or nothing: one transaction, stopping
+    at the first error.
+
+    Ownership and grants are not restored: the connecting role owns what it loads, and boot provisions
+    the search role and its grants again (``tap_grid.search_role``), so a new cluster that has no such
+    role yet loads the same as the old one.
+    """
+    conn = connection(database_url)
+    result = subprocess.run(  # nosec B603  # nosemgrep — fixed argv: the resolved pg_restore binary
+        [
+            _binary("pg_restore"),
+            "--exit-on-error",
+            "--single-transaction",
+            "--no-owner",
+            "--no-privileges",
+            *conn.flags,
+            str(dump),
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, **conn.env},
+    )
+    if result.returncode != 0:
+        raise DumpError(f"pg_restore failed (exit {result.returncode}): {result.stderr.strip()}")

@@ -1,27 +1,31 @@
 """TAP full backup: ``python -m tap.backup <create|verify>`` (`specs/spec-tap-backup.md`).
 
-A full backup is the archive that recreates this instance as it was when it was taken: the database
-inside one exported snapshot, the boot profile byte for byte, every registered environment variable,
-and a manifest that says what the archive holds, what it leaves out and why. This module is the
-**settings-free primitive** (`req-tap-backup-command`): it never calls ``django.setup()``, never
-imports a plugin, and needs only the database's address, the installation volume and the file tree.
+A full backup is the archive that recreates this instance as it was when it was taken, on a new host
+or on this one (owner ruling Q411). With every service but the database stopped, it takes the database
+as one ``pg_dump``, the file store and plugin data volumes each as a plain tar, the boot profile byte
+for byte, the registered environment and the image versions, and writes a manifest and every member's
+hash beside them.
+
+It comes in two forms (owner ruling Q412). ``--secrets include`` also carries the installation volume,
+the secrets root and the environment's secret values, so a bare host can be set back up.
+``--secrets exclude`` carries everything else, and a restore of it needs the secrets already on the
+target. Either form is encrypted under a passphrase or declared unencrypted (``tap.backup_crypto``,
+owner ruling Q414); neither has a default.
+
+This module is the **settings-free primitive** (`req-tap-backup-command`): it never calls
+``django.setup()``, never imports a plugin, and needs only the database's address and the volumes.
 ``manage.py backup`` (``tap_boot``) is a thin wrapper over :func:`main`, and ``scripts/tap-backup``
-drives ``--mode maintenance`` from the host.
+stops every service but the database around it.
 
-This build is phase 1 of the spec's Build Order: ``create --only db`` and ``verify`` without
-``--restore``. Every option a later phase delivers is refused, naming the phase that delivers it, so
-nobody reads an absent component as captured.
-
-The database password is never printed, logged, put on a command line or written into a member: the
-dump primitive (``tap.pgdump``) hands it to ``pg_dump`` in its environment, and the environment member
-carries ``DATABASE_URL`` with its password removed.
+The database password is never printed, logged or put on a command line. The dump primitive
+(``tap.pgdump``) hands it to ``pg_dump`` in its environment, and ``env/tap.env`` carries ``DATABASE_URL``
+with its password removed; only the with-secrets form's ``env/secrets.env`` carries it.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
-import errno
 import fcntl
 import hashlib
 import json
@@ -29,7 +33,6 @@ import os
 import re
 import shutil
 import socket
-import stat
 import sys
 import tarfile
 import tempfile
@@ -41,14 +44,15 @@ from pathlib import Path, PurePosixPath
 from typing import IO, Any, Final, NoReturn
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-from tap import env_registry, installation_identity, minted_secrets, pgdump, secrets_root
+from tap import backup_crypto, env_registry, installation_identity, minted_secrets, pgdump, secrets_root
 from tap.credential_patterns import scan_text
 from tap.secret_naming import SECRET_SUFFIX
 from tap_files import root as files_root
+from tap_plugins import data_root as plugin_data_root
 
 REPO_ROOT: Final = Path(__file__).resolve().parent.parent
 SCHEMA_PATH: Final = Path(__file__).resolve().parent / "schemas" / "backup-manifest.schema.json"
-MANIFEST_SCHEMA_ID: Final = "tap.backup-manifest/1"
+MANIFEST_SCHEMA_ID: Final = "tap.backup-manifest/2"
 DIGEST_SCHEMA_ID: Final = "tap.backup-digest/1"
 SPEC: Final = "specs/spec-tap-backup.md"
 
@@ -58,100 +62,69 @@ DUMP: Final = "db/tap.dump"
 TOC: Final = "db/toc.txt"
 PROFILE: Final = "boot/profile.boot.json"
 ENV_FILE: Final = "env/tap.env"
-IDENTITY_MEMBER: Final = "installation/identity.json"
-SECRETS_INVENTORY: Final = "secrets/inventory.json"
-SECRETS_INVENTORY_SCHEMA_ID: Final = "tap.backup-secrets-inventory/1"
+SECRET_ENV_FILE: Final = "env/secrets.env"
+FILES_TAR: Final = "volumes/files.tar"
+PLUGIN_DATA_TAR: Final = "volumes/plugin-data.tar"
+INSTALLATION_TAR: Final = "secrets/installation.tar"
+SECRETS_ROOT_TAR: Final = "secrets/secrets-root.tar"
 
 #: Written into a staging directory the moment it is created. A later ``create`` removes a leftover
 #: staging directory, and the ``.partial`` files of the same name, only when this marker names it.
 STAGING_MARKER: Final = ".tap-backup-staging"
 # The staging marker's line recording that the new sidecar is about to go under its final name.
 PHASE_SIDECAR: Final = "phase: sidecar"
+# The staging marker's line recording that this run's archive is encrypted, so a recovery finds it.
+SEALED_LINE: Final = "sealed"
 #: Held (``flock``, exclusive) by a ``create`` for its whole run, in its own output directory only, so a
 #: second ``create`` into that directory never mistakes the first one's staging for a killed run's.
 LOCK_FILE: Final = ".tap-backup.lock"
 ARCHIVE_SUFFIX: Final = ".tar.zst"
-_NAME: Final = re.compile(r"^tap-backup-[0-9a-f-]{36}-\d{8}T\d{6}Z$")
+#: Appended to an encrypted archive's name: ``<name>.tar.zst.tapenc``.
+SEALED_SUFFIX: Final = ".tapenc"
+#: ``--secrets`` and the form it names, which the archive's name and its manifest both carry.
+FORMS: Final[dict[str, str]] = {"include": "with-secrets", "exclude": "no-secrets"}
+#: ``restore --secrets``: install the archive's secrets, or keep the target's own (no default).
+RESTORE_SECRETS_CHOICES: Final = ("install", "keep")
+_NAME: Final = re.compile(r"^tap-backup-[0-9a-f-]{36}-\d{8}T\d{6}Z-(with|no)-secrets$")
 
-#: Exit status: 2 for a refusal before anything is touched (a declaration, a phase, a usage error),
-#: 1 for a failure while capturing or checking.
+#: Exit status: 2 for a refusal before anything is touched (a declaration, a usage error), 1 for a
+#: failure while capturing or checking.
 EXIT_REFUSED: Final = 2
 EXIT_FAILED: Final = 1
 
 
 class BackupError(RuntimeError):
-    """``create`` or ``verify`` failed. The message never holds a password or a secret value."""
+    """``create`` or ``verify`` failed. The message never holds a password, a passphrase or a secret value."""
 
 
 class Refused(BackupError):
-    """Refused before anything was touched: a missing declaration, a later phase, a usage error."""
+    """Refused before anything was touched: a missing declaration, a usage error."""
 
 
 # =============================================================================
-# Components (req-tap-backup-forensic-default, req-tap-backup-manifest)
+# Components (req-tap-backup-manifest)
 # =============================================================================
 
-DB_PHASE: Final = "db"
-FILES_PHASE: Final = "files"
-CORE: Final = "core"
-
-#: Every component an archive declares, and the phase that takes it. ``core`` components are in every
-#: archive. There is no default-off entry here (`req-tap-backup-forensic-default-3`): a component is
-#: left out only by a request (``--only``, ``--skip``, a declaration), or by one of the fixed states the
-#: spec names, which :func:`contents` sets explicitly and a test holds to that list.
-COMPONENTS: Final[dict[str, str]] = {
-    "db": DB_PHASE,
-    "db-history-data": DB_PHASE,
-    "db-transient-data": DB_PHASE,
-    "db-roles": DB_PHASE,
-    "boot-profile": CORE,
-    "environment": CORE,
-    "file-store": FILES_PHASE,
-    "plugin-data": FILES_PHASE,
-    "plugin-caches": FILES_PHASE,
-    "installation": FILES_PHASE,
-    "local-plugins": FILES_PHASE,
-    "logs": FILES_PHASE,
-    "secrets-inventory": FILES_PHASE,
-    "secret-values": FILES_PHASE,
-    "secret-key": CORE,
-    "dev-credentials": CORE,
-    "app-logs": CORE,
-}
-
-#: ``--skip`` names a component; these cannot be skipped, and the refusal says why
-#: (`req-tap-backup-forensic-default-4`).
-UNSKIPPABLE: Final[dict[str, str]] = {
-    "manifest": "it says what the archive holds; without it the archive cannot be read",
-    "hashes": "they are how every reader detects a damaged member",
-    "boot-profile": "a restore boots from it",
-    "environment": "a restore starts the stack with it",
-}
-SKIPPABLE: Final = ("db", "file-store", "plugin-data", "local-plugins", "logs")
-FILE_STORE: Final = "file-store"
-
-DB_ROLES_WHY: Final = (
-    "cluster-level: the initializer re-keys the roles it needs, and boot re-provisions the search role"
+#: Every component an archive declares, in the manifest's order. Each is in exactly one state:
+#: included, omitted (by request or by default), or none-exists; absence is never silent.
+COMPONENTS: Final = (
+    "db",
+    "file-store",
+    "plugin-data",
+    "boot-profile",
+    "environment",
+    "installation",
+    "secrets-root",
+    "secret-environment",
+    "logs",
+    "dev-credentials",
 )
-APP_LOGS_WHY: Final = "stderr application logs are not gathered (req-tap-backup-app-logs, Backlog)"
+#: The components only the with-secrets form carries (`req-tap-backup-secrets`).
+SECRET_COMPONENTS: Final = ("installation", "secrets-root", "secret-environment")
+LOGS_NOTE: Final = "file logs and run records are not taken (owner ruling Q411)"
 DEV_CREDENTIALS_NOTE: Final = "a development admin password in plaintext; no flag includes it"
-
-#: The files-phase components later phase-2 PRs deliver. Until each lands, ``--only files`` must skip it,
-#: so no archive is ever taken that silently lacks one: the manifest records each ``omitted, by:
-#: request``.
-NOT_YET_BUILT: Final[dict[str, str]] = {
-    "plugin-data": "plugin data",
-    "local-plugins": "plugins",
-}
-THIS_BUILD: Final = (
-    "this build takes the database (create --only db) and, under --only files with --skip plugin-data "
-    "--skip local-plugins, the file store, the installation volume, the secrets inventory and file logs"
-)
-
-
-def phase_refusal(option: str, phase: int, what: str) -> Refused:
-    """A refusal for an option a later phase of the Build Order delivers, naming that phase."""
-    return Refused(f"{option}: {what} arrives in phase {phase} of the Build Order ({SPEC}); {THIS_BUILD}")
+#: A volume's own entry that is the filesystem's, not TAP's, and is never taken.
+LOST_AND_FOUND: Final = "lost+found"
 
 
 # =============================================================================
@@ -170,32 +143,44 @@ def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="python -m tap.backup", description="TAP full backup (specs/spec-tap-backup.md).")
     commands = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
 
-    create = commands.add_parser("create", help="take a full backup")
+    create = commands.add_parser("create", help="take a full backup, with the stack stopped (scripts/tap-backup)")
     create.add_argument("--reason", help="why this archive exists (required, non-blank)")
-    create.add_argument("--mode", choices=("live", "maintenance"), help="live, or maintenance (required)")
-    create.add_argument("--secret-key", choices=("include", "exclude"), help="whether the secret key travels")
-    create.add_argument("--secrets", choices=("include", "exclude"), help="whether secret values travel")
-    password = create.add_mutually_exclusive_group()
-    password.add_argument("--password-prompt", action="store_true", help="ask for the archive password")
-    password.add_argument("--password-file", metavar="PATH", help="read the archive password from PATH")
-    password.add_argument("--no-password", action="store_true", help="write an unencrypted archive")
-    create.add_argument("--only", choices=(DB_PHASE, FILES_PHASE), help="take one phase: db or files")
-    create.add_argument("--skip", action="append", default=[], metavar="COMPONENT", help="leave a component out")
-    create.add_argument("--exclude-history", action="store_true", help="leave history tables' rows out")
-    create.add_argument("--exclude-transient", action="store_true", help="leave session and task-queue rows out")
-    create.add_argument("--vendor-all", action="store_true", help="also vendor downloadable plugins")
-    create.add_argument("--include-caches", action="store_true", help="also take plugin cache directories")
+    create.add_argument(
+        "--secrets",
+        choices=tuple(FORMS),
+        help="include: the installation volume, the secrets root and secret environment values travel; "
+        "exclude: they do not (required)",
+    )
+    encryption = create.add_mutually_exclusive_group()
+    encryption.add_argument("--encrypt", action="store_true", help="encrypt the archive under a passphrase")
+    encryption.add_argument("--no-encrypt", action="store_true", help="write an unencrypted archive")
+    create.add_argument(
+        "--passphrase-stdin", action="store_true", help="read the passphrase from standard input's first line"
+    )
     create.add_argument("--output", metavar="DIR", help="output directory (default .tap-backups/)")
     create.add_argument("--replace", action="store_true", help="replace an archive of the same name")
 
     verify = commands.add_parser("verify", help="check an archive")
-    verify.add_argument("archive", help="the .tar.zst archive")
+    verify.add_argument("archive", help="the .tar.zst or .tar.zst.tapenc archive")
     verify.add_argument("--expected-digest", metavar="HEX", help="the archive digest kept outside the archive")
-    verify.add_argument("--restore", action="store_true", help="also load the dump into a scratch database")
-    verify.add_argument("--trust-unanchored", action="store_true", help="allow --restore without a digest")
+    verify.add_argument(
+        "--passphrase-stdin", action="store_true", help="read the passphrase from standard input's first line"
+    )
+    verify.add_argument("--extract", metavar="DIR", help="keep the checked members, in the clear, in DIR (new)")
 
-    commands.add_parser("inspect", help="not built yet")
-    commands.add_parser("restore-prepare", help="phase 3")
+    restore = commands.add_parser("restore", help="restore an archive onto this host (scripts/tap-backup restore)")
+    restore.add_argument("archive", help="the .tar.zst or .tar.zst.tapenc archive")
+    restore.add_argument(
+        "--secrets",
+        choices=RESTORE_SECRETS_CHOICES,
+        required=True,
+        help="install: the archive's secrets onto a bare host; keep: this host's own (required)",
+    )
+    restore.add_argument("--expected-digest", metavar="HEX", help="the archive digest kept outside the archive")
+    restore.add_argument(
+        "--passphrase-stdin", action="store_true", help="read the passphrase from standard input's first line"
+    )
+    restore.add_argument("--secrets-staging", metavar="DIR", help=argparse.SUPPRESS)
     return parser
 
 
@@ -204,130 +189,64 @@ class Plan:
     """What one ``create`` takes, decided before anything is touched."""
 
     reason: str
-    mode: str
-    secret_key: str
     secrets: str
-    #: Where the archive password comes from ("prompt", "file", "environment"), or None under
-    #: --no-password. Never the password itself.
-    password_source: str | None
-    only: str
-    skips: tuple[str, ...]
-    exclude_history: bool
-    exclude_transient: bool
+    encrypt: bool
     output: Path
     replace: bool
 
+    @property
+    def form(self) -> str:
+        return FORMS[self.secrets]
+
 
 def plan_create(args: argparse.Namespace, environ: Mapping[str, str]) -> Plan:
-    """Check every declaration and phase, and return the plan; refuse before touching anything.
+    """Check every declaration and return the plan; refuse before touching anything.
 
-    Missing declarations are named all at once (`req-tap-backup-declarations-1`). Then the rules that
-    hold in every phase (secrets need a password; the core cannot be skipped), then the options a later
-    phase of the Build Order delivers, each naming its phase.
+    Missing declarations are named all at once (`req-tap-backup-declarations-1`): none has a default.
 
-    TAP-IMPLEMENTS: req-tap-backup-declarations@e83ba60585fe/323c00e3c367 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-declarations@60d86851d051/b3a7bd386bcf (derivation) —
         every declaration is checked here, before anything is touched.
     """
-    password_sources = [
-        name
-        for name, given in (
-            ("prompt", args.password_prompt),
-            ("file", args.password_file is not None),
-            ("environment", bool(environ.get("TAP_BACKUP_PASSWORD"))),
-        )
-        if given
-    ]
     missing = []
     if not (args.reason or "").strip():
         missing.append("--reason (non-blank text)")
-    if args.mode is None:
-        missing.append("--mode live|maintenance")
-    if args.secret_key is None:
-        missing.append("--secret-key include|exclude")
     if args.secrets is None:
         missing.append("--secrets include|exclude")
-    if not password_sources and not args.no_password:
-        missing.append("a password (--password-prompt, --password-file PATH or TAP_BACKUP_PASSWORD) or --no-password")
+    if not (args.encrypt or args.no_encrypt):
+        missing.append("--encrypt or --no-encrypt")
     if missing:
         raise Refused("create needs every declaration; none has a default. Missing: " + "; ".join(missing))
-    if args.no_password and password_sources:
+    if args.secrets == "include" and args.no_encrypt:
         raise Refused(
-            f"--no-password contradicts the password given by {', '.join(password_sources)}; declare one or the other"
+            "--secrets include --no-encrypt is refused: secret values never sit in an unencrypted archive "
+            "(owner ruling Q416); pass --encrypt"
         )
-    if len(password_sources) > 1:
-        raise Refused(f"more than one password source given ({', '.join(password_sources)}); give one")
-    if args.no_password and "include" in (args.secrets, args.secret_key):
-        raise Refused(
-            "--secrets include and --secret-key include each need a password: a secret value never sits in an "
-            "unencrypted archive"
-        )
-    for name in args.skip:
-        if name in UNSKIPPABLE:
-            raise Refused(f"--skip {name} is refused: {UNSKIPPABLE[name]}")
-        if name not in SKIPPABLE:
-            raise Refused(f"--skip {name}: no such component; --skip takes one of {', '.join(SKIPPABLE)}")
-
-    if args.only is None:
-        raise phase_refusal("create without --only", 2, "a full archive (the file store, plugin data and plugins)")
-    if args.only == DB_PHASE:
-        for name in args.skip:
-            if name == "db":
-                raise Refused("--skip db under --only db leaves no phase to take; use --only files")
-            raise Refused(f"--skip {name} under --only db: the files phase is not taken, so there is nothing to skip")
-    else:
-        if "db" in args.skip:
-            raise Refused("--skip db under --only files: the database is not taken, so there is nothing to skip")
-        if args.exclude_history or args.exclude_transient:
-            raise Refused(
-                "--exclude-history and --exclude-transient need the database, which --only files does not take"
-            )
-        unbuilt = [name for name in NOT_YET_BUILT if name not in args.skip]
-        if unbuilt:
-            raise phase_refusal(
-                "--only files without " + " ".join(f"--skip {name}" for name in unbuilt),
-                2,
-                ", ".join(NOT_YET_BUILT[name] for name in unbuilt),
-            )
-    if args.vendor_all:
-        raise phase_refusal("--vendor-all", 2, "plugin vendoring")
-    if args.include_caches:
-        raise phase_refusal("--include-caches", 2, "plugin data")
-    if password_sources:
-        raise phase_refusal(f"a password ({password_sources[0]})", 4, "archive encryption")
-    if "include" in (args.secrets, args.secret_key):
-        raise phase_refusal("--secrets include / --secret-key include", 4, "secret values")  # unreachable today
+    if args.passphrase_stdin and not args.encrypt:
+        raise Refused("--passphrase-stdin reads an encryption passphrase, and --no-encrypt asks for none")
     return Plan(
         reason=args.reason.strip(),
-        mode=args.mode,
-        secret_key=args.secret_key,
         secrets=args.secrets,
-        password_source=password_sources[0] if password_sources else None,
-        only=args.only,
-        skips=tuple(args.skip),
-        exclude_history=args.exclude_history,
-        exclude_transient=args.exclude_transient,
+        encrypt=args.encrypt,
         output=Path(args.output or environ.get("TAP_BACKUP_DIR") or REPO_ROOT / ".tap-backups"),
         replace=args.replace,
     )
 
 
-def check_maintenance(plan: Plan, environ: Mapping[str, str]) -> str | None:
-    """``--mode maintenance`` only under ``scripts/tap-backup``, which stopped the services for it.
+def check_services_stopped(environ: Mapping[str, str]) -> str:
+    """``create`` runs only under ``scripts/tap-backup``, which stopped every service but the database.
 
-    The wrapper stops web and workers from the host and marks the run with the time it did
+    The wrapper stops them from the host and marks the run with the time it did
     (`req-tap-backup-consistency`). A run without that mark would record a still moment that never
-    happened, so it is refused. Returns the recorded stop time, or None in ``live`` mode.
+    happened, so it is refused. Returns the recorded stop time.
 
-    TAP-IMPLEMENTS: req-tap-backup-consistency@49dc50b2ba61/9bc6e0704294 (derivation) —
-        the mode's rule inside the tool; scripts/tap-backup stops and restarts the services.
+    TAP-IMPLEMENTS: req-tap-backup-consistency@cfbaec9591c5/9bec6682ff8e (derivation) —
+        the stopped-stack rule inside the tool; scripts/tap-backup stops and restarts the services.
     """
-    if plan.mode != "maintenance":
-        return None
     stopped_at = (environ.get("TAP_BACKUP_SERVICES_STOPPED_AT") or "").strip()
     if not stopped_at:
         raise Refused(
-            "--mode maintenance runs only under scripts/tap-backup, which stops the web and worker services "
-            "from the host first; a process cannot stop its own stack"
+            "create runs only under scripts/tap-backup, which stops every service but the database from the "
+            "host first; a process cannot stop its own stack"
         )
     return stopped_at
 
@@ -420,7 +339,7 @@ def environment_member(environ: Mapping[str, str]) -> str:
     operator change them for the new host. ``DATABASE_URL`` loses its password
     (`req-tap-backup-env-7`). ``secret``, ``minted`` and ``runtime`` variables are never written here.
 
-    TAP-IMPLEMENTS: req-tap-backup-env@d06f681e615e/341f3dffbc2f (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-env@cbc3fc24fd25/341f3dffbc2f (derivation) —
         the environment member, from the registry's classes.
     """
     settings, wiring = [], []
@@ -447,7 +366,7 @@ def boot_profiles(profile_id: str) -> list[tuple[str, Path]]:
     Resolved as the entrypoint resolves ``TAP_BOOT_PROFILE`` (unset means ``core_dev``), and read byte
     for byte from ``boot/``.
 
-    TAP-IMPLEMENTS: req-tap-backup-boot@8d28358eac31/5d18391bf51c (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-boot@51c912fd21a0/5d18391bf51c (derivation) —
         the active boot profile, resolved as the entrypoint resolves it.
     """
     boot = REPO_ROOT / "boot"
@@ -462,7 +381,7 @@ def boot_profiles(profile_id: str) -> list[tuple[str, Path]]:
     return members
 
 
-#: File names that belong to the secret store, wherever they turn up (`req-tap-backup-secrets-6`): the
+#: File names that belong to the secret store, wherever they turn up (`req-tap-backup-secrets-3`): the
 #: envelope suffix, the dev passkey record's family, and the development admin password file.
 SECRET_STORE_SUFFIXES: Final = (SECRET_SUFFIX, ".dev-passkey.json")
 DEV_CREDENTIALS_FILE: Final = ".dev-credentials"
@@ -490,7 +409,7 @@ def leak_gate(component: str, member: str, body: bytes) -> None:
     under another name aborts ``create``, naming the component and the file and never the value. The
     scanner knows credential shapes, not every secret; the manifest says so.
 
-    TAP-IMPLEMENTS: req-tap-backup-secrets@3f5c09fae6b5/1ed92653e9ad (enforcement) —
+    TAP-IMPLEMENTS: req-tap-backup-secrets@2327af216670/1ed92653e9ad (enforcement) —
         the archive-wide leak gate every scanned member passes.
     """
     name = PurePosixPath(member).name
@@ -509,743 +428,101 @@ def leak_gate(component: str, member: str, body: bytes) -> None:
             raise BackupError(f"{component}: {member} is a secret envelope under another name; no archive was written")
 
 
-#: Every field the initializer writes to ``identity.json`` (`tap/initialize.py`, ``mint_identity``), and
-#: where each goes (`req-tap-backup-installation`). A field not named here refuses the backup, naming it
-#: (owner ruling Q327b): nobody has decided whether it may travel.
-ARCHIVED: Final = "archived"
-MANIFEST_ONLY: Final = "manifest"
-NEVER_TRAVELS: Final = "never: re-minted on restore"
-OWN_MEMBER: Final = "its own encrypted member under --secret-key include (phase 4); never identity.json"
-IDENTITY_FIELDS: Final[dict[str, str]] = {
-    "schema": ARCHIVED,
-    "grid_id": ARCHIVED,
-    "activation_id": ARCHIVED,
-    "status": ARCHIVED,
-    "secret_key": OWN_MEMBER,
-    "owner_password": NEVER_TRAVELS,
-    "search_password": NEVER_TRAVELS,
-    "progress": MANIFEST_ONLY,
-    "first_login": MANIFEST_ONLY,
-}
-ROLE_PASSWORD_FIELDS: Final = ("owner_password", "search_password")
+def secret_environment_member(environ: Mapping[str, str]) -> str:
+    """``env/secrets.env``, the with-secrets form only: every ``secret`` and ``minted`` variable set, and
+    ``DATABASE_URL`` with its password, in compose ``.env`` form (`req-tap-backup-secrets`)."""
+    lines = ["# TAP full backup: the instance's secret environment values (req-tap-backup-secrets)."]
+    for name in sorted(environ):
+        if env_registry.classify(name) in (env_registry.SECRET, env_registry.MINTED) or name == "DATABASE_URL":
+            lines.append(f"{name}={_dotenv_value(environ[name])}")
+    return "\n".join(lines) + "\n"
+
+
+# =============================================================================
+# The volumes (req-tap-backup-volumes, req-tap-backup-secrets)
+# =============================================================================
+
+
+def tar_tree(root: Path, target: Path, label: str) -> None:
+    """Every entry under ``root`` into a POSIX tar at ``target`` (``0600``), as the filesystem holds it.
+
+    The stack is stopped, so the tree is still: nothing is checked, filtered or reread
+    (`req-tap-backup-volumes`). Links are kept as links, never followed; ``lost+found`` at the top is
+    the filesystem's, not TAP's, and is left out. A root that is a link, or not a directory, refuses.
+
+    TAP-IMPLEMENTS: req-tap-backup-volumes@72507c919f47/3307554c359e (derivation) —
+        the one plain copy of each volume.
+    """
+    if root.is_symlink() or not root.is_dir():
+        what = "a symbolic link" if root.is_symlink() else "missing" if not root.exists() else "not a directory"
+        raise BackupError(f"{label}: {root} is configured but {what}; no archive was written")
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as raw, tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            for name in sorted(os.listdir(root)):
+                if name != LOST_AND_FOUND:
+                    tar.add(root / name, arcname=name, recursive=True)
+    except OSError as exc:
+        where = exc.filename or root
+        raise BackupError(f"{label}: {where} cannot be read ({exc.strerror}); no archive was written") from None
 
 
 @dataclass(frozen=True)
-class Installation:
-    """What the backup takes from the installation volume. Never repr'd with a password."""
+class VolumeSource:
+    """A tree the archive takes as one tar member, or the note saying why none exists."""
 
-    identity: bytes
-    facts: dict[str, Any]
-    role_passwords: tuple[str, ...] = field(repr=False)
-
-
-def _walk_error(where: str, root: Path) -> Callable[[OSError], NoReturn]:
-    """A walk's error handler: a directory that cannot be read stops the backup, naming it."""
-
-    def raise_(exc: OSError) -> NoReturn:
-        name = exc.filename
-        rel = Path(name).relative_to(root).as_posix() if isinstance(name, str) and name.startswith(str(root)) else name
-        raise BackupError(
-            f"{where}: {rel or '.'} cannot be read ({type(exc).__name__}); nothing under it can be listed"
-        )
-
-    return raise_
+    component: str
+    member: str
+    root: Path | None
+    none_note: str
 
 
-def _envelope_names(root: Path, where: str) -> list[tuple[str, dict[str, Any] | None, os.stat_result]]:
-    """Every ``*.secret.json`` under ``root``: its path relative to ``root``, its parsed envelope (None
-    when it cannot be read), and its stat. The envelope is read as data; nothing of it is returned
-    to a caller that writes it, except the fields that caller picks."""
-    found = []
-    paths = []
-    # os.walk with an error handler, not Path.rglob: rglob skips a directory it cannot read without a
-    # word, and the inventory would then claim to be complete (`req-tap-backup-secrets-2`).
-    for dirpath, _dirs, files in os.walk(root, onerror=_walk_error(where, root)):
-        paths += [Path(dirpath) / name for name in files if name.endswith(SECRET_SUFFIX)]
-    for path in sorted(paths):
-        rel = path.relative_to(root).as_posix()
-        if not path.is_file():
-            raise BackupError(f"{where}: {rel} is not a regular file")
-        try:
-            doc = json.loads(path.read_bytes())
-        except OSError, ValueError:
-            doc = None
-        found.append((rel, doc if isinstance(doc, dict) else None, path.stat()))
-    return found
-
-
-def _ref(doc: Mapping[str, Any] | None) -> tuple[str | None, str | None, str | None]:
-    if doc is None:
-        return None, None, None
-    scope, key, kind = (doc.get(f) for f in ("scope", "key", "kind"))
-    return tuple(v if isinstance(v, str) else None for v in (scope, key, kind))  # type: ignore[return-value]
-
-
-def read_installation(environ: Mapping[str, str], profile_id: str, grid_id: str) -> Installation | None:
-    """The installation volume, read as plain files (`req-tap-backup-installation`); None when this
-    instance has none.
-
-    The initializer is never run and its lock never taken. ``installation/identity.json`` is built from
-    the fields :data:`IDENTITY_FIELDS` marks archived, never copied, so a role password or the secret
-    key cannot ride along. A record that needs the volume (any ``mint``, named or pointer declaration)
-    with no active identity there is refused (owner ruling Q327a), and so is a field no rule names
-    (Q327b). A record that declares ``environment`` for both fields keeps nothing there, so a volume
-    mounted anyway is not read. Minted secrets are listed by ``scope:key:kind`` only; their values are phase 4.
-
-    TAP-IMPLEMENTS: req-tap-backup-installation@99b22dcc92bf/39d207f177ee (derivation) —
-        the one reader of the installation volume.
-    """
+def volume_sources(plan: Plan, environ: Mapping[str, str], profile_id: str) -> list[VolumeSource]:
+    """The trees this form takes: the two data volumes always, the installation volume and the secrets
+    root with ``--secrets include``. A record that keeps its identity in the installation volume, with no
+    volume to read, refuses the with-secrets form: it would leave out what a bare host needs."""
+    files = files_root.resolve(environ)
+    plugin_data = plugin_data_root.resolve(environ)
+    sources = [
+        VolumeSource(
+            "file-store", FILES_TAR, files, f"{files_root.ENV_VAR} is not set: this instance has no file store"
+        ),
+        VolumeSource(
+            "plugin-data",
+            PLUGIN_DATA_TAR,
+            plugin_data,
+            f"{plugin_data_root.ENV_VAR} is not set: this instance has no plugin data volume",
+        ),
+    ]
+    if plan.secrets != "include":
+        return sources
+    raw = (environ.get("TAP_INSTALLATION_DIR") or "").strip()
+    installation = Path(raw) if minted_secrets.is_installation_dir(raw) else None
     try:
         declaration = installation_identity.read_declaration(profile_id)
     except installation_identity.IdentityError as exc:
         raise BackupError(f"the boot record's identity declaration cannot be read: {exc}") from None
-    needed = declaration.needs_initializer
-    why = (
-        f"boot record {profile_id!r} declares grid_id {declaration.grid_mode} and secret_key "
-        f"{declaration.key_source}, which the installation volume holds"
-    )
-    if not needed:
-        # The record keeps nothing in the volume: whatever a mounted volume holds is not this instance's
-        # identity (a leftover from another installation, say), so it is neither read nor archived.
-        return None
-    raw = (environ.get("TAP_INSTALLATION_DIR") or "").strip()
-    if not minted_secrets.is_installation_dir(raw):
-        raise Refused(f"{why}, but TAP_INSTALLATION_DIR is {raw or 'unset'!r}")
-    root = Path(raw)
-    path = root / installation_identity.IDENTITY_FILE
-    try:
-        stored = json.loads(path.read_bytes())
-    except FileNotFoundError:
-        raise Refused(f"{why}, but {path} does not exist: the installation was never activated") from None
-    except (OSError, ValueError) as exc:
-        raise BackupError(f"{path} cannot be read: {type(exc).__name__}") from None
-    if not isinstance(stored, dict):
-        raise BackupError(f"{path} is not a JSON object")
-    unknown = sorted(set(stored) - set(IDENTITY_FIELDS))
-    if unknown:
+    if declaration.needs_initializer and installation is None:
         raise Refused(
-            f"{path} carries {'a field' if len(unknown) == 1 else 'fields'} no backup rule classifies: "
-            f"{', '.join(unknown)}. Whether it may travel is undecided; add it to IDENTITY_FIELDS in "
-            f"tap/backup.py (and {SPEC} § Installation Volume) before this installation can be backed up"
+            f"boot record {profile_id!r} keeps this installation's identity in the installation volume, but "
+            f"TAP_INSTALLATION_DIR is {raw or 'unset'!r}: --secrets include would leave it out"
         )
-    active = stored.get("schema") == installation_identity.STATE_SCHEMA and stored.get("status") == "active"
-    if not active:
-        raise Refused(f"{why}, but {path} is not an active installation identity")
-    if stored.get("grid_id") != grid_id:
-        raise BackupError(f"{path} changed during the backup: its grid id is no longer {grid_id}")
-    identity = {name: stored[name] for name, rule in IDENTITY_FIELDS.items() if rule == ARCHIVED and name in stored}
-    minted = []
-    for rel, doc, _stat in _envelope_names(minted_secrets.minted_root(root), "installation/secrets"):
-        scope, key, kind = _ref(doc)
-        if None in (scope, key, kind):
-            raise BackupError(f"installation/secrets: {rel} is not a readable envelope")
-        minted.append(f"{scope}:{key}:{kind}")
-    facts = {
-        "status": stored.get("status"),
-        "progress": stored.get("progress"),
-        "first_login": stored.get("first_login"),
-        "minted_secrets": minted,
-    }
-    passwords = tuple(str(stored[f]) for f in ROLE_PASSWORD_FIELDS if stored.get(f))
-    return Installation((json.dumps(identity, indent=2, sort_keys=True) + "\n").encode("utf-8"), facts, passwords)
-
-
-#: A source whose envelope on disk is a pointer: the value stays in the cloud store
-#: (``tap.secret_pointers``). ``disk`` is the default when an envelope names none.
-DISK: Final = "disk"
-
-
-def secrets_inventory(profile_id: str, minted: Sequence[str]) -> tuple[bytes, dict[str, int]]:
-    """``secrets/inventory.json`` and the manifest's counts (`req-tap-backup-secrets`).
-
-    Every ``*.secret.json`` under the secrets root by ``scope``, ``key`` and ``kind``, its path and
-    mode, its source, and ``value`` or ``pointer``; the boot profile's ``secrets`` entries, each marked
-    present or absent. No field is derived from a value: no hash, length or prefix
-    (`req-tap-backup-secrets-3`). An envelope that cannot be read is listed by path as ``unreadable``,
-    so the inventory still names every file.
-
-    TAP-IMPLEMENTS: req-tap-backup-secrets@3f5c09fae6b5/c65c27c39735 (derivation) —
-        the secrets inventory, read without keeping a value.
-    """
-    # The one settings-free lookup (req-tap-cares-secrets-root-resolution). Unset means this process has
-    # no secrets store: the inventory says so rather than guess at a mount path.
-    root = secrets_root.resolve()
-    entries = []
-    counts = {"value": 0, "pointer": 0, "unreadable": 0}
-    held: set[tuple[str, str]] = set()
-    for rel, doc, st in _envelope_names(root, "secrets root") if root and root.is_dir() else []:
-        scope, key, kind = _ref(doc)
-        if doc is None or None in (scope, key, kind):
-            form, source = "unreadable", None
-        else:
-            metadata = doc.get("metadata")
-            source = metadata.get("source") if isinstance(metadata, dict) else None
-            source = source if isinstance(source, str) and source else DISK
-            form = "pointer" if source != DISK and doc.get("data") in ({}, None) else "value"
-            held.add((scope, key))  # type: ignore[arg-type]
-        counts[form] += 1
-        entries.append(
-            {"scope": scope, "key": key, "kind": kind, "path": rel, "mode": f"{st.st_mode & 0o7777:04o}",
-             "source": source, "form": form}
-        )  # fmt: skip
-    minted_refs = {tuple(ref.split(":")[:2]) for ref in minted}
-    declared = []
-    record = installation_identity.read_record(profile_id)
-    raw = record.get("secrets", record.get("required_secrets", []))
-    for entry in raw if isinstance(raw, list) else []:
-        if not isinstance(entry, Mapping):
-            continue
-        scope, key = entry.get("scope"), entry.get("key")
-        source = entry.get("source") or DISK
-        present = (scope, key) in (minted_refs if source == minted_secrets.MINT_SOURCE else held)
-        declared.append({"scope": scope, "key": key, "kind": entry.get("kind"), "source": source, "present": present})
-    doc = {
-        "schema": SECRETS_INVENTORY_SCHEMA_ID,
-        "root": str(root) if root else None,
-        "root_present": bool(root and root.is_dir()),
-        "values_included": False,
-        "entries": entries,
-        "declared": declared,
-        "never_included": {DEV_CREDENTIALS_FILE: DEV_CREDENTIALS_NOTE},
-    }
-    return (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8"), counts
-
-
-LOGS_DIR: Final = REPO_ROOT / "logs"
-_RUN_RECORD: Final = re.compile(r"boot/([^/]+\.boot-record\.json)")
-
-
-def read_logs(root: Path) -> list[tuple[str, bytes]]:
-    """Every regular file under ``logs/``, as ``(member, bytes)`` (`req-tap-backup-logs`).
-
-    Run records go under ``boot/runs/`` (`req-tap-backup-boot`), everything else under ``logs/`` with
-    its relative path. A link or any other non-regular file is refused by path: the directory is
-    writable, and a link would archive whatever it points at. The bytes returned are the bytes the
-    leak gate scans and the bytes archived.
-
-    TAP-IMPLEMENTS: req-tap-backup-logs@338f4d5340a9/27f442e6cd05 (derivation) —
-        the file logs, read once.
-    """
-    if root.is_symlink():
-        raise Refused("logs/ is a link; the backup takes the instance's own logs directory only")
-    if not root.is_dir():
-        return []
-    out = []
-    # Walked by directory descriptor, and each file opened relative to its directory with O_NOFOLLOW and
-    # checked on the descriptor: an entry swapped for a link after it was listed is refused at the open,
-    # never followed. A directory that cannot be read stops the backup rather than drop out unseen.
-    for dirpath, dirnames, filenames, dirfd in os.fwalk(root, onerror=_walk_error("logs", root)):
-        where = Path(dirpath).relative_to(root)
-        for name in dirnames:
-            if stat.S_ISLNK(os.stat(name, dir_fd=dirfd, follow_symlinks=False).st_mode):
-                raise Refused(f"logs/{(where / name).as_posix()} is a link; the backup takes regular files only")
-        for name in filenames:
-            rel = (where / name).as_posix()
-            if "\\" in rel or not rel.isprintable():
-                raise Refused(f"logs/{rel!r} has a name an archive member cannot carry")
-            match = _RUN_RECORD.fullmatch(rel)
-            try:
-                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dirfd)
-            except OSError as exc:
-                if exc.errno == errno.ELOOP:
-                    raise Refused(f"logs/{rel} is a link; the backup takes regular files only") from None
-                raise BackupError(f"logs/{rel} cannot be read ({type(exc).__name__})") from None
-            with os.fdopen(fd, "rb") as handle:
-                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                    raise Refused(f"logs/{rel} is not a regular file")
-                body = handle.read()
-            out.append((f"boot/runs/{match.group(1)}" if match else f"logs/{rel}", body))
-    return sorted(out)
-
-
-@dataclass(frozen=True)
-class FilesCapture:
-    """The files phase's members, read and leak-gated before the output directory is touched."""
-
-    #: ``(component, member, body)``, in the order they are written.
-    members: list[tuple[str, str, bytes]]
-    none_exists: frozenset[str]
-    installation: dict[str, Any] | None
-    secrets: dict[str, Any]
-    role_passwords: tuple[str, ...] = field(repr=False)
-
-
-def capture_files(plan: Plan, environ: Mapping[str, str], source: Source) -> FilesCapture:
-    """Read every files-phase component this build takes, and pass each file through the leak gate."""
-    members: list[tuple[str, str, bytes]] = []
-    none_exists: set[str] = set()
-    installation = read_installation(environ, source.profile_id, source.grid_id)
-    if installation is None:
-        none_exists.add("installation")
-    else:
-        members.append(("installation", IDENTITY_MEMBER, installation.identity))
-    minted = installation.facts["minted_secrets"] if installation else []
-    inventory, counts = secrets_inventory(source.profile_id, minted)
-    members.append(("secrets-inventory", SECRETS_INVENTORY, inventory))
-    if "logs" not in plan.skips:
-        logs = read_logs(LOGS_DIR)
-        if not logs:
-            none_exists.add("logs")
-        members += [("logs", member, body) for member, body in logs]
-    for component, member, body in members:
-        leak_gate(component, member, body)
-    return FilesCapture(
-        members=members,
-        none_exists=frozenset(none_exists),
-        installation=installation.facts if installation else None,
-        secrets={**counts, "travelled": {"value": 0, "pointer": 0}},
-        role_passwords=installation.role_passwords if installation else (),
-    )
-
-
-def refuse_role_passwords(staging: Path, names: Sequence[str], passwords: Sequence[str]) -> None:
-    """No member contains either role password (`req-tap-backup-installation-3`): checked on the bytes
-    written, the dump aside (compressed, and the database holds no role password).
-
-    Each member is read in chunks that overlap by one byte less than the longest password, so a file
-    store object of any size is checked without being held in memory and no match is split unseen.
-    """
-    needles = [p.encode("utf-8") for p in passwords if p]
-    if not needles:
-        return
-    overlap = max(len(n) for n in needles) - 1
-    for name in names:
-        if name == DUMP:
-            continue
-        tail = b""
-        with (staging / name).open("rb") as handle:
-            for block in iter(lambda: handle.read(1 << 20), b""):
-                window = tail + block
-                if any(needle in window for needle in needles):
-                    raise BackupError(f"{name} contains an installation role password; no archive was written")
-                tail = window[-overlap:] if overlap else b""
-
-
-# =============================================================================
-# The file store (req-tap-backup-file-store)
-# =============================================================================
-
-#: Where the store's storage root sits in the archive: ``files/`` is the store root, holding its ``ocfl/`` tree.
-FILES_DIR: Final = "files"
-_VERSION_DIR: Final = re.compile(r"^v[1-9][0-9]*$")
-
-
-@dataclass
-class FileStoreCopy:
-    """What ``create`` archived of the file store: member names, and the manifest's file-store entry."""
-
-    members: list[str]
-    objects: int
-    referenced: int
-    after_snapshot: list[str]
-    none_exists: bool = False
-
-
-_DIR_FLAGS: Final = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-_FILE_FLAGS: Final = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-
-
-def _open_dir_at(parent_fd: int | None, name: str | Path, member: str) -> int:
-    """Open one directory without following a link, relative to *parent_fd* (or by path when None).
-
-    Every source open of the file store goes through here or :func:`_open_file_at`, each anchored to a
-    directory already opened this way, so no directory checked once can be swapped for a link before it
-    is read (`req-tap-backup-file-store`, PR #2140 round 2).
-    """
-    try:
-        return os.open(name, _DIR_FLAGS, dir_fd=parent_fd) if parent_fd is not None else os.open(name, _DIR_FLAGS)
-    except OSError as exc:
-        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-            raise Refused(f"file store: {member} is not a real directory; the backup takes no link") from None
-        if exc.errno == errno.ENOENT:
-            raise BackupError(f"file store: {member} is missing") from None
-        raise BackupError(f"file store: {member} cannot be read ({type(exc).__name__})") from None
-
-
-def _open_dir_chain(parent_fd: int, rel: str, member_prefix: str) -> int:
-    """Open each component of *rel* below *parent_fd* in turn, none through a link; returns the last."""
-    fd = os.dup(parent_fd)
-    where = member_prefix
-    try:
-        for part in PurePosixPath(rel).parts:
-            where = f"{where}/{part}"
-            child = _open_dir_at(fd, part, where)
-            os.close(fd)
-            fd = child
-    except BaseException:
-        os.close(fd)
-        raise
-    return fd
-
-
-def _open_file_at(dir_fd: int, name: str, member: str) -> Any:
-    """A regular file opened relative to *dir_fd* without following a link or waiting on a FIFO."""
-    try:
-        fd = os.open(name, _FILE_FLAGS, dir_fd=dir_fd)
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            raise Refused(f"file store: {member} is a link; the backup takes regular files only") from None
-        if exc.errno == errno.ENOENT:
-            raise
-        raise BackupError(f"file store: {member} cannot be read ({type(exc).__name__})") from None
-    handle = os.fdopen(fd, "rb")
-    if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-        handle.close()
-        raise Refused(f"file store: {member} is not a regular file")
-    return handle
-
-
-def _copy_file_at(dir_fd: int, name: str, dst_dir: Path, member_prefix: str, members: list[str]) -> None:
-    """Copy one regular file from the directory *dir_fd*, keeping its mode; its name is checked first."""
-    member = f"{member_prefix}/{name}"
-    if name.endswith(SECRET_STORE_SUFFIXES) or name == DEV_CREDENTIALS_FILE:
-        # The store's contents are not pattern-scanned; their names are (req-tap-backup-secrets-8).
-        raise BackupError(f"file-store: {member} has a secret-store file name; no archive was written")
-    with _open_file_at(dir_fd, name, member) as source:
-        mode = stat.S_IMODE(os.fstat(source.fileno()).st_mode)
-        target = dst_dir / name
-        with open(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
-            shutil.copyfileobj(source, out, 1 << 20)
-        os.chmod(target, mode)
-    members.append(member)
-
-
-def _copy_dir_at(dir_fd: int, dst: Path, member_prefix: str, members: list[str]) -> None:
-    """Copy the tree under the open directory *dir_fd* into *dst*, every open relative to its parent's fd.
-
-    A link, FIFO or any other non-regular entry anywhere below refuses ``create``, naming it. Modes are
-    kept: the store's content files are read-only, and its check requires them so.
-    """
-    dst.mkdir(mode=0o700, parents=True, exist_ok=True)
-    try:
-        names = sorted(os.listdir(dir_fd))
-    except OSError as exc:
-        raise BackupError(f"file store: {member_prefix} cannot be listed ({type(exc).__name__})") from None
-    for name in names:
-        member = f"{member_prefix}/{name}"
-        kind = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
-        if stat.S_ISLNK(kind):
-            raise Refused(f"file store: {member} is a link; the backup takes no link")
-        if stat.S_ISDIR(kind):
-            child = _open_dir_at(dir_fd, name, member)
-            try:
-                _copy_dir_at(child, dst / name, member, members)
-            finally:
-                os.close(child)
-        else:
-            _copy_file_at(dir_fd, name, dst, member_prefix, members)
-
-
-def _read_inventory_pair(vdir_fd: int, member_prefix: str, *names: str) -> tuple[bytes, bytes] | None:
-    """A version directory's inventory and sidecar, each opened relative to the directory's fd without
-    following a link and checked to be a regular file before a byte is read; None when either is absent
-    (a version still being written)."""
-    bodies = []
-    for name in names:
-        try:
-            with _open_file_at(vdir_fd, name, f"{member_prefix}/{name}") as handle:
-                bodies.append(handle.read())
-        except FileNotFoundError:
-            return None
-    return bodies[0], bodies[1]
-
-
-_HASH_TUPLE: Final = re.compile(r"[0-9a-f]{3}")
-
-
-def _declared_storage_root() -> dict[str, Any]:
-    """What the store writes at its storage root, as a tree: a name maps to the exact bytes of a file, or
-    to the tree under a directory. Built from :func:`tap_files.store.local.storage_root_files`, the one
-    description ``initialise`` writes from, so the two cannot drift. No OCFL specification text is written
-    there, so none is allowed."""
-    from tap_files.store.local import storage_root_files
-
-    tree: dict[str, Any] = {}
-    for rel, body in storage_root_files().items():
-        *dirs, leaf = PurePosixPath(rel).parts
-        node = tree
-        for part in dirs:
-            node = node.setdefault(part, {})
-        node[leaf] = body
-    return tree
-
-
-def _copy_declared(
-    parent_fd: int, name: str, tree: dict[str, Any] | bytes, dst_dir: Path, member_prefix: str, members: list[str]
-) -> None:
-    """Copy one declared storage-root entry. A file must hold exactly the bytes the store writes there: its
-    contents are not otherwise scanned, so anything else refuses. Under a declared directory any undeclared
-    name refuses."""
-    member = f"{member_prefix}/{name}"
-    if isinstance(tree, bytes):
-        with _open_file_at(parent_fd, name, member) as source:
-            mode = stat.S_IMODE(os.fstat(source.fileno()).st_mode)
-            body = source.read(len(tree) + 1)
-        if body != tree:
-            raise Refused(
-                f"file store: {member} does not hold what the store writes there; "
-                "the backup takes nothing from the store unscanned beyond its objects"
-            )
-        target = dst_dir / name
-        _write_private(target, body)
-        os.chmod(target, mode)
-        members.append(member)
-        return
-    fd = _open_dir_at(parent_fd, name, member)
-    try:
-        (dst_dir / name).mkdir(mode=0o700, exist_ok=True)
-        for child in sorted(os.listdir(fd)):
-            if child not in tree:
-                raise Refused(
-                    f"file store: {member}/{child} is not part of the storage root this store writes; "
-                    "the backup takes nothing from the store unscanned beyond its objects"
-                )
-            _copy_declared(fd, child, tree[child], dst_dir / name, member, members)
-    finally:
-        os.close(fd)
-
-
-def _open_store_root(root: Path) -> int | None:
-    """The store root opened without following a link, or None when the store has no ``ocfl/`` storage root.
-
-    The no-link rule starts at the configured root itself, so the root is opened ``O_NOFOLLOW`` before
-    ``ocfl/`` is looked for, relative to it. Only a missing root or a missing ``ocfl/`` is absence; any other
-    error refuses, naming it: a store that cannot be read is never taken for one that does not exist.
-    """
-    try:
-        fd = os.open(root, _DIR_FLAGS)
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-            raise Refused(
-                f"file store: the store root {root} is not a real directory; the backup takes no link"
-            ) from None
-        raise BackupError(
-            f"file store: the store root {root} cannot be read ({type(exc).__name__}: {exc.strerror}); "
-            "no archive was written"
-        ) from None
-    try:
-        os.stat("ocfl", dir_fd=fd, follow_symlinks=False)
-    except FileNotFoundError:
-        os.close(fd)
-        return None
-    except OSError as exc:
-        os.close(fd)
-        raise BackupError(
-            f"file store: {root}/ocfl cannot be read ({type(exc).__name__}: {exc.strerror}); no archive was written"
-        ) from None
-    return fd
-
-
-def copy_file_store(root: Path | None, dest: Path, refs: Sequence[Mapping[str, Any]]) -> FileStoreCopy:
-    """Copy the file store object by object into *dest* (the archive's ``files/``), and check the copy.
-
-    Each object is copied from its newest complete version: a version directory is moved into the
-    store whole, after its own inventory is written, so the highest ``vN`` whose inventory pair parses
-    names exactly the versions to copy, and that pair becomes the copy's root inventory; the live root
-    inventory is never read. A version added while ``create`` runs is left out of that object, which
-    stays one consistent version set (`req-tap-backup-file-store-2`). Every source open is anchored to
-    a directory fd opened without following a link, so nothing outside the store can be copied in.
-    Every copied object passes the store's own deep check. Every file entity the database read refers
-    to must resolve to a copied object whose recorded version holds the recorded digest
-    (`req-tap-backup-file-store-1`); objects nothing refers to are kept and listed
-    (`req-tap-backup-file-store-3`). Nothing is written to the live store.
-
-    TAP-IMPLEMENTS: req-tap-backup-file-store@a2e00fd46c63/0821f15ec550 (derivation) — the one copy of the file
-        store, object by object, checked by the store itself and against the database read.
-    """
-    root_fd = None if root is None else _open_store_root(root)
-    if root is None or root_fd is None:
-        if refs:
-            raise BackupError(
-                f"the database refers to {len(refs)} file(s), but "
-                + ("the file store is not enabled here" if root is None else f"{root} holds no ocfl/ storage root")
-                + "; no archive was written"
-            )
-        return FileStoreCopy(members=[], objects=0, referenced=0, after_snapshot=[], none_exists=True)
-    from tap_files.store import inventory as inv
-    from tap_files.store.layout import object_path, urn
-    from tap_files.store.local import LocalBackend, storage_root_files
-
-    members: list[str] = []
-    prefix = f"{FILES_DIR}/ocfl"
-    try:
-        ocfl_fd = _open_dir_at(root_fd, "ocfl", prefix)
-    finally:
-        os.close(root_fd)
-    states: dict[str, dict[str, Any]] = {}
-    try:
-        # The storage root holds exactly what the store writes there, and the hash-tuple directories that
-        # hold its objects. Anything else would leave in the archive unscanned, outside the one exception
-        # the manifest states (the objects, whose names alone are checked), so it refuses create.
-        (dest / "ocfl").mkdir(mode=0o700, parents=True)
-        declared = _declared_storage_root()
-        declared_files = storage_root_files()
-        # One listing of the root: the entries checked here are the entries the object walk takes, so
-        # nothing can appear between a check and the walk unchecked.
-        root_names = sorted(os.listdir(ocfl_fd))
-        tuples: list[str] = []
-        for name in root_names:
-            if name in declared:
-                _copy_declared(ocfl_fd, name, declared[name], dest / "ocfl", prefix, members)
-            elif _HASH_TUPLE.fullmatch(name):
-                kind = os.stat(name, dir_fd=ocfl_fd, follow_symlinks=False).st_mode
-                if not stat.S_ISDIR(kind):
-                    raise Refused(f"file store: {prefix}/{name} is not a real directory; the backup takes no link")
-                tuples.append(name)
-            else:
-                raise Refused(
-                    f"file store: {prefix}/{name} is not part of the storage root this store writes; "
-                    "the backup takes nothing from the store unscanned beyond its objects"
-                )
-        # Every file the store writes at its storage root must be there: a copy without one cannot be
-        # reopened by the store.
-        for rel in sorted(declared_files):
-            if f"{prefix}/{rel}" not in members:
-                raise Refused(
-                    f"file store: {prefix}/{rel} is missing; the store writes it at its storage root, "
-                    "and a copy without it cannot be reopened"
-                )
-        # The listing only names objects; each is then opened component by component from ocfl/.
-        for identifier in _list_objects(ocfl_fd, tuples, prefix):
-            rel = object_path(identifier)
-            obj_fd = _open_dir_chain(ocfl_fd, rel, prefix)
-            try:
-                states[identifier] = _copy_object(obj_fd, identifier, dest / "ocfl" / rel, f"{prefix}/{rel}", members)
-            finally:
-                os.close(obj_fd)
-            checked = LocalBackend(dest).verify(identifier, deep=True)
-            if not checked.ok:
-                raise BackupError(
-                    f"file store: the copy of {identifier} fails the store's check: {'; '.join(checked.findings)}"
-                )
-    finally:
-        os.close(ocfl_fd)
-    referenced: set[str] = set()
-    for ref in refs:
-        identifier = urn(ref["entity_id"])
-        versions = states.get(identifier)
-        if versions is None:
-            raise BackupError(
-                f"file store: file entity {ref['entity_id']} has no object in the store; no archive was written"
-            )
-        state = versions.get(inv.vname(int(ref["version"])), {}).get("state", {})
-        if ref["sha256"] not in state:
-            raise BackupError(
-                f"file store: file entity {ref['entity_id']} version {ref['version']} does not resolve to its "
-                "recorded digest in the store; no archive was written"
-            )
-        referenced.add(identifier)
-    return FileStoreCopy(
-        members=members,
-        objects=len(states),
-        referenced=len(refs),
-        after_snapshot=sorted(set(states) - referenced),
-    )
-
-
-def _list_objects(ocfl_fd: int, tuples: Sequence[str], prefix: str) -> list[str]:
-    """Every object identifier under the open ``ocfl/`` directory, found by walking it through directory fds.
-
-    The objects are listed from the same opened directory they are read from, never by walking the
-    configured path again, so a root path replaced during ``create`` cannot change what is listed
-    (tap#2150). The root's own hash-tuple names come from the caller's one listing of ``ocfl/``, the one
-    whose every entry it checked, so no root entry is walked that was not checked. Each hash-tuple level must be a hex tuple directory and each object directory must hold
-    the object marker, be named for a ``urn:uuid`` and sit where the layout puts it; anything else refuses,
-    naming it, rather than being passed over. An empty tuple directory is left by the store's own create
-    and delete, and holds nothing to copy.
-    """
-    from urllib.parse import unquote
-
-    from tap_files.store import inventory as inv
-    from tap_files.store.errors import InvalidIdentifier
-    from tap_files.store.layout import LAYOUT_CONFIG, check_identifier, object_path
-
-    depth = LAYOUT_CONFIG["numberOfTuples"]
-    assert isinstance(depth, int)  # nosec B101 — a constant of the layout
-    found: list[str] = []
-
-    def walk(dir_fd: int, rel: tuple[str, ...]) -> None:
-        for name in sorted(os.listdir(dir_fd)):
-            path = (*rel, name)
-            member = f"{prefix}/{'/'.join(path)}"
-            if len(rel) < depth:
-                if not _HASH_TUPLE.fullmatch(name):
-                    raise Refused(f"file store: {member} is not a hash-tuple directory of the store's layout")
-                child = _open_dir_at(dir_fd, name, member)
-                try:
-                    walk(child, path)
-                finally:
-                    os.close(child)
-                continue
-            obj_fd = _open_dir_at(dir_fd, name, member)
-            try:
-                os.stat(inv.OBJECT_MARKER, dir_fd=obj_fd, follow_symlinks=False)
-            except FileNotFoundError:
-                raise Refused(f"file store: {member} holds no object marker; it is not an object") from None
-            finally:
-                os.close(obj_fd)
-            identifier = unquote(name)
-            try:
-                check_identifier(identifier)
-            except InvalidIdentifier:
-                raise Refused(f"file store: {member} is not named for a urn:uuid") from None
-            if object_path(identifier) != "/".join(path):
-                raise Refused(f"file store: {member} is not where the store's layout puts {identifier}")
-            found.append(identifier)
-
-    for name in tuples:
-        child = _open_dir_at(ocfl_fd, name, f"{prefix}/{name}")
-        try:
-            walk(child, (name,))
-        finally:
-            os.close(child)
-    return found
-
-
-def _copy_object(obj_fd: int, identifier: str, objdst: Path, member_prefix: str, members: list[str]) -> dict[str, Any]:
-    """Copy one object from its open directory: its marker, the newest complete version's inventory pair as
-    the root pair, and every version up to that one. Returns the inventory's versions block."""
-    from tap_files.store import inventory as inv
-
-    numbers = sorted(inv.vnumber(n) for n in os.listdir(obj_fd) if _VERSION_DIR.match(n))
-    if not numbers:
-        raise BackupError(f"file store: object {identifier} has no version to copy")
-    # The newest version listed is the head. The store writes a version's own inventory pair before it moves
-    # the version directory into the object, so a listed version whose pair is absent or does not parse is
-    # damage, never a write in progress: it refuses, naming the version, instead of an older version being
-    # sealed in its place. A version moved in after this listing is not seen, and the object stays one set.
-    head = numbers[-1]
-    vname = inv.vname(head)
-    # Opened without following a link before anything under it is read: a linked version directory, or a
-    # link or FIFO in an inventory's place, would choose what becomes the copy's root inventory.
-    vdir_fd = _open_dir_at(obj_fd, vname, f"{member_prefix}/{vname}")
-    try:
-        pair = _read_inventory_pair(vdir_fd, f"{member_prefix}/{vname}", inv.INVENTORY, inv.SIDECAR)
-    finally:
-        os.close(vdir_fd)
-    data = inv.parse(*pair) if pair is not None else None
-    if pair is None or data is None or data.get("id") != identifier or len(data["versions"]) != head:
-        raise BackupError(
-            f"file store: {member_prefix}/{vname}, the newest version of {identifier}, has no complete inventory; "
-            "the store moves a version in only after writing it, so this is damage. Repair or quarantine the "
-            "object with the store's own check; no archive was written"
-        )
-    objdst.mkdir(mode=0o700, parents=True)
-    _copy_file_at(obj_fd, inv.OBJECT_MARKER, objdst, member_prefix, members)
-    for name, body in ((inv.INVENTORY, pair[0]), (inv.SIDECAR, pair[1])):
-        _write_private(objdst / name, body)
-        members.append(f"{member_prefix}/{name}")
-    for number in range(1, head + 1):
-        vname = inv.vname(number)
-        vdir_fd = _open_dir_at(obj_fd, vname, f"{member_prefix}/{vname}")
-        try:
-            _copy_dir_at(vdir_fd, objdst / vname, f"{member_prefix}/{vname}", members)
-        finally:
-            os.close(vdir_fd)
-    versions: dict[str, Any] = data["versions"]
-    return versions
+    secrets = secrets_root.resolve()
+    sources += [
+        VolumeSource(
+            "installation",
+            INSTALLATION_TAR,
+            installation,
+            f"boot record {profile_id!r} keeps nothing in an installation volume",
+        ),
+        VolumeSource(
+            "secrets-root",
+            SECRETS_ROOT_TAR,
+            secrets if secrets is not None and secrets.exists() else None,
+            "no secrets root is configured here" if secrets is None else f"the secrets root {secrets} does not exist",
+        ),
+    ]
+    return sources
 
 
 # =============================================================================
@@ -1264,8 +541,6 @@ class DatabaseFacts:
     keystones: list[dict[str, Any]]
     snapshot_at: str
     toc: str = ""
-    #: Every file entity's store object, version and digest, as the snapshot holds them (`req-tap-backup-file-store`).
-    file_refs: list[dict[str, Any]] = field(default_factory=list)
 
 
 def pg_dump_version() -> tuple[str, int]:
@@ -1276,73 +551,29 @@ def pg_dump_version() -> tuple[str, int]:
         raise BackupError(str(exc)) from None
 
 
-def _history_tables(cur: Any) -> set[str]:
-    """Tables simple-history writes: those carrying its ``history_id``, ``history_date`` and ``history_type``."""
-    cur.execute(
-        """
-        SELECT table_schema || '.' || table_name FROM information_schema.columns
-        WHERE column_name IN ('history_id', 'history_date', 'history_type')
-          AND table_schema NOT IN ('pg_catalog', 'information_schema')
-        GROUP BY table_schema, table_name HAVING count(DISTINCT column_name) = 3
-        """
-    )
-    return {row[0] for row in cur.fetchall()}
-
-
-#: Session and task-queue state (`--exclude-transient`): login sessions, and the task queue's jobs,
-#: claims, processes and schedules, which a restored instance starts without.
-TRANSIENT: Final = re.compile(r"^public\.(django_session|steady_queue_[a-z_]+)$")
-
-
-def _read_facts(cur: Any, *, exclude_history: bool, exclude_transient: bool) -> tuple[dict[str, Any], list[str]]:
-    """The facts an archive records about its database, read inside the caller's ``REPEATABLE READ`` transaction.
-
-    The one read both roads take (`req-tap-backup-consistency`): ``create`` with the database reads it in the
-    transaction whose snapshot ``pg_dump`` is handed, and ``--only files`` reads it in a transaction of its own
-    with no dump. Returns the facts and the tables whose data the dump leaves out.
-    """
+def _read_facts(cur: Any) -> dict[str, Any]:
+    """The facts an archive records about its database, read inside the transaction whose exported
+    snapshot ``pg_dump`` is handed, so they describe exactly the data the dump holds."""
     from psycopg import sql
 
     cur.execute("SELECT extname, extversion FROM pg_extension ORDER BY extname")
     extensions: dict[str, str] = dict(cur.fetchall())
     cur.execute("SELECT DISTINCT ON (app) app, name FROM django_migrations ORDER BY app, applied DESC, id DESC")
     migrations: dict[str, str] = dict(cur.fetchall())
-    history = _history_tables(cur)
     cur.execute(
         "SELECT schemaname, tablename FROM pg_tables "
         "WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY schemaname, tablename"
     )
     tables: dict[str, dict[str, Any]] = {}
-    excluded: list[str] = []
     for schema, table in cur.fetchall():
         qualified = f"{schema}.{table}"
         # Composed with psycopg.sql.Identifier, which quotes each name: no string concatenation.
         count = sql.SQL("SELECT count(*) FROM {}.{}").format(sql.Identifier(schema), sql.Identifier(table))
         cur.execute(count)  # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query — names quoted by psycopg.sql.Identifier  # fmt: skip
-        entry: dict[str, Any] = {"rows": _row(cur)[0]}
-        if (exclude_history and qualified in history) or (exclude_transient and TRANSIENT.match(qualified)):
-            entry["data_excluded"] = True
-            excluded.append(f'"{schema}"."{table}"')
-        tables[qualified] = entry
+        tables[qualified] = {"rows": _row(cur)[0]}
     cur.execute("SELECT name, description FROM grid_keystone ORDER BY id")
     keystones = [{"name": name, "description": description} for name, description in cur.fetchall()]
-    # The file store is optional per instance: without its table no file entity exists to resolve.
-    cur.execute("SELECT to_regclass('public.tap_file') IS NOT NULL")
-    file_refs: list[dict[str, Any]] = []
-    if _row(cur)[0]:
-        # Every row, tombstoned included: the dump holds them, so a restore needs their bytes.
-        cur.execute("SELECT entity_id::text, file_version, sha256 FROM tap_file ORDER BY entity_id")
-        file_refs = [
-            {"entity_id": eid, "version": version, "sha256": digest} for eid, version, digest in cur.fetchall()
-        ]
-    facts = {
-        "extensions": extensions,
-        "migrations": migrations,
-        "tables": tables,
-        "keystones": keystones,
-        "file_refs": file_refs,
-    }
-    return facts, excluded
+    return {"extensions": extensions, "migrations": migrations, "tables": tables, "keystones": keystones}
 
 
 def _connect(url: str) -> Any:
@@ -1367,8 +598,6 @@ def capture_database(
     url: str,
     dump_path: Path,
     *,
-    exclude_history: bool,
-    exclude_transient: bool,
     before_dump: Callable[[], None] = lambda: None,
 ) -> DatabaseFacts:
     """Dump the database inside one exported ``REPEATABLE READ`` snapshot, and read its facts there.
@@ -1390,10 +619,10 @@ def capture_database(
                 )
             cur.execute("SELECT pg_export_snapshot(), clock_timestamp()")
             snapshot, snapshot_at = _row(cur)
-            facts, excluded = _read_facts(cur, exclude_history=exclude_history, exclude_transient=exclude_transient)
+            facts = _read_facts(cur)
             before_dump()
             try:
-                toc = pgdump.dump_custom(url, dump_path, snapshot=snapshot, exclude_table_data=excluded)
+                toc = pgdump.dump_custom(url, dump_path, snapshot=snapshot)
             except pgdump.DumpError as exc:
                 raise BackupError(f"database dump failed: {exc}") from None
         conn.rollback()
@@ -1403,37 +632,6 @@ def capture_database(
         client_version=client_version,
         snapshot_at=_iso(snapshot_at),
         toc=toc,
-        **facts,
-    )
-
-
-def read_database(url: str) -> DatabaseFacts:
-    """``--only files``: the same facts, read in one ``REPEATABLE READ`` transaction with no dump.
-
-    The file store needs the set of file entities to check its copy against (`req-tap-backup-file-store-1`),
-    and the archive records the migration heads and keystones that set belongs to (`req-tap-backup-verify`).
-    ``snapshot_at`` is the read's time; the manifest records it as ``facts_read_at``, never as ``db_snapshot_at``.
-    No ``pg_dump`` client is needed, so none is asked for.
-    """
-    try:
-        conn = _connect(url)
-    except BackupError as exc:
-        raise BackupError(
-            f"{exc}. --only files reads the database once, to check the file store against the files it refers "
-            "to; bring the database up, or pass --skip file-store to take the other file components without it"
-        ) from None
-    with conn:
-        with conn.cursor() as cur:
-            server_version, server_major = _server_version(cur)
-            cur.execute("SELECT clock_timestamp()")
-            (read_at,) = _row(cur)
-            facts, _excluded = _read_facts(cur, exclude_history=False, exclude_transient=False)
-        conn.rollback()
-    return DatabaseFacts(
-        server_version=server_version,
-        server_major=server_major,
-        client_version="",
-        snapshot_at=_iso(read_at),
         **facts,
     )
 
@@ -1486,53 +684,25 @@ def tap_version() -> str | None:
         return None
 
 
-def contents(
-    plan: Plan,
-    members: Mapping[str, list[str]],
-    none_exists: frozenset[str] = frozenset(),
-    store: FileStoreCopy | None = None,
-) -> dict[str, dict[str, Any]]:
-    """One entry per component, each in exactly one of the four states (`req-tap-backup-manifest-3`).
+def contents(form: str, members: Mapping[str, list[str]], none_exists: Mapping[str, str]) -> dict[str, dict[str, Any]]:
+    """One entry per component, each in exactly one state (`req-tap-backup-manifest-3`).
 
-    TAP-IMPLEMENTS: req-tap-backup-forensic-default@90c202a474ce/0cb9b10dcf96 (derivation) —
-        every component's state, from the registry and the request.
+    TAP-IMPLEMENTS: req-tap-backup-manifest@1028e9bddc94/dee879b271b2 (derivation) —
+        every component's state, from the form and what was found.
     """
     out: dict[str, dict[str, Any]] = {}
-    for name, phase in COMPONENTS.items():
-        if name == FILE_STORE and store is not None and not store.none_exists:
-            out[name] = {
-                "state": "included",
-                "members": store.members,
-                "scanned": "names-only",
-                "objects": store.objects,
-                "referenced": store.referenced,
-                "after_snapshot": store.after_snapshot,
-            }
-        elif name in members:
+    for name in COMPONENTS:
+        if name in members:
             out[name] = {"state": "included", "members": members[name]}
-        elif name == "db-roles":
-            out[name] = {"state": "not-captured", "why": DB_ROLES_WHY}
-        elif name == "app-logs":
-            out[name] = {"state": "not-captured", "why": APP_LOGS_WHY}
+        elif name in none_exists:
+            out[name] = {"state": "none-exists", "note": none_exists[name]}
+        elif name in SECRET_COMPONENTS and form == FORMS["exclude"]:
+            out[name] = {"state": "omitted", "by": "request", "note": "--secrets exclude"}
+        elif name == "logs":
+            out[name] = {"state": "omitted", "by": "default", "note": LOGS_NOTE}
         elif name == "dev-credentials":
             out[name] = {"state": "omitted", "by": "default", "note": DEV_CREDENTIALS_NOTE}
-        elif name == "secret-key":
-            out[name] = {"state": "omitted", "by": "request", "note": "--secret-key exclude"}
-        elif name == "secret-values":
-            out[name] = {"state": "omitted", "by": "request", "note": "--secrets exclude"}
-        elif name == "db-history-data" and plan.exclude_history:
-            out[name] = {"state": "omitted", "by": "request", "note": "--exclude-history; schema still dumped"}
-        elif name == "db-transient-data" and plan.exclude_transient:
-            out[name] = {"state": "omitted", "by": "request", "note": "--exclude-transient; schema still dumped"}
-        elif phase != plan.only and phase != CORE:
-            out[name] = {"state": "omitted", "by": "request", "note": f"--only {plan.only}"}
-        elif name in none_exists:
-            out[name] = {"state": "none-exists"}
-        elif name in plan.skips:
-            out[name] = {"state": "omitted", "by": "request", "note": f"--skip {name}"}
-        elif name == "plugin-caches" and "plugin-data" in plan.skips:
-            out[name] = {"state": "omitted", "by": "request", "note": "--skip plugin-data"}
-        else:  # pragma: no cover — a component in the phase taken is always captured
+        else:  # pragma: no cover — every other component is always taken or found absent
             raise BackupError(f"component {name!r} was neither captured nor declared left out")
     return out
 
@@ -1541,25 +711,19 @@ def build_manifest(
     *,
     plan: Plan,
     source: Source,
-    facts: DatabaseFacts | None,
-    files: FilesCapture | None,
+    facts: DatabaseFacts,
     members: Mapping[str, list[str]],
+    none_exists: Mapping[str, str],
     started_at: str,
-    store: FileStoreCopy | None = None,
-    services_stopped_at: str | None,
+    services_stopped_at: str,
     environ: Mapping[str, str],
     argv: Sequence[str],
 ) -> dict[str, Any]:
-    """MANIFEST.json: acquisition, instance and contents. Facts that cannot be read are null, and
-    ``instance.unknown`` says why for each.
-
-    TAP-IMPLEMENTS: req-tap-backup-manifest@be664d6f0b95/911d7606f34d (derivation) —
-        the one place MANIFEST.json is built.
-    """
+    """MANIFEST.json: the form, acquisition, instance and contents. Facts that cannot be read are null,
+    and ``instance.unknown`` says why for each."""
     unknown: dict[str, str] = {}
     commit = (environ.get("TAP_BACKUP_HOST_COMMIT") or "").strip() or None
-    dirty_flag = (environ.get("TAP_BACKUP_HOST_DIRTY") or "").strip()
-    dirty = {"true": True, "false": False}.get(dirty_flag)
+    dirty = {"true": True, "false": False}.get((environ.get("TAP_BACKUP_HOST_DIRTY") or "").strip())
     images = {
         "web": (environ.get("TAP_BACKUP_IMAGE_WEB") or "").strip() or None,
         "db": (environ.get("TAP_BACKUP_IMAGE_DB") or "").strip() or None,
@@ -1570,53 +734,30 @@ def build_manifest(
         unknown["tap_dirty"] = "no git checkout is readable here; scripts/tap-backup records it from the host"
     for role, digest in images.items():
         if digest is None:
-            unknown[f"images.{role}"] = "a container cannot read its image digest; scripts/tap-backup records it"
-    unknown["plugins"] = "the plugin inventory arrives in a later phase-2 PR of the Build Order"
-    files_read = plan.only == FILES_PHASE and facts is not None
-    if facts is None:
-        for name in ("postgres", "extensions", "migrations", "tables", "keystones"):
-            unknown[name] = "--only files with --skip file-store: the database was not read"
-    consistency = {
-        DB_PHASE: "the database is one MVCC snapshot; this archive holds no file components",
-        FILES_PHASE: "this archive holds no database; each file component was read once, at capture time",
-    }.get(plan.only, "the database is one MVCC snapshot; file components were captured after it")
+            unknown[f"images.{role}"] = "a container cannot read its image id; scripts/tap-backup records it"
     version = tap_version()
     if version is None:
         unknown["tap_version"] = "no installed metadata and no pyproject.toml"
     return {
         "schema": MANIFEST_SCHEMA_ID,
+        "form": plan.form,
+        "encrypted": plan.encrypt,
         "acquisition": {
             "reason": plan.reason,
             "operator": operator(environ),
             "host": socket.gethostname(),
             "tool": {"name": "tap.backup", "tap_version": version, "tap_commit": commit},
-            "mode": plan.mode,
             "services_stopped_at": services_stopped_at,
-            "services_stopped_by": "scripts/tap-backup" if services_stopped_at else None,
-            "declarations": {
-                "secret_key": plan.secret_key,
-                "secrets": plan.secrets,
-                "password_given": plan.password_source is not None,
-                "only": plan.only,
-                "skip": list(plan.skips),
-                "exclude_history": plan.exclude_history,
-                "exclude_transient": plan.exclude_transient,
-            },
+            "services_stopped_by": "scripts/tap-backup",
             "started_at": started_at,
-            "db_snapshot_at": facts.snapshot_at if facts and not files_read else None,
-            "facts_read_at": facts.snapshot_at if facts and files_read else None,
+            "db_snapshot_at": facts.snapshot_at,
             "finished_at": now(),
             "command_line": list(argv),
-            "consistency": consistency,
+            "consistency": "every service but the database was stopped for the whole capture",
             "leak_gate": (
-                "every member but the database dump and SHA256SUMS (the other members' hashes)"
-                + (
-                    ", and but the file store's objects, whose names alone were checked (scanned: names-only),"
-                    if store is not None and not store.none_exists
-                    else ""
-                )
-                + " passed the repository's credential-pattern scanner, the secret-store file-name check and the "
-                "envelope-shape check; the scanner knows credential shapes, not every secret"
+                "the boot profile, the environment member, the dump's table of contents and this manifest passed "
+                "the repository's credential-pattern scanner, the secret-store file-name check and the "
+                "envelope-shape check; the volumes, the dump and the with-secrets members are taken as they are"
             ),
         },
         "instance": {
@@ -1627,26 +768,14 @@ def build_manifest(
             "tap_commit": commit,
             "tap_dirty": dirty,
             "images": images,
-            "postgres": (
-                {"server": facts.server_version, "pg_dump": None if files_read else facts.client_version}
-                if facts
-                else None
-            ),
-            "extensions": facts.extensions if facts else None,
-            "migrations": facts.migrations if facts else None,
-            "tables": facts.tables if facts else None,
-            "plugins": None,
-            "keystones": facts.keystones if facts else None,
-            "installation": files.installation if files else None,
-            "secrets": files.secrets if files else None,
+            "postgres": {"server": facts.server_version, "pg_dump": facts.client_version},
+            "extensions": facts.extensions,
+            "migrations": facts.migrations,
+            "tables": facts.tables,
+            "keystones": facts.keystones,
             "unknown": unknown,
         },
-        "contents": contents(
-            plan,
-            members,
-            (files.none_exists if files else frozenset()) | ({FILE_STORE} if store and store.none_exists else set()),
-            store,
-        ),
+        "contents": contents(plan.form, members, none_exists),
     }
 
 
@@ -1696,7 +825,7 @@ def sha256_file(path: Path) -> str:
 def sums_text(staging: Path, names: Sequence[str]) -> str:
     """``SHA256SUMS`` in ``sha256sum`` format: every member but itself, ``MANIFEST.json`` included.
 
-    TAP-IMPLEMENTS: req-tap-backup-integrity@01a65705527c/90aa874699e1 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-integrity@3a4cf3e22214/90aa874699e1 (derivation) —
         the member hashes, whose SHA-256 is the archive digest.
     """
     return "".join(f"{sha256_file(staging / name)}  {name}\n" for name in sorted(names))
@@ -1709,12 +838,22 @@ def _write_private(path: Path, data: bytes) -> None:
         handle.write(data)
 
 
-def pack(staging: Path, names: Sequence[str], target: Path) -> None:
-    """A POSIX tar of the members, ``MANIFEST.json`` first and ``SHA256SUMS`` second, through zstd."""
+def pack(staging: Path, names: Sequence[str], target: Path, *, passphrase: bytes | None = None) -> None:
+    """A POSIX tar of the members, ``MANIFEST.json`` first and ``SHA256SUMS`` second, through zstd, and
+    with a passphrase sealed as it is written (``tap.backup_crypto``): the archive is never on disk in
+    the clear.
+
+    TAP-IMPLEMENTS: req-tap-backup-encryption@3afda9b72d23/49d4e7e23876 (derivation) —
+        tar, then zstd, then the sealed stream, in one pass.
+    """
     order = [MANIFEST, SUMS, *sorted(n for n in names if n not in (MANIFEST, SUMS))]
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as raw, zstd.ZstdFile(raw, "w") as compressed:
-        with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as tar:
+    with os.fdopen(fd, "wb") as raw:
+        sink: Any = raw if passphrase is None else backup_crypto.SealingWriter(raw, passphrase)
+        with (
+            zstd.ZstdFile(sink, "w") as compressed,
+            tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as tar,
+        ):
             for name in order:
                 path = staging / name
                 info = tarfile.TarInfo(name)
@@ -1725,6 +864,8 @@ def pack(staging: Path, names: Sequence[str], target: Path) -> None:
                 info.uname = info.gname = ""
                 with path.open("rb") as handle:
                     tar.addfile(info, handle)
+        if passphrase is not None:
+            sink.close()  # the last chunk: until it is written, no reader accepts the stream
 
 
 @dataclass
@@ -1733,6 +874,7 @@ class Output:
 
     directory: Path
     name: str
+    sealed: bool = False
 
     @property
     def staging(self) -> Path:
@@ -1740,11 +882,11 @@ class Output:
 
     @property
     def archive(self) -> Path:
-        return self.directory / f"{self.name}{ARCHIVE_SUFFIX}"
+        return self.directory / f"{self.name}{ARCHIVE_SUFFIX}{SEALED_SUFFIX if self.sealed else ''}"
 
     @property
     def sidecar(self) -> Path:
-        return self.directory / f"{self.name}{ARCHIVE_SUFFIX}.digest"
+        return self.archive.with_name(self.archive.name + ".digest")
 
     def partial(self, path: Path) -> Path:
         return path.with_name(path.name + ".partial")
@@ -1768,7 +910,7 @@ def prepare_output(directory: Path) -> list[str]:
         lines = marker.read_text(encoding="utf-8").splitlines() if marker.is_file() else []
         if not (_NAME.match(name) and lines and lines[0] == name):
             continue
-        out = Output(directory, name)
+        out = Output(directory, name, sealed=SEALED_LINE in lines[1:])
         # Written before the new sidecar's rename: from then on a sidecar under the final name is the
         # new one, and before it never is. Durable across a SIGKILL, unlike anything in memory.
         sidecar_published = PHASE_SIDECAR in lines[1:]
@@ -1816,8 +958,10 @@ def _withdraw_phase(staging: Path, name: str) -> None:
     """
     if not staging.is_dir():
         return
+    marker = staging / STAGING_MARKER
+    kept = [line for line in marker.read_text(encoding="utf-8").splitlines()[1:] if line != PHASE_SIDECAR]
     fresh = staging / (STAGING_MARKER + ".new")
-    fresh.write_text(name + "\n", encoding="utf-8")
+    fresh.write_text("".join(f"{line}\n" for line in [name, *kept]), encoding="utf-8")
     fresh.replace(staging / STAGING_MARKER)
 
 
@@ -1864,16 +1008,19 @@ def create(
     environ: Mapping[str, str],
     argv: Sequence[str],
     *,
+    passphrase: bytes | None,
     fail_at: str | None = None,
     print_: Callable[[str], None] = print,
 ) -> Path:
     """Take the archive the plan describes and return its path. Leaves nothing behind on failure.
 
-    TAP-IMPLEMENTS: req-tap-backup-output@bc586e65972a/61ca0ffdbdb6 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-output@21140d16dec6/61972fb72596 (derivation) —
         staging inside the output directory, packing and publishing, and the clean-up on failure.
     """
+    if plan.encrypt != (passphrase is not None):
+        raise Refused("--encrypt needs a passphrase, and --no-encrypt takes none")
     started_at = now()
-    services_stopped_at = check_maintenance(plan, environ)
+    services_stopped_at = check_services_stopped(environ)
     check_environment(environ)
     source = resolve_source(environ)
     env_text = environment_member(environ)
@@ -1882,24 +1029,13 @@ def create(
     profiles = [(member, path.read_bytes()) for member, path in boot_profiles(source.profile_id)]
     for member, body in profiles:
         leak_gate("boot-profile", member, body)
-    files = capture_files(plan, environ, source) if plan.only == FILES_PHASE else None
-
+    volumes = volume_sources(plan, environ, source.profile_id)
     stamp = _stamp()
     with output_lock(plan.output):
         return _create_locked(
-            plan,
-            environ,
-            argv,
-            source,
-            env_text,
-            profiles,
-            files,
-            started_at,
-            stamp,
-            services_stopped_at,
-            fail_at,
-            print_,
-        )
+            plan, environ, argv, source, env_text, profiles, volumes, passphrase,
+            started_at, stamp, services_stopped_at, fail_at, print_,
+        )  # fmt: skip
 
 
 @contextlib.contextmanager
@@ -1932,57 +1068,43 @@ def _create_locked(
     source: Source,
     env_text: str,
     profiles: list[tuple[str, bytes]],
-    files: FilesCapture | None,
+    volumes: list[VolumeSource],
+    passphrase: bytes | None,
     started_at: str,
     stamp: str,
-    services_stopped_at: str | None,
+    services_stopped_at: str,
     fail_at: str | None,
     print_: Callable[[str], None],
 ) -> Path:
     """``create``'s writing half, under the output directory's lock."""
     for line in prepare_output(plan.output):
         print_(line)
-    out = Output(plan.output, f"tap-backup-{source.grid_id}-{stamp}")
+    out = Output(plan.output, f"tap-backup-{source.grid_id}-{stamp}-{plan.form}", sealed=plan.encrypt)
     if not plan.replace and (out.archive.exists() or out.sidecar.exists()):
         raise Refused(f"{out.archive.name} already exists in {plan.output}; pass --replace to replace it")
     out.staging.mkdir(mode=0o700)
     try:
-        (out.staging / STAGING_MARKER).write_text(out.name + "\n", encoding="utf-8")
+        marker = out.name + "\n" + (SEALED_LINE + "\n" if plan.encrypt else "")
+        (out.staging / STAGING_MARKER).write_text(marker, encoding="utf-8")
         members: dict[str, list[str]] = {}
+        none_exists: dict[str, str] = {}
         names: list[str] = []
-        facts = None
-        if plan.only == FILES_PHASE and FILE_STORE not in plan.skips:
-            # One read, no dump: the file store is checked against the files the database refers to.
-            facts = read_database(source.url)
-        if plan.only == DB_PHASE:
-            # The database first: a pg_dump client older than the server is refused before any member exists.
-            (out.staging / "db").mkdir(mode=0o700)
-            facts = capture_database(
-                source.url,
-                out.staging / DUMP,
-                exclude_history=plan.exclude_history,
-                exclude_transient=plan.exclude_transient,
-                before_dump=lambda: _step(fail_at, "dump"),
-            )
-            os.chmod(out.staging / DUMP, 0o600)
-            leak_gate("db", TOC, facts.toc.encode("utf-8"))
-            _write_private(out.staging / TOC, facts.toc.encode("utf-8"))
-            names += [DUMP, TOC]
-            members["db"] = [DUMP, TOC]
-            if not plan.exclude_history:
-                members["db-history-data"] = [DUMP]
-            if not plan.exclude_transient:
-                members["db-transient-data"] = [DUMP]
-        store = None
-        if plan.only == FILES_PHASE and FILE_STORE not in plan.skips:
-            # After the database read, so every object it refers to is already in the store.
-            assert facts is not None  # nosec B101 — read just above under the same condition
-            store = copy_file_store(files_root.resolve(environ), out.staging / FILES_DIR, facts.file_refs)
-            names += store.members
-        for component, member, body in files.members if files else []:
-            _write_private(out.staging / member, body)
-            names.append(member)
-            members.setdefault(component, []).append(member)
+        # The database first: a pg_dump client older than the server is refused before any member exists.
+        (out.staging / "db").mkdir(mode=0o700)
+        facts = capture_database(source.url, out.staging / DUMP, before_dump=lambda: _step(fail_at, "dump"))
+        os.chmod(out.staging / DUMP, 0o600)
+        leak_gate("db", TOC, facts.toc.encode("utf-8"))
+        _write_private(out.staging / TOC, facts.toc.encode("utf-8"))
+        names += [DUMP, TOC]
+        members["db"] = [DUMP, TOC]
+        for volume in volumes:
+            if volume.root is None:
+                none_exists[volume.component] = volume.none_note
+                continue
+            (out.staging / volume.member).parent.mkdir(mode=0o700, exist_ok=True)
+            tar_tree(volume.root, out.staging / volume.member, volume.component)
+            names.append(volume.member)
+            members[volume.component] = [volume.member]
         for member, body in profiles:
             _write_private(out.staging / member, body)
             names.append(member)
@@ -1990,31 +1112,33 @@ def _create_locked(
         _write_private(out.staging / ENV_FILE, env_text.encode("utf-8"))
         names.append(ENV_FILE)
         members["environment"] = [ENV_FILE]
+        if plan.secrets == "include":
+            _write_private(out.staging / SECRET_ENV_FILE, secret_environment_member(environ).encode("utf-8"))
+            names.append(SECRET_ENV_FILE)
+            members["secret-environment"] = [SECRET_ENV_FILE]
 
         manifest = build_manifest(
             plan=plan,
             source=source,
             facts=facts,
-            files=files,
             members=members,
+            none_exists=none_exists,
             started_at=started_at,
             services_stopped_at=services_stopped_at,
             environ=environ,
             argv=argv,
-            store=store,
         )
         validate_manifest(manifest)
         manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
         leak_gate("manifest", MANIFEST, manifest_bytes)
         _write_private(out.staging / MANIFEST, manifest_bytes)
         names.append(MANIFEST)
-        refuse_role_passwords(out.staging, names, files.role_passwords if files else ())
         sums = sums_text(out.staging, names)
         _write_private(out.staging / SUMS, sums.encode("utf-8"))
         digest = hashlib.sha256(sums.encode("utf-8")).hexdigest()
 
         _step(fail_at, "pack")
-        pack(out.staging, names, out.partial(out.archive))
+        pack(out.staging, names, out.partial(out.archive), passphrase=passphrase)
         digest_doc = json.dumps({"schema": DIGEST_SCHEMA_ID, "archive_digest": digest}, indent=2) + "\n"
         publish(out, replace=plan.replace, digest_doc=digest_doc.encode("utf-8"), fail_at=fail_at)
     except BaseException:
@@ -2024,6 +1148,7 @@ def _create_locked(
         raise
     shutil.rmtree(out.staging)
     print_(f"archive: {out.archive}")
+    print_(f"form: {plan.form}; {'encrypted' if plan.encrypt else 'not encrypted'}")
     print_("archive digest (keep it apart from the archive; verify --expected-digest checks against it):")
     print_(digest)
     return out.archive
@@ -2034,46 +1159,18 @@ def _create_locked(
 # =============================================================================
 
 #: Every path an archive may hold (spec § Archive Layout). Anything else is refused by name.
-LAYOUT: Final = tuple(
-    re.compile(pattern)
-    for pattern in (
-        r"MANIFEST\.json",
-        r"SHA256SUMS",
-        r"db/(tap\.dump|toc\.txt)",
-        r"files/.+",
-        r"plugin-data/[^/]+/state(/.+)?",
-        r"installation/(identity\.json|secret_key)",
-        r"installation/secrets/.+",
-        r"boot/profile\.boot\.json",
-        r"boot/derived/[^/]+\.boot\.json",
-        r"boot/runs/[^/]+\.boot-record\.json",
-        r"env/(tap|secrets)\.env",
-        r"plugins/inventory\.json",
-        r"plugins/(source|installed)/[^/]+\.tar",
-        r"plugins/wheels/[^/]+\.whl",
-        r"plugins/forensics/[^/]+/.+",
-        r"secrets/inventory\.json",
-        r"secrets/envelopes/.+",
-        r"logs/.+",
-    )
-)
-_LAYOUT_DIRS: Final = frozenset(
-    {"db", "files", "plugin-data", "installation", "installation/secrets", "boot", "boot/derived", "boot/runs",
-     "env", "plugins", "plugins/source", "plugins/installed", "plugins/wheels", "plugins/forensics", "secrets",
-     "secrets/envelopes", "logs"}
+LAYOUT: Final = frozenset(
+    {MANIFEST, SUMS, DUMP, TOC, PROFILE, ENV_FILE, SECRET_ENV_FILE, FILES_TAR, PLUGIN_DATA_TAR, INSTALLATION_TAR,
+     SECRETS_ROOT_TAR}
 )  # fmt: skip
+_LAYOUT_DIRS: Final = frozenset({"db", "boot", "boot/derived", "env", "volumes", "secrets"})
+_DERIVED_PROFILE: Final = re.compile(r"boot/derived/[^/]+\.boot\.json")
 
 
 def _in_layout(name: str, is_dir: bool) -> bool:
-    if any(pattern.fullmatch(name) for pattern in LAYOUT):
-        return True
-    if not is_dir:
-        return False
-    return name in _LAYOUT_DIRS or any(
-        name.startswith(prefix)
-        for prefix in ("files/", "plugin-data/", "installation/secrets/", "plugins/forensics/", "secrets/envelopes/",
-                       "logs/")
-    )  # fmt: skip
+    if is_dir:
+        return name in _LAYOUT_DIRS
+    return name in LAYOUT or _DERIVED_PROFILE.fullmatch(name) is not None
 
 
 def check_member(info: tarfile.TarInfo, seen: set[str]) -> str:
@@ -2097,10 +1194,15 @@ def check_member(info: tarfile.TarInfo, seen: set[str]) -> str:
 
 
 @contextlib.contextmanager
-def open_archive(archive: Path) -> Iterator[IO[bytes]]:
-    """The archive's tar stream: zstd-decompressed. An encrypted archive is phase 4."""
-    if archive.name.endswith(".tapenc"):
-        raise phase_refusal("an encrypted archive", 4, "archive encryption")
+def open_archive(archive: Path, keys: backup_crypto.KeyCache | None = None) -> Iterator[IO[bytes]]:
+    """The archive's tar stream: opened (every chunk authenticated before it is read) when ``keys`` is
+    given, then zstd-decompressed."""
+    if keys is not None:
+        with archive.open("rb") as raw:  # NOSONAR (S8707) — operator-named archive; read through the checked reader
+            opened: Any = backup_crypto.OpeningReader(raw, keys, archive.name)
+            with zstd.ZstdFile(opened, "r") as stream:
+                yield stream  # type: ignore[misc]  # ZstdFile is a binary stream; typeshed does not say IO[bytes]
+        return
     # NOSONAR (S8707) — reading the archive the operator names is this command's job, and it crosses no
     # privilege boundary (the operator can read the file already). What it holds reaches the disk only
     # through check_member and the resolved-inside-staging check in extract_checked.
@@ -2108,23 +1210,25 @@ def open_archive(archive: Path) -> Iterator[IO[bytes]]:
         yield stream  # type: ignore[misc]  # ZstdFile is a binary stream; typeshed does not say IO[bytes]
 
 
-def extract_checked(archive: Path, staging: Path) -> list[str]:
+def extract_checked(archive: Path, staging: Path, keys: backup_crypto.KeyCache | None = None) -> list[str]:
     """Check every member, then extract the regular files into ``staging`` (``0700``, fresh).
 
     Nothing is written until every member has passed (`req-tap-backup-safe-read`); every extracted path
     is resolved and must lie inside ``staging``. ``tarfile.extractall`` is never used.
 
-    TAP-IMPLEMENTS: req-tap-backup-safe-read@7d375804abe8/ccb908aacaa4 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-safe-read@d3ec16e9abfa/64a189c04e88 (derivation) —
         the one checked reader every archive read goes through.
     """
     seen: set[str] = set()
     files: list[str] = []
     try:
-        with open_archive(archive) as stream, tarfile.open(fileobj=stream, mode="r|") as tar:
+        with open_archive(archive, keys) as stream, tarfile.open(fileobj=stream, mode="r|") as tar:
             for info in tar:
                 name = check_member(info, seen)
                 if info.isreg():
                     files.append(name)
+    except backup_crypto.EncryptionError as exc:
+        raise BackupError(str(exc)) from None
     except (tarfile.TarError, zstd.ZstdError, EOFError) as exc:
         raise BackupError(f"{archive.name} is not a readable archive: {type(exc).__name__}: {exc}") from None
     root = staging.resolve()
@@ -2132,7 +1236,7 @@ def extract_checked(archive: Path, staging: Path) -> list[str]:
     # is extracted is exactly what passed, even if the file changed between the passes.
     again: set[str] = set()
     extracted: list[str] = []
-    with open_archive(archive) as stream, tarfile.open(fileobj=stream, mode="r|") as tar:
+    with open_archive(archive, keys) as stream, tarfile.open(fileobj=stream, mode="r|") as tar:
         for info in tar:
             name = check_member(info, again)
             if not info.isreg():
@@ -2155,18 +1259,6 @@ def extract_checked(archive: Path, staging: Path) -> list[str]:
     return files
 
 
-#: Components every archive carries (`req-tap-backup-forensic-default-4`), and the files a component
-#: must hold when it is included, whatever its manifest entry lists.
-CORE_REQUIRED: Final = ("boot-profile", "environment")
-REQUIRED_MEMBERS: Final[dict[str, tuple[str, ...]]] = {
-    "db": (DUMP, TOC),
-    "installation": (IDENTITY_MEMBER,),
-    "secrets-inventory": (SECRETS_INVENTORY,),
-    "boot-profile": (PROFILE,),
-    "environment": (ENV_FILE,),
-}
-
-
 def parse_sums(text: str) -> dict[str, str]:
     sums: dict[str, str] = {}
     for lineno, line in enumerate(text.splitlines(), start=1):
@@ -2179,83 +1271,392 @@ def parse_sums(text: str) -> dict[str, str]:
     return sums
 
 
+#: The files a component must hold when it is included, whatever its manifest entry lists.
+REQUIRED_MEMBERS: Final[dict[str, tuple[str, ...]]] = {
+    "db": (DUMP, TOC),
+    "file-store": (FILES_TAR,),
+    "plugin-data": (PLUGIN_DATA_TAR,),
+    "boot-profile": (PROFILE,),
+    "environment": (ENV_FILE,),
+    "installation": (INSTALLATION_TAR,),
+    "secrets-root": (SECRETS_ROOT_TAR,),
+    "secret-environment": (SECRET_ENV_FILE,),
+}
+#: Components every archive carries.
+CORE_REQUIRED: Final = ("db", "boot-profile", "environment")
+#: The members that are trees, each restored into its root.
+TREES: Final = (FILES_TAR, PLUGIN_DATA_TAR, INSTALLATION_TAR, SECRETS_ROOT_TAR)
+
+
+def check_tree(path: Path, member: str) -> int:
+    """Every entry of a volume tar passes the standard library's ``data`` extraction filter, so its
+    restore cannot fail part-way on an entry the filter refuses (an absolute or escaping link, a device).
+    Returns the number of entries."""
+    count = 0
+    where = path.parent / ".tap-tree-check"  # a destination name for the filter; nothing is written there
+    try:
+        with tarfile.open(path, mode="r:") as tar:
+            for info in tar:
+                tarfile.data_filter(info, str(where))
+                count += 1
+    except tarfile.FilterError as exc:
+        raise BackupError(f"member {member!r}: an entry cannot be restored safely: {exc}") from None
+    except (tarfile.TarError, EOFError) as exc:
+        raise BackupError(f"member {member!r} is not a readable tar: {type(exc).__name__}") from None
+    return count
+
+
 @dataclass
 class VerifyReport:
     archive_digest: str
     anchored: bool
-    database_included: bool
+    form: str
+    encrypted: bool
     members: int
 
 
-def verify(archive: Path, *, expected_digest: str | None, staging_parent: Path | None = None) -> VerifyReport:
-    """Check an archive: exact member hashes, the manifest against its schema and its members, and the
-    dump's table of contents; with ``expected_digest``, the archive digest against the trust anchor."""
+def _check_archive(
+    archive: Path, staging: Path, *, keys: backup_crypto.KeyCache | None, expected_digest: str | None
+) -> tuple[VerifyReport, dict[str, Any]]:
+    """Extract ``archive`` into ``staging`` through the checked reader and check all of it: exact member
+    hashes, the manifest against its schema, its form and its members, the dump's table of contents and
+    every volume tar. Returns the report and the manifest.
+
+    TAP-IMPLEMENTS: req-tap-backup-verify@6101e27a28c4/36b59edf97d3 (derivation) —
+        the one check verify and restore both run.
+    """
+    sealed = backup_crypto.is_sealed(archive)
+    if sealed and keys is None:
+        raise Refused(f"{archive.name} is encrypted: give its passphrase")
+    files = extract_checked(archive, staging, keys if sealed else None)
+    if SUMS not in files:
+        raise BackupError("the archive has no SHA256SUMS")
+    sums_bytes = (staging / SUMS).read_bytes()
+    digest = hashlib.sha256(sums_bytes).hexdigest()
+    sums = parse_sums(sums_bytes.decode("utf-8"))
+    present = set(files) - {SUMS}
+    missing = sorted(set(sums) - present)
+    if missing:
+        raise BackupError(f"member {missing[0]!r} is listed in SHA256SUMS but missing from the archive")
+    unlisted = sorted(present - set(sums))
+    if unlisted:
+        raise BackupError(f"member {unlisted[0]!r} is in the archive but not listed in SHA256SUMS")
+    for name in sorted(present):
+        if sha256_file(staging / name) != sums[name]:
+            raise BackupError(f"member {name!r} does not match its hash in SHA256SUMS")
+    if expected_digest is not None and digest != expected_digest.strip().lower():
+        raise BackupError(
+            "the archive digest does not match the expected digest: the archive is not the one that was taken"
+        )
+    try:
+        manifest = json.loads((staging / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise BackupError(f"MANIFEST.json is unreadable: {type(exc).__name__}") from None
+    if not isinstance(manifest, dict) or manifest.get("schema") != MANIFEST_SCHEMA_ID:
+        # An archive from before 0.10 (tap.backup-manifest/1) is refused by name: 0.10 starts a fresh
+        # grid, and no archive crosses versions (owner ruling, 2026-12-29).
+        schema = manifest.get("schema") if isinstance(manifest, dict) else None
+        version = (manifest.get("instance") or {}).get("tap_version") if isinstance(manifest, dict) else None
+        raise Refused(
+            f"this archive's manifest is {schema or 'unnamed'} (TAP {version or 'version unrecorded'}); this TAP "
+            f"reads {MANIFEST_SCHEMA_ID}, written from 0.10 on. An archive from before 0.10 is not restored: "
+            "there is no restore across versions"
+        )
+    validate_manifest(manifest)
+    if manifest["encrypted"] != sealed:
+        raise BackupError(
+            f"the manifest says the archive is {'' if manifest['encrypted'] else 'not '}encrypted, and it is "
+            f"{'' if sealed else 'not'}"
+        )
+    contents_ = manifest["contents"]
+    for component in CORE_REQUIRED:
+        if contents_[component]["state"] != "included":
+            raise BackupError(f"component {component!r} is not included; every archive must carry it")
+    if manifest["form"] == FORMS["exclude"]:
+        carried = [name for name in SECRET_COMPONENTS if contents_[name]["state"] == "included"]
+        if carried:
+            raise BackupError(f"a no-secrets archive includes {', '.join(carried)}")
+    for component, required in REQUIRED_MEMBERS.items():
+        entry = contents_[component]
+        included = entry["state"] == "included"
+        for member in required:
+            listed = included and member in entry["members"]
+            if included and (member not in present or not listed):
+                raise BackupError(f"component {component!r} is included but lacks {member!r}")
+            if member in present and not listed:  # each file belongs to its own component, never another
+                raise BackupError(
+                    f"member {member!r} is in the archive, but component {component!r} does not include it"
+                )
+    described = {MANIFEST, SUMS}
+    for component, entry in contents_.items():
+        if entry["state"] == "included":
+            for member in entry["members"]:
+                if member not in present:
+                    raise BackupError(f"component {component!r} is included but its member {member!r} is missing")
+            described.update(entry["members"])
+    stray = sorted(present - described)
+    if stray:
+        raise BackupError(f"member {stray[0]!r} is in the archive, but no component the manifest includes names it")
+    try:
+        pgdump.table_of_contents(staging / DUMP)
+    except pgdump.DumpError as exc:
+        raise BackupError(str(exc)) from None
+    for member in TREES:
+        if member in present:
+            check_tree(staging / member, member)
+    report = VerifyReport(digest, expected_digest is not None, manifest["form"], sealed, len(files))
+    return report, manifest
+
+
+def verify(
+    archive: Path,
+    *,
+    expected_digest: str | None,
+    keys: backup_crypto.KeyCache | None = None,
+    extract_to: Path | None = None,
+    staging_parent: Path | None = None,
+) -> VerifyReport:
+    """Check an archive (:func:`_check_archive`); with ``extract_to``, keep what was checked there.
+
+    ``extract_to`` must not exist: it is created ``0700`` and holds every member as checked, in the
+    clear, for an operator setting up a host from the archive (its ``env/`` and ``boot/`` members). It is
+    the operator's to remove; nothing else is ever written in the clear outside a staging directory.
+    """
     if not archive.is_file():
         raise BackupError(f"{archive} is not a file")
-    parent = staging_parent or archive.resolve().parent
-    # mkdtemp creates the directory 0700 (owner only), as the checked reader requires.
-    staging = Path(tempfile.mkdtemp(prefix=".tap-backup-verify-", dir=parent))
+    if extract_to is not None:
+        if extract_to.exists() or extract_to.is_symlink():
+            raise Refused(f"--extract {extract_to} already exists; name a directory that does not")
+        extract_to.mkdir(mode=0o700, parents=False)
+        staging = extract_to
+    else:
+        parent = staging_parent or archive.resolve().parent
+        # mkdtemp creates the directory 0700 (owner only), as the checked reader requires.
+        staging = Path(tempfile.mkdtemp(prefix=".tap-backup-verify-", dir=parent))
     try:
-        files = extract_checked(archive, staging)
-        if SUMS not in files:
-            raise BackupError("the archive has no SHA256SUMS")
-        sums_bytes = (staging / SUMS).read_bytes()
-        digest = hashlib.sha256(sums_bytes).hexdigest()
-        sums = parse_sums(sums_bytes.decode("utf-8"))
-        present = set(files) - {SUMS}
-        missing = sorted(set(sums) - present)
-        if missing:
-            raise BackupError(f"member {missing[0]!r} is listed in SHA256SUMS but missing from the archive")
-        unlisted = sorted(present - set(sums))
-        if unlisted:
-            raise BackupError(f"member {unlisted[0]!r} is in the archive but not listed in SHA256SUMS")
-        for name in sorted(present):
-            if sha256_file(staging / name) != sums[name]:
-                raise BackupError(f"member {name!r} does not match its hash in SHA256SUMS")
-        if expected_digest is not None and digest != expected_digest.strip().lower():
-            raise BackupError(
-                "the archive digest does not match the expected digest: the archive is not the one that was taken"
-            )
+        report, _manifest = _check_archive(archive, staging, keys=keys, expected_digest=expected_digest)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    if extract_to is None:
+        shutil.rmtree(staging, ignore_errors=True)
+    return report
+
+
+# =============================================================================
+# Restore (req-tap-backup-restore)
+# =============================================================================
+
+
+def _is_empty(root: Path) -> bool:
+    return not [name for name in os.listdir(root) if name != LOST_AND_FOUND]
+
+
+def _empty_root(component: str, root: Path | None, variable: str) -> Path:
+    """The target root a component restores into: configured, a directory, and empty."""
+    if root is None:
+        raise Refused(f"the archive includes {component}, but {variable} is not set here: there is nowhere to put it")
+    if root.is_symlink() or not root.is_dir():
+        raise Refused(f"{component}: {root} is not a directory")
+    if not _is_empty(root):
+        raise Refused(
+            f"{component}: {root} is not empty. Restore writes only into an empty target; remove the volume "
+            f"and create it again ({SPEC} § Restore)"
+        )
+    return root
+
+
+def _connect_target(url: str, passwords: Sequence[str], dbname: str | None = None) -> tuple[Any, str]:
+    """A connection to the target database with the first password that works, and that URL.
+
+    The same order the initializer tries (``tap.initialize.connect``): the stored owner password, then
+    the deploy config's bootstrap one. The URL is kept only to hand ``pg_restore`` its connection.
+    """
+    import psycopg
+
+    from tap import initialize
+
+    target = initialize.Target(url)
+    last: Exception | None = None
+    for password in dict.fromkeys(p for p in passwords if p):
+        candidate = target.with_password(password, dbname)
         try:
-            manifest = json.loads((staging / MANIFEST).read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise BackupError(f"MANIFEST.json is unreadable: {type(exc).__name__}") from None
-        validate_manifest(manifest)
-        for component in CORE_REQUIRED:
-            if manifest["contents"][component]["state"] != "included":
-                raise BackupError(f"component {component!r} is not included; every archive must carry it")
-        for component, members in REQUIRED_MEMBERS.items():
-            entry = manifest["contents"][component]
-            included = entry["state"] == "included"
-            for member in members:
-                listed = included and member in entry["members"]
-                if included and (member not in present or not listed):
-                    raise BackupError(f"component {component!r} is included but lacks {member!r}")
-                if member in present and not listed:  # each file belongs to its own component, never another
-                    raise BackupError(
-                        f"member {member!r} is in the archive, but component {component!r} does not include it"
+            return psycopg.connect(candidate, autocommit=True), candidate
+        except psycopg.OperationalError as exc:
+            last = exc
+    raise BackupError(f"cannot connect to the target database: {_first_line(last) if last else 'no password'}")
+
+
+@dataclass(frozen=True)
+class RestoreTarget:
+    """Where each part of the archive goes on this host, decided and checked before anything is written."""
+
+    trees: tuple[tuple[str, Path], ...]
+    #: The installation volume whose identity the restored database is stamped with, or None when the
+    #: boot record keeps nothing there.
+    installation: Path | None
+    secrets_staging: Path | None
+
+
+def plan_restore(
+    manifest: Mapping[str, Any],
+    staging: Path,
+    secrets: str,
+    secrets_staging: Path | None,
+    environ: Mapping[str, str],
+) -> tuple[RestoreTarget, list[str]]:
+    """Every check restore makes before it writes, each a refusal naming what it found
+    (`req-tap-backup-restore`). Returns where each part goes and the passwords to try for the database."""
+    from tap import initialize
+
+    contents_ = manifest["contents"]
+    instance = manifest["instance"]
+    if secrets == "install" and manifest["form"] != FORMS["include"]:
+        raise Refused("--secrets install needs a with-secrets archive, and this one is no-secrets; use --secrets keep")
+    # The same versions: the archive is restored onto the TAP version, the images and the boot profile it
+    # was taken with. There is no restore across versions (owner ruling, 2026-12-29).
+    here_version = tap_version()
+    if instance["tap_version"] != here_version:
+        raise Refused(
+            f"the archive was taken with TAP {instance['tap_version'] or 'of an unrecorded version'}, and this is "
+            f"TAP {here_version or 'of an unreadable version'}; there is no restore across versions"
+        )
+    for role in ("web", "db"):
+        archived = instance["images"][role]
+        here = (environ.get(f"TAP_BACKUP_IMAGE_{role.upper()}") or "").strip() or None
+        if archived is None or archived != here:
+            raise Refused(
+                f"the {role} image differs: the archive was taken on {archived or 'an unrecorded image'}, and this "
+                f"host runs {here or 'an image scripts/tap-backup did not record'}; restore needs the same versions"
+            )
+    profile_id = (environ.get("TAP_BOOT_PROFILE") or "core_dev").strip()
+    if profile_id != instance["boot_profile"]:
+        raise Refused(f"this host boots {profile_id!r}, and the archive was taken under {instance['boot_profile']!r}")
+    active = REPO_ROOT / "boot" / f"{profile_id}.boot.json"
+    if not active.is_file() or active.read_bytes() != (staging / PROFILE).read_bytes():
+        raise Refused(
+            f"{active} is not the boot profile the archive holds: put the archive's {PROFILE} in place "
+            "(verify --extract reads it out) and run restore again"
+        )
+
+    trees: list[tuple[str, Path]] = []
+    for component, member, root, variable in (
+        ("file-store", FILES_TAR, files_root.resolve(environ), files_root.ENV_VAR),
+        ("plugin-data", PLUGIN_DATA_TAR, plugin_data_root.resolve(environ), plugin_data_root.ENV_VAR),
+    ):
+        if contents_[component]["state"] == "included":
+            trees.append((member, _empty_root(component, root, variable)))
+
+    raw = (environ.get("TAP_INSTALLATION_DIR") or "").strip()
+    installation = Path(raw) if minted_secrets.is_installation_dir(raw) else None
+    passwords: list[str] = []
+    bootstrap = initialize.Target((environ.get("DATABASE_URL") or "").strip()).bootstrap_password
+    staged_secrets = None
+    if secrets == "install":
+        if contents_["installation"]["state"] == "included":
+            installation = _empty_root("installation", installation, "TAP_INSTALLATION_DIR")
+            trees.append((INSTALLATION_TAR, installation))
+        if contents_["secrets-root"]["state"] == "included":
+            root = secrets_root.resolve()
+            if root is not None and root.exists() and not _is_empty(root):
+                raise Refused(f"secrets-root: {root} is not empty; restore installs secrets only into an empty root")
+            if secrets_staging is None:
+                raise Refused(
+                    "the archive includes the secrets root: restore runs under scripts/tap-backup, which installs it"
+                )
+            if secrets_staging.exists() or secrets_staging.is_symlink():
+                raise Refused(
+                    f"{secrets_staging} already exists: a restore that did not finish left it. Remove it, and the "
+                    "target's volumes, and run restore again"
+                )
+            staged_secrets = secrets_staging
+            trees.append((SECRETS_ROOT_TAR, secrets_staging))
+        passwords = [bootstrap]
+    else:
+        # The target keeps its own secrets, so it must already be this grid's installation.
+        try:
+            host = resolve_source(environ)
+        except BackupError as exc:
+            raise Refused(f"--secrets keep needs this host's own identity, and it cannot be read: {exc}") from None
+        if host.grid_id != instance["grid_id"]:
+            raise Refused(
+                f"--secrets keep: this host is grid {host.grid_id}, and the archive is grid {instance['grid_id']}; "
+                "a grid is restored only onto its own installation, or onto a bare host with --secrets install"
+            )
+        stored = initialize.StateStore(installation).read() if installation is not None else None
+        passwords = [stored["owner_password"] if stored else "", bootstrap]
+    return RestoreTarget(tuple(trees), installation, staged_secrets), passwords
+
+
+def _extract_tree(tar_path: Path, root: Path) -> None:
+    """A volume tar into its root, through the standard library's ``data`` filter (checked already)."""
+    root.mkdir(mode=0o700, exist_ok=True)
+    with tarfile.open(tar_path, mode="r:") as tar:
+        tar.extractall(root, filter="data")  # nosec B202 — every entry passed data_filter in _check_archive
+
+
+def restore(
+    archive: Path,
+    *,
+    secrets: str,
+    keys: backup_crypto.KeyCache | None,
+    expected_digest: str | None,
+    secrets_staging: Path | None,
+    environ: Mapping[str, str],
+    print_: Callable[[str], None] = print,
+) -> None:
+    """Restore an archive onto this host, with every service but the database stopped (owner ruling Q415).
+
+    Checked first, then refused unless the target is empty (`req-tap-backup-restore`). The database is
+    loaded under the initializer's own lock, with its primitives: after ``pg_restore`` the owning role
+    takes the installation's password and the database its installation stamp, which ``pg_dump`` does
+    not carry, so the next start takes the initializer's Finish road. The secrets root is mounted
+    read-only here, so its contents go to ``secrets_staging``, and ``scripts/tap-backup`` moves them into
+    place.
+
+    TAP-IMPLEMENTS: req-tap-backup-restore@bfec882c9fde/8ab4f37c5c4d (derivation) —
+        the one restore: check, refuse unless empty, load under the initializer's lock, stamp.
+    """
+    from tap import initialize
+
+    check_services_stopped(environ)
+    if not archive.is_file():
+        raise BackupError(f"{archive} is not a file")
+    # In the archive's directory, 0700: the operator's chosen place, never /tmp. Removed on every exit.
+    staging = Path(tempfile.mkdtemp(prefix=".tap-backup-restore-", dir=archive.resolve().parent))
+    try:
+        report, manifest = _check_archive(archive, staging, keys=keys, expected_digest=expected_digest)
+        target, passwords = plan_restore(manifest, staging, secrets, secrets_staging, environ)
+        url = (environ.get("DATABASE_URL") or "").strip()
+        dbname = initialize.Target(url).dbname
+        maint, _ = _connect_target(url, passwords, initialize.MAINTENANCE_DB)
+        with maint, initialize.installation_lock(maint, dbname):
+            conn, working_url = _connect_target(url, passwords)
+            with conn:
+                relations, _tap_schema, _stamp_ = initialize.database_contents(conn)
+                if relations:
+                    raise Refused(
+                        f"the target database holds {relations} relation(s). Restore loads only into an empty "
+                        f"database; remove the database volume and start the database alone ({SPEC} § Restore)"
                     )
-        described = {MANIFEST, SUMS}
-        for entry in manifest["contents"].values():
-            if entry["state"] == "included":
-                described.update(entry["members"])
-        stray = sorted(present - described)
-        if stray:
-            raise BackupError(f"member {stray[0]!r} is in the archive, but no component the manifest includes names it")
-        for component, entry in manifest["contents"].items():
-            if entry["state"] == "included":
-                for member in entry["members"]:
-                    if member not in present:
-                        raise BackupError(f"component {component!r} is included but its member {member!r} is missing")
-        database = manifest["contents"].get("db", {}).get("state") == "included"
-        if database:
             try:
-                pgdump.table_of_contents(staging / DUMP)
+                pgdump.restore_custom(working_url, staging / DUMP)
             except pgdump.DumpError as exc:
                 raise BackupError(str(exc)) from None
-        return VerifyReport(digest, expected_digest is not None, database, len(files))
+            print_("database: loaded")
+            for member, root in target.trees:
+                _extract_tree(staging / member, root)
+                print_(f"{member}: restored into {root}")
+            identity = initialize.StateStore(target.installation).read() if target.installation else None
+            if identity is not None:
+                conn, _ = _connect_target(url, [identity["owner_password"], *passwords])
+                with conn:
+                    initialize.apply_owner_password(conn, initialize.Target(url).user, identity["owner_password"])
+                    initialize.apply_stamp(conn, dbname, identity["activation_id"], identity["grid_id"])
+                print_("installation: the database carries this installation's stamp and owner password")
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+    print_(f"restored: {archive.name} ({report.form}, grid {manifest['instance']['grid_id']})")
 
 
 # =============================================================================
@@ -2263,10 +1664,19 @@ def verify(archive: Path, *, expected_digest: str | None, staging_parent: Path |
 # =============================================================================
 
 
+def _keys_for(archive: Path, from_stdin: bool) -> backup_crypto.KeyCache | None:
+    """The passphrase an encrypted archive needs, read once; None for an unencrypted one."""
+    if archive.is_file() and backup_crypto.is_sealed(archive):
+        return backup_crypto.KeyCache(backup_crypto.read_passphrase(from_stdin=from_stdin, confirm=False))
+    if from_stdin:
+        raise Refused(f"--passphrase-stdin: {archive.name} is not encrypted")
+    return None
+
+
 def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = None) -> int:
     """Run one command and return its exit status: 0, ``EXIT_REFUSED`` or ``EXIT_FAILED``.
 
-    TAP-IMPLEMENTS: req-tap-backup-command@a801dade999a/0a6277d7fcef (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-command@13ee736f9bd6/bb4838b46371 (derivation) —
         the settings-free entry point: python -m tap.backup and manage.py backup both run it.
     """
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -2274,17 +1684,24 @@ def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = 
     try:
         args = build_parser().parse_args(argv)
         if args.command == "create":
-            create(plan_create(args, environ), environ, ["python -m tap.backup", *argv])
+            plan = plan_create(args, environ)
+            passphrase = (
+                backup_crypto.read_passphrase(from_stdin=args.passphrase_stdin, confirm=True) if plan.encrypt else None
+            )
+            create(plan, environ, ["python -m tap.backup", *argv], passphrase=passphrase)
         elif args.command == "verify":
-            if args.restore or args.trust_unanchored:
-                raise phase_refusal("verify --restore", 3, "the restore drill")
-            report = verify(Path(args.archive), expected_digest=args.expected_digest)
+            archive = Path(args.archive)
+            report = verify(
+                archive,
+                expected_digest=args.expected_digest,
+                keys=_keys_for(archive, args.passphrase_stdin),
+                extract_to=Path(args.extract) if args.extract else None,
+            )
             print(f"verified: {args.archive}")
-            print(f"  {report.members} members, every hash matches SHA256SUMS; the manifest matches its schema")
+            print(f"  form: {report.form}; {'encrypted' if report.encrypted else 'not encrypted'}")
             print(
-                "  database: included; its table of contents reads (restorability is verify --restore, phase 3)"
-                if report.database_included
-                else "  database: not in this archive"
+                f"  {report.members} members, every hash matches SHA256SUMS; the manifest matches its schema; the "
+                "dump's table of contents reads; every volume tar can be restored safely"
             )
             print(
                 "  checked against the expected digest: not corrupted and not tampered with"
@@ -2292,10 +1709,24 @@ def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = 
                 else "  no --expected-digest given: checked for corruption only, not for tampering"
             )
             print(f"  archive digest: {report.archive_digest}")
-        elif args.command == "restore-prepare":
-            raise phase_refusal("restore-prepare", 3, "restore")
+            if args.extract:
+                print(f"  extracted, in the clear, into {args.extract}: remove it when the host is set up")
         else:
-            raise Refused(f"inspect is not built yet: no phase of the Build Order in {SPEC} delivers it")
+            archive = Path(args.archive)
+            restore(
+                archive,
+                secrets=args.secrets,
+                keys=_keys_for(archive, args.passphrase_stdin),
+                expected_digest=args.expected_digest,
+                secrets_staging=Path(args.secrets_staging) if args.secrets_staging else None,
+                environ=environ,
+            )
+    except backup_crypto.PassphraseRefused as exc:
+        print(f"tap.backup: refused: {exc}", file=sys.stderr)
+        return EXIT_REFUSED
+    except backup_crypto.EncryptionError as exc:
+        print(f"tap.backup: failed: {exc}", file=sys.stderr)
+        return EXIT_FAILED
     except Refused as exc:
         print(f"tap.backup: refused: {exc}", file=sys.stderr)
         return EXIT_REFUSED

@@ -1,23 +1,30 @@
 #!/usr/bin/env bash
-# scripts/tap-backup — take a TAP full backup from the host (specs/spec-tap-backup.md).
+# scripts/tap-backup — take or restore a TAP full backup from the host (specs/spec-tap-backup.md).
 #
-#   scripts/tap-backup [--output DIR] -- <python -m tap.backup create arguments>
+#   scripts/tap-backup [--output DIR] create -- <python -m tap.backup create arguments>
+#   scripts/tap-backup restore ARCHIVE -- <python -m tap.backup restore arguments>
 #
 # One run at a time per compose project: /tmp/tap-backup-<project>.lock is held for the whole run.
 #
-# A thin wrapper over compose (req-tap-backup-consistency). It runs `python -m tap.backup create` in a
-# one-off container of the web service (same image, environment and volumes), with the host's output
-# directory mounted, and passes the facts only the host can read: the TAP commit, whether the tree is
-# dirty, the image digests and the operator's name.
+# A thin wrapper over compose (req-tap-backup-consistency). It stops every service but the database,
+# marks the run with the time it stopped them (the tool refuses to run without that mark), runs
+# `python -m tap.backup create` or `restore` in a one-off container of the web service (same image,
+# environment and volumes) with the host's directory mounted, and starts the services again whether the
+# run succeeded or failed. It passes the facts only the host can read: the TAP commit, whether the tree
+# is dirty, the image ids and the operator's name. A failure to restart names the services and exits
+# non-zero.
 #
-# Under `--mode maintenance` it first stops every service but the database, marks the run with the
-# time it stopped them (the tool refuses maintenance without that mark), and starts them again whether
-# the capture succeeded or failed. The restart's outcome is written to <archive>.maintenance.json beside
-# the archive, outside its hashes, and printed as the last line. A failure to restart names the
-# services and exits non-zero.
+# create writes the archive into --output (default .tap-backups/), and the restart's outcome to
+# <archive>.maintenance.json beside it, outside its hashes. restore reads the archive from its own
+# directory. Under `--secrets install` the secrets root is mounted read-only in the container, so the
+# tool writes its contents into <archive's directory>/.tap-restore-secrets (0700), and this script moves
+# them into the host's secrets root; that directory is removed on every exit, success or failure.
+#
+# An encryption passphrase is read by the tool from a terminal prompt when this script's standard
+# input is one, or from standard input with --passphrase-stdin; never from argv or the environment.
 #
 # The one-off container runs as the stack's TAP_USER when it is set, and otherwise as your uid with
-# group 0 (the image's writable group), so the archive is written into your output directory as you.
+# group 0 (the image's writable group), so what it writes into your directory is yours.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -55,31 +62,68 @@ PY
 fi
 
 OUTPUT="$ROOT/.tap-backups"
+VERB=""
+ARCHIVE_IN=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --output) OUTPUT="$2"; shift 2 ;;
+    create) VERB=create; shift ;;
+    restore) VERB=restore; ARCHIVE_IN="${2:-}"; shift 2 || shift ;;
     --) shift; break ;;
-    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
     *) echo "scripts/tap-backup: put the tool's arguments after --; unknown option $1" >&2; exit 2 ;;
   esac
 done
+if [[ -z "$VERB" ]]; then
+  echo "scripts/tap-backup: name create or restore ARCHIVE; nothing was stopped" >&2
+  exit 2
+fi
 ARGS=("$@")
 for arg in "${ARGS[@]}"; do
-  if [[ "$arg" == --output || "$arg" == --output=* ]]; then
-    echo "scripts/tap-backup: give --output before --, as a host directory; it is mounted for the tool" >&2
+  if [[ "$arg" == --output || "$arg" == --output=* || "$arg" == --secrets-staging* ]]; then
+    echo "scripts/tap-backup: $arg is this script's to set; give --output before the verb, as a host directory" >&2
     exit 2
   fi
 done
-MODE=""
+SECRETS=""
 for ((i = 0; i < ${#ARGS[@]}; i++)); do
   case "${ARGS[$i]}" in
-    --mode) MODE="${ARGS[$((i + 1))]:-}" ;;
-    --mode=*) MODE="${ARGS[$i]#--mode=}" ;;
+    --secrets) SECRETS="${ARGS[$((i + 1))]:-}" ;;
+    --secrets=*) SECRETS="${ARGS[$i]#--secrets=}" ;;
   esac
 done
 
-mkdir -p -m 0700 "$OUTPUT"
-OUTPUT="$(cd "$OUTPUT" && pwd)"
+if [[ "$VERB" == restore ]]; then
+  if [[ -z "$ARCHIVE_IN" || ! -f "$ARCHIVE_IN" ]]; then
+    echo "scripts/tap-backup: restore needs an archive file; ${ARCHIVE_IN:-none} is not one. Nothing was stopped" >&2
+    exit 2
+  fi
+  OUTPUT="$(cd "$(dirname "$ARCHIVE_IN")" && pwd)"
+  ARCHIVE_NAME="$(basename "$ARCHIVE_IN")"
+else
+  mkdir -p -m 0700 "$OUTPUT"
+  OUTPUT="$(cd "$OUTPUT" && pwd)"
+fi
+# Where restore stages the secrets root's contents. Built from OUTPUT, an absolute path just resolved,
+# and checked against that form before anything is ever removed from it.
+STAGE="$OUTPUT/.tap-restore-secrets"
+HOST_SECRETS=""
+if [[ "$VERB" == restore && "$SECRETS" == install ]]; then
+  if [[ -e "$STAGE" || -L "$STAGE" ]]; then
+    echo "scripts/tap-backup: $STAGE already exists: a restore that did not finish left it. Remove it, and the target's volumes, and run again; nothing was stopped" >&2
+    exit 1
+  fi
+  # The host directory compose binds at the web service's secrets root.
+  if ! HOST_SECRETS="$("${DC[@]}" config --format json | "$ROOT/scripts/py" -c '
+import json, sys
+web = json.load(sys.stdin)["services"]["web"]
+target = web.get("environment", {}).get("TAP_SECRETS_ROOT") or "/run/tap-secrets"
+binds = [v["source"] for v in web.get("volumes", []) if v.get("target") == target and v.get("type") == "bind"]
+print(binds[0] if binds else "")')" || [[ -z "$HOST_SECRETS" ]]; then
+    echo "scripts/tap-backup: the web service's secrets root is not a host directory compose binds; restore --secrets install cannot place it. Nothing was stopped" >&2
+    exit 1
+  fi
+fi
 
 USER_SPEC=""
 if [[ -f .env.local ]]; then
@@ -101,27 +145,27 @@ image_of() {
   [[ -z "$cid" ]] && return 0
   docker inspect --format '{{.Image}}' "$cid"
 }
-# The capture runs in `compose run web`, which starts the image compose is configured with now; the
-# manifest records that image. A web container still running an older build would mean the capture's
-# image is not the one the stack runs (req-tap-backup-maintenance), so that is refused before anything
-# is stopped.
-# `config --images web` also lists web's dependencies' images, so the reference is read from web's own entry.
+# The tool runs in `compose run web`, which starts the image compose is configured with now; the
+# manifest records that image, and restore compares it. A web container still running an older build
+# would mean the run's image is not the one the stack runs, so that is refused before anything is
+# stopped. `config --images web` also lists web's dependencies' images, so the reference is read from
+# web's own entry.
 if ! WEB_REF="$("${DC[@]}" config --format json | "$ROOT/scripts/py" -c 'import json, sys; print(json.load(sys.stdin)["services"]["web"]["image"])')" \
   || [[ -z "$WEB_REF" ]] \
   || ! IMAGE_WEB="$(docker image inspect --format '{{.Id}}' "$WEB_REF")" || [[ -z "$IMAGE_WEB" ]]; then
-  echo "scripts/tap-backup: cannot resolve the image web is configured with; nothing was stopped and no capture was taken" >&2
+  echo "scripts/tap-backup: cannot resolve the image web is configured with; nothing was stopped" >&2
   exit 1
 fi
 if ! RUNNING_WEB="$(image_of web)"; then
-  echo "scripts/tap-backup: cannot read which image the web container runs; nothing was stopped and no capture was taken" >&2
+  echo "scripts/tap-backup: cannot read which image the web container runs; nothing was stopped" >&2
   exit 1
 fi
 if [[ -n "$RUNNING_WEB" && "$RUNNING_WEB" != "$IMAGE_WEB" ]]; then
-  echo "scripts/tap-backup: web is running image $RUNNING_WEB, but the capture would run in $IMAGE_WEB ($WEB_REF): web was rebuilt since it started. Restart it (scripts/dc up -d web) and run again; nothing was stopped and no capture was taken" >&2
+  echo "scripts/tap-backup: web is running image $RUNNING_WEB, but the tool would run in $IMAGE_WEB ($WEB_REF): web was rebuilt since it started. Restart it (scripts/dc up -d web) and run again; nothing was stopped" >&2
   exit 1
 fi
-if ! IMAGE_DB="$(image_of db)"; then
-  echo "scripts/tap-backup: cannot read which image the db container runs; nothing was stopped and no capture was taken" >&2
+if ! IMAGE_DB="$(image_of db)" || [[ -z "$IMAGE_DB" ]]; then
+  echo "scripts/tap-backup: the db container is not there to read its image (start it alone: scripts/dc up -d db); nothing was stopped" >&2
   exit 1
 fi
 OPERATOR="$(git -C "$ROOT" config user.name 2>/dev/null || true)"
@@ -132,8 +176,8 @@ STOPPED_AT=""
 STARTED_AT=""
 RESTART=none
 RESTARTED=0
-# Restart whatever this run stopped, exactly once, however the script leaves: a failed capture, a
-# failure of the wrapper's own steps, or an interrupt (req-tap-backup-consistency-2).
+# Restart whatever this run stopped, exactly once, however the script leaves: a failed run, a failure
+# of the wrapper's own steps, or an interrupt (req-tap-backup-consistency-2).
 restart_services() {
   [[ "$RESTARTED" == 1 ]] && return 0
   RESTARTED=1
@@ -141,12 +185,20 @@ restart_services() {
   RESTART=ok
   if ! "${DC[@]}" start "${STOPPED[@]}"; then
     RESTART=failed
-    echo "scripts/tap-backup: FAILED TO START ${STOPPED[*]} again after the capture; the instance is not serving" >&2
+    echo "scripts/tap-backup: FAILED TO START ${STOPPED[*]} again after the run; the instance is not serving" >&2
   fi
   STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
+# The secrets staging directory holds secret values in the clear: it goes on every exit, and only when
+# its path is exactly the one built above from a resolved, absolute OUTPUT.
+remove_stage() {
+  if [[ -n "$OUTPUT" && "$OUTPUT" == /* && "$STAGE" == "$OUTPUT/.tap-restore-secrets" && -d "$STAGE" && ! -L "$STAGE" ]]; then
+    rm -rf -- "$STAGE"
+  fi
+}
 on_exit() {
   local status=$?
+  if [[ "$VERB" == restore ]]; then remove_stage; fi
   restart_services
   if [[ "$RESTART" == failed && "$status" == 0 ]]; then status=1; fi
   exit "$status"
@@ -154,22 +206,30 @@ on_exit() {
 trap on_exit EXIT
 trap 'exit 130' INT TERM
 
-if [[ "$MODE" == maintenance ]]; then
-  if ! RUNNING="$("${DC[@]}" ps --services --status running)"; then
-    echo "scripts/tap-backup: cannot list the running services; nothing was stopped and no capture was taken" >&2
-    exit 1
-  fi
-  mapfile -t STOPPED < <(printf '%s\n' "$RUNNING" | grep -vx -e db -e '' || true)
-  if [[ ${#STOPPED[@]} -gt 0 ]]; then
-    "${DC[@]}" stop "${STOPPED[@]}"
-  fi
-  STOPPED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo "scripts/tap-backup: stopped ${STOPPED[*]:-no running services} at $STOPPED_AT"
+if ! RUNNING="$("${DC[@]}" ps --services --status running)"; then
+  echo "scripts/tap-backup: cannot list the running services; nothing was stopped" >&2
+  exit 1
 fi
+mapfile -t STOPPED < <(printf '%s\n' "$RUNNING" | grep -vx -e db -e '' || true)
+if [[ ${#STOPPED[@]} -gt 0 ]]; then
+  "${DC[@]}" stop "${STOPPED[@]}"
+fi
+STOPPED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+echo "scripts/tap-backup: stopped ${STOPPED[*]:-no running services} at $STOPPED_AT"
 
+# A terminal for the tool's passphrase prompt when this script has one; otherwise none (-T), and a
+# passphrase comes from standard input with --passphrase-stdin.
+TTY=(-T)
+if [[ -t 0 ]]; then TTY=(); fi
+if [[ "$VERB" == create ]]; then
+  TOOL=(create --output /tap-backups "${ARGS[@]}")
+else
+  TOOL=(restore "/tap-backups/$ARCHIVE_NAME" "${ARGS[@]}")
+  if [[ "$SECRETS" == install ]]; then TOOL+=(--secrets-staging /tap-backups/.tap-restore-secrets); fi
+fi
 LOG="$(mktemp -p "$OUTPUT" .tap-backup-run.XXXXXX)"
 set +e
-"${DC[@]}" run --rm --no-deps -T \
+"${DC[@]}" run --rm --no-deps "${TTY[@]}" \
   -u "$USER_SPEC" \
   -v "$OUTPUT:/tap-backups" \
   -e TAP_BACKUP_SERVICES_STOPPED_AT="$STOPPED_AT" \
@@ -179,29 +239,48 @@ set +e
   -e TAP_BACKUP_IMAGE_DB="$IMAGE_DB" \
   -e TAP_BACKUP_OPERATOR="$OPERATOR" \
   --entrypoint /app/.venv/bin/python \
-  web -m tap.backup create --output /tap-backups "${ARGS[@]}" 2>&1 | tee "$LOG"
+  web -m tap.backup "${TOOL[@]}" 2>&1 | tee "$LOG"
 STATUS=${PIPESTATUS[0]}
 set -e
+
+if [[ "$VERB" == restore ]]; then
+  if [[ "$STATUS" == 0 && -d "$STAGE" ]]; then
+    # Into the host's secrets root, which the tool found empty; cp keeps each file's mode, and the files
+    # are this script's user's, as the tool wrote them.
+    mkdir -p -m 0700 "$HOST_SECRETS"
+    if [[ -n "$(ls -A "$HOST_SECRETS")" ]]; then
+      echo "scripts/tap-backup: $HOST_SECRETS is no longer empty; the secrets were not installed" >&2
+      STATUS=1
+    elif ! cp -a -- "$STAGE/." "$HOST_SECRETS/"; then
+      echo "scripts/tap-backup: copying the secrets into $HOST_SECRETS failed" >&2
+      STATUS=1
+    else
+      echo "scripts/tap-backup: secrets root installed into $HOST_SECRETS"
+    fi
+  fi
+  rm -f "$LOG"
+  remove_stage
+  restart_services
+  if [[ "$RESTART" == failed ]]; then exit 1; fi
+  exit "$STATUS"
+fi
+
 # The archive's name, only from a run that succeeded, and only when it is exactly the tool's name form:
 # container output never chooses a host path.
 ARCHIVE=""
 if [[ "$STATUS" == 0 ]]; then
-  ARCHIVE="$(sed -n 's|^archive: /tap-backups/||p' "$LOG" | tail -1)"
-  if ! [[ "$ARCHIVE" =~ ^tap-backup-[0-9a-f-]{36}-[0-9]{8}T[0-9]{6}Z\.tar\.zst$ ]]; then
+  ARCHIVE="$(tr -d '\r' < "$LOG" | sed -n 's|^archive: /tap-backups/||p' | tail -1)"
+  if ! [[ "$ARCHIVE" =~ ^tap-backup-[0-9a-f-]{36}-[0-9]{8}T[0-9]{6}Z-(with|no)-secrets\.tar\.zst(\.tapenc)?$ ]]; then
     echo "scripts/tap-backup: the capture reported no archive name of the tool's form; no maintenance report is written" >&2
     ARCHIVE=""
   fi
 fi
 rm -f "$LOG"
 
-if [[ "$MODE" != maintenance ]]; then
-  exit "$STATUS"
-fi
-
 restart_services
 if [[ -n "$ARCHIVE" ]]; then
   REPORT="$OUTPUT/$ARCHIVE.maintenance.json"
-  "$ROOT/scripts/py" - "$REPORT" "$STOPPED_AT" "$STARTED_AT" "$RESTART" "${STOPPED[@]}" <<'EOF'
+  "$ROOT/scripts/py" - "$REPORT" "$STOPPED_AT" "$STARTED_AT" "$RESTART" "${STOPPED[@]}" <<'PY'
 import json, os, sys
 path, stopped_at, started_at, outcome, *services = sys.argv[1:]
 # A new file only, never through a link: an existing name is refused rather than truncated.
@@ -210,8 +289,8 @@ with os.fdopen(fd, "w") as handle:
     json.dump({"schema": "tap.backup-maintenance/1", "services": services, "stopped_at": stopped_at,
                "started_at": started_at, "restart": outcome}, handle, indent=2)
     handle.write("\n")
-EOF
+PY
 fi
-echo "scripts/tap-backup: maintenance: stopped ${STOPPED[*]:-nothing} at $STOPPED_AT; restart $RESTART at ${STARTED_AT:-never}"
+echo "scripts/tap-backup: stopped ${STOPPED[*]:-nothing} at $STOPPED_AT; restart $RESTART at ${STARTED_AT:-never}"
 if [[ "$RESTART" == failed ]]; then exit 1; fi
 exit "$STATUS"
