@@ -24,9 +24,13 @@ from tap_grid.grift.importer import (
     GriftImportedBatch,
     GriftImportResult,
     GriftIssue,
+    GriftPreflightReport,
+    GriftRequiredCapabilities,
     GriftSkippedBatch,
     collector_derivation_scope,
     grift_import,
+    grift_preflight,
+    grift_required_capabilities,
     validate_grift_document,
 )
 
@@ -58,9 +62,13 @@ __all__ = [
     "GriftImportedBatch",
     "GriftImportResult",
     "GriftIssue",
+    "GriftPreflightReport",
+    "GriftRequiredCapabilities",
     "GriftSkippedBatch",
     "collector_derivation_scope",
     "grift_import",
+    "grift_preflight",
+    "grift_required_capabilities",
     "validate_grift_document",
     # Envelope parse / write-path
     "EnvelopeValidationError",

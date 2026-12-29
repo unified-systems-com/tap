@@ -72,9 +72,17 @@ class UnknownCapability(AuthzError):
 
 
 class CapabilityDenied(AuthzError):
-    """The actor is named and active but lacks the required capability."""
+    """The actor is named and active but lacks the required capability.
+
+    ``capability`` names the one refused when the raiser knows it (``tap_auth.policy`` always does), so a
+    caller that reports the refusal carries it as a field and never reads it out of the message.
+    """
 
     reason = "capability_denied"
+
+    def __init__(self, message: str = "", *, capability: str | None = None) -> None:
+        super().__init__(message)
+        self.capability = capability
 
 
 class ActorKindNotAllowed(AuthzError):
