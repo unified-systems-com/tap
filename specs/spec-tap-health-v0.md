@@ -402,7 +402,7 @@ flag — decide which probes can sink which gate.
 - **Three orthogonal axes.** `group` is ownership (which app contributed it),
   `sets` is selection, `critical` is consequence. `queue` demonstrates the
   independence: a readiness member that is *not* critical.
-- **The vocabulary is closed** to `liveness` and `readiness`, plus the reserved
+- **The vocabulary is closed** to `liveness`, `readiness` and `booted` (the last is Proposed, `req-tap-health-booted`), plus the reserved
   `all` (implicit membership, never declared). Plugin-defined sets are deliberately
   deferred — see Non-Goals.
 - **Non-selected probes do not execute.** Filtering happens before the call, not
@@ -586,7 +586,7 @@ This specification does not define:
 - **boot's `population` phase completion.** Boot has a literal `population` phase (profile seeding steps); whether it ran to completion is answered by the boot record, not by a probe here. `grid.tables` is named for what it checks precisely to avoid implying otherwise.
 - **untrusted plugin-contributed** health probes (a *plugin* registering its own `/healthz` check). The first-party probe registry (`req-tap-health-probe-registry`) is the substrate, but it is scoped to first-party apps; opening it to plugin code waits on the time-budget / leakage / amplification controls named there.
 - a split between distinct liveness and readiness **endpoints** (the *sets* landed — `req-tap-health-selection` — but they are selected by argument, not by role-specific network paths, since no external surface exists)
-- **plugin-defined** selection sets: the declarable vocabulary is closed to `liveness`/`readiness`, and an unknown tag is a startup error rather than a silently-accepted string
+- **plugin-defined** selection sets: the declarable vocabulary is closed to `liveness`/`readiness`/`booted`, and an unknown tag is a startup error rather than a silently-accepted string
 - a durable health history / boot report
 
 Those may become later layers, but they are intentionally outside this v0 surface.
