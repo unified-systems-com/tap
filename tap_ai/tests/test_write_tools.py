@@ -137,10 +137,16 @@ def _claimed_requirements(fn: Callable[..., Any]) -> list[str]:
     return _CLAIM.findall(inspect.getdoc(fn) or "")
 
 
-def _requirement_text(rid: str) -> str:
-    """The spec section of requirement ``rid``: from its ``RID:`` line to the next one."""
+def _requirement_text(rid: str, app: str | None) -> str:
+    """The section of requirement ``rid`` in ``app``'s own specs, from its ``RID:`` line to the next one.
+
+    Only the owning app's specs are searched: rule 2 wants a write tool specified by a requirement in the app
+    that owns the data it writes, so a claim on another app's requirement finds no text here.
+    """
+    if app is None:
+        return ""
     marker = f"RID: `{rid}`"
-    for path in Path(settings.BASE_DIR).glob("*/specs/*.md"):
+    for path in sorted((Path(settings.BASE_DIR) / app / "specs").glob("*.md")):
         text = path.read_text(encoding="utf-8")
         start = text.find(marker)
         if start != -1:
@@ -150,8 +156,8 @@ def _requirement_text(rid: str) -> str:
 
 
 def _is_specified(tool: Tool) -> bool:
-    """Whether ``tool``'s function claims a requirement whose text names the tool (rule 2)."""
-    return any(f"`{tool.name}`" in _requirement_text(rid) for rid in _claimed_requirements(tool.fn))
+    """Whether ``tool``'s function claims a requirement, in its own app's specs, whose text names it (rule 2)."""
+    return any(f"`{tool.name}`" in _requirement_text(rid, tool.app) for rid in _claimed_requirements(tool.fn))
 
 
 @pytest.mark.spec("req-tap-ai-write-tools-1")
@@ -180,11 +186,17 @@ def test_the_walk_fails_an_unclaimed_and_an_unrelated_claim(ran: _Ran) -> None:
     # Built here, not written as a docstring, so the claim scanner does not count it as a real claim.
     unrelated.__doc__ = "TAP-" + "IMPLEMENTS: req-tap-ai-registry@f48035272be6/53f498527612 (derivation)"
 
-    assert _requirement_text("req-tap-ai-registry"), (
-        "the unrelated requirement must exist for the case to mean anything"
-    )
-    assert not _is_specified(_write_tool(ran, fn=unclaimed))
-    assert not _is_specified(_write_tool(ran, fn=unrelated))
+    def wrong_app(inputs: dict[str, Any]) -> ToolResult:
+        return ToolResult(output={"pad": ""})
+
+    # The registry's own requirement names grid.grift.submit, but it is not the owning app's requirement.
+    wrong_app.__doc__ = "TAP-" + "IMPLEMENTS: req-tap-ai-write-tools@000000000000/000000000000 (enforcement)"
+
+    assert _requirement_text("req-tap-ai-registry", "tap_ai"), "the unrelated requirement must exist"
+    assert "`grid.grift.submit`" in _requirement_text("req-tap-ai-write-tools", "tap_ai"), "it does name the tool"
+    assert not _is_specified(_write_tool(ran, fn=unclaimed, app="tap_ai"))
+    assert not _is_specified(_write_tool(ran, fn=unrelated, app="tap_ai"))
+    assert not _is_specified(_write_tool(ran, fn=wrong_app, name="grid.grift.submit", app="tap_grid"))
 
 
 @pytest.mark.spec("req-tap-ai-write-tools-2")
@@ -250,14 +262,21 @@ def test_a_refusal_after_the_write_names_what_landed(
 
 
 @pytest.mark.spec("req-tap-ai-write-tools-7")
-@pytest.mark.parametrize("defect", ["non-finite number", "schema"], ids=["non-finite", "schema"])
+@pytest.mark.parametrize(
+    "defect", ["non-finite number", "unorderable keys", "schema"], ids=["non-finite", "keys", "schema"]
+)
 def test_an_output_defect_after_the_write_names_what_landed(
     detached: None, ran: _Ran, caplog: pytest.LogCaptureFixture, defect: str
 ) -> None:
     """A landed batch is on the error and the record even when the output itself cannot be returned."""
 
     def fn(inputs: dict[str, Any]) -> ToolResult:
-        output: dict[str, Any] = {"pad": float("nan")} if defect == "non-finite number" else {"pad": 7}
+        outputs: dict[str, dict[Any, Any]] = {
+            "non-finite number": {"pad": float("nan")},
+            "unorderable keys": {"pad": "", 1: "an int key beside a str key cannot be sorted"},
+            "schema": {"pad": 7},
+        }
+        output = outputs[defect]
         return ToolResult(output=output, batches=(BATCH_A,))
 
     registry.register(_write_tool(ran, fn=fn, may_require=()), app=apps.get_app_config("tap_ai"))

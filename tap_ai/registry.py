@@ -32,7 +32,7 @@ Any app, core or plugin, registers its own tools from its own ``AppConfig.ready(
 own ``ready()`` marks the registry ready is queued and applied then, through the same checks, so
 the order of apps in ``INSTALLED_APPS`` does not matter.
 
-TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/e45183e3ac73 (derivation) —
+TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/b109830a6786 (derivation) —
     the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
 """
 
@@ -232,7 +232,7 @@ def _apply(tool: Tool, app_label: str) -> Tool:
 
     TAP-IMPLEMENTS: req-tap-ai-write-tools@2f642aba80d9/54a82e28ed6c (enforcement) —
         every tool enters through here: both classes admitted, each declaration field checked.
-    TAP-IMPLEMENTS: req-tap-ai-tool-may-require@5b4cbed95f99/54a82e28ed6c (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-tool-may-require@8c2eba2205cd/54a82e28ed6c (enforcement) —
         may_require is checked as the other fields are, and a capability sits in at most one of the three.
 
     Raises:
@@ -572,7 +572,7 @@ def call(
 ) -> dict[str, Any]:
     """Run one tool for ``caller`` and return its output, or raise :class:`ToolError`.
 
-    TAP-IMPLEMENTS: req-tap-ai-caller@8eb4ec03530e/40cee635c263 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-caller@8eb4ec03530e/818ad9605a29 (enforcement) —
         every adapter's call path: no named actor is missing_actor before anything runs, and the caller
         is bound as the CallerContext the service layer authorizes against.
 
@@ -694,12 +694,19 @@ def call(
         record.batches = landed
         try:
             output_bytes = encoded_size(result.output)
-        except ValueError:
-            # A non-finite float: strict JSON cannot carry it, so it is a server bug, never an output.
+        except (ValueError, TypeError) as exc:
+            # A non-finite float (ValueError), or an object whose keys cannot be ordered (TypeError):
+            # strict JSON cannot carry it, so it is a server bug, never an output. Both are typed, so a
+            # write's refusal names what landed whichever the encoder raised.
+            what = (
+                "a non-finite number (NaN or Infinity)"
+                if isinstance(exc, ValueError)
+                else "an object whose keys cannot be ordered"
+            )
             raise ToolError(
                 ErrorCode.OUTPUT_SCHEMA_VIOLATION,
-                f"{tool.name} produced a non-finite number (NaN or Infinity), which JSON cannot carry; this "
-                "is a server bug, and no result is returned",
+                f"{tool.name} produced {what}, which JSON cannot carry; this is a server bug, and no result "
+                "is returned",
                 **({"landed_batches": landed} if landed else {}),
             ) from None
         record.rows = result.rows
