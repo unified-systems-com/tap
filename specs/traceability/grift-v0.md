@@ -20,4 +20,4 @@
 | `req-grift-header-versions` | In Development | Verified | `build_header` | `req-grift-header-versions-8` |
 | `req-grift-partial-update` | Proposed | Tested | — | `req-grift-partial-update-14` |
 | `req-grift-retirement` | Implemented | Tested | — | `req-grift-retirement-1`, `req-grift-retirement-2`, `req-grift-retirement-3` |
-| `req-grift-yield` | In Development | Verified | `resolve_write_identity` | `req-grift-yield-12`, `req-grift-yield-13`, `req-grift-yield-15` |
+| `req-grift-yield` | In Development | Verified | `resolve_write_identity` | `req-grift-yield-12`, `req-grift-yield-13` |
