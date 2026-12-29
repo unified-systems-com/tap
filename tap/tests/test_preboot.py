@@ -76,6 +76,7 @@ def testresolve_var_precedence_env_over_profile_over_default(monkeypatch: pytest
     assert (r.value, r.source) == (False, "env")
 
 
+@pytest.mark.spec("req-boot-offline-bool-values-3")
 def testresolve_var_empty_env_treated_as_absent(monkeypatch: pytest.MonkeyPatch) -> None:
     # docker-compose materializes an unmapped ${VAR:-} as "" — must NOT read as False.
     monkeypatch.setenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", "")
@@ -90,6 +91,149 @@ def test_bool_coercion(monkeypatch: pytest.MonkeyPatch, raw: str, expected: bool
     monkeypatch.setenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", raw)
     r = preboot.resolve_var("install", "snapshot_before_migrate", profile_section=None, default=None, is_bool=True)
     assert r.value is expected
+
+
+@pytest.mark.spec("req-boot-offline-bool-values-3")
+def test_whitespace_only_env_is_still_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", "  \t")
+    r = preboot.resolve_var(
+        "install",
+        "snapshot_before_migrate",
+        profile_section={"snapshot_before_migrate": False},
+        default=True,
+        is_bool=True,
+    )
+    assert (r.value, r.source) == (False, "profile")
+
+
+@pytest.mark.parametrize("raw,expected", [("TRUE", True), (" Off ", False), ("Yes", True)])
+def test_bool_words_ignore_case_and_space(monkeypatch: pytest.MonkeyPatch, raw: str, expected: bool) -> None:
+    monkeypatch.setenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", raw)
+    r = preboot.resolve_var("install", "snapshot_before_migrate", profile_section=None, default=None, is_bool=True)
+    assert r.value is expected
+
+
+@pytest.mark.spec("req-boot-offline-bool-values-1")
+@pytest.mark.parametrize("raw", ["ture", "flase", "2", "enabled"])
+def test_an_env_word_that_is_not_boolean_is_refused(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    """A typo is refused, naming the setting, the variable and the value as given; it is never read as false."""
+    monkeypatch.setenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", raw)
+    with pytest.raises(preboot._BootSettingValueError) as excinfo:
+        preboot.resolve_var("install", "snapshot_before_migrate", profile_section={}, default=True, is_bool=True)
+    message = str(excinfo.value)
+    assert "install.snapshot_before_migrate" in message
+    assert "TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE" in message
+    assert repr(raw) in message  # owner ruling Q400: the typo is shown, so it can be fixed from the message
+
+
+@pytest.mark.spec("req-boot-offline-bool-values-1")
+def test_an_env_typo_aborts_pre_boot_before_the_snapshot_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The snapshot switch was the silent case: ``ture`` used to turn the restore point off."""
+    monkeypatch.setenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", "ture")
+    taken: list[bool] = []
+    monkeypatch.setattr(preboot, "_take_snapshot", lambda: taken.append(True))
+    with pytest.raises(preboot.PrebootError, match="TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE"):
+        preboot._maybe_snapshot({"install": {}})
+    assert taken == []
+
+
+@pytest.mark.spec("req-boot-offline-bool-values-1")
+def test_an_env_typo_fails_the_schema_from_models_query(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The entrypoint's query exits non-zero, so the entrypoint aborts rather than reading "false"."""
+    monkeypatch.setattr(preboot, "_read_profile", lambda _pid: {"install": {}})
+    monkeypatch.setenv("TAP_BOOT_INSTALL__SCHEMA_FROM_MODELS", "ture")
+    assert preboot.main(["--profile", "any", "--schema-from-models"]) == 1
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.spec("req-boot-offline-bool-values-2")
+def test_a_record_string_that_is_not_boolean_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", raising=False)
+    with pytest.raises(preboot._BootSettingValueError) as excinfo:
+        preboot.resolve_var(
+            "install",
+            "snapshot_before_migrate",
+            profile_section={"snapshot_before_migrate": "ture"},
+            default=True,
+            is_bool=True,
+        )
+    assert "the record's install.snapshot_before_migrate" in str(excinfo.value)
+    assert "'ture'" in str(excinfo.value)
+    assert "JSON true or false" in str(excinfo.value)
+
+
+_LEAK_CANARY = "bool-values-leak-canary-7f3a"
+
+
+@pytest.mark.spec("req-boot-offline-bool-values-2")
+@pytest.mark.parametrize(
+    "raw,kind",
+    [({"token": _LEAK_CANARY}, "object"), ([_LEAK_CANARY], "array")],
+    ids=["object", "array"],
+)
+def test_a_record_object_or_list_is_named_by_type_only(monkeypatch: pytest.MonkeyPatch, raw: object, kind: str) -> None:
+    """A configuration block pasted into a boolean field is named by its JSON type and never reaches the log."""
+    monkeypatch.delenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", raising=False)
+    with pytest.raises(preboot._BootSettingValueError) as excinfo:
+        preboot.resolve_var(
+            "install",
+            "snapshot_before_migrate",
+            profile_section={"snapshot_before_migrate": raw},
+            default=True,
+            is_bool=True,
+        )
+    message = str(excinfo.value)
+    assert "the record's install.snapshot_before_migrate" in message
+    assert f"a JSON {kind}" in message
+    assert _LEAK_CANARY not in message
+
+
+@pytest.mark.spec("req-boot-offline-bool-values-2")
+@pytest.mark.parametrize("raw,shown", [(2, "is 2"), (0.5, "is 0.5"), (None, "is null")])
+def test_a_record_number_or_null_is_shown_as_given(monkeypatch: pytest.MonkeyPatch, raw: object, shown: str) -> None:
+    """Short scalars cannot hold a pasted block, so they are shown as given (owner ruling Q400)."""
+    monkeypatch.delenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", raising=False)
+    with pytest.raises(preboot._BootSettingValueError) as excinfo:
+        preboot.resolve_var(
+            "install",
+            "snapshot_before_migrate",
+            profile_section={"snapshot_before_migrate": raw},
+            default=True,
+            is_bool=True,
+        )
+    assert shown in str(excinfo.value)
+
+
+@pytest.mark.spec("req-boot-offline-bool-values-2")
+@pytest.mark.parametrize("raw", ["false", "no", "true", "yes"])
+def test_a_record_string_is_refused_even_when_it_is_a_boolean_word(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    """The record is JSON read before its schema is checked: only a JSON true or false is a boolean there."""
+    monkeypatch.delenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", raising=False)
+    with pytest.raises(preboot._BootSettingValueError) as excinfo:
+        preboot.resolve_var(
+            "install",
+            "snapshot_before_migrate",
+            profile_section={"snapshot_before_migrate": raw},
+            default=True,
+            is_bool=True,
+        )
+    assert repr(raw) in str(excinfo.value)
+    assert "JSON true or false" in str(excinfo.value)
+
+
+@pytest.mark.spec("req-boot-offline-bool-values-2")
+def test_a_record_string_false_aborts_pre_boot_instead_of_skipping_the_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``"false"`` in the record must not switch the restore point off on a record the schema would refuse."""
+    monkeypatch.delenv("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", raising=False)
+    taken: list[bool] = []
+    monkeypatch.setattr(preboot, "_take_snapshot", lambda: taken.append(True))
+    with pytest.raises(preboot.PrebootError, match="JSON true or false"):
+        preboot._maybe_snapshot({"install": {"snapshot_before_migrate": "false"}})
+    assert taken == []
 
 
 @pytest.mark.spec("req-boot-schema-from-models-2")
