@@ -1,4 +1,4 @@
-"""At most one live edge per source (step 1 of the rollout), tap_grid/specs/spec-grid-edge.md.
+"""At most one live edge per source (required from 0.10), tap_grid/specs/spec-grid-edge.md.
 
 The count runs in the batch consistency phase, inside the transaction, after the claim. These tests
 drive it through ``write_batch``, the same path GRIFT and the verbs use.
@@ -17,12 +17,9 @@ from tap_grid.batch_consistency import registered_batch_checks
 from tap_grid.caller_context import CallerContext
 from tap_grid.constraints import (
     _ONE_LIVE_PER_SOURCE,
-    _ONE_LIVE_UNDECLARED,
     is_one_live_per_source,
     register_edge_one_live_per_source,
-    register_edge_one_live_undeclared,
     true_one_live_types,
-    undeclared_one_live_types,
 )
 from tap_grid.models import Edge, Entity
 from tap_grid.one_live import CHECK_NAME, VIOLATION_CODE
@@ -44,13 +41,11 @@ ENDPOINTS = pytest.mark.spec("req-grid-edge-one-live-per-source-4")
 @pytest.fixture
 def registry() -> Iterator[None]:
     """Declare TYPE true for the test and restore the registry afterwards."""
-    before_true, before_undeclared = dict(_ONE_LIVE_PER_SOURCE), set(_ONE_LIVE_UNDECLARED)
+    before_true = dict(_ONE_LIVE_PER_SOURCE)
     register_edge_one_live_per_source(TYPE, True)
     yield
     _ONE_LIVE_PER_SOURCE.clear()
     _ONE_LIVE_PER_SOURCE.update(before_true)
-    _ONE_LIVE_UNDECLARED.clear()
-    _ONE_LIVE_UNDECLARED.update(before_undeclared)
 
 
 def _program() -> CallerContext:
@@ -95,20 +90,28 @@ class TestDeclaration:
     def test_the_check_is_registered_at_ready(self) -> None:
         assert CHECK_NAME in registered_batch_checks()
 
-    def test_true_is_read_and_false_and_undeclared_are_not(self) -> None:
+    def test_true_is_read_and_false_is_not(self) -> None:
         register_edge_one_live_per_source("ONE_LIVE_TRUE_X", True)
         register_edge_one_live_per_source("ONE_LIVE_FALSE_X", False)
-        register_edge_one_live_undeclared("ONE_LIVE_UNDECL_X")
         try:
             assert is_one_live_per_source("ONE_LIVE_TRUE_X")
             assert not is_one_live_per_source("ONE_LIVE_FALSE_X")
-            assert not is_one_live_per_source("ONE_LIVE_UNDECL_X")
-            assert "ONE_LIVE_UNDECL_X" in undeclared_one_live_types()
             assert "ONE_LIVE_TRUE_X" in true_one_live_types()
+            assert "ONE_LIVE_FALSE_X" not in true_one_live_types()
         finally:
-            for t in ("ONE_LIVE_TRUE_X", "ONE_LIVE_FALSE_X", "ONE_LIVE_UNDECL_X"):
+            for t in ("ONE_LIVE_TRUE_X", "ONE_LIVE_FALSE_X"):
                 _ONE_LIVE_PER_SOURCE.pop(t, None)
-                _ONE_LIVE_UNDECLARED.discard(t)
+
+    @pytest.mark.spec("req-grid-edge-one-live-per-source-1")
+    @pytest.mark.parametrize("value", [None, "false", 0, 1])
+    def test_an_absent_or_non_boolean_declaration_is_refused(self, value: object) -> None:
+        """Required from 0.10: no undeclared state, and no coercion of a non-boolean value."""
+        from django.core.exceptions import ImproperlyConfigured
+
+        bad: Any = value
+        with pytest.raises(ImproperlyConfigured, match="must declare at_most_one_live_per_source"):
+            register_edge_one_live_per_source("ONE_LIVE_NOKEY_X", bad)
+        assert "ONE_LIVE_NOKEY_X" not in _ONE_LIVE_PER_SOURCE
 
 
 @DECLARED
@@ -143,15 +146,15 @@ def test_a_tombstoned_edge_does_not_occupy_the_slot(registry: None) -> None:
     assert _live_count(source) == 1
 
 
-def test_undeclared_and_false_types_are_not_counted() -> None:
+def test_a_false_declared_type_is_not_counted() -> None:
     source, first, second = _node("s"), _node("a"), _node("b")
-    register_edge_one_live_undeclared("ONE_LIVE_UNDECLARED_T")
+    register_edge_one_live_per_source("ONE_LIVE_FALSE_T", False)
     try:
-        assert _write([_create(source, first, "ONE_LIVE_UNDECLARED_T")]).success
-        assert _write([_create(source, second, "ONE_LIVE_UNDECLARED_T")], name="again").success
-        assert _live_count(source, "ONE_LIVE_UNDECLARED_T") == 2
+        assert _write([_create(source, first, "ONE_LIVE_FALSE_T")]).success
+        assert _write([_create(source, second, "ONE_LIVE_FALSE_T")], name="again").success
+        assert _live_count(source, "ONE_LIVE_FALSE_T") == 2
     finally:
-        _ONE_LIVE_UNDECLARED.discard("ONE_LIVE_UNDECLARED_T")
+        _ONE_LIVE_PER_SOURCE.pop("ONE_LIVE_FALSE_T", None)
 
 
 @ENDPOINTS
@@ -192,19 +195,24 @@ def test_the_uuid_helper_is_stable() -> None:
     assert one_live_key("T", u) == f"one-live:T:{u}"
 
 
+@pytest.mark.spec("req-grid-edge-one-live-per-source-7")
 def test_boot_report_logs_existing_duplicates_and_never_refuses(caplog: pytest.LogCaptureFixture) -> None:
     """Read-only boot report (req-grid-edge-one-live-per-source-7): a duplicate that already exists is
-    logged with its source and count; the report returns and nothing is refused or changed."""
+    logged with its source and count; the report returns and nothing is refused or changed.
+
+    The duplicate is written while the type is declared false, which is how a process on an older
+    registry produces one; the registry is then flipped to true, as boot would read it."""
     import logging
 
     from tap_grid.one_live import report_one_live_at_boot
 
     dup_type = "ONE_LIVE_DUP_T"
     source, first, second = _node("s"), _node("a"), _node("b")
-    register_edge_one_live_undeclared(dup_type)
+    register_edge_one_live_per_source(dup_type, False)
     try:
         assert _write([_create(source, first, dup_type)]).success
         assert _write([_create(source, second, dup_type)], name="dup").success
+        _ONE_LIVE_PER_SOURCE.pop(dup_type, None)
         register_edge_one_live_per_source(dup_type, True)
         with caplog.at_level(logging.WARNING, logger="tap_grid.one_live"):
             report = report_one_live_at_boot()
@@ -213,4 +221,51 @@ def test_boot_report_logs_existing_duplicates_and_never_refuses(caplog: pytest.L
         assert _live_count(source, dup_type) == 2  # nothing retired or refused
     finally:
         _ONE_LIVE_PER_SOURCE.pop(dup_type, None)
-        _ONE_LIVE_UNDECLARED.discard(dup_type)
+
+
+@pytest.mark.spec("req-grid-edge-one-live-per-source-7")
+def test_boot_report_groups_through_default_ordering(caplog: pytest.LogCaptureFixture) -> None:
+    """Edge carries Meta.ordering (-entity__created_at). Without order_by() that ordering joins the
+    GROUP BY and splits each group, so no count reaches two and the duplicate is silently missed.
+    The two edges here have different entity creation times, which is what splits the group."""
+    import logging
+
+    from tap_grid.one_live import report_one_live_at_boot
+
+    dup_type = "ONE_LIVE_ORDER_T"
+    source, first, second = _node("s"), _node("a"), _node("b")
+    register_edge_one_live_per_source(dup_type, False)
+    try:
+        assert _write([_create(source, first, dup_type)]).success
+        assert _write([_create(source, second, dup_type)], name="dup").success
+        _ONE_LIVE_PER_SOURCE.pop(dup_type, None)
+        register_edge_one_live_per_source(dup_type, True)
+        with caplog.at_level(logging.WARNING, logger="tap_grid.one_live"):
+            report = report_one_live_at_boot()
+        assert {"edge_type": dup_type, "source": str(source.id), "count": 2} in report["duplicates"]
+    finally:
+        _ONE_LIVE_PER_SOURCE.pop(dup_type, None)
+
+
+@pytest.mark.spec("req-grid-edge-one-live-per-source-7")
+def test_boot_continues_when_the_report_cannot_read(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """The boot call site (tap_boot/orchestrator.py, _report_one_live_per_source) is a diagnostic: a
+    failing read is logged and the call returns, so the next boot phase still runs."""
+    import logging
+
+    from django.db.models.query import QuerySet
+
+    from tap_boot.orchestrator import _report_one_live_per_source
+
+    register_edge_one_live_per_source("ONE_LIVE_FAIL_T", True)
+
+    def _refused(self: QuerySet[Any], *args: Any, **kwargs: Any) -> Any:
+        raise PermissionError("read refused by the guard")
+
+    try:
+        monkeypatch.setattr(QuerySet, "annotate", _refused)
+        with caplog.at_level(logging.WARNING, logger="tap_grid.one_live"):
+            _report_one_live_per_source()  # must return, not raise
+        assert "[9c41] one-live-per-source: the boot report could not read live edges; boot continues" in caplog.text
+    finally:
+        _ONE_LIVE_PER_SOURCE.pop("ONE_LIVE_FAIL_T", None)

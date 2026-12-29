@@ -21,7 +21,7 @@ import uuid
 from typing import Any
 
 from tap_grid.batch_consistency import ConsistencyFailure, TouchedEntities, register_batch_check
-from tap_grid.constraints import is_one_live_per_source, true_one_live_types, undeclared_one_live_types
+from tap_grid.constraints import is_one_live_per_source, true_one_live_types
 from tap_grid.identity_lock import claim_identity_keys
 
 logger = logging.getLogger(__name__)
@@ -75,25 +75,37 @@ def check_one_live_per_source(touched: TouchedEntities) -> list[ConsistencyFailu
 
 
 def report_one_live_at_boot() -> dict[str, Any]:
-    """Log, never refuse: the undeclared types and the sources holding more than one live edge of a
-    true type (req-grid-edge-one-live-per-source-1 and -7). Read-only; returns what it logged."""
+    """Log, never refuse: the sources holding more than one live edge of a true type
+    (req-grid-edge-one-live-per-source-7). Read-only; returns what it logged.
+
+    Every edge type declares the key (0.10), so there is no undeclared list to report. The query is
+    wrapped so that a failure is logged and boot continues: the report is a diagnostic, not a gate.
+    """
     from django.db.models import Count
 
     from tap_grid.models import Edge
 
-    undeclared = undeclared_one_live_types()
-    if undeclared:
-        logger.warning(
-            "[3bc1] one-live-per-source: %d edge type(s) omit at_most_one_live_per_source (undeclared): %s",
-            len(undeclared),
-            ", ".join(undeclared),
-        )
-
     duplicates: list[dict[str, object]] = []
     true_types = true_one_live_types()
     if true_types:
-        live_true = Edge.objects.filter(**{"edge_type__in": true_types, "spine_deleted_at__isnull": True})
-        rows = live_true.values(*["edge_type", "from_entity_id"]).annotate(n=Count("pk")).filter(**{"n__gt": 1})
+        try:
+            live_true = Edge.objects.filter(**{"edge_type__in": true_types, "spine_deleted_at__isnull": True})
+            # order_by() clears any Meta.ordering, which would otherwise join the GROUP BY and split
+            # each group so that no count exceeds one.
+            rows = (
+                live_true.order_by()
+                .values(*["edge_type", "from_entity_id"])
+                .annotate(n=Count("pk"))
+                .filter(**{"n__gt": 1})
+            )
+            for row in rows:
+                duplicates.append({"edge_type": row["edge_type"], "source": str(row["from_entity_id"]), "count": row["n"]})
+        except Exception:
+            logger.warning(
+                "[9c41] one-live-per-source: the boot report could not read live edges; boot continues",
+                exc_info=True,
+            )
+            return {"duplicates": []}
         for row in rows:
             duplicates.append({"edge_type": row["edge_type"], "source": str(row["from_entity_id"]), "count": row["n"]})
         for dup in duplicates:
@@ -103,7 +115,7 @@ def report_one_live_at_boot() -> dict[str, Any]:
                 dup["count"],
                 dup["edge_type"],
             )
-    return {"undeclared": undeclared, "duplicates": duplicates}
+    return {"duplicates": duplicates}
 
 
 def register() -> None:

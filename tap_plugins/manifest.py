@@ -106,7 +106,7 @@ class EdgeEntry:
     default_dimensions: dict[str, Any] | None
     identity: dict[str, Any] | None = None  # req-tap-plugin-manifest-v0-edge-identity
     internal_only: bool = False  # req-grid-edge-internal
-    at_most_one_live_per_source: bool | None = None  # req-grid-edge-one-live-per-source-1; None = undeclared
+    at_most_one_live_per_source: bool | None = None  # req-grid-edge-one-live-per-source-1; required by the schema (0.10)
     event_time: dict[str, Any] | None = None  # req-grid-entity-event-time rule 20
     version: int | None = None  # req-grid-entity-model-version rule 1; None means none stated, which is 1
 
@@ -492,7 +492,7 @@ def _load_edge_file(
         default_dimensions=data.get("default_dimensions"),
         identity=data.get("identity"),
         internal_only=bool(data.get("internal_only", False)),
-        at_most_one_live_per_source=data.get("at_most_one_live_per_source"),
+        at_most_one_live_per_source=data["at_most_one_live_per_source"],
         event_time=data.get("event_time"),
         version=data.get("version"),
     )

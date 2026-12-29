@@ -347,41 +347,34 @@ def is_internal_edge_type(edge_type: str) -> bool:
     return _edge_internal_only_registry.get_optional(edge_type) is True
 
 
-# At-most-one-live-per-source declarations (req-grid-edge-one-live-per-source-1). True and False are
-# explicit declarations; a type with no key is `undeclared`, an explicit state that is never read as
-# false. The rollout's step 1 accepts both; step 3 (a required key) is breaking and not built here.
+# At-most-one-live-per-source declarations (req-grid-edge-one-live-per-source-1). Required from the
+# first 0.10 boot: every edge type declares True or False, and an absent or non-boolean value is refused
+# at registration. There is no undeclared state.
 _ONE_LIVE_PER_SOURCE: dict[str, bool] = {}
-_ONE_LIVE_UNDECLARED: set[str] = set()
 
 
-def register_edge_one_live_per_source(edge_type: str, value: bool) -> None:
-    """Record an edge type's explicit ``at_most_one_live_per_source`` declaration.
+def register_edge_one_live_per_source(edge_type: str, value: object) -> None:
+    """Record an edge type's ``at_most_one_live_per_source`` declaration.
 
-    Re-registering the same value is a no-op; a different value raises ImproperlyConfigured.
+    ``value`` must be a real bool. An absent key (``None``) or any other type raises
+    ImproperlyConfigured, naming the type: the declaration is required, and nothing is coerced.
+    Re-registering the same value is a no-op; a different value raises too.
     """
     from django.core.exceptions import ImproperlyConfigured
 
+    if not isinstance(value, bool):
+        raise ImproperlyConfigured(
+            f"edge type {edge_type!r} must declare at_most_one_live_per_source as true or false; got {value!r}"
+        )
     existing = _ONE_LIVE_PER_SOURCE.get(edge_type)
-    if existing is not None and existing != bool(value):
+    if existing is not None and existing != value:
         raise ImproperlyConfigured(f"edge type {edge_type!r} declares at_most_one_live_per_source twice")
-    _ONE_LIVE_UNDECLARED.discard(edge_type)
-    _ONE_LIVE_PER_SOURCE[edge_type] = bool(value)
-
-
-def register_edge_one_live_undeclared(edge_type: str) -> None:
-    """Record that an edge definition omitted the key (req-grid-edge-one-live-per-source-1, step 1)."""
-    if edge_type not in _ONE_LIVE_PER_SOURCE:
-        _ONE_LIVE_UNDECLARED.add(edge_type)
+    _ONE_LIVE_PER_SOURCE[edge_type] = value
 
 
 def is_one_live_per_source(edge_type: str) -> bool:
-    """True only when the type explicitly declares true. Undeclared and false are both False here."""
+    """True only when the type declares true. False is a declaration too, and reads as False here."""
     return _ONE_LIVE_PER_SOURCE.get(edge_type) is True
-
-
-def undeclared_one_live_types() -> list[str]:
-    """Edge types registered without the key, sorted, for the boot log."""
-    return sorted(_ONE_LIVE_UNDECLARED)
 
 
 def true_one_live_types() -> list[str]:

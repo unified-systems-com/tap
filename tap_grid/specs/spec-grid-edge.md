@@ -701,12 +701,12 @@ Status: `Proposed`
 A pointer is an edge that says "this source currently points at that target", and a source may hold only one such edge at a time. Edge identity is (type, source, target, discriminators), so two writers that each create the first pointer from one source both succeed (`req-grid-edge-identity`). This requirement adds a declaration an edge type makes once, and a core mechanism in the write pipeline that enforces it for any type that makes it.
 
 #### Status Details
-Proposed. Decided by the owner on 2026-12-23: Q328a, a generic declaration enforced by core; Q329a, a required key rolled out in three steps; Q329b, no optional key; Q330, a plugin that emits the key raises its `requires_tap` floor. Q346: a deleted edge never comes back; a returning edge is a new edge with a new ID. Q364 (2026-12-28): adopt the write-pipeline design in place of a database guard; the database design is kept as backlog (tap#2146). Q364d (owner, 2026-12-28): the stale-process trade-off is accepted as stated below.
+Proposed. Decided by the owner on 2026-12-23: Q328a, a generic declaration enforced by core; Q329a, a required key; the 0.10 fresh-grid decision (2026-12-29) makes it required from the first 0.10 boot, so the three-step rollout is not used; Q329b, no optional key; Q330, a plugin that emits the key raises its `requires_tap` floor. Q346: a deleted edge never comes back; a returning edge is a new edge with a new ID. Q364 (2026-12-28): adopt the write-pipeline design in place of a database guard; the database design is kept as backlog (tap#2146). Q364d (owner, 2026-12-28): the stale-process trade-off is accepted as stated below.
 
 #### Implementation
 **Declaration.** The edge definition carries one top-level boolean, `at_most_one_live_per_source`, read into the edge-type registry at load beside the identity declaration. The registry is the only place it lives: there is no column, no table and no trigger.
 
-- **Rollout, three steps.** (1) Tap accepts the key; a definition that omits it registers its type as `undeclared`, an explicit registry state, never read as `false`. (2) Every plugin declares `true` or `false` explicitly, batched on tap#1760. (3) Tap requires the key: a definition without it fails to load, naming the type. The step-1 registration of `undeclared` types is logged at boot with their count and names, so the rollout's progress is visible.
+- **Required from 0.10.** Every edge definition declares `true` or `false`. A definition without the key, or with a non-boolean value, fails to load, naming the type; the schema requires it. There is no undeclared state. The 0.10 fleet bump (tap#1760) declares the key in every plugin in the same release.
 - **Floor.** The edge-definition schema is closed, so a plugin that emits the key raises its `requires_tap` floor to the release that ships it (Q330).
 
 **Enforcement in the write pipeline.** Every edge write goes through `write_batch` and `_execute_write_pipeline` (`tap_grid/services/_impl.py`). GRIFT and the service verbs both reach it. For each batch the pipeline does three things:
@@ -723,7 +723,7 @@ Under READ COMMITTED the count runs after the claim is held, so it sees everythi
 
 **Existing data and declaration changes.** There is no adoption step, no transition matrix and no version rule.
 
-- A type that changes from `false` or `undeclared` to `true` is enforced from the next write. A source that already has two live edges is refused on its next write until an operator retires one. Core never chooses which edge to keep.
+- A type that changes from `false` to `true` is enforced from the next write. A source that already has two live edges is refused on its next write until an operator retires one. Core never chooses which edge to keep.
 - At boot, one read-only query per `true` type logs every source with more than one live edge, naming each. It does not refuse boot. The same query is a health check `read-the-grid` can call.
 - A type that changes from `true` to `false` stops being enforced. There are no stamps to clear.
 
@@ -738,7 +738,7 @@ The constraint is on the relationship from a source, not on the pair (source, ta
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grid-edge-one-live-per-source-1 | Declared And Required | Proposed | The key is on every edge definition, with the three-step rollout. During step 1 an omitted key registers the type as `undeclared`, which boot logs. From step 3 a definition without the key fails to load, naming the type. | Q329a, Q85c. |
+| req-grid-edge-one-live-per-source-1 | Declared And Required | Proposed | The key is on every edge definition and is required from the first 0.10 boot. A definition without it, or with a non-boolean value, fails to load, naming the type. There is no undeclared state. | Q329a, Q85c; 0.10 decision 2026-12-29. |
 | req-grid-edge-one-live-per-source-2 | A Second Live Edge Is Refused | Proposed | A batch that would leave two live edges of a `true` type from one source fails whole with `edge_one_live_per_source_violated`, naming the type, the source and the edges. This holds for GRIFT and for the service verbs. | Atomic batch, `req-grid-service-batch-occ`. |
 | req-grid-edge-one-live-per-source-3 | Concurrent First Writes Serialise | Proposed | Two transactions each creating the first pointer from one source: one commits and the other is refused. | Serialisation is proven for the claim helper by `tap_grid/tests/test_identity_lock.py::TestTwoConnections::test_two_writers_of_one_new_key_exactly_one_creates` and `::test_a_claim_is_held_to_commit`, which run under READ COMMITTED. The pipeline-level test is added with the implementation. |
 | req-grid-edge-one-live-per-source-4 | A Move In One Batch Is Accepted | Proposed | Retiring the old edge and creating the new one in one batch is accepted. Creating the new one without retiring the old is refused. | The count in step 2 covers the pairs the batch touched. |
