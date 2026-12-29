@@ -16,7 +16,7 @@ import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
-from tap.compat_floor import COMPAT_FLOOR
+from tap.compat_floor import COMPAT_FLOOR, GRID_DATA_FLOOR
 from tap_boot import schema_floor
 from tap_boot.management.commands import cold_boot_gate
 
@@ -160,7 +160,8 @@ def test_the_same_database_recording_a_pre_reset_name_is_refused() -> None:
 @pytest.mark.django_db
 def test_a_database_recording_baselines_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     covered = schema_floor.covered_app_labels()
-    monkeypatch.setattr(schema_floor, "_recorded", lambda using: [(label, schema_floor.BASELINE) for label in covered])
+    at_0_10 = [(label, schema_floor.BASELINE) for label in covered] + [schema_floor.GRID_DATA_MARKER]
+    monkeypatch.setattr(schema_floor, "_recorded", lambda using: at_0_10)
     schema_floor.check_schema_floor()
     monkeypatch.setattr(schema_floor, "_recorded", lambda using: [])
     schema_floor.check_schema_floor()
@@ -246,3 +247,59 @@ def test_the_command_exits_the_refusal_status_only_on_a_refusal(monkeypatch: pyt
     monkeypatch.setattr(command, "check_schema_floor", crash)
     with pytest.raises(RuntimeError):
         call_command("check_schema_floor")
+
+
+# ---------------------------------------------------------------------------
+# The grid data floor (0.10.0): grid data an older release wrote is refused, never upgraded
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-boot-schema-floor-8")
+def test_grid_data_from_before_0_10_is_refused_naming_the_latest_migration() -> None:
+    recorded = [("tap_grid", "0001_baseline"), ("tap_grid", "0004_batch_version_3"), ("tap_web", "0001_baseline")]
+    assert schema_floor.pre_grid_data_floor(recorded) == "0004_batch_version_3"
+    message = schema_floor.grid_data_message("0004_batch_version_3")
+    assert "breaking change" in message
+    assert GRID_DATA_FLOOR in message and GRID_DATA_FLOOR == "0.10.0"
+    assert "0004_batch_version_3" in message and "0005_grid_data_floor" in message
+    assert "Back up this data first" in message and schema_floor.UPGRADE_NOTE in message
+    assert "Nothing has been migrated or written" in message
+
+
+@pytest.mark.spec("req-boot-schema-floor-8")
+def test_an_empty_0_9_install_with_recorded_migrations_is_refused_too() -> None:
+    """No grid row, but migrations recorded: an older release migrated it, so the cure is the same reset."""
+    assert schema_floor.pre_grid_data_floor([("tap_grid", "0001_baseline")]) == "0001_baseline"
+
+
+@pytest.mark.spec("req-boot-schema-floor-9")
+def test_a_fresh_database_and_a_0_10_database_pass_the_grid_data_floor() -> None:
+    assert schema_floor.pre_grid_data_floor([]) is None
+    assert schema_floor.pre_grid_data_floor([("tap_web", "0001_baseline")]) is None  # no tap_grid row: fresh
+    assert schema_floor.pre_grid_data_floor([("tap_grid", "0001_baseline"), schema_floor.GRID_DATA_MARKER]) is None
+
+
+@pytest.mark.spec("req-boot-schema-floor-9")
+@pytest.mark.django_db
+def test_the_marker_is_on_disk_and_this_suite_s_database_records_it() -> None:
+    from django.db.migrations.loader import MigrationLoader
+
+    assert schema_floor.GRID_DATA_MARKER in MigrationLoader(None, ignore_no_migrations=True).disk_migrations
+    assert schema_floor.GRID_DATA_MARKER[1] in (_recorded_by_app().get("tap_grid") or set())
+
+
+@pytest.mark.spec("req-boot-schema-floor-8")
+@pytest.mark.django_db
+def test_the_same_database_without_the_marker_is_refused_with_the_refusal_status() -> None:
+    """This suite's database, made to look as a 0.9 grid does: every tap_grid row but the marker."""
+    from django.db import connection
+    from django.db.migrations.recorder import MigrationRecorder
+
+    recorder = MigrationRecorder(connection)
+    recorder.record_unapplied(*schema_floor.GRID_DATA_MARKER)
+    with pytest.raises(schema_floor.SchemaFloorRefused, match="older than 0.10.0"):
+        schema_floor.check_schema_floor()
+    with pytest.raises(CommandError) as refused:
+        call_command("check_schema_floor")
+    assert refused.value.returncode == schema_floor.REFUSED_EXIT_CODE
+    assert "docs/upgrading-to-0.10.md" in str(refused.value)
