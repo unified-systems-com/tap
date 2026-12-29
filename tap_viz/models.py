@@ -1,6 +1,6 @@
 """tap_viz models — Viz layout, projection, elevation, and arrangement entities.
 
-TAP-IMPLEMENTS: req-viz-info-window-row-link@7fedf41d3b63/cb71eca0f23c (derivation) — the
+TAP-IMPLEMENTS: req-viz-info-window-row-link@7fedf41d3b63/321b26046736 (derivation) — the
     `info_window.row_url_template` property on a projection's badge-set schema; the
     placeholder-fill and same-origin enforcement it authorizes live client-side in
     `tap_viz/static/tap_viz/js/runtime/info-window.js` (`_buildRowUrl`), which `ast`-based
@@ -15,6 +15,7 @@ from django.db import models
 from tap_grid.event_time import NO_EVENT_TIME, NoEventTime
 from tap_grid.models import BaseModel
 from tap_grid.natural_key import KEYLESS, Keyless
+from tap_viz.layout_module_path import LAYOUT_MODULE_PATH_FORM, LAYOUT_MODULE_PATH_PATTERN
 
 # ---------------------------------------------------------------------------
 # Arrangement definition schema
@@ -122,7 +123,14 @@ _LAYOUT_DEFINITION_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": True,
     "properties": {
-        "js_file": {"type": "string", "minLength": 1},
+        # One form only (req-viz-layout-dual-mode-5): the browser imports and runs this file, so it is a
+        # relative static path and nothing else. The loader applies the same pattern before it imports.
+        "js_file": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": LAYOUT_MODULE_PATH_PATTERN,
+            "description": f"The layout module: {LAYOUT_MODULE_PATH_FORM}.",
+        },
         "arrangements": {
             "type": "array",
             "items": {"type": "string", "minLength": 1},
@@ -147,18 +155,21 @@ class Layout(BaseModel):
     polish applied after the module runs). Both are optional; layouts may use
     either, both, or neither. See spec-viz-layouts.md.
 
-    TAP-IMPLEMENTS: req-viz-layout-artifact@dbd78fbb7bd6/2ef1551c3f83 (derivation) — the
+    TAP-IMPLEMENTS: req-viz-layout-artifact@dbd78fbb7bd6/4bc220348a98 (derivation) — the
         TAP-managed layout artifact whose definition carries the file-backed module
         reference.
-    TAP-IMPLEMENTS: req-viz-layout-dual-mode@c2ac6c52a142/2ef1551c3f83 (derivation) — the
+    TAP-IMPLEMENTS: req-viz-layout-dual-mode@0945488c623e/4bc220348a98 (derivation) — the
         dual-mode definition contract: optional js_file, optional ordered arrangements,
         both or neither, admitted by the definition schema.
-    TAP-IMPLEMENTS: req-viz-arrangement-layout-hotlink@958618d0f494/2ef1551c3f83 (derivation) —
+    TAP-IMPLEMENTS: req-viz-arrangement-layout-hotlink@958618d0f494/4bc220348a98 (derivation) —
         the layout-arrangements HOTLINK declaration: definition arrangements.* entries
         become validated USES_ARRANGEMENT edges.
     """
 
     ENTITY_TYPE: ClassVar[str] = "layout"
+    # Version 2: definition.js_file takes one form, a relative static path (req-viz-layout-dual-mode-5).
+    # Its apply_version migration is 0002.
+    MODEL_VERSION: ClassVar[int] = 2
     # Keyless (req-grid-entity-natural-key):
     # authored, not observed — designed to float, like Arrangement.
     NATURAL_KEY: ClassVar[Keyless] = KEYLESS

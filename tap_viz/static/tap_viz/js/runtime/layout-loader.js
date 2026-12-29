@@ -1,34 +1,50 @@
 /**
  * tap_viz runtime: dynamic loader for tap layout modules.
  *
- * A tap layout is a JS file exporting `async function execute(context)`.
- * Layouts live at paths like `plugins/<plugin>/static/<plugin>/js/projections/foo.js`;
- * the projection definition stores this path in each elevation's `tap_layouts[i].js_file`.
+ * A tap layout is a JS file exporting `async function execute(context)`. A Layout's
+ * `definition.js_file` names it as the file sits in its package, for example
+ * `tap_plugin/<plugin>/static/<plugin>/js/projections/foo.js`, and the server hands that value to
+ * the runtime in each elevation's `tap_layouts[i].js_file`.
  *
- * We resolve that path to a URL under /static/ and use native ES dynamic
- * import so layouts can themselves `import` runtime modules directly.
+ * The value is grid data and the module it names is run, so it takes one form and this loader
+ * builds the URL itself (req-viz-layout-dual-mode-5, -6). Native ES dynamic import is used so a
+ * layout can itself `import` runtime modules directly.
  */
 
 const moduleCache = new Map();
 
 /**
- * Convert a spec-form js_file path to a /static/-served URL.
+ * The one form a layout module path takes: one or more segments, a `static` segment, one or more
+ * segments, ending `.js`. A segment is one or more of `A-Z a-z 0-9 . _ -` and is never `.` or `..`.
  *
- * Accepted inputs:
- *   - "plugins/lotr/static/lotr/js/projections/saga.js"   (plugin static path)
- *   - "tap_viz/static/tap_viz/js/projections/foo.js"      (tap_viz static path)
- *   - "/static/lotr/js/projections/saga.js"               (already-resolved)
+ * The same pattern as LAYOUT_MODULE_PATH_PATTERN in tap_viz/layout_module_path.py, which the
+ * server applies when a Layout is written; tap_viz/tests/test_layout_module_path.py fails if the
+ * two differ.
+ */
+export const LAYOUT_MODULE_PATH_PATTERN = "^(?:(?!\\.{1,2}/)[A-Za-z0-9._-]+/)+static/(?:(?!\\.{1,2}/)[A-Za-z0-9._-]+/)*(?!\\.{1,2}/)[A-Za-z0-9._-]+\\.js(?![\\s\\S])";
+
+const layoutModulePath = new RegExp(LAYOUT_MODULE_PATH_PATTERN);
+
+/**
+ * Convert a layout module path to its same-origin /static/ URL.
+ *
+ * Accepted, and nothing else:
+ *   - "tap_plugin/aws_core/static/aws_core/js/projections/aws-estate.js"
+ *   - "tap_viz/static/tap_viz/js/projections/foo.js"
+ *
+ * Everything through the first "/static/" is the package's path on disk and is dropped; the rest
+ * is the path under /static/. A value in any other form throws, naming the value: a scheme, a
+ * leading "/" (so "//host/x.js" and an already-built "/static/..." too), a backslash, a "." or
+ * ".." segment, a query or fragment, percent-encoding, whitespace, or no "static" segment.
  */
 export function resolveLayoutUrl(jsFile) {
-    if (!jsFile) throw new Error("resolveLayoutUrl: jsFile required");
-    if (jsFile.startsWith("/")) return jsFile;
-
-    // Match "<anything>/static/<app>/..." and drop everything before /static/.
-    const m = jsFile.match(/\/static\/(.+)$/);
-    if (m) return `/static/${m[1]}`;
-
-    // Fall back to treating the path as literal under /static/.
-    return `/static/${jsFile}`;
+    if (typeof jsFile !== "string" || !layoutModulePath.test(jsFile)) {
+        throw new Error(
+            `resolveLayoutUrl: layout js_file ${JSON.stringify(jsFile)} is not a relative static path ` +
+                "(<package path>/static/<path>.js, segments of A-Z a-z 0-9 . _ - only, never '.' or '..')"
+        );
+    }
+    return `/static/${jsFile.slice(jsFile.indexOf("/static/") + "/static/".length)}`;
 }
 
 /**
@@ -38,6 +54,7 @@ export function resolveLayoutUrl(jsFile) {
  * @returns {Promise<{execute: Function}>}
  */
 export async function loadLayoutModule(jsFile) {
+    // Throws before any import for a value that is not a layout module path.
     const url = resolveLayoutUrl(jsFile);
     if (moduleCache.has(url)) return moduleCache.get(url);
 

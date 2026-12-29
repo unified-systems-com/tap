@@ -437,6 +437,95 @@
         },
         "fingerprint": "6d461878df2b437ad32bd03a7a687755274acf027de82b97d5d095c3454bd53a",
         "version": 1
+      },
+      {
+        "definition": {
+          "constraints": [],
+          "edge_rules": {
+            "inbound": null,
+            "outbound": null
+          },
+          "event_time": {
+            "shape": "none"
+          },
+          "fields": {
+            "definition": {
+              "null": false,
+              "type": "JSONField"
+            },
+            "description": {
+              "null": false,
+              "type": "TextField"
+            },
+            "id": {
+              "null": false,
+              "primary_key": true,
+              "type": "BigAutoField"
+            },
+            "name": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            }
+          },
+          "key": "keyless",
+          "service_schema": {
+            "create_required": [
+              "name"
+            ],
+            "fields": {
+              "definition": {
+                "type": "object"
+              },
+              "description": {
+                "type": "string"
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "validation": {
+              "definition": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "arrangement_control": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "mode": {
+                          "enum": [
+                            "all",
+                            "none"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "arrangements": {
+                      "items": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "js_file": {
+                      "description": "The layout module: a relative static path, <package path>/static/<path>.js, whose segments use only A-Z a-z 0-9 . _ - and are never '.' or '..'.",
+                      "minLength": 1,
+                      "pattern": "^(?:(?!\\.{1,2}/)[A-Za-z0-9._-]+/)+static/(?:(?!\\.{1,2}/)[A-Za-z0-9._-]+/)*(?!\\.{1,2}/)[A-Za-z0-9._-]+\\.js(?![\\s\\S])",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "validation": "jsonschema"
+              }
+            }
+          }
+        },
+        "fingerprint": "132a2d4ed83e51a273fdf8b6bff46500cc97626330258b1ef9aadb04a88830bd",
+        "version": 2
       }
     ],
     "projection": [
