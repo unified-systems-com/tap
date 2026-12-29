@@ -27,6 +27,7 @@ History Scope Configuration:
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import copy
 import datetime as dt
@@ -34,7 +35,7 @@ import decimal
 import json
 import uuid
 import weakref
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -1232,7 +1233,8 @@ def _entity_ids(name: str, values: Any) -> list[uuid.UUID] | None:
     return list(seen)
 
 
-class _one_snapshot:
+@contextlib.contextmanager
+def _one_snapshot() -> Iterator[None]:
     """Run one call's statements against one committed state on ``search_readonly``.
 
     A call issues one statement per history table it touches. Outside a transaction each would
@@ -1241,24 +1243,22 @@ class _one_snapshot:
     call. When the connection is already inside a transaction (a caller's own, or a test's),
     that transaction's snapshot rules stand and nothing is changed: the isolation level of a
     transaction can only be set before its first statement.
+
+    The level is set inside the ``atomic`` block, so a failure to set it, like a failure of a
+    read, leaves the block the ordinary way and the shared connection is not left inside it.
     """
+    from django.db import connections, transaction
 
-    def __enter__(self) -> None:
-        from django.db import connections, transaction
+    from tap.db_aliases import SEARCH_READONLY
 
-        from tap.db_aliases import SEARCH_READONLY
-
-        connection = connections[SEARCH_READONLY]
-        self._atomic = None
-        if not connection.in_atomic_block:
-            self._atomic = transaction.atomic(using=SEARCH_READONLY)
-            self._atomic.__enter__()
-            with connection.cursor() as cursor:
-                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-
-    def __exit__(self, *exc: Any) -> None:
-        if self._atomic is not None:
-            self._atomic.__exit__(*exc)
+    connection = connections[SEARCH_READONLY]
+    if connection.in_atomic_block:
+        yield
+        return
+    with transaction.atomic(using=SEARCH_READONLY):
+        with connection.cursor() as cursor:
+            cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        yield
 
 
 def _read_as_of(
@@ -1273,7 +1273,7 @@ def _read_as_of(
 ) -> list[dict[str, Any]]:
     """Rule 4: every candidate subject's last history row recorded at or before ``as_of``, in ONE statement.
 
-    TAP-IMPLEMENTS: req-grid-history-as-of@7c3eb0bb864d/eaf4166cbf87 (derivation) — the one reader both as-of
+    TAP-IMPLEMENTS: req-grid-history-as-of@fe5bff0cfd53/f16b24efd302 (derivation) — the one reader both as-of
         listings and the endpoint flags are answered from.
 
     The statement is driven from the entity rows of the candidates, so a subject with no
@@ -1296,7 +1296,7 @@ def _read_as_of(
     from psycopg import sql
 
     from tap.db_aliases import SEARCH_READONLY
-    from tap_grid.models import Entity
+    from tap_grid.models import Edge, Entity
 
     historical = model_cls.history.model  # type: ignore[attr-defined]
     hmeta = historical._meta
@@ -1311,7 +1311,7 @@ def _read_as_of(
     own_hist = [hmeta.get_field(f.name) for f in own]
     cut_cols = [sql.Identifier(column(n)) for n in fixed] + [sql.Identifier(f.column) for f in own_hist]
 
-    admitted_sql, admitted_params = _admitted_clause()
+    admitted_sql, admitted_params = _admitted_clause(hmeta if issubclass(model_cls, Edge) else None)
 
     statement = sql.SQL(
         "SELECT e.{pk}, e.{version}, e.{etype}, (e.{deleted} IS NOT NULL), {admitted}, "
@@ -1381,11 +1381,17 @@ def _listed_and_incomplete(rows: list[dict[str, Any]]) -> tuple[list[dict[str, A
     return listed, [row["entity_id"] for row in admitted if not row["complete"]]
 
 
-def _admitted_clause() -> tuple[Any, list[Any]]:
+def _admitted_clause(edge_history: Any = None) -> tuple[Any, list[Any]]:
     """The read scope's admission of the entity alias ``e``, liveness aside, as a composed predicate and its values.
 
     ``TRUE`` when the scope filters on nothing but liveness. Otherwise membership in the
     subquery Django compiles from the read scope's one definition (rule 6); its values stay bound.
+
+    For an edge (``edge_history`` is the edge history model's ``_meta``) admission also covers
+    both endpoints, as it does in a live read: an edge is not admitted when the scope hides
+    an endpoint that has an entity row. An edge's endpoints never change, so any of its history
+    rows names them. Stating this in the statement applies it to every candidate edge, whether
+    it ends up listed or only named in ``incomplete``.
     """
     from psycopg import sql
 
@@ -1397,8 +1403,25 @@ def _admitted_clause() -> tuple[Any, list[Any]]:
     if admitted is None:
         return sql.SQL("TRUE"), []
     pk = sql.Identifier(str(Entity._meta.get_field("id").column))
-    clause = sql.SQL("e.{pk} IN (").format(pk=pk) + sql.SQL(admitted[0]) + sql.SQL(")")  # nosemgrep  # nosec B608
-    return clause, list(admitted[1])
+    # Django compiled this text from the scope's filter kwargs; every value in it is a bound parameter.
+    subquery = sql.SQL(admitted[0])  # nosemgrep  # nosec B608
+    clause = sql.SQL("e.{pk} IN ({sub})").format(pk=pk, sub=subquery)
+    params = list(admitted[1])
+    if edge_history is not None:
+        clause = clause + sql.SQL(
+            " AND NOT EXISTS (SELECT 1 FROM {hist} x JOIN {entity} n ON n.{pk} IN (x.{source}, x.{target}) "
+            "WHERE x.{fk} = e.{pk} AND n.{pk} NOT IN ({sub}))"
+        ).format(
+            hist=sql.Identifier(edge_history.db_table),
+            entity=sql.Identifier(Entity._meta.db_table),
+            pk=pk,
+            source=sql.Identifier(str(edge_history.get_field("from_entity").column)),
+            target=sql.Identifier(str(edge_history.get_field("to_entity").column)),
+            fk=sql.Identifier(str(edge_history.get_field("entity").column)),
+            sub=subquery,
+        )
+        params += list(admitted[1])
+    return sql.SQL("(") + clause + sql.SQL(")"), params
 
 
 def _read_endpoints(endpoint_ids: list[uuid.UUID]) -> list[tuple[uuid.UUID, str, bool]]:
@@ -1507,7 +1530,11 @@ def edges_as_of(
 
     _authorize_history_read()
     instant = _as_of_instant(as_of)
-    types = list(dict.fromkeys(_collection("edge_types", edge_types)))
+    types = _collection("edge_types", edge_types)
+    not_slugs = [member for member in types if not isinstance(member, str)]
+    if not_slugs:
+        raise ValueError(f"edge_types holds {not_slugs[0]!r}, which is not an edge type slug")
+    types = list(dict.fromkeys(types))
     if sources is None and targets is None:
         raise ValueError("give sources, targets or both: an as-of edge listing is bounded by the nodes it names")
     source_ids = _entity_ids("sources", sources)

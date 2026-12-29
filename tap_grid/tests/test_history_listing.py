@@ -265,10 +265,10 @@ def test_endpoint_presence_is_false_when_absent_and_unknown_when_it_cannot_be_ju
     PgNode.history.filter(entity_id=gappy_present).order_by("history_id").first().delete()
     # ``rowless`` lost its entity row around the service layer; the edge's own entity row and history remain.
     rowless_edge = edges["rowless"].entity_id
-    with connections["default"].cursor() as cursor:
-        cursor.execute(f'DELETE FROM "{Edge._meta.db_table}" WHERE entity_id = %s', [rowless_edge])
-        cursor.execute(f'DELETE FROM "{PgNode._meta.db_table}" WHERE entity_id = %s', [rowless])
-        cursor.execute(f'DELETE FROM "{Entity._meta.db_table}" WHERE id = %s', [rowless])
+    # Raw deletes: no signal runs, so no history row is written and nothing cascades.
+    Edge.all_objects.filter(entity_id=rowless_edge)._raw_delete(using="default")
+    PgNode.all_objects.filter(entity_id=rowless)._raw_delete(using="default")
+    Entity.objects.filter(pk=rowless)._raw_delete(using="default")
     assert Entity.objects.filter(pk=rowless_edge).exists() and not Entity.objects.filter(pk=rowless).exists()
     assert instant < as_of
 
@@ -347,6 +347,7 @@ def test_a_problem_with_the_call_raises_and_names_the_argument(untracked_row: An
         (lambda: nodes_as_of(NODE, as_of=now + dt.timedelta(hours=1), ids=[node]), "as_of"),
         (lambda: edges_as_of([LINK], as_of=now + dt.timedelta(hours=1), sources=[node]), "as_of"),
         (lambda: edges_as_of(LINK, as_of=now, sources=[node]), "edge_types"),
+        (lambda: edges_as_of([[]], as_of=now, sources=[node]), "edge_types"),  # type: ignore[list-item]
         (lambda: edges_as_of([LINK], as_of=now, sources=node), "sources"),  # type: ignore[arg-type]
         (lambda: edges_as_of([LINK], as_of=now, targets=str(node)), "targets"),
         (lambda: nodes_as_of(NODE, as_of=now, ids=node), "ids"),  # type: ignore[arg-type]
@@ -514,8 +515,14 @@ def test_the_listings_follow_the_read_scopes_one_definition(monkeypatch: pytest.
     marked = _create("hidden-by-scope")
     retired = _create("retired-later")
     plain, to_marked, from_marked = _edge(a, b), _edge(a, marked), _edge(marked, b)
+    # Two edges that lose their creation row and keep a version recorded after the instant: neither
+    # is listed, and each is named in ``incomplete`` unless the scope hides one of its endpoints.
+    gap_plain, gap_marked = _edge(a, b), _edge(a, marked)
     instant = timezone.now()
     _retire(retired)
+    for gappy in (gap_plain, gap_marked):
+        assert patch_edge(gappy.entity_id, {"properties": {"w": 2}}, caller_context=_ctx()).success
+        Edge.history.filter(entity_id=gappy.entity_id).order_by("history_id").first().delete()
     everything = [a, b, marked, retired]
 
     def live() -> set[str]:
@@ -528,7 +535,9 @@ def test_the_listings_follow_the_read_scopes_one_definition(monkeypatch: pytest.
 
     assert live() == {str(a), str(b), str(marked)}
     assert set(_ids(nodes_as_of(NODE, as_of=instant, ids=everything))) == {str(n) for n in everything}
-    assert len(edges_as_of([LINK], as_of=instant, sources=[a, marked]).rows) == 3
+    before = edges_as_of([LINK], as_of=instant, sources=[a, marked])
+    assert len(before.rows) == 3
+    assert sorted(before.incomplete) == sorted([str(gap_plain.entity_id), str(gap_marked.entity_id)])
 
     real = read_scope.entity_scope_filters
 
@@ -542,11 +551,15 @@ def test_the_listings_follow_the_read_scopes_one_definition(monkeypatch: pytest.
     # The retired row is admitted by the replaced definition and still listed; the marked row is hidden.
     assert set(_ids(nodes_as_of(NODE, as_of=instant, ids=everything))) == {str(a), str(b), str(retired)}
     # A live read hides an edge when the scope hides either endpoint, and the listing does the same.
-    assert live_edges() == {str(plain.entity_id)}
+    assert live_edges() == {str(plain.entity_id), str(gap_plain.entity_id)}
     listed = edges_as_of([LINK], as_of=instant, sources=[a, marked])
     assert _ids(listed) == [str(plain.entity_id)]
     assert {str(to_marked.entity_id), str(from_marked.entity_id)}.isdisjoint(_ids(listed))
     assert _ids(edges_as_of([LINK], as_of=instant, targets=[marked])) == []
+    # An edge that is only named, never listed, is held to the same admission: no id of an edge
+    # with a hidden endpoint comes back by either route.
+    assert listed.incomplete == [str(gap_plain.entity_id)]
+    assert edges_as_of([LINK], as_of=instant, targets=[marked]).incomplete == []
 
 
 # ---------------------------------------------------------------------------
@@ -580,3 +593,23 @@ def test_a_call_reads_one_committed_state_unless_the_caller_holds_a_transaction(
             with CaptureQueriesContext(connections[SEARCH_READONLY]) as inside:
                 assert call().rows
         assert not [q for q in inside.captured_queries if "REPEATABLE READ" in q["sql"].upper()]
+
+
+@pytest.mark.spec("req-grid-history-as-of-14")
+def test_a_failure_to_set_the_level_leaves_the_read_connection_out_of_any_transaction() -> None:
+    a, b = _create("a"), _create("b")
+    _edge(a, b)
+    instant = timezone.now()
+    connection = connections[SEARCH_READONLY]
+
+    def refuse_the_level(execute: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
+        if sql.startswith("SET TRANSACTION"):
+            raise RuntimeError("the level could not be set")
+        return execute(sql, params, many, context)
+
+    for call in _calls(a, instant):
+        with connection.execute_wrapper(refuse_the_level), pytest.raises(RuntimeError, match="could not be set"):
+            call()
+        assert not connection.in_atomic_block
+        assert connection.get_autocommit()
+        assert call().rows  # the next call opens its own transaction and answers

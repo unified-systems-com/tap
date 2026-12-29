@@ -184,8 +184,9 @@ def as_of_admitted_ids(scope: ReadScope, *, using: str) -> tuple[str, tuple[Any,
     filters = as_of_admission(scope, "")
     if not filters:
         return None
-    query = Entity.objects.using(using).filter(**filters).values("pk").query
-    text, params = query.get_compiler(using).as_sql()
+    # Django's own compilation of filter kwargs that come from the scope's definition, never from a
+    # caller: the text holds placeholders only, and every value is returned beside it to be bound.
+    text, params = Entity.objects.using(using).filter(**filters).values("pk").query.sql_with_params()
     return str(text), tuple(params)
 
 
