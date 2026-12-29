@@ -99,10 +99,13 @@ def _evaluate(caller_context: CallerContext | None, capability: str) -> None:
     # A bearer caller must hold ai.delegate, whatever it calls (contract amendment SC5; owner ruling Q8a).
     ceiling = caller_context.scope_ceiling if caller_context is not None else None
     if ceiling is not None and capability != DELEGATE_CAPABILITY and not _has_capability(user, DELEGATE_CAPABILITY):
-        raise CapabilityDenied(f"actor lacks capability {DELEGATE_CAPABILITY!r}, required of every bearer caller")
+        raise CapabilityDenied(
+            f"actor lacks capability {DELEGATE_CAPABILITY!r}, required of every bearer caller",
+            capability=DELEGATE_CAPABILITY,
+        )
 
     if not _has_capability(user, capability):
-        raise CapabilityDenied(f"actor lacks capability {capability!r}")
+        raise CapabilityDenied(f"actor lacks capability {capability!r}", capability=capability)
 
     # A bearer request's token scopes cap its human's capabilities (Q7a). Checked after the actor's own
     # grant, so a human who lacks the capability gets CapabilityDenied, not a scope error.

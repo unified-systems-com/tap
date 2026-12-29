@@ -593,7 +593,7 @@
             "minLength": 1
           },
           "scopes": {
-            "description": "The fixed scopes every call authenticated by this issuer is limited to: read capabilities only (boot refuses any other), applied as the request's scope ceiling exactly like an OAuth token's.",
+            "description": "The fixed scopes every call authenticated by this issuer is limited to: capabilities a registered agent tool declares, read or write (boot refuses any other), applied as the request's scope ceiling exactly like an OAuth token's. There is no consent screen on this path: a write capability named here applies to every user linked to the issuer, capped by that user's own capabilities.",
             "type": "array",
             "items": {
               "type": "string",

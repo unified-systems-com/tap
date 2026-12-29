@@ -11,7 +11,11 @@ PKCE and refresh; it gets no secret and never skips consent.
 
 - A redirect URI is ``https://...``, or ``http://`` on a loopback host (127.0.0.1, ::1 or localhost),
   which is how a desktop agent receives its code (RFC 8252 §7.3).
-- A scope is a capability a registered ``tap_ai`` read tool declares (``tap_auth.idp_adapter.tool_scopes``).
+- A scope is a capability a registered ``tap_ai`` tool declares, read or write
+  (``tap_auth.idp_adapter.tool_scopes``). Registering a client with a write tool's capability is the
+  administrator's explicit decision: a client that names no scope is offered every scope it was registered
+  with, a write capability among them, and the user may decline any at consent
+  (req-tap-auth-oauth-scopes-13, -15).
 - The server must be enabled: a client for a server that is off is refused, not stored for later.
 """
 

@@ -67,7 +67,3 @@ class ToolError(Exception):
 
 class ToolDeclarationError(Exception):
     """A tool declaration the registry refuses at registration (start-up), never at call time."""
-
-
-class ReadOnlyViolation(ToolDeclarationError):
-    """A ``write``-class tool was registered while ``req-ai-readonly-v0`` stands (req-tap-ai-read-only-1)."""

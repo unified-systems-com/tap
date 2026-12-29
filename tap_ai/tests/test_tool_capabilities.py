@@ -42,6 +42,7 @@ from tap_cares.tests.run_inspect_kit import (  # noqa: F401 - minted_types and r
 from tap_grid import read_guard
 from tap_grid.caller_context import CallerContext, get_caller_context
 from tap_grid.models import Search
+from tap_grid.tests import test_grift_agent_tools as grift_docs
 from tap_grid.tests.test_history_timeline import BOTH_DBS, _create, _patch
 
 TOOL = "grid.history.timeline"
@@ -285,10 +286,35 @@ _RUNS: dict[str, list[tuple[str, Callable[[dict[str, Any]], dict[str, Any]]]]] =
     "plugins.list": [("list", lambda ctx: {})],
     "health.report": [("all probes", lambda ctx: {"selection": "all"})],
     "grid.history.timeline": [("timeline", lambda ctx: {"subject": str(ctx["subject"])})],
+    # One run per input shape (req-tap-ai-tool-may-require-4): what a document asks for depends on its content.
+    "grid.grift.submit": [
+        ("adds by id", lambda ctx: _grift_input(grift_docs._adds())),
+        ("deletes", lambda ctx: _grift_input(grift_docs._deletes(str(ctx["grift_target"])))),
+        ("ref node", lambda ctx: _grift_input(grift_docs._batch_container(grift_docs._batch_entity_id(), nodes=[grift_docs._ref_node()]))),
+    ],
+    "grid.grift.validate": [("adds by id", lambda ctx: _grift_input(grift_docs._adds()))],
 }
 
 
+def _grift_input(container: dict[str, Any]) -> dict[str, Any]:
+    return {"document": grift_docs._minimal_doc([container]), "dangling_edge_mode": "strict"}
+
+
+def _grift_target(caller: CallerContext) -> str:
+    """A live node for the submit tool's ``deletes`` run to end."""
+    node_id = grift_docs._node_entity_id()
+    registry.call(
+        "grid.grift.submit",
+        _grift_input(grift_docs._adds(node_id=node_id)),
+        caller=caller,
+        adapter="cli",
+        listed=None,
+    )
+    return node_id
+
+
 @pytest.mark.spec("req-tap-ai-tool-capabilities-2")
+@pytest.mark.spec("req-tap-ai-tool-may-require-4")
 def test_no_capability_outside_the_declared_set(
     everything: CallerContext,
     searches: dict[str, Search],  # noqa: F811 - the imported fixture
@@ -303,6 +329,7 @@ def test_no_capability_outside_the_declared_set(
         "job": job.entity_id,
         "configuration": run_configuration_id,
         "subject": _subject(),
+        "grift_target": _grift_target(everything),
     }
     assert sorted(_RUNS) == sorted(t.name for t in registry.all_tools()), "every registered tool needs a run here"
     reached: dict[str, set[str]] = {}
