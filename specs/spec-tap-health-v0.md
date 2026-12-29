@@ -64,6 +64,7 @@ A survey of systems that actually ship a *registry* of named, component-contribu
 | req-tap-health-probe-registry | [Pluggable Health-Probe Registry](#pluggable-health-probe-registry) | Implemented | First-party apps register named probes from `ready()`, grouped; verdict derived from `critical=` flags; inverts the core→app dependency |
 | req-tap-health-selection | [Probe Selection Sets](#probe-selection-sets) | Implemented | Multi-valued `sets=` declared per probe (mandatory); `run_health(selection=)` and `manage.py health --set` name the question; non-selected probes never execute; no default selection |
 | req-tap-health-probe-actor | [Probe Execution Identity](#probe-execution-identity) | Proposed | Anonymous caller never becomes an actor; service-boundary probe work runs as a named `tap_health.health_probe` program actor, materialized lazily |
+| req-tap-health-booted | [Booted Set](#booted-set) | Proposed | A third selection set, `booted`, reports each built-in program actor a standup creates as missing when it is absent or inactive on the served database. It is not part of `readiness` (Q404, Q404a). |
 | req-tap-health-unauth | [Unauthenticated, Coarse-Status Only](#unauthenticated-coarse-status-only) | Deprecated | parked with the endpoint; no unauthenticated surface remains |
 | req-tap-health-bootcheck | [Boot-Time Provisioning Check](#boot-time-provisioning-check) | Implemented | DB-tagged system check; missing `tap_cache` → loud `tap_health.E001` (owned by `tap_health`) |
 | req-tap-health-nongoals | [v0 Non-Goals](#v0-non-goals) | Proposed | Metrics, worker-liveness, plugin probes deferred (auth'd diagnostics built 2026-12-04 as `req-tap-health-agent-tool`) |
@@ -401,8 +402,8 @@ flag — decide which probes can sink which gate.
 - **Three orthogonal axes.** `group` is ownership (which app contributed it),
   `sets` is selection, `critical` is consequence. `queue` demonstrates the
   independence: a readiness member that is *not* critical.
-- **The vocabulary is closed** to `liveness` and `readiness`, plus the reserved
-  `all` (implicit membership, never declared). Plugin-defined sets are deliberately
+- **The vocabulary is closed** to `liveness` and `readiness` today, plus the reserved
+  `all` (implicit membership, never declared). A third set, `booted`, is Proposed under `req-tap-health-booted` and is not yet in the vocabulary. Plugin-defined sets are deliberately
   deferred — see Non-Goals.
 - **Non-selected probes do not execute.** Filtering happens before the call, not
   after: that is the property that keeps a liveness run from touching the database.
@@ -585,7 +586,7 @@ This specification does not define:
 - **boot's `population` phase completion.** Boot has a literal `population` phase (profile seeding steps); whether it ran to completion is answered by the boot record, not by a probe here. `grid.tables` is named for what it checks precisely to avoid implying otherwise.
 - **untrusted plugin-contributed** health probes (a *plugin* registering its own `/healthz` check). The first-party probe registry (`req-tap-health-probe-registry`) is the substrate, but it is scoped to first-party apps; opening it to plugin code waits on the time-budget / leakage / amplification controls named there.
 - a split between distinct liveness and readiness **endpoints** (the *sets* landed — `req-tap-health-selection` — but they are selected by argument, not by role-specific network paths, since no external surface exists)
-- **plugin-defined** selection sets: the declarable vocabulary is closed to `liveness`/`readiness`, and an unknown tag is a startup error rather than a silently-accepted string
+- **plugin-defined** selection sets: the declarable vocabulary is closed to `liveness`/`readiness` (`booted` is Proposed, `req-tap-health-booted`), and an unknown tag is a startup error rather than a silently-accepted string
 - a durable health history / boot report
 
 Those may become later layers, but they are intentionally outside this v0 surface.
@@ -596,6 +597,31 @@ Those may become later layers, but they are intentionally outside this v0 surfac
 - **Convergence with the boot report and provisioning sequence.** `/healthz`, the deferred boot report (`req-boot-report`), and the running-plugin registry/report are all facets of "observable assembled-instance truth" and should share a shape rather than proliferate; the canonical-provisioning-sequence work (carried into plugin-config / the pre-Django install wrapper) is the natural home to unify them.
 - **Metrics/latency** if an orchestrator or monitoring stack demands the finer signal. (The liveness-vs-readiness *split* landed as `req-tap-health-selection`; what remains deferred is exposing each role at its own network path, and populating `liveness` — deliberately near-empty today, since every current probe checks a dependency a restart would not fix.)
 - **Structured health results into the system log (indirect state channel).** Today `run_health()` logs only a summary line (`[af5e] … overall=<status>`) plus failure-only warnings; the per-probe results live only in the returned `HealthReport`. Emitting each probe's result as a **structured log event** — under a reserved `message_code` mirroring the `FLAW`/`ABORT` signals in `tap/logging.py`, at DEBUG or **log-on-change** (emit only when a probe's status flips) — would let any log sink/SIEM reconstruct instance health over time **without polling the health API**, and lands on the roadmap's "audit / logging super detailed internals" launch item. Two design constraints: **(1) cadence** — health only runs when triggered (CLI/API/boot); a true passive time series needs a **periodic emitter** (a scheduled health run), else the log just mirrors existing API pollers; **(2) volume** — full per-probe detail on every poll floods the log, so log-on-change (transitions) is the useful shape, with the API remaining the authoritative on-demand truth. A cheap foundational edge (security-posture doctrine); the periodic emitter is the demand-gated follow-on. Adjacent to the deferred on-grid health recording (`req-tap-health-probe-actor-5`) and the boot-report convergence above — the log channel is the passive/cheap sibling of on-grid recording.
+
+## Booted Set
+
+RID: `req-tap-health-booted`
+
+Status: `Proposed`
+
+#### Status Details
+
+Proposed. Q404 (George, relayed by atc2, 2026-12-29): the missing-account check goes in a separate after-boot probe set. Readiness stays as it is (Q404a). The question it answers: did `manage.py boot` run on this database, so its program actors exist?
+
+#### Implementation
+
+- **`booted` is a proposed third selection set.** Once built it joins `liveness` and `readiness` in the closed vocabulary (`req-tap-health-selection`), and adding it is a change to `SELECTION_NAMES`, with a test that an unknown set is still a startup error.
+- **The probe checks each built-in program actor** that a standup creates: bootloader, scheduler, collector, emitter, action, receiver and workflow (the set `tap_auth.sync.sync_builtin_actors` maintains). A missing or inactive one is reported as the named problem `builtin_actor_missing:<key>`, and the set is not healthy.
+- **`readiness` does not include it.** Pre-boot waiters keep their current order and answers: `ci-boot-wait` before its boot step, spawn Step 5, and `scripts/saml-e2e`.
+- **Callers that run after boot** will check `booted` once it is built: spawn Step 6.5, the lean gate, and the CI lanes. Today the CI boot step added to `core-ci.yml` (`req-dev-validation-product-line-lanes-16`) runs `manage.py boot` only and does not call `manage.py health`.
+- **The probe stays actor-free.** It reads the actor rows directly, and does not resolve an actor through `get_builtin_actor`, which would couple it to the database it checks (`req-tap-health-probe-actor`, the robustness invariant).
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-health-booted-1 | Missing Actor Named | Proposed | With a program actor absent from the served database, `run_health(selection="booted")` reports status `failed` with `ok=False` and names `builtin_actor_missing:<key>` for that actor; `unknown` does not satisfy this. | Q404a |
+| req-tap-health-booted-2 | Readiness Unchanged | Proposed | With the same actor absent, `run_health(selection="readiness")` gives the same result it gave before this requirement: a stack that has not run boot stays ready. | Q404a |
 
 ## Status Vocabulary
 
