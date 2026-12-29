@@ -28,6 +28,7 @@ class TapWebConfig(AppConfig):
     edge_types: list[dict[str, Any]] = [
         {
             "slug": "USES_PANEL",
+            "at_most_one_live_per_source": False,
             "name": "Uses Panel",
             "identity": {"discriminators": []},
             "description": "Page embeds a panel.",
@@ -70,6 +71,7 @@ class TapWebConfig(AppConfig):
         },
         {
             "slug": "USES_SEARCH",
+            "at_most_one_live_per_source": False,
             "name": "Uses Search",
             "identity": {"discriminators": []},
             "description": "Panel references a Search object as its data source (req-web-stdpanel-table-search).",
@@ -86,6 +88,7 @@ class TapWebConfig(AppConfig):
             # its own), so neither page's owner has to name the other. A reference, not
             # containment: retiring the parent never retires the child.
             "slug": "NESTS_UNDER",
+            "at_most_one_live_per_source": False,
             "name": "Nests Under",
             "identity": {"discriminators": []},
             "description": (
