@@ -84,7 +84,7 @@ def report_one_live_at_boot() -> dict[str, Any]:
     undeclared = undeclared_one_live_types()
     if undeclared:
         logger.warning(
-            "one-live-per-source: %d edge type(s) omit at_most_one_live_per_source (undeclared): %s",
+            "[3bc1] one-live-per-source: %d edge type(s) omit at_most_one_live_per_source (undeclared): %s",
             len(undeclared),
             ", ".join(undeclared),
         )
@@ -98,7 +98,7 @@ def report_one_live_at_boot() -> dict[str, Any]:
             duplicates.append({"edge_type": row["edge_type"], "source": str(row["from_entity_id"]), "count": row["n"]})
         for dup in duplicates:
             logger.warning(
-                "one-live-per-source: source %s holds %s live %s edges; its next write is refused until one is retired",
+                "[45d4] one-live-per-source: source %s holds %s live %s edges; its next write is refused until one is retired",
                 dup["source"],
                 dup["count"],
                 dup["edge_type"],

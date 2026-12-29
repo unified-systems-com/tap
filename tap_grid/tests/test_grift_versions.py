@@ -985,6 +985,7 @@ def _manifest_edge(slug: str, version: int | None) -> SimpleNamespace:
         internal_only=False,
         event_time=None,
         version=version,
+        at_most_one_live_per_source=None,
     )
 
 
