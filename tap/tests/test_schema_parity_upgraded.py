@@ -394,10 +394,10 @@ def test_a_fixture_with_the_marker_runs_parity_whatever_its_version_string(tmp_p
 def test_the_refusal_check_passes_only_on_exit_3_with_the_floor_and_the_note(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import subprocess
+    import types
 
     def answer(code: int, text: str) -> Any:
-        return lambda *_a, **_k: subprocess.CompletedProcess([], code, stdout="", stderr=text)
+        return lambda *_a, **_k: types.SimpleNamespace(returncode=code, stdout="", stderr=text)
 
     said = "This database holds grid data written by a TAP release older than 0.10.0 ... docs/upgrading-to-0.10.md"
     monkeypatch.setattr(schema_parity, "_manage", answer(3, said))
