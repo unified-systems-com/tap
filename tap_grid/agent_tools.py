@@ -10,7 +10,7 @@ so a result with ``success`` false can still name batches that landed. Before an
 tool asks ``grift_required_capabilities`` what this document needs and authorizes each capability as the
 caller; a missing one refuses the whole call and no batch runs.
 
-TAP-IMPLEMENTS: req-grid-import-grift-agent-tools@3ce90450dd3d/0860ea96f722 (surface) —
+TAP-IMPLEMENTS: req-grid-import-grift-agent-tools@6bc362eee803/b316198e6d81 (surface) —
     the two declarations and bodies: grid.grift.submit over grift_import with the pre-check and the late
     refusal, grid.grift.validate over the preflight-only entry.
 """
@@ -77,7 +77,7 @@ def _late_refusal(issue: Any) -> ToolError:
 def _submit(inputs: dict[str, Any]) -> ToolResult:
     """Import one GRIFT document as the caller, refusing it whole when the caller may not do what it asks.
 
-    TAP-IMPLEMENTS: req-grid-import-grift-agent-tools@3ce90450dd3d/59e091493d8e (enforcement) —
+    TAP-IMPLEMENTS: req-grid-import-grift-agent-tools@6bc362eee803/565fd4ffe8f9 (enforcement) —
         grid.grift.submit: the pre-check before any write, the import as the caller, and the late refusal.
     """
     from tap_auth import policy
@@ -87,8 +87,14 @@ def _submit(inputs: dict[str, Any]) -> ToolResult:
     document = inputs["document"]
     caller = get_caller_context()
     needs = grift_required_capabilities(document)
-    # A document with no answer (it fails the schema or its upgrade) fails the import's own preflight on
-    # the same check, before any batch runs, and the result below reports why.
+    if needs.issues:
+        # No answer (the document fails the schema or its upgrade), so there is nothing to authorize against
+        # and the import is not started: no batch runs without the whole-document check (rule 5).
+        raise ToolError(
+            ErrorCode.INVALID_INPUT,
+            "the document could not be read, so nothing was written; grid.grift.validate reports the same issues",
+            issues=[dataclasses.asdict(issue) for issue in needs.issues],
+        )
     for capability in sorted(needs.capabilities):
         # A refusal here is raised to the registry, which answers capability_denied or, for a capability
         # this tool declares and the token's scopes omit, insufficient_scope.
@@ -111,7 +117,7 @@ def _submit(inputs: dict[str, Any]) -> ToolResult:
 def _validate(inputs: dict[str, Any]) -> ToolResult:
     """Run the import's preflight on one GRIFT document and write nothing.
 
-    TAP-IMPLEMENTS: req-grid-import-grift-agent-tools@3ce90450dd3d/e79f6e351b69 (surface) —
+    TAP-IMPLEMENTS: req-grid-import-grift-agent-tools@6bc362eee803/e79f6e351b69 (surface) —
         grid.grift.validate: the preflight-only entry's report, with the checks it did not run stated.
     """
     from tap_grid.grift import grift_preflight

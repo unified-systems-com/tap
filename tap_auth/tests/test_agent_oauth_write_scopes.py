@@ -104,7 +104,7 @@ def _document() -> dict[str, Any]:
 
 
 @pytest.mark.spec("req-tap-auth-oauth-scopes-11")
-def test_the_vocabulary_is_every_registered_tools_declared_set() -> None:
+def test_the_vocabulary_is_every_registered_tools_declared_set(server: dict[str, bool]) -> None:
     declared = {capability for tool in registry.all_tools() for capability in tool.capabilities}
     assert set(tool_scopes()) == declared
     assert {IMPORT, WRITE, DELETE, "grid.purge"} <= declared, "the write tool's capabilities are scopes"
@@ -112,6 +112,9 @@ def test_the_vocabulary_is_every_registered_tools_declared_set() -> None:
         document = Client().get(path)
         assert document.status_code == 200, path
         assert set(document.json()["scopes_supported"]) >= declared, path
+    resource = Client().get("/.well-known/oauth-protected-resource" + flow.MOUNT)
+    assert resource.status_code == 200
+    assert set(resource.json()["scopes_supported"]) >= declared, "the protected-resource document names them too"
     assert "grid.admin" not in declared, "a capability no registered tool declares is not a scope"
 
 

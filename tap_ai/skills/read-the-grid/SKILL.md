@@ -116,7 +116,7 @@ This skill is for reading. The same registry also holds one write tool, named he
   will land. Needs `grid.import_grift` and `grid.read`.
 - `grid.grift.submit` with the same input imports the document as the named user, one transaction per batch, and
   says which batches landed. Every call needs `grid.import_grift`, `grid.read` and `grid.write`; a document that
-  removes anything also needs `grid.delete` (or `grid.purge`), and one the caller may not import is refused whole
+  deletes or retires anything also needs `grid.delete`, one that purges also needs `grid.purge`, and one the caller may not import is refused whole
   before anything is written. Its listing says `"class": "write"`. Validate first, and submit only when the user
   asked for the change.
 

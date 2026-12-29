@@ -436,6 +436,32 @@ def test_a_token_granted_the_scope_for_one_tool_reaches_the_other() -> None:
     assert _call(SUBMIT, document, caller)["success"] is True
 
 
+@pytest.mark.spec("req-tap-auth-oauth-scopes-14")
+def test_a_token_granted_for_validation_does_not_reach_submission() -> None:
+    """The admitting scope is shared; the required sets are not. Import and read validate, and do not submit."""
+    caller = _bearer(_holding("validate-only", *BASE, DELEGATE), IMPORT, READ)
+    document = _minimal_doc([_adds()])
+    assert _call(VALIDATE, document, caller)["ok"] is True
+    with pytest.raises(ToolError) as refused:
+        _call(SUBMIT, document, caller)
+    assert refused.value.code is ErrorCode.INSUFFICIENT_SCOPE
+    assert refused.value.details["scopes"] == [WRITE]
+
+
+@pytest.mark.spec("req-grid-import-grift-agent-tools-2")
+def test_a_document_with_no_answer_never_reaches_the_import(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rule 5: when the capability check has no answer, the import is not started."""
+
+    def never(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the import was started without the whole-document check")
+
+    monkeypatch.setattr("tap_grid.grift.grift_import", never)
+    with pytest.raises(ToolError) as refused:
+        _call(SUBMIT, {"metadata": {}, "batches": "nope"}, _holding("unreadable", *BASE))
+    assert refused.value.code is ErrorCode.INVALID_INPUT
+    assert refused.value.details["issues"], "the issues that left it without an answer are returned"
+
+
 @pytest.mark.spec("req-tap-auth-oauth-scopes-12")
 def test_a_token_lacking_the_scope_stays_refused() -> None:
     """A token whose scopes predate the write tool (read scopes only) is refused it, as a step-up."""

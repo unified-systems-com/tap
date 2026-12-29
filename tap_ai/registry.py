@@ -32,7 +32,7 @@ Any app, core or plugin, registers its own tools from its own ``AppConfig.ready(
 own ``ready()`` marks the registry ready is queued and applied then, through the same checks, so
 the order of apps in ``INSTALLED_APPS`` does not matter.
 
-TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/710d74c343da (derivation) —
+TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/42a42d13814f (derivation) —
     the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
 """
 
@@ -574,7 +574,7 @@ def call(
 ) -> dict[str, Any]:
     """Run one tool for ``caller`` and return its output, or raise :class:`ToolError`.
 
-    TAP-IMPLEMENTS: req-tap-ai-caller@8eb4ec03530e/746613d475e9 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-caller@8eb4ec03530e/3f8c3dcea858 (enforcement) —
         every adapter's call path: no named actor is missing_actor before anything runs, and the caller
         is bound as the CallerContext the service layer authorizes against.
 
@@ -734,6 +734,17 @@ def call(
                 "server bug, and no result is returned",
                 schema_path=schema_path,
                 **({"landed_batches": landed} if landed else {}),
+            ) from None
+        except Exception:
+            # The validator itself failed (a schema reference that does not resolve, say). After a write
+            # that is still a typed refusal naming what landed, never a bare server error (rule 8).
+            if not landed:
+                raise
+            raise ToolError(
+                ErrorCode.OUTPUT_SCHEMA_VIOLATION,
+                f"{tool.name}'s output could not be checked against its schema; this is a server bug, and no "
+                "result is returned",
+                landed_batches=landed,
             ) from None
         record.outcome = "ok"
         return result.output

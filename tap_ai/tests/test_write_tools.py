@@ -15,6 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import jsonschema
 import pytest
 from django.apps import apps
 from django.conf import settings
@@ -263,10 +264,12 @@ def test_a_refusal_after_the_write_names_what_landed(
 
 @pytest.mark.spec("req-tap-ai-write-tools-7")
 @pytest.mark.parametrize(
-    "defect", ["non-finite number", "unorderable keys", "schema"], ids=["non-finite", "keys", "schema"]
+    "defect",
+    ["non-finite number", "unorderable keys", "schema", "validator"],
+    ids=["non-finite", "keys", "schema", "validator"],
 )
 def test_an_output_defect_after_the_write_names_what_landed(
-    detached: None, ran: _Ran, caplog: pytest.LogCaptureFixture, defect: str
+    detached: None, ran: _Ran, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, defect: str
 ) -> None:
     """A landed batch is on the error and the record even when the output itself cannot be returned."""
 
@@ -275,8 +278,16 @@ def test_an_output_defect_after_the_write_names_what_landed(
             "non-finite number": {"pad": float("nan")},
             "unorderable keys": {"pad": "", 1: "an int key beside a str key cannot be sorted"},
             "schema": {"pad": 7},
+            "validator": {"pad": ""},
         }
         output = outputs[defect]
+        if defect == "validator":
+            # Broken from here on, after the input was validated: the output validator itself fails, with
+            # something other than a ValidationError.
+            def broken(self: Any, instance: Any) -> None:
+                raise RuntimeError("the schema could not be resolved")
+
+            monkeypatch.setattr(jsonschema.Draft202012Validator, "validate", broken)
         return ToolResult(output=output, batches=(BATCH_A,))
 
     registry.register(_write_tool(ran, fn=fn, may_require=()), app=apps.get_app_config("tap_ai"))
