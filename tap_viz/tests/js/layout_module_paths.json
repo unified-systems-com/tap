@@ -26,6 +26,8 @@
     {"path": "tap_viz/js/projections/overview-stage.js", "why": "no static segment"},
     {"path": "x.js", "why": "no static segment"},
     {"path": "static/x.js", "why": "nothing before static"},
+    {"path": "static/static/x.js", "why": "nothing before the first static"},
+    {"path": "a/static/static/x!.js", "why": "character outside the set, after two static segments"},
     {"path": "a/static/", "why": "nothing after static"},
     {"path": "a/static/.js", "why": "no file name"},
     {"path": "a/static/x.mjs", "why": "not .js"},

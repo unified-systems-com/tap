@@ -14,16 +14,17 @@
 const moduleCache = new Map();
 
 /**
- * The one form a layout module path takes: one or more segments, a `static` segment, one or more
- * segments, ending `.js`. A segment is one or more of `A-Z a-z 0-9 . _ -` and is never `.` or `..`.
+ * The one form a layout module path takes: one or more segments (none of them `static`), a `static`
+ * segment, one or more segments, ending `.js`. A segment is one or more of `A-Z a-z 0-9 . _ -` and is never `.` or `..`.
  *
  * The same pattern as LAYOUT_MODULE_PATH_PATTERN in tap_viz/layout_module_path.py, which the
  * server applies when a Layout is written; tap_viz/tests/test_layout_module_path.py fails if the
  * two differ.
  */
-export const LAYOUT_MODULE_PATH_PATTERN = "^(?:(?!\\.{1,2}/)[A-Za-z0-9._-]+/)+static/(?:(?!\\.{1,2}/)[A-Za-z0-9._-]+/)*(?!\\.{1,2}/)[A-Za-z0-9._-]+\\.js(?![\\s\\S])";
+const layoutModulePath = /^(?:(?!static\/)(?!\.{1,2}\/)[A-Za-z0-9._-]+\/)+static\/(?:(?!\.{1,2}\/)[A-Za-z0-9._-]+\/)*(?!\.{1,2}\/)[A-Za-z0-9._-]+\.js(?![\s\S])/;
 
-const layoutModulePath = new RegExp(LAYOUT_MODULE_PATH_PATTERN);
+/** The pattern's text, as the server writes it. */
+export const LAYOUT_MODULE_PATH_PATTERN = layoutModulePath.source.replace(/\\\//g, "/");
 
 /**
  * Convert a layout module path to its same-origin /static/ URL.

@@ -513,7 +513,7 @@
                     "js_file": {
                       "description": "The layout module: a relative static path, <package path>/static/<path>.js, whose segments use only A-Z a-z 0-9 . _ - and are never '.' or '..'.",
                       "minLength": 1,
-                      "pattern": "^(?:(?!\\.{1,2}/)[A-Za-z0-9._-]+/)+static/(?:(?!\\.{1,2}/)[A-Za-z0-9._-]+/)*(?!\\.{1,2}/)[A-Za-z0-9._-]+\\.js(?![\\s\\S])",
+                      "pattern": "^(?:(?!static/)(?!\\.{1,2}/)[A-Za-z0-9._-]+/)+static/(?:(?!\\.{1,2}/)[A-Za-z0-9._-]+/)*(?!\\.{1,2}/)[A-Za-z0-9._-]+\\.js(?![\\s\\S])",
                       "type": "string"
                     }
                   },
@@ -524,7 +524,7 @@
             }
           }
         },
-        "fingerprint": "132a2d4ed83e51a273fdf8b6bff46500cc97626330258b1ef9aadb04a88830bd",
+        "fingerprint": "4bb68cd016450ddc1cd11bf0dcb502bb0f65a8612944457ebaf738acc6c328f9",
         "version": 2
       }
     ],

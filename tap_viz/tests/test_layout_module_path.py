@@ -16,6 +16,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import jsonschema
 import pytest
 from django.core.exceptions import ValidationError
 
@@ -62,6 +63,36 @@ def test_every_other_form_is_refused(path: str) -> None:
 @pytest.mark.parametrize("value", [None, 3, ["a/static/x.js"], {"a": 1}])
 def test_a_value_that_is_not_text_is_refused(value: Any) -> None:
     assert not is_layout_module_path(value)
+
+
+@pytest.mark.spec("req-viz-layout-dual-mode-5")
+def test_a_value_has_one_reading_so_a_refusal_is_one_pass() -> None:
+    """The segments before `static` cannot be `static`, so the match commits to the first one.
+
+    Without that guard a refused value with many `static` segments was rescanned once per segment:
+    4,000 of them took about half a second and the time quadrupled with each doubling, so this value
+    would not finish. No timing is asserted; the test completing is the check.
+    """
+    assert "(?:(?!static/)" in LAYOUT_MODULE_PATH_PATTERN
+    assert not is_layout_module_path("a/" + "static/" * 200_000 + "!")
+    assert is_layout_module_path("a/" + "static/" * 2_000 + "x.js")
+
+
+def _schema_accepts(path: str) -> bool:
+    try:
+        jsonschema.validate({"js_file": path}, _LAYOUT_DEFINITION_SCHEMA)
+    except jsonschema.ValidationError:
+        return False
+    return True
+
+
+@pytest.mark.spec("req-viz-layout-dual-mode-5")
+@pytest.mark.parametrize("path", [*ACCEPTED, *REFUSED])
+def test_the_schema_pattern_and_the_segment_check_give_one_answer(path: str) -> None:
+    """Two statements of the rule on the server: the schema's pattern, and the version link's check."""
+    if path == "":
+        pytest.skip("the schema refuses an empty string by minLength before its pattern is asked")
+    assert _schema_accepts(path) == is_layout_module_path(path)
 
 
 @pytest.mark.spec("req-viz-layout-dual-mode-5")
@@ -115,10 +146,10 @@ def test_the_version_link_carries_accepted_records_unchanged_and_refuses_the_res
 
 
 def _js_pattern() -> str:
-    declared = re.search(r"^export const LAYOUT_MODULE_PATH_PATTERN = (\".*\");$", LOADER_JS, re.MULTILINE)
-    assert declared is not None, "layout-loader.js no longer declares LAYOUT_MODULE_PATH_PATTERN on one line"
-    # A double-quoted JavaScript string with only backslash escapes reads as a JSON string.
-    return str(json.loads(declared.group(1)))
+    declared = re.search(r"^const layoutModulePath = /(.*)/;$", LOADER_JS, re.MULTILINE)
+    assert declared is not None, "layout-loader.js no longer declares layoutModulePath as one regex literal"
+    # A regex literal writes "/" as "\\/"; that is its only difference from the server's text.
+    return declared.group(1).replace("\\/", "/")
 
 
 @pytest.mark.spec("req-viz-layout-dual-mode-6")
@@ -134,7 +165,8 @@ def test_the_loader_builds_the_url_itself_and_passes_nothing_through() -> None:
     assert "layoutModulePath.test(jsFile)" in body
     assert "throw new Error" in body
     returns = re.findall(r"^\s*return (.*);$", body, re.MULTILINE)
-    assert len(returns) == 1 and returns[0].startswith("`/static/${"), returns
+    # The whole expression, not its start: /static/ plus exactly what follows the first "/static/".
+    assert returns == ['`/static/${jsFile.slice(jsFile.indexOf("/static/") + "/static/".length)}`'], returns
     assert "startsWith" not in body
     load = LOADER_JS[LOADER_JS.index("export async function loadLayoutModule") :]
     assert load.index("resolveLayoutUrl(jsFile)") < load.index("import(url)")

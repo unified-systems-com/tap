@@ -158,7 +158,7 @@ class Layout(BaseModel):
     TAP-IMPLEMENTS: req-viz-layout-artifact@dbd78fbb7bd6/4bc220348a98 (derivation) — the
         TAP-managed layout artifact whose definition carries the file-backed module
         reference.
-    TAP-IMPLEMENTS: req-viz-layout-dual-mode@0945488c623e/4bc220348a98 (derivation) — the
+    TAP-IMPLEMENTS: req-viz-layout-dual-mode@a95dc4ce54b4/4bc220348a98 (derivation) — the
         dual-mode definition contract: optional js_file, optional ordered arrangements,
         both or neither, admitted by the definition schema.
     TAP-IMPLEMENTS: req-viz-arrangement-layout-hotlink@958618d0f494/4bc220348a98 (derivation) —
@@ -561,7 +561,7 @@ class Projection(BaseModel):
 
     TAP-IMPLEMENTS: req-viz-projection-artifact@97e6eb81eca2/441b72bfb265 (derivation) — the
         first-class TAP Viz projection artifact.
-    TAP-IMPLEMENTS: req-viz-projection-entity-structure@a46a83f09d44/441b72bfb265 (derivation) —
+    TAP-IMPLEMENTS: req-viz-projection-entity-structure@8b0789830667/441b72bfb265 (derivation) —
         elevations-plus-default composition via the two typed hotlinks, with the
         cross-hotlink invariant (default must appear in elevations) enforced in
         validate().
