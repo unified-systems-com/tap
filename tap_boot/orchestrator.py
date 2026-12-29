@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/7888c34315dc (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/a7e83a2c4b6c (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/7888c34315dc (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/a7e83a2c4b6c (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -46,7 +46,7 @@ from django.core.management.base import BaseCommand
 
 from tap import boot_settings
 from tap.flaws import HANDLING_OBSERVE_CONTINUE, flaw_class_for_path
-from tap.preboot import resolve_var
+from tap.preboot import PrebootError, resolve_var
 from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor
 from tap_auth.sync import ensure_initial_admin, sync_auth
 from tap_boot.profile import DEFAULT_ON_FAILURE, BootProfile, FireCollectorStep, PopulationStep, SeedPluginStep
@@ -1032,9 +1032,14 @@ def _preflight_collectors(
     profile_section = (
         {} if profile.collector_preflight is None else {"collector_preflight": profile.collector_preflight}
     )
-    resolved = resolve_var(
-        "population", "collector_preflight", profile_section=profile_section, default=True, is_bool=True
-    )
+    try:
+        resolved = resolve_var(
+            "population", "collector_preflight", profile_section=profile_section, default=True, is_bool=True
+        )
+    except PrebootError as exc:
+        # A boolean that is not a true or false word never reads as "off" (req-boot-offline-bool-values-1):
+        # the boot stops, naming it. Pre-boot's error is sealed; its public base is what is caught here.
+        raise BootError(f"{exc}. Aborting before any collector fires.") from exc
     rec.record_variable("population", "collector_preflight", resolved.value, resolved.source)
     if not resolved.value:
         # A disabled safety net must announce itself (same posture as the disabled
