@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.9.3](https://github.com/unified-systems-com/tap/compare/v0.9.2...v0.9.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* **boot:** refuse a boolean boot setting whose value is not a true or false word [via offline-boot] ([8f2bac7](https://github.com/unified-systems-com/tap/commit/8f2bac72b56968ace4cf71ecf8b589fcce7c95d9))
+* **boot:** show a refused boolean value; the record takes only JSON booleans ([#2162](https://github.com/unified-systems-com/tap/issues/2162) round 3) ([e6c33d5](https://github.com/unified-systems-com/tap/commit/e6c33d511bfac1bc45bdadcd7f09bfe72f611623))
+
+
+### Documentation
+
+* **spec:** as-of listing: an empty incomplete list vouches for listed rows only, the statement budget counts endpoint tables (PR [#2159](https://github.com/unified-systems-com/tap/issues/2159) review, round 6) ([a5c3b03](https://github.com/unified-systems-com/tap/commit/a5c3b03de7752f947edb368dd8eac71c6c06de63))
+* **spec:** as-of listing: an endpoint with an incomplete history reads unknown, agreement holds for one committed state (PR [#2159](https://github.com/unified-systems-com/tap/issues/2159) review, round 5) ([a0abfd7](https://github.com/unified-systems-com/tap/commit/a0abfd770ac546f378a34f709b1c04fde274bb5f))
+* **spec:** fold review round 5's four wording items into the agent-write text ([cecef1e](https://github.com/unified-systems-com/tap/commit/cecef1e230d9eda69da623261a949289b5db9d9b))
+* **spec:** fold review round 5's four wording items into the agent-write text [via reality-check] ([231fa14](https://github.com/unified-systems-com/tap/commit/231fa14ea02e18fb2f4beddf57e7179ee16ce9fa))
+* **spec:** history reads that list what existed at an instant (req-grid-history-as-of) [via coalfire-method] ([d86948d](https://github.com/unified-systems-com/tap/commit/d86948d05bad3c1105a005052ae8bbeb6f9017fd))
+* **spec:** settle what review round 1 found in the round-5 wording ([95bf044](https://github.com/unified-systems-com/tap/commit/95bf044eb210c7cffb99c4444a56dbb1f1dd662a))
+
 ## [0.9.2](https://github.com/unified-systems-com/tap/compare/v0.9.1...v0.9.2) (2026-12-29)
 
 

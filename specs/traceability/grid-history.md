@@ -4,14 +4,15 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 8 |
-| unbuilt | 4 |
+| mapped | 9 |
+| unbuilt | 3 |
 | 0-ACID (payable) | 0 |
 
 ## Evidence
 
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
+| `req-grid-history-as-of` | Implemented | Verified | `_read_as_of` | `req-grid-history-as-of-1`, `req-grid-history-as-of-10`, `req-grid-history-as-of-11`, `req-grid-history-as-of-13`, `req-grid-history-as-of-14`, `req-grid-history-as-of-2`, `req-grid-history-as-of-3`, `req-grid-history-as-of-4`, `req-grid-history-as-of-5`, `req-grid-history-as-of-6`, `req-grid-history-as-of-7`, `req-grid-history-as-of-8`, `req-grid-history-as-of-9` |
 | `req-grid-history-event-time` | In Development | Implemented | `fill_history_row`, `missing_columns` | — |
 | `req-grid-history-fields` | Implemented | Verified | `history_field_problems` | `req-grid-history-fields-1`, `req-grid-history-fields-2`, `req-grid-history-fields-3` |
 | `req-grid-history-optout` | Implemented | Verified | `TapHistoricalRecords.finalize`, `history_agreement_problems` | `req-grid-history-optout-1`, `req-grid-history-optout-10`, `req-grid-history-optout-2`, `req-grid-history-optout-3`, `req-grid-history-optout-4`, `req-grid-history-optout-5`, `req-grid-history-optout-6`, `req-grid-history-optout-7`, `req-grid-history-optout-8`, `req-grid-history-optout-9` |

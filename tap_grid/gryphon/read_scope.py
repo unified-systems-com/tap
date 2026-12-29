@@ -159,6 +159,43 @@ def node_scope_filters(scope: ReadScope, entity_path: str) -> dict[str, Any]:
     return entity_scope_filters(scope, entity_path)
 
 
+def as_of_admission(scope: ReadScope, entity_path: str) -> dict[str, Any]:
+    """What ``scope`` admits at ``entity_path``, with the liveness predicate taken out.
+
+    The history listings of what existed at an instant (``req-grid-history-as-of`` rule 6)
+    admit what a live read admits, with "is live" replaced by "existed at the instant". They
+    get the rest of the admission from here, so it comes from :func:`entity_scope_filters`,
+    the one definition, and never from a predicate of their own. Today liveness is all that
+    definition filters on, so this returns nothing; a scope that later filters on anything
+    else reaches the listings through here with no change to them.
+    """
+    filters = dict(entity_scope_filters(scope, entity_path))
+    filters.pop(f"{entity_path}__{_DELETED_AT}__isnull" if entity_path else f"{_DELETED_AT}__isnull", None)
+    return filters
+
+
+def as_of_admitted_ids(scope: ReadScope, *, using: str) -> tuple[str, tuple[Any, ...]] | None:
+    """The spine ids :func:`as_of_admission` admits, as a compiled subquery and its values.
+
+    ``None`` when the scope filters on nothing but liveness: every subject is then admitted
+    and the listing adds no clause. A scope that admits nobody gives a subquery with no rows,
+    never ``None``. The spine manager is unfiltered, so a tombstoned row is
+    a candidate here; whether it existed at the instant is the listing's to decide.
+    """
+    filters = as_of_admission(scope, "")
+    if not filters:
+        return None
+    # Django's own compilation of filter kwargs that come from the scope's definition, never from a
+    # caller: the text holds placeholders only, and every value is returned beside it to be bound.
+    try:
+        text, params = Entity.objects.using(using).filter(**filters).values("pk").query.sql_with_params()
+    except EmptyResultSet:
+        # The scope admits nobody (an empty ``__in``, for one). A live read answers that with no
+        # rows; the listing gets a subquery that holds no id, so it admits nobody too.
+        return "SELECT NULL::uuid WHERE FALSE", ()
+    return str(text), tuple(params)
+
+
 # ---------------------------------------------------------------------------
 # Base relations
 # ---------------------------------------------------------------------------
