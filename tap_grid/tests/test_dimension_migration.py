@@ -174,6 +174,15 @@ class TestTheTrustHatchHasOneCaller:
             "tap_cares/action_run.py",
             "tap_cares/receivers/reception.py",
         },
+        # Its counterpart, which steps out of a run's scope so the run's record is written under its
+        # lifecycle batch's identity (the run-record rule, tap#1173 step 2): the owner and the three
+        # places core keeps a collector's or a reception's record, no one else (review round 2).
+        "outside_run_scope": {
+            "tap_grid/write_identity.py",
+            "tap_cares/tasks.py",
+            "tap_cares/run_context.py",
+            "tap_cares/receivers/reception.py",
+        },
         "_RUN": {"tap_grid/write_identity.py"},
     }
 
