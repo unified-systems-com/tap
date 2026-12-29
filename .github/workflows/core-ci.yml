@@ -234,6 +234,21 @@ jobs:
           interval-seconds: "3"
           failure-log-lines: "150"
 
+      # The served database gets its program actors and its auth phase from `manage.py boot`,
+      # as a real stand-up does. ci-boot-wait proves readiness only and never runs boot, so
+      # without this step the served database has no program actors (tap#2169,
+      # req-dev-validation-product-line-lanes-16). The throwaway admin is the DJANGO_SUPERUSER_*
+      # path spawn uses; its password is per run, never echoed or persisted.
+      - name: Boot the served database (manage.py boot, core_ci)
+        run: |
+          PW="ci-boot-$(openssl rand -hex 16)"
+          docker compose --env-file .env exec -T \
+            -e DJANGO_SUPERUSER_USERNAME=admin \
+            -e DJANGO_SUPERUSER_PASSWORD="$PW" \
+            -e DJANGO_SUPERUSER_EMAIL=admin@ci-boot.tap.localhost \
+            -e TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE=false \
+            web sh -c 'cd /app && uv run --no-sync python manage.py boot --profile core_ci'
+
       # Build the per-profile template DB workers clone from. Honors the booted profile's
       # installed app set (entry-point discovery), so the template schema matches the run.
       - name: Build per-profile test-DB template
@@ -530,6 +545,22 @@ jobs:
           timeout-minutes: "15"
           interval-seconds: "3"
           failure-log-lines: "150"
+
+      # The served database gets its program actors and its auth phase from `manage.py boot`,
+      # as a real stand-up does. ci-boot-wait proves readiness only and never runs boot, so
+      # without this step the served database has no program actors (tap#2169,
+      # req-dev-validation-product-line-lanes-16). The throwaway admin is the DJANGO_SUPERUSER_*
+      # path spawn uses; its password is per run, never echoed or persisted.
+      - name: Boot the served database (manage.py boot, core_ci)
+        run: |
+          PW="ci-boot-$(openssl rand -hex 16)"
+          docker compose --env-file .env exec -T \
+            -e DJANGO_SUPERUSER_USERNAME=admin \
+            -e DJANGO_SUPERUSER_PASSWORD="$PW" \
+            -e DJANGO_SUPERUSER_EMAIL=admin@ci-boot.tap.localhost \
+            -e TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE=false \
+            web sh -c 'cd /app && uv run --no-sync python manage.py boot --profile core_ci'
+
       - name: Cold-boot gate (scripts/gate — fresh scratch-DB boot cycle)
         run: scripts/gate
       # The fixture plugins' suites, when the caller moved them here from `line`. After the

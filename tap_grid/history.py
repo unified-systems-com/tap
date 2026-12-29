@@ -14,6 +14,9 @@ Architecture notes:
   and both take the time bounds and filters of req-grid-history-query as
   keyword arguments (``as_of``, ``recorded_after``, ``event_window``,
   ``actors``, ``batch_ids``) rather than through separate functions.
+- What existed at an instant is listed by ``edges_as_of()`` and ``nodes_as_of()``
+  (req-grid-history-as-of): they find the subjects, including one retired since,
+  where ``timelines()`` answers about subjects the caller already holds.
 
 History Scope Configuration:
   Per-model enablement is built (req-grid-history-optout): a type that declares
@@ -24,6 +27,7 @@ History Scope Configuration:
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import copy
 import datetime as dt
@@ -31,7 +35,7 @@ import decimal
 import json
 import uuid
 import weakref
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -813,7 +817,7 @@ def _build_timeline(
     # Rules 5 and 6: present at as_of (or now) is decided by transaction time alone, from the last
     # row recorded by then in history_id order.
     known = [r for r in recorded if bounds.as_of is None or r["history_date"] <= bounds.as_of]
-    present = bool(known) and known[-1]["history_type"] != _HISTORY_DELETE and known[-1]["spine_deleted_at"] is None
+    present = _row_present(known[-1] if known else None)
     return Timeline(
         subject_id=entity_id,
         entity_type=entity_type,
@@ -1128,6 +1132,574 @@ def _read_history(model_cls: type, entity_ids: list[str], own: list[Any]) -> dic
             {"expected": version, "entity_type": entity_type, "actor": actor, "values": values, **fixed_vals}
         )
     return out
+
+
+# ---------------------------------------------------------------------------
+# What existed at an instant (req-grid-history-as-of)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class EdgeAsOf:
+    """One edge as it stood at an instant (req-grid-history-as-of)."""
+
+    entity_id: str
+    edge_type: str
+    from_entity_id: str
+    to_entity_id: str
+    properties: dict[str, Any]
+    # True, False, or None when it cannot be determined: an untracked type, a purged endpoint,
+    # one the read scope hides, or one whose history is incomplete.
+    source_present: bool | None
+    target_present: bool | None
+    retired_since: bool
+    recorded_at: dt.datetime
+    complete: bool
+
+
+@dataclass(frozen=True)
+class NodeAsOf:
+    """One node as it stood at an instant (req-grid-history-as-of)."""
+
+    entity_id: str
+    entity_type: str
+    values: dict[str, Any]
+    retired_since: bool
+    recorded_at: dt.datetime
+    complete: bool
+
+
+@dataclass(frozen=True)
+class EdgesAsOf:
+    """The edges that existed at an instant, in entity id order, and the subjects whose history is incomplete."""
+
+    rows: list[EdgeAsOf] = field(default_factory=list)
+    incomplete: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class NodesAsOf:
+    """The nodes that existed at an instant, in entity id order, and the subjects whose history is incomplete."""
+
+    rows: list[NodeAsOf] = field(default_factory=list)
+    incomplete: list[str] = field(default_factory=list)
+
+
+def _row_present(row: Mapping[str, Any] | None) -> bool:
+    """Whether a subject existed, judged from its last history row recorded by the instant asked about.
+
+    The one rule for presence (req-grid-history-query rules 5 and 6): the row exists, is not a
+    deletion and does not carry a retirement. ``Timeline.present`` and the as-of listings both
+    decide here, so they cannot differ on a row both are asked about (req-grid-history-as-of rule 3).
+    """
+    return row is not None and row["history_type"] != _HISTORY_DELETE and row["spine_deleted_at"] is None
+
+
+def _as_of_instant(as_of: Any) -> dt.datetime:
+    """Rule 8: ``as_of`` as a zoned instant that is not later than the read, or ``ValueError``."""
+    from django.utils import timezone
+
+    if as_of is None:
+        raise ValueError("as_of is required: the instant to list as of")
+    instant = _zoned("as_of", as_of)
+    now = timezone.now()
+    if instant > now:
+        raise ValueError(
+            f"as_of must not be later than the read; got {instant.isoformat()} at {now.isoformat()}. "
+            "A future instant is refused, never answered as now."
+        )
+    return instant
+
+
+def _collection(name: str, values: Any) -> list[Any]:
+    """Rule 8: a filter argument as a list, or ``ValueError`` naming it when it is a single value."""
+    from tap_grid.models import BaseModel
+
+    if isinstance(values, (str, bytes, int, float, uuid.UUID, BaseModel)) or not isinstance(values, Iterable):
+        raise ValueError(f"{name} must be a collection, not the single value {values!r}")
+    return list(values)
+
+
+def _entity_ids(name: str, values: Any) -> list[uuid.UUID] | None:
+    """Rule 8: an id filter as distinct UUIDs in the order given; ``None`` when it was not given."""
+    if values is None:
+        return None
+    seen: dict[uuid.UUID, None] = {}
+    for value in _collection(name, values):
+        try:
+            seen[value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))] = None
+        except ValueError as exc:
+            raise ValueError(f"{name} holds {value!r}, which is not an entity id") from exc
+    return list(seen)
+
+
+@contextlib.contextmanager
+def _one_snapshot() -> Iterator[None]:
+    """Run one call's statements against one committed state on ``search_readonly``.
+
+    A call issues one statement per history table it touches. Outside a transaction each would
+    see whatever had committed by its own start, so an edge row and its endpoint flags could
+    describe different states. This opens one read-only REPEATABLE READ transaction for the
+    call. When the connection is already inside a transaction (a caller's own, however it was
+    opened, or a test's),
+    that transaction's snapshot rules stand and nothing is changed: the isolation level of a
+    transaction can only be set before its first statement.
+
+    The level is set inside the ``atomic`` block, so a failure to set it, like a failure of a
+    read, leaves the block the ordinary way and the shared connection is not left inside it.
+    """
+    from django.db import connections, transaction
+
+    from tap.db_aliases import SEARCH_READONLY
+
+    connection = connections[SEARCH_READONLY]
+    # A caller's transaction is an atomic block or autocommit switched off by hand. Entering
+    # ``atomic`` inside the second would open a savepoint, where the level cannot be set.
+    if connection.in_atomic_block or not connection.get_autocommit():
+        yield
+        return
+    with transaction.atomic(using=SEARCH_READONLY):
+        with connection.cursor() as cursor:
+            cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        yield
+
+
+def _read_as_of(
+    model_cls: type,
+    own: list[Any],
+    as_of: dt.datetime,
+    *,
+    candidates: Any,
+    candidate_params: list[Any],
+    history_filter: Any = None,
+    history_params: list[Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Rule 4: every candidate subject's last history row recorded at or before ``as_of``, in ONE statement.
+
+    TAP-IMPLEMENTS: req-grid-history-as-of@9b5b837ee70b/f16b24efd302 (derivation) — the one reader both as-of
+        listings and the endpoint flags are answered from.
+
+    The statement is driven from the entity rows of the candidates, so a subject with no
+    entity row is never returned (rule 7), and each row carries the entity's version beside
+    the subject's count of history rows, for ``complete``. The cut is the database's: one
+    row per subject comes back, chosen by the greatest ``history_id`` among the rows recorded
+    by ``as_of`` (never the greatest ``history_date``), or none when no row qualifies. The
+    current typed row is not read. Ids are array parameters, never split (rule 10). Every
+    table and column name comes from the models' ``_meta``.
+
+    ``candidates`` is a composed predicate over the entity alias ``e``; ``candidate_params``
+    are its values. ``history_filter`` is the same selection stated over the history alias
+    ``h``, so the cut sorts only the candidates' rows; without it the whole table's rows
+    recorded by ``as_of`` are cut. The cut is one sorted pass (``DISTINCT ON``), not a lookup
+    per subject: a per-subject "last row" lookup walks the history table's key index backwards
+    and, for a subject with no row recorded by ``as_of``, reads all of it. Each returned row also says whether the read scope admits the subject
+    (rule 6) and whether it is retired now.
+    """
+    from django.db import connections
+    from psycopg import sql
+
+    from tap.db_aliases import SEARCH_READONLY
+    from tap_grid.models import Edge, Entity
+
+    historical = model_cls.history.model  # type: ignore[attr-defined]
+    hmeta = historical._meta
+
+    def column(name: str) -> str:
+        return str(hmeta.get_field(name).column)
+
+    def entity_column(name: str) -> sql.Identifier:
+        return sql.Identifier(str(getattr(Entity._meta.get_field(name), "column")))  # noqa: B009 - the stub types a reverse relation too
+
+    fixed = ["history_id", "history_date", "history_type", "spine_deleted_at"]
+    own_hist = [hmeta.get_field(f.name) for f in own]
+    cut_cols = [sql.Identifier(column(n)) for n in fixed] + [sql.Identifier(f.column) for f in own_hist]
+
+    admitted_sql, admitted_params = _admitted_clause(hmeta if issubclass(model_cls, Edge) else None)
+
+    statement = sql.SQL(
+        "SELECT e.{pk}, e.{version}, e.{etype}, (e.{deleted} IS NOT NULL), {admitted}, "
+        "(SELECT count(*) FROM {hist} n WHERE n.{fk} = e.{pk}), {c_cols} "
+        "FROM {entity} e LEFT JOIN ("
+        "SELECT DISTINCT ON (h.{fk}) h.{fk} AS subject, {h_cols} FROM {hist} h "
+        "WHERE {history_filter} AND h.{hdate} <= %s ORDER BY h.{fk}, h.{hid} DESC"
+        ") c ON c.subject = e.{pk} WHERE {candidates} ORDER BY e.{pk}"
+    ).format(
+        history_filter=history_filter if history_filter is not None else sql.SQL("TRUE"),
+        pk=entity_column("id"),
+        version=entity_column("version"),
+        etype=entity_column("entity_type"),
+        deleted=entity_column("deleted_at"),
+        admitted=admitted_sql,
+        c_cols=sql.SQL(", ").join(sql.SQL("c.{}").format(c) for c in cut_cols),
+        h_cols=sql.SQL(", ").join(sql.SQL("h.{}").format(c) for c in cut_cols),
+        entity=sql.Identifier(Entity._meta.db_table),
+        hist=sql.Identifier(hmeta.db_table),
+        fk=sql.Identifier(column("entity")),
+        hdate=sql.Identifier(column("history_date")),
+        hid=sql.Identifier(column("history_id")),
+        candidates=candidates,
+    )
+    connection = connections[SEARCH_READONLY]
+    with connection.cursor() as cursor:
+        text = statement.as_string(cursor.connection)
+        params = [*admitted_params, *(history_params or []), as_of, *candidate_params]
+        cursor.execute(text, params)  # nosemgrep  # nosec B608 - psycopg.sql composition, values bound
+        raw = cursor.fetchall()
+
+    out: list[dict[str, Any]] = []
+    for pk, version, entity_type, retired_now, is_admitted, recorded, *rest in raw:
+        cut: dict[str, Any] | None = None
+        if rest[0] is not None:  # history_id: a row qualified
+            cut = dict(zip(fixed, rest[: len(fixed)], strict=True))
+            values: dict[str, Any] = {}
+            for f, value in zip(own_hist, rest[len(fixed) :], strict=True):
+                from_db = getattr(f, "from_db_value", None)
+                if from_db is not None and value is not None:
+                    value = from_db(value, None, connection)
+                values[f.name] = _json_ready(value)
+            cut["values"] = values
+        out.append(
+            {
+                "entity_id": str(pk),
+                "entity_type": entity_type,
+                "complete": recorded == version,
+                "retired_now": bool(retired_now),
+                "admitted": bool(is_admitted),
+                "cut": cut,
+            }
+        )
+    return out
+
+
+def _listed_and_incomplete(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
+    """The admitted rows that existed at the instant, and every admitted subject whose history is incomplete.
+
+    A subject the scope hides is neither listed nor named (rule 6). An incomplete subject is
+    named whether or not it is listed: one whose history lost every row recorded by the
+    instant is left out of the rows, and naming it is what tells the caller the listing may
+    be short.
+    """
+    admitted = [row for row in rows if row["admitted"]]
+    listed = [row for row in admitted if _row_present(row["cut"])]
+    return listed, [row["entity_id"] for row in admitted if not row["complete"]]
+
+
+def _admitted_clause(edge_history: Any = None) -> tuple[Any, list[Any]]:
+    """The read scope's admission of the entity alias ``e``, liveness aside, as a composed predicate and its values.
+
+    ``TRUE`` when the scope filters on nothing but liveness. Otherwise membership in the
+    subquery Django compiles from the read scope's one definition (rule 6); its values stay bound.
+
+    For an edge (``edge_history`` is the edge history model's ``_meta``) admission also covers
+    both endpoints, as it does in a live read: an edge is not admitted when the scope hides
+    an endpoint that has an entity row. An edge's endpoints never change, so any of its history
+    rows names them. Stating this in the statement applies it to every candidate edge, whether
+    it ends up listed or only named in ``incomplete``.
+    """
+    from psycopg import sql
+
+    from tap.db_aliases import SEARCH_READONLY
+    from tap_grid.gryphon.read_scope import DEFAULT_SCOPE, as_of_admitted_ids
+    from tap_grid.models import Entity
+
+    admitted = as_of_admitted_ids(DEFAULT_SCOPE, using=SEARCH_READONLY)
+    if admitted is None:
+        return sql.SQL("TRUE"), []
+    pk = sql.Identifier(str(Entity._meta.get_field("id").column))
+    # Django compiled this text from the scope's filter kwargs; every value in it is a bound parameter.
+    subquery = sql.SQL(admitted[0])  # nosemgrep  # nosec B608
+    clause = sql.SQL("e.{pk} IN ({sub})").format(pk=pk, sub=subquery)
+    params = list(admitted[1])
+    if edge_history is not None:
+        clause = clause + sql.SQL(
+            " AND NOT EXISTS (SELECT 1 FROM {hist} x JOIN {entity} n ON n.{pk} IN (x.{source}, x.{target}) "
+            "WHERE x.{fk} = e.{pk} AND n.{pk} NOT IN ({sub}))"
+        ).format(
+            hist=sql.Identifier(edge_history.db_table),
+            entity=sql.Identifier(Entity._meta.db_table),
+            pk=pk,
+            source=sql.Identifier(str(edge_history.get_field("from_entity").column)),
+            target=sql.Identifier(str(edge_history.get_field("to_entity").column)),
+            fk=sql.Identifier(str(edge_history.get_field("entity").column)),
+            sub=subquery,
+        )
+        params += list(admitted[1])
+    return sql.SQL("(") + clause + sql.SQL(")"), params
+
+
+def _read_endpoints(endpoint_ids: list[uuid.UUID]) -> list[tuple[uuid.UUID, str, bool]]:
+    """Each endpoint that has an entity row: its id, its type and whether the read scope admits it. ONE statement."""
+    from django.db import connections
+    from psycopg import sql
+
+    from tap.db_aliases import SEARCH_READONLY
+    from tap_grid.models import Entity
+
+    admitted_sql, admitted_params = _admitted_clause()
+    statement = sql.SQL("SELECT e.{pk}, e.{etype}, {admitted} FROM {entity} e WHERE e.{pk} = ANY(%s)").format(
+        pk=sql.Identifier(str(Entity._meta.get_field("id").column)),
+        etype=sql.Identifier(str(Entity._meta.get_field("entity_type").column)),
+        admitted=admitted_sql,
+        entity=sql.Identifier(Entity._meta.db_table),
+    )
+    with connections[SEARCH_READONLY].cursor() as cursor:
+        text = statement.as_string(cursor.connection)
+        cursor.execute(text, [*admitted_params, endpoint_ids])  # nosemgrep  # nosec B608 - psycopg.sql composition
+        return [(pk, entity_type, bool(admitted)) for pk, entity_type, admitted in cursor.fetchall()]
+
+
+def _history_ids_filter(model_cls: type) -> Any:
+    """``h.<subject> = ANY(%s)`` for the type's history table."""
+    from psycopg import sql
+
+    hmeta = model_cls.history.model._meta  # type: ignore[attr-defined]
+    return sql.SQL("h.{} = ANY(%s)").format(sql.Identifier(str(hmeta.get_field("entity").column)))
+
+
+def _endpoint_presence(endpoint_ids: list[uuid.UUID], as_of: dt.datetime) -> tuple[dict[str, bool | None], set[str]]:
+    """Whether each endpoint existed at ``as_of``, and the endpoints the read scope hides.
+
+    Presence is true, false, or ``None`` when it cannot be judged: an endpoint with no entity
+    row, of a type that keeps no history, or whose history is incomplete. One spine statement
+    types the endpoints and says which the scope admits, then one statement per endpoint node
+    type's history table. A hidden endpoint is not judged: its edge is left out (rule 6).
+    """
+    from psycopg import sql
+
+    from tap_grid.models import Entity
+    from tap_grid.registry import get_model_class
+
+    presence: dict[str, bool | None] = {str(pk): None for pk in endpoint_ids}
+    hidden: set[str] = set()
+    if not endpoint_ids:
+        return presence, hidden
+    by_type: dict[str, list[uuid.UUID]] = {}
+    for pk, entity_type, admitted in _read_endpoints(endpoint_ids):
+        if admitted:
+            by_type.setdefault(entity_type, []).append(pk)
+        else:
+            hidden.add(str(pk))
+    by_id = sql.SQL("e.{pk} = ANY(%s)").format(pk=sql.Identifier(str(Entity._meta.get_field("id").column)))
+    for entity_type, ids in by_type.items():
+        # The type is asked once, not once per endpoint: the answer is the type's, and asking is not free.
+        model_cls = get_model_class(entity_type)
+        if not is_history_enabled(model_cls):
+            continue
+        rows = _read_as_of(
+            model_cls,
+            [],
+            as_of,
+            candidates=by_id,
+            candidate_params=[ids],
+            history_filter=_history_ids_filter(model_cls),
+            history_params=[ids],
+        )
+        for row in rows:
+            if row["complete"]:
+                presence[row["entity_id"]] = _row_present(row["cut"])
+    return presence, hidden
+
+
+def edges_as_of(
+    edge_types: Iterable[str],
+    *,
+    as_of: dt.datetime,
+    sources: Iterable[Any] | None = None,
+    targets: Iterable[Any] | None = None,
+) -> EdgesAsOf:
+    """The edges of the named types, attached to the named nodes, that existed at ``as_of`` (req-grid-history-as-of).
+
+    A listing: it finds the edges, including one retired since, which a live read never
+    returns and so can never be handed to :func:`timelines`. Each row agrees with
+    ``timelines([id], as_of=as_of)`` on presence, values and ``recorded_at``.
+
+    Args:
+        edge_types: A collection of edge type slugs.
+        as_of: A zoned instant, not later than the read.
+        sources: Node entity ids; keep edges that leave one of them.
+        targets: Node entity ids; keep edges that arrive at one of them. At least one of
+            ``sources`` and ``targets`` is given; with both, an edge must match both. One
+            given empty matches nothing.
+
+    Raises:
+        PermissionDenied: the bound caller lacks ``grid.read_history`` or ``grid.read``,
+            checked once, before any read.
+        ValueError: a malformed call, named by its argument, before any read.
+    """
+    from psycopg import sql
+
+    from tap_grid.checks import defined_edge_types
+    from tap_grid.models import Edge, Entity
+
+    _authorize_history_read()
+    instant = _as_of_instant(as_of)
+    types = _collection("edge_types", edge_types)
+    not_slugs = [member for member in types if not isinstance(member, str)]
+    if not_slugs:
+        raise ValueError(f"edge_types holds {not_slugs[0]!r}, which is not an edge type slug")
+    types = list(dict.fromkeys(types))
+    if sources is None and targets is None:
+        raise ValueError("give sources, targets or both: an as-of edge listing is bounded by the nodes it names")
+    source_ids = _entity_ids("sources", sources)
+    target_ids = _entity_ids("targets", targets)
+    unknown = sorted(str(t) for t in types if t not in defined_edge_types())
+    if unknown:
+        raise ValueError(f"edge_types names no edge type of this grid: {', '.join(unknown)}")
+    if not types or source_ids == [] or target_ids == []:
+        return EdgesAsOf()  # rule 9: an empty input matches nothing and reads nothing
+
+    hmeta = Edge.history.model._meta
+
+    def hcol(name: str) -> sql.Identifier:
+        return sql.Identifier(str(hmeta.get_field(name).column))
+
+    # An edge's type and endpoints never change, so every history row of an edge names them:
+    # the candidates are the edges with a history row of a named type at a named endpoint. They
+    # are made distinct before the join: an edge with hundreds of versions is one candidate, and
+    # without this the planner may pick each edge's last row once per version of it.
+    named = [(hcol("edge_type"), types)]
+    named += [
+        (hcol(field_name), ids)
+        for field_name, ids in (("from_entity", source_ids), ("to_entity", target_ids))
+        if ids is not None
+    ]
+    params: list[Any] = [values for _column, values in named]
+    wheres = [sql.SQL("x.{} = ANY(%s)").format(col) for col, _values in named]
+    history_filter = sql.SQL(" AND ").join(sql.SQL("h.{} = ANY(%s)").format(col) for col, _values in named)
+    candidates = sql.SQL("e.{pk} IN (SELECT DISTINCT x.{fk} FROM {hist} x WHERE {wheres})").format(
+        pk=sql.Identifier(str(Entity._meta.get_field("id").column)),
+        fk=hcol("entity"),
+        hist=sql.Identifier(hmeta.db_table),
+        wheres=sql.SQL(" AND ").join(wheres),
+    )
+
+    with _one_snapshot():
+        rows = _read_as_of(
+            Edge,
+            _own_fields(Edge),
+            instant,
+            candidates=candidates,
+            candidate_params=params,
+            history_filter=history_filter,
+            history_params=params,
+        )
+        listed, incomplete = _listed_and_incomplete(rows)
+        endpoints: dict[uuid.UUID, None] = {}
+        for row in listed:
+            endpoints[uuid.UUID(row["cut"]["values"]["from_entity"])] = None
+            endpoints[uuid.UUID(row["cut"]["values"]["to_entity"])] = None
+        presence, hidden = _endpoint_presence(list(endpoints), instant)
+
+    # Rule 6: a live read hides an edge when the scope hides either endpoint, so the listing does too.
+    answer = EdgesAsOf()
+    kept: set[str] = set()
+    for row in listed:
+        values = row["cut"]["values"]
+        if values["from_entity"] in hidden or values["to_entity"] in hidden:
+            continue
+        kept.add(row["entity_id"])
+        answer.rows.append(
+            EdgeAsOf(
+                entity_id=row["entity_id"],
+                edge_type=values["edge_type"],
+                from_entity_id=values["from_entity"],
+                to_entity_id=values["to_entity"],
+                properties=values["properties"],
+                source_present=presence[values["from_entity"]],
+                target_present=presence[values["to_entity"]],
+                retired_since=row["retired_now"],
+                recorded_at=row["cut"]["history_date"],
+                complete=row["complete"],
+            )
+        )
+    dropped = {row["entity_id"] for row in listed} - kept
+    answer.incomplete.extend(entity_id for entity_id in incomplete if entity_id not in dropped)
+    return answer
+
+
+def nodes_as_of(
+    entity_type: str,
+    *,
+    as_of: dt.datetime,
+    ids: Iterable[Any] | None = None,
+    fields: Iterable[str] | None = None,
+) -> NodesAsOf:
+    """The nodes of one type that existed at ``as_of`` (req-grid-history-as-of).
+
+    Args:
+        entity_type: One node type slug.
+        as_of: A zoned instant, not later than the read.
+        ids: Entity ids to limit the answer to; not given, every node of the type; given
+            empty, none.
+        fields: The fields to return; absent, every field of the type.
+
+    Raises:
+        PermissionDenied: the bound caller lacks ``grid.read_history`` or ``grid.read``,
+            checked once, before any read.
+        HistoryNotTracked: the type declares ``TRACK_HISTORY = False``.
+        ValueError: a malformed call, named by its argument, before any read.
+    """
+    from psycopg import sql
+
+    from tap_grid.models import Edge, Entity
+    from tap_grid.registry import get_model_class
+
+    _authorize_history_read()
+    instant = _as_of_instant(as_of)
+    if not isinstance(entity_type, str):
+        raise ValueError(f"entity_type must be one node type slug, not {entity_type!r}")
+    try:
+        model_cls = get_model_class(entity_type)
+    except KeyError as exc:
+        raise ValueError(f"entity_type names no node type of this grid: {entity_type}") from exc
+    if issubclass(model_cls, Edge):
+        raise ValueError("entity_type must be a node type; edges are listed by edges_as_of()")
+    wanted_ids = _entity_ids("ids", ids)
+    own = _own_fields(model_cls)
+    wanted = _wanted_fields(model_cls, own, None if fields is None else _collection("fields", fields))
+    if not is_history_enabled(model_cls):
+        raise HistoryNotTracked(model_cls)
+    if wanted_ids == []:
+        return NodesAsOf()  # rule 9
+    if wanted is not None:
+        own = [f for f in own if f.name in wanted]
+
+    def entity_column(name: str) -> sql.Identifier:
+        return sql.Identifier(str(getattr(Entity._meta.get_field(name), "column")))  # noqa: B009 - the stub types a reverse relation too
+
+    candidates = sql.SQL("e.{etype} = %s").format(etype=entity_column("entity_type"))
+    params: list[Any] = [entity_type]
+    history_filter, history_params = None, None
+    if wanted_ids is not None:
+        candidates = candidates + sql.SQL(" AND e.{pk} = ANY(%s)").format(pk=entity_column("id"))
+        params.append(wanted_ids)
+        history_filter, history_params = _history_ids_filter(model_cls), [wanted_ids]
+
+    with _one_snapshot():
+        rows = _read_as_of(
+            model_cls,
+            own,
+            instant,
+            candidates=candidates,
+            candidate_params=params,
+            history_filter=history_filter,
+            history_params=history_params,
+        )
+    listed, incomplete = _listed_and_incomplete(rows)
+    return NodesAsOf(
+        rows=[
+            NodeAsOf(
+                entity_id=row["entity_id"],
+                entity_type=row["entity_type"],
+                values=row["cut"]["values"],
+                retired_since=row["retired_now"],
+                recorded_at=row["cut"]["history_date"],
+                complete=row["complete"],
+            )
+            for row in listed
+        ],
+        incomplete=incomplete,
+    )
 
 
 def get_history_service(instance: Any) -> HistoryService:
