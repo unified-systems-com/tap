@@ -26,6 +26,7 @@
     "allow_admin_lockout": true
   },
   "install": {
+    "offline": false,
     "plugins": []
   },
   "population": {

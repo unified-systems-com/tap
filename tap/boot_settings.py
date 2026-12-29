@@ -24,10 +24,14 @@ Spec: specs/spec-tap-boot-v0.md (`req-boot-variable-resolution`).
 
 from __future__ import annotations
 
+import json
+import os
+import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Final
+from pathlib import Path
+from typing import Any, Final
 
 #: The provenance of a value a flag supplied.
 SOURCE_FLAG: Final = "flag"
@@ -103,6 +107,7 @@ SETTINGS: Final[tuple[BootSetting, ...]] = (
     ),
     BootSetting("install", "snapshot_before_migrate", READ_BY_PREBOOT, values=BOOL_WORDS),
     BootSetting("install", "schema_from_models", READ_BY_PREBOOT, values=BOOL_WORDS),
+    BootSetting("install", "offline", READ_BY_PREBOOT, values=BOOL_WORDS),
     BootSetting("population", "collector_preflight", READ_BY_BOOT, values=BOOL_WORDS),
     SETTING_ON_FAILURE := BootSetting("population", "on_failure", READ_BY_BOOT, values=("abort", "continue")),
     BootSetting(
@@ -221,3 +226,64 @@ def parse_set_flags(pairs: Sequence[str], *, command: str) -> dict[FlagKey, str]
             raise BootFlagError(f"--set {declared.name}: given twice with different values")
         flags[key] = value.strip()
     return flags
+
+
+# --- The hand-off from pre-boot to the boot ------------------------------------------------------
+
+#: Where pre-boot leaves the settings it resolved, for `manage.py boot` to record. It sits beside
+#: the persisted plugin set (``/run/tap/plugins``) in the container's own writable layer, so it is
+#: per-container and rewritten by every pre-boot run.
+PREBOOT_RESOLVED_FILE_DEFAULT: Final = "/run/tap/preboot-resolved.json"
+
+
+def preboot_resolved_path() -> Path:
+    """The hand-off file: ``TAP_PREBOOT_RESOLVED_FILE``, else `PREBOOT_RESOLVED_FILE_DEFAULT`."""
+    return Path(os.environ.get("TAP_PREBOOT_RESOLVED_FILE") or PREBOOT_RESOLVED_FILE_DEFAULT)
+
+
+def write_preboot_resolved(profile_id: str, entries: Sequence[Mapping[str, Any]]) -> Path:
+    """Write the settings pre-boot resolved for ``profile_id``, each ``{section, key, value, source}``; return the path.
+
+    Pre-boot runs before Django, so it cannot write the boot run record itself. The boot that
+    follows reads this file and records each entry in the run record's ``variables``
+    (`req-boot-offline-recorded`). The profile id rides along so a boot of another record does not
+    record this one's values. Written to a temporary file and renamed, so a reader never sees half
+    of it. Raises `OSError` when the directory cannot be written.
+    """
+    path = preboot_resolved_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = json.dumps({"profile": profile_id, "settings": [dict(e) for e in entries]}, sort_keys=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".preboot-resolved.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(body)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return path
+
+
+def read_preboot_resolved() -> tuple[str, list[dict[str, Any]]] | None:
+    """The profile id and the entries pre-boot handed on, or None when there is no hand-off file.
+
+    Raises `ValueError` for a file that is not ``{profile, settings}`` with a list of
+    ``{section, key, value, source}`` objects, so a damaged hand-off is refused rather than
+    recorded as something it is not.
+    """
+    path = preboot_resolved_path()
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    data = json.loads(raw)
+    fields = {"section", "key", "value", "source"}
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"profile", "settings"}
+        or not isinstance(data["profile"], str)
+        or not isinstance(data["settings"], list)
+        or not all(isinstance(e, dict) and set(e) == fields for e in data["settings"])
+    ):
+        raise ValueError(f"{path}: not a pre-boot hand-off of {{profile, settings: [{{section, key, value, source}}]}}")
+    return data["profile"], data["settings"]

@@ -36,6 +36,7 @@
     }
   },
   "install": {
+    "offline": false,
     "plugins": [
       {
         "slug": "grid_fixtures",

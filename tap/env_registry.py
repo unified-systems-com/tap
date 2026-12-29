@@ -140,6 +140,8 @@ REGISTRY: Final[dict[str, VariableClass]] = {
     "TAP_SEARCH_READONLY_PASSWORD": MINTED,
     # --- runtime: never captured ------------------------------------------------------------------
     "DJANGO_SETTINGS_MODULE": RUNTIME,
+    # Where pre-boot hands what it resolved on to the boot (req-boot-offline-recorded); a per-run file.
+    "TAP_PREBOOT_RESOLVED_FILE": RUNTIME,
     # The backup tool's own inputs: an archive never holds the password that opens it.
     "TAP_BACKUP_DIR": RUNTIME,
     "TAP_BACKUP_PASSWORD": RUNTIME,
