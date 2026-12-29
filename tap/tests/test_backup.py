@@ -808,10 +808,10 @@ esac
     return wrapper, calls
 
 
-def _run_wrapper(wrapper: Path, out: Path) -> subprocess.CompletedProcess[str]:
+def _run_wrapper(wrapper: Path, out: Path, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
     argv = [str(wrapper), "--output", str(out), "create", "--"]
     env = {**os.environ, "PATH": f"{wrapper.parent.parent / 'bin'}:{os.environ['PATH']}"}
-    return subprocess.run(argv, capture_output=True, text=True, check=False, env=env)  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — the wrapper under test
+    return subprocess.run(argv, capture_output=True, text=True, check=False, env=env, input=stdin)  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — the wrapper under test
 
 
 @pytest.mark.spec("req-tap-backup-consistency-2")
@@ -1688,8 +1688,12 @@ def _restore_scene(tmp_path: Path, *, run_status: int = 0) -> tuple[Path, Path, 
     archive.parent.mkdir()
     archive.write_bytes(b"sealed")
     stage = archive.parent / ".tap-restore-secrets"
+    check = archive.parent / ".tap-restore-check"
     host_secrets = tmp_path / "host-secrets"
-    staged = f"mkdir -m 0700 {stage}; mkdir {stage}/tap; echo v > {stage}/tap/api.secret.json; "
+    staged = (
+        f"mkdir -m 0700 {check}; echo plain > {check}/env.txt; "
+        f"mkdir -m 0700 {stage}; mkdir {stage}/tap; echo v > {stage}/tap/api.secret.json; "
+    )
     wrapper, calls = _wrapper(
         tmp_path, services="web db", run_output="restored", run_status=run_status, run_extra=staged,
         secrets_bind=host_secrets,
@@ -1704,8 +1708,10 @@ def test_the_wrapper_installs_the_staged_secrets_and_removes_the_stage(tmp_path:
     assert done.returncode == 0, done.stderr
     assert (host_secrets / "tap" / "api.secret.json").read_text() == "v\n"
     assert not (archive.parent / ".tap-restore-secrets").exists()
+    assert not (archive.parent / ".tap-restore-check").exists()
     logged = calls.read_text()
     assert "--secrets-staging /tap-backups/.tap-restore-secrets" in logged
+    assert "--check-staging /tap-backups/.tap-restore-check" in logged
     assert logged.splitlines()[-1] == "start web"
 
 
@@ -1715,17 +1721,22 @@ def test_the_wrapper_removes_the_stage_when_restore_fails(tmp_path: Path) -> Non
     done = _run_restore(wrapper, archive, "--secrets", "install")
     assert done.returncode == 3
     assert not (archive.parent / ".tap-restore-secrets").exists()
+    assert not (archive.parent / ".tap-restore-check").exists()  # the plaintext check copy too
     assert not host_secrets.exists()
     assert "start web" in calls.read_text().splitlines()
 
 
 @pytest.mark.spec("req-tap-backup-restore-5")
-def test_the_wrapper_refuses_a_stage_a_failed_run_left(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["install", "keep"])
+@pytest.mark.parametrize("left", [".tap-restore-secrets", ".tap-restore-check"])
+def test_the_wrapper_refuses_a_stage_a_failed_run_left(tmp_path: Path, mode: str, left: str) -> None:
     wrapper, calls, archive, _host = _restore_scene(tmp_path)
-    (archive.parent / ".tap-restore-secrets").mkdir()
-    done = _run_restore(wrapper, archive, "--secrets", "install")
+    (archive.parent / left).mkdir()
+    (archive.parent / left / "marker").write_text("another run's")
+    done = _run_restore(wrapper, archive, "--secrets", mode)
     assert done.returncode == 1 and "already exists" in done.stderr and "nothing was stopped" in done.stderr
     assert not any(line.startswith(("stop", "run ")) for line in (calls.read_text() if calls.exists() else "").splitlines())
+    assert (archive.parent / left / "marker").read_text() == "another run's"  # never removed: not this run's
 
 
 @pytest.mark.spec("req-tap-backup-restore-6")
@@ -1737,3 +1748,79 @@ def test_an_archive_from_before_0_10_is_refused_naming_its_version(taken: tuple[
     forged = _rewritten(taken[0], tmp_path / "old.tar.zst", {backup.MANIFEST: (json.dumps(old) + "\n").encode()}, resum=True)
     with pytest.raises(backup.Refused, match=r"tap\.backup-manifest/1 \(TAP 0\.9\.2\).*no restore across versions"):
         backup.verify(forged, expected_digest=None)
+
+
+# --- round 1 of the review on tap#2179 ------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-backup-encryption-4")
+def test_the_wrapper_hands_its_standard_input_to_the_tool(tmp_path: Path) -> None:
+    """A piped --passphrase-stdin line reaches the container: the lock step never takes fd 0."""
+    canary = "canary-" + secrets.token_hex(4)
+    reads = tmp_path / "stdin-seen"
+    line = f"archive: /tap-backups/tap-backup-{GRID_ID}-20261222T000000Z-no-secrets.tar.zst"
+    wrapper, _calls = _wrapper(
+        tmp_path, services="web db", run_output=line, run_extra=f"read -r seen; printf '%s' \"$seen\" > {reads}; "
+    )
+    done = _run_wrapper(wrapper, tmp_path / "out", stdin=canary + "\n")
+    assert done.returncode == 0, done.stderr
+    assert reads.read_text() == canary
+
+
+@pytest.mark.spec("req-tap-backup-volumes-2")
+def test_create_refuses_a_volume_its_restore_would_refuse(django_db_blocker: Any, tmp_path: Path) -> None:
+    roots = _volumes(tmp_path / "source")
+    (Path(roots["TAP_PLUGIN_DATA_ROOT"]) / "alpha" / "escape").symlink_to("/etc/hostname")
+    with django_db_blocker.unblock(), pytest.raises(backup.BackupError, match="restore would refuse, so no archive"):
+        _create(tmp_path / "out", environ=_environ(**roots))
+    assert not [name for name in _left(tmp_path / "out") if name.startswith("tap-backup-")]
+
+
+@pytest.mark.spec("req-tap-backup-restore-3")
+def test_install_refuses_a_host_whose_environment_names_another_grid(
+    django_db_blocker: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "secrets-root"
+    (root / "tap").mkdir(parents=True)
+    (root / "tap" / "api.secret.json").write_text('{"scope": "tap", "key": "api"}\n')
+    monkeypatch.setenv("TAP_SECRETS_ROOT", str(root))
+    declared = ["--reason", "env grid", "--secrets", "include", "--encrypt"]
+    with django_db_blocker.unblock():
+        archive = _create(tmp_path / "out", declared=declared, passphrase=PASSPHRASE)
+    keys = backup_crypto.KeyCache(PASSPHRASE.encode())
+    checked = tmp_path / "checked"
+    backup.verify(archive, expected_digest=None, keys=keys, extract_to=checked)
+    manifest = json.loads((checked / backup.MANIFEST).read_text())
+    empty = tmp_path / "target-secrets"
+    empty.mkdir()
+    monkeypatch.setenv("TAP_SECRETS_ROOT", str(empty))
+    roots = {"TAP_FILES_ROOT": tmp_path / "f", "TAP_PLUGIN_DATA_ROOT": tmp_path / "p"}
+    for path in roots.values():
+        path.mkdir()
+    environ = _environ(TAP_GRID_ID=str(uuid.uuid7()), **{k: str(v) for k, v in roots.items()})
+    with pytest.raises(backup.Refused, match="this host's environment sets grid"):
+        backup.plan_restore(manifest, checked, "install", tmp_path / "stage", environ)
+    # The archive's own grid in the environment is accepted.
+    backup.plan_restore(manifest, checked, "install", tmp_path / "stage", {**environ, "TAP_GRID_ID": GRID_ID})
+
+
+@pytest.mark.spec("req-tap-backup-restore-5")
+def test_restore_refuses_a_check_directory_that_exists(taken: tuple[Path, list[str]], tmp_path: Path) -> None:
+    left = tmp_path / "check"
+    left.mkdir()
+    with pytest.raises(backup.Refused, match="already exists"):
+        backup.restore(taken[0], secrets="keep", keys=None, expected_digest=None, secrets_staging=None,
+                       environ=_environ(), print_=lambda _l: None, check_staging=left)  # fmt: skip
+
+
+def test_a_plaintext_directory_that_cannot_be_removed_is_never_silent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refuse(_path: Any) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr("tap.backup.shutil.rmtree", refuse)
+    with pytest.raises(backup.BackupError, match="holds the archive in the clear"):
+        backup._remove_plaintext(tmp_path, failing=False)
+    backup._remove_plaintext(tmp_path, failing=True)  # beside another error: printed, not raised
+    assert "holds the archive in the clear" in capsys.readouterr().err

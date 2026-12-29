@@ -314,8 +314,9 @@ The built-in actors, groups and capabilities stay, because `sync_auth` writes th
 instance. The step-completion rows stay ([`req-tap-bake-bakeable`](#what-may-be-baked)).
 
 The build then checks the result rather than trusting the steps that removed things. A seed that
-still holds anything in the table is refused, and so is any member the backup spec's archive-wide
-credential leak gate flags, plugin data and file store included.
+still holds anything in the table is refused, and so is any member the repository's credential-pattern
+scanner flags, plugin data and file store included. The seed build runs that scan itself: the backup's
+own leak gate covers only the members typed on the host ([`req-tap-backup-env`](spec-tap-backup.md#environment)).
 
 #### Acceptance Criteria
 
@@ -399,11 +400,12 @@ RID: `req-tap-bake-initializer`
 
 Status: `In Development`
 
-One initializer takes an installation from empty to ready. It is the only thing that loads, activates
-or migrates, and only one runs per installation at a time. The one other loader is `tap.backup restore`
-([`req-tap-backup-restore`](spec-tap-backup.md#restore)), which loads an archive into an empty
-database with the stack stopped, under this initializer's lock and with its primitives (owner ruling
-Q415, 2026-12-29). A second initializer started meanwhile (a
+One initializer takes an installation from empty to ready. It is the only thing that activates
+or migrates, the only thing that loads at start, and only one runs per installation at a time. The one
+other loader is `tap.backup restore` ([`req-tap-backup-restore`](spec-tap-backup.md#restore)), which
+an operator runs with the stack stopped: it loads an archive into an empty database under this
+initializer's lock and with its primitives, and stamps it, so the next start finds an active
+installation and takes Finish (owner ruling Q415, 2026-12-29). A second initializer started meanwhile (a
 second replica, or a restarted container) waits rather than racing it. Per-pod init containers don't
 provide that on their own, because each pod would run its own.
 
@@ -453,14 +455,14 @@ A phase marked `started` but not `done` was interrupted: its partial writes are 
 runs again. It never runs Finish against stores that disagree about what was loaded.
 
 Before anything else the initializer classifies the stores, and each class has exactly one road. The
-rows are read in order, and the first that matches is the road. The two restore rows come first, so a
-restore can never be taken for a seed load or a new installation:
+rows are read in order, and the first that matches is the road. A restore has no row: `tap.backup restore`
+has already loaded and stamped the database before the start that follows it (owner ruling Q415):
 
 | The stores hold | Road |
 | --- | --- |
 | Nothing (pristine, as the backup spec defines the word) | Seed load, or the full initialization if the seed is declined |
 | A declared clone not yet activated | Activation, then Finish |
-| Whatever the progress record names as `started` but not `done` | Discard that phase's partial writes and repeat it, on the road the progress record names (`seed`, `restore` or `clone`): for `load`, drop and recreate the database, then load again from that road's source (the seed, or the restore inbox); for `files`, remove the staging directories, then stage again ([`req-tap-bake-initializer-2`](#one-initializer-per-installation)). A repeated restore keeps the archived grid id |
+| Whatever the progress record names as `started` but not `done` | Discard that phase's partial writes and repeat it, on the road the progress record names (`seed` or `clone`): for `load`, drop and recreate the database, then load again from that road's source (the seed); for `files`, remove the staging directories, then stage again ([`req-tap-bake-initializer-2`](#one-initializer-per-installation)). |
 | An activated installation, or a TAP installation made by a boot before this initializer existed | Finish only, which is today's boot of an existing installation |
 | Anything else: objects but no TAP schema, or a partial TAP schema with no progress record naming a phase in flight | **Refuse, writing nothing**, and name what was found |
 
@@ -535,7 +537,7 @@ got an identity and stopped at migrate with `SECRET_KEY is not set`.
 | req-tap-bake-initializer-1 | One At A Time | In Development | Two initializers started together against one installation complete as one: one does the work, the other waits and then finds it done, including while the first drops and recreates the installation's database. | The lock is in the maintenance database; Two concurrent `tap.initialize run`s on one installation: one activated, one waited and took Finish (tap#1328); the drop-and-recreate case waits for the seed |
 | req-tap-bake-initializer-8 | In-Flight Recorded First | Proposed | Killing the initializer after `pg_restore` has created some tables but before it finished, then restarting it, drops and reloads the database instead of refusing it, because the progress record names `load` as started. | The crash the classification would otherwise refuse |
 | req-tap-bake-initializer-2 | Interrupted Anywhere | Proposed | Killing the initializer during each phase in turn (load, file staging, activation, Finish), then restarting it, yields an installation equal to an uninterrupted one. | One case per phase; the parity check of -4 |
-| req-tap-bake-initializer-11 | Roots Are Mount Points | Proposed | With the file store and plugin data on separate compose named volumes, a seed or restore publishes every root, and killing it at each entry's rename then restarting leaves each root holding exactly the archive's contents once. | Real volumes, not one disk |
+| req-tap-bake-initializer-11 | Roots Are Mount Points | Proposed | With the file store and plugin data on separate compose named volumes, a seed publishes every root, and killing it at each entry's rename then restarting leaves each root holding exactly the archive's contents once. | Real volumes, not one disk |
 | req-tap-bake-initializer-9 | Roots Commit Separately | Proposed | Killing the initializer after the first of several file roots is renamed into place, then restarting it, leaves every root holding exactly the seed's contents once; a root holding files without a `.tap-seed` marker is refused, not emptied. | |
 | req-tap-bake-initializer-3 | Files Atomic | Proposed | After an interruption during file staging, each file root holds either nothing from the seed or all of it, verified against the manifest. | |
 | req-tap-bake-initializer-4 | Same Installation Either Road | Proposed | A seeded and a full initialization of the same record produce the same Gryphon counts by entity type, the same schema (`tap.schema_parity`), the same recorded migrations, and the same file-store inventory and plugin-data hashes. | |

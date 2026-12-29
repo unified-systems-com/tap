@@ -181,6 +181,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--passphrase-stdin", action="store_true", help="read the passphrase from standard input's first line"
     )
     restore.add_argument("--secrets-staging", metavar="DIR", help=argparse.SUPPRESS)
+    restore.add_argument("--check-staging", metavar="DIR", help=argparse.SUPPRESS)
     return parser
 
 
@@ -450,7 +451,7 @@ def tar_tree(root: Path, target: Path, label: str) -> None:
     (`req-tap-backup-volumes`). Links are kept as links, never followed; ``lost+found`` at the top is
     the filesystem's, not TAP's, and is left out. A root that is a link, or not a directory, refuses.
 
-    TAP-IMPLEMENTS: req-tap-backup-volumes@72507c919f47/3307554c359e (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-volumes@2a82e9b7bf7e/3307554c359e (derivation) —
         the one plain copy of each volume.
     """
     if root.is_symlink() or not root.is_dir():
@@ -816,7 +817,7 @@ def validate_manifest(manifest: Any) -> None:
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as handle:
+    with path.open("rb") as handle:  # NOSONAR (S8707) — a member this tool staged, or the archive the operator names
         for block in iter(lambda: handle.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
@@ -843,7 +844,7 @@ def pack(staging: Path, names: Sequence[str], target: Path, *, passphrase: bytes
     with a passphrase sealed as it is written (``tap.backup_crypto``): the archive is never on disk in
     the clear.
 
-    TAP-IMPLEMENTS: req-tap-backup-encryption@3afda9b72d23/49d4e7e23876 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-encryption@270fcd42563a/49d4e7e23876 (derivation) —
         tar, then zstd, then the sealed stream, in one pass.
     """
     order = [MANIFEST, SUMS, *sorted(n for n in names if n not in (MANIFEST, SUMS))]
@@ -1103,6 +1104,15 @@ def _create_locked(
                 continue
             (out.staging / volume.member).parent.mkdir(mode=0o700, exist_ok=True)
             tar_tree(volume.root, out.staging / volume.member, volume.component)
+            # The same check verify and restore make: an archive is never published with a volume tar
+            # its own restore would refuse part-way (an absolute or escaping link, a device).
+            try:
+                check_tree(out.staging / volume.member, volume.member)
+            except BackupError as exc:
+                raise BackupError(
+                    f"the {volume.component} volume ({volume.root}) holds an entry restore would refuse, so no "
+                    f"archive was written: {exc}"
+                ) from None
             names.append(volume.member)
             members[volume.component] = [volume.member]
         for member, body in profiles:
@@ -1295,7 +1305,7 @@ def check_tree(path: Path, member: str) -> int:
     count = 0
     where = path.parent / ".tap-tree-check"  # a destination name for the filter; nothing is written there
     try:
-        with tarfile.open(path, mode="r:") as tar:
+        with tarfile.open(path, mode="r:") as tar:  # NOSONAR (S8707) — a volume tar in the checked staging directory  # fmt: skip
             for info in tar:
                 tarfile.data_filter(info, str(where))
                 count += 1
@@ -1331,7 +1341,7 @@ def _check_archive(
     files = extract_checked(archive, staging, keys if sealed else None)
     if SUMS not in files:
         raise BackupError("the archive has no SHA256SUMS")
-    sums_bytes = (staging / SUMS).read_bytes()
+    sums_bytes = (staging / SUMS).read_bytes()  # NOSONAR (S8707) — a fixed member in the checked staging directory  # fmt: skip
     digest = hashlib.sha256(sums_bytes).hexdigest()
     sums = parse_sums(sums_bytes.decode("utf-8"))
     present = set(files) - {SUMS}
@@ -1349,7 +1359,7 @@ def _check_archive(
             "the archive digest does not match the expected digest: the archive is not the one that was taken"
         )
     try:
-        manifest = json.loads((staging / MANIFEST).read_text(encoding="utf-8"))
+        manifest = json.loads((staging / MANIFEST).read_text(encoding="utf-8"))  # NOSONAR (S8707) — a fixed member in the checked staging  # fmt: skip
     except (OSError, ValueError) as exc:
         raise BackupError(f"MANIFEST.json is unreadable: {type(exc).__name__}") from None
     if not isinstance(manifest, dict) or manifest.get("schema") != MANIFEST_SCHEMA_ID:
@@ -1427,7 +1437,7 @@ def verify(
     if extract_to is not None:
         if extract_to.exists() or extract_to.is_symlink():
             raise Refused(f"--extract {extract_to} already exists; name a directory that does not")
-        extract_to.mkdir(mode=0o700, parents=False)
+        extract_to.mkdir(mode=0o700, parents=False)  # NOSONAR (S8707) — the operator's new 0700 extract directory  # fmt: skip
         staging = extract_to
     else:
         parent = staging_parent or archive.resolve().parent
@@ -1571,6 +1581,23 @@ def plan_restore(
                 )
             staged_secrets = secrets_staging
             trees.append((SECRETS_ROOT_TAR, secrets_staging))
+        # A host whose record takes its grid id from the environment boots that grid, whatever the
+        # archive installs; it must be the archive's. A bare host (an empty installation volume) has
+        # none of its own yet, and takes the archive's.
+        try:
+            declaration = installation_identity.read_declaration(profile_id)
+        except installation_identity.IdentityError as exc:
+            raise BackupError(f"the boot record's identity declaration cannot be read: {exc}") from None
+        if not declaration.needs_initializer:
+            try:
+                host = resolve_source(environ)
+            except BackupError as exc:
+                raise Refused(f"--secrets install: this host's grid id cannot be read: {exc}") from None
+            if host.grid_id != instance["grid_id"]:
+                raise Refused(
+                    f"--secrets install: this host's environment sets grid {host.grid_id}, and the archive is grid "
+                    f"{instance['grid_id']}; set TAP_GRID_ID to the archive's (env/tap.env holds it) and run again"
+                )
         passwords = [bootstrap]
     else:
         # The target keeps its own secrets, so it must already be this grid's installation.
@@ -1586,6 +1613,20 @@ def plan_restore(
         stored = initialize.StateStore(installation).read() if installation is not None else None
         passwords = [stored["owner_password"] if stored else "", bootstrap]
     return RestoreTarget(tuple(trees), installation, staged_secrets), passwords
+
+
+def _remove_plaintext(staging: Path, *, failing: bool) -> None:
+    """Remove a directory holding archive members in the clear. A failure is never silent: it fails a
+    run that otherwise succeeded, and is printed beside the error of one that did not."""
+    try:
+        shutil.rmtree(staging)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        said = f"{staging} could not be removed ({exc.strerror}); it holds the archive in the clear: remove it"
+        if not failing:
+            raise BackupError(said) from None
+        print(f"tap.backup: {said}", file=sys.stderr)
 
 
 def _extract_tree(tar_path: Path, root: Path) -> None:
@@ -1604,6 +1645,7 @@ def restore(
     secrets_staging: Path | None,
     environ: Mapping[str, str],
     print_: Callable[[str], None] = print,
+    check_staging: Path | None = None,
 ) -> None:
     """Restore an archive onto this host, with every service but the database stopped (owner ruling Q415).
 
@@ -1614,7 +1656,7 @@ def restore(
     read-only here, so its contents go to ``secrets_staging``, and ``scripts/tap-backup`` moves them into
     place.
 
-    TAP-IMPLEMENTS: req-tap-backup-restore@bfec882c9fde/8ab4f37c5c4d (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-restore@f103dd10526e/143386bb470d (derivation) —
         the one restore: check, refuse unless empty, load under the initializer's lock, stamp.
     """
     from tap import initialize
@@ -1622,8 +1664,16 @@ def restore(
     check_services_stopped(environ)
     if not archive.is_file():
         raise BackupError(f"{archive} is not a file")
-    # In the archive's directory, 0700: the operator's chosen place, never /tmp. Removed on every exit.
-    staging = Path(tempfile.mkdtemp(prefix=".tap-backup-restore-", dir=archive.resolve().parent))
+    # Every member lands here in the clear. scripts/tap-backup names it (``check_staging``), refuses one
+    # that exists, and removes it on every exit, even one this process never reaches; run alone, it is a
+    # fresh directory beside the archive. Either way 0700, the operator's chosen place, never /tmp.
+    if check_staging is not None:
+        if check_staging.exists() or check_staging.is_symlink():
+            raise Refused(f"{check_staging} already exists: a restore that did not finish left it; remove it")
+        check_staging.mkdir(mode=0o700)
+        staging = check_staging
+    else:
+        staging = Path(tempfile.mkdtemp(prefix=".tap-backup-restore-", dir=archive.resolve().parent))
     try:
         report, manifest = _check_archive(archive, staging, keys=keys, expected_digest=expected_digest)
         target, passwords = plan_restore(manifest, staging, secrets, secrets_staging, environ)
@@ -1655,7 +1705,7 @@ def restore(
                     initialize.apply_stamp(conn, dbname, identity["activation_id"], identity["grid_id"])
                 print_("installation: the database carries this installation's stamp and owner password")
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        _remove_plaintext(staging, failing=sys.exc_info()[1] is not None)
     print_(f"restored: {archive.name} ({report.form}, grid {manifest['instance']['grid_id']})")
 
 
@@ -1676,7 +1726,7 @@ def _keys_for(archive: Path, from_stdin: bool) -> backup_crypto.KeyCache | None:
 def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = None) -> int:
     """Run one command and return its exit status: 0, ``EXIT_REFUSED`` or ``EXIT_FAILED``.
 
-    TAP-IMPLEMENTS: req-tap-backup-command@13ee736f9bd6/bb4838b46371 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-command@13ee736f9bd6/76377c16c218 (derivation) —
         the settings-free entry point: python -m tap.backup and manage.py backup both run it.
     """
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -1719,6 +1769,7 @@ def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = 
                 keys=_keys_for(archive, args.passphrase_stdin),
                 expected_digest=args.expected_digest,
                 secrets_staging=Path(args.secrets_staging) if args.secrets_staging else None,
+                check_staging=Path(args.check_staging) if args.check_staging else None,
                 environ=environ,
             )
     except backup_crypto.PassphraseRefused as exc:

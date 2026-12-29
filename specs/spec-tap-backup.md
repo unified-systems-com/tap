@@ -406,7 +406,10 @@ tar is written, and no plugin declares how its files are copied.
 
 A variable that is not set means the instance has no such volume, recorded none-exists. A variable
 that names something missing, not a directory, or a link refuses, and so does any file that cannot be
-read: an archive never silently lacks part of a volume. The rebuildable volumes (`venv`, `uv_cache`,
+read: an archive never silently lacks part of a volume. Each volume tar then passes the same `data`
+extraction filter [verify](#verify) and [restore](#restore) apply, so an archive is never published
+with an entry its own restore would refuse (an absolute or escaping link, a device): such a volume
+refuses `create`, naming the entry. The rebuildable volumes (`venv`, `uv_cache`,
 `tailwind_bin`) are not taken.
 
 #### Acceptance Criteria
@@ -414,7 +417,7 @@ read: an archive never silently lacks part of a volume. The rebuildable volumes 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-backup-volumes-1 | As The Filesystem Holds It | Proposed | Each volume tar lists every entry of its volume but `lost+found`, with links kept as links. | |
-| req-tap-backup-volumes-2 | Nothing Silently Missing | Proposed | A volume root that is a link, missing or not a directory, or a file in it that cannot be read, makes `create` exit non-zero naming it, with no archive written. | |
+| req-tap-backup-volumes-2 | Nothing Silently Missing | Proposed | A volume root that is a link, missing or not a directory, a file in it that cannot be read, or an entry the `data` filter refuses, makes `create` exit non-zero naming it, with no archive written. | |
 
 ### Two Forms
 ----
@@ -462,7 +465,8 @@ Status: `Proposed`
 | Library | `cryptography` (`PBKDF2HMAC`, `AESGCM`) | Already a dependency, built against the system OpenSSL and its FIPS provider. |
 
 The **passphrase** comes from a terminal prompt (asked twice on `create`) or the first line of
-standard input with `--passphrase-stdin`; never from argv or the environment, so it cannot reach `ps`,
+standard input with `--passphrase-stdin`, which `scripts/tap-backup` hands to the tool untouched; never
+from argv or the environment, so it cannot reach `ps`,
 a shell history or a process's environment. It is never stored or printed. It must be at least 16
 characters (owner ruling Q414b), and is normalized to Unicode NFC so the same passphrase typed on
 another system opens the archive. No key derivation protects a weak passphrase; the length rule is
@@ -528,7 +532,8 @@ as `verify` does, then checks the target, and refuses anything below before it w
   configured here and empty. Restore never overwrites an installation: to restore in place, remove
   the volumes and start the database alone (`scripts/dc up -d db`), then restore.
 - **The form.** `--secrets install` needs a with-secrets archive, and an empty installation volume and
-  secrets root. `--secrets keep` uses this host's own secrets, and needs this host to be the archive's
+  secrets root, and a host whose record takes its grid id from the environment must already name the
+  archive's grid. `--secrets keep` uses this host's own secrets, and needs this host to be the archive's
   grid.
 
 Then, under the initializer's advisory lock on the maintenance database, with its primitives
@@ -547,8 +552,11 @@ Then, under the initializer's advisory lock on the maintenance database, with it
    carry. The next start then takes the initializer's Finish road.
 
 The **plaintext-at-rest windows** on restore: the checked extraction (`<archive's
-directory>/.tap-backup-restore-*`, `0700`) for the whole run, and the secrets staging directory until
-the wrapper has copied it. Both are removed on every exit.
+directory>/.tap-restore-check`, `0700`) for the whole run, and the secrets staging directory until the
+wrapper has copied it. `scripts/tap-backup` names both, refuses either one that already exists before
+it stops anything, whatever `--secrets` says, and removes both on every exit of its own, including one
+the tool never returns from. The tool removes its extraction as it finishes, and a removal that fails
+is reported, never passed over.
 
 A restore that fails part-way leaves the target partly written, and a second restore refuses it as not
 empty: remove the volumes and the database volume, and restore again. Sessions and the task queue's
@@ -560,9 +568,9 @@ claims come back as they were at the capture; the next start treats them as afte
 | --- | --- | :---: | --- | --- |
 | req-tap-backup-restore-1 | Database Recreated | Proposed | After `restore` onto an empty target, every table's row count equals the archive's manifest. | |
 | req-tap-backup-restore-2 | Volumes Recreated, Never Overwritten | Proposed | After `restore`, each volume holds the archive's tree, links included; a second `restore` onto the same target, or onto empty volumes beside a loaded database, refuses before writing anything. | |
-| req-tap-backup-restore-3 | Refused Before Writes | Proposed | A different TAP version, image id or boot profile, `--secrets install` with a no-secrets archive, `--secrets keep` on another grid, or a volume not configured or not empty, is refused by name before anything is written. | |
+| req-tap-backup-restore-3 | Refused Before Writes | Proposed | A different TAP version, image id or boot profile, `--secrets install` with a no-secrets archive or onto a host whose environment names another grid, `--secrets keep` on another grid, or a volume not configured or not empty, is refused by name before anything is written. | |
 | req-tap-backup-restore-4 | Secrets Installed And Stamped | Proposed | `--secrets install` writes the installation volume and stages the secrets root `0700`, sets the owner role's password to the restored identity's, and stamps the database with its activation and grid id. | |
-| req-tap-backup-restore-5 | Secrets Staging Removed | Proposed | `scripts/tap-backup restore` copies the staged secrets into the host's secrets root, removes the staging directory on success and on failure, and refuses one that already exists before stopping anything. | |
+| req-tap-backup-restore-5 | Plaintext Staging Removed | Proposed | `scripts/tap-backup restore` copies the staged secrets into the host's secrets root, removes the secrets staging and the checked extraction on success and on failure, and refuses either one that already exists, in both `--secrets` modes, before stopping anything and without removing it. | |
 | req-tap-backup-restore-6 | Before 0.10 Refused | Proposed | An archive whose manifest is `tap.backup-manifest/1` is refused, naming its schema and TAP version. | |
 | req-tap-backup-restore-7 | All Or Nothing Load | Proposed | A dump that fails part-way leaves the target database empty. | `--single-transaction` |
 

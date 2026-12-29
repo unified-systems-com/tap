@@ -43,7 +43,10 @@ if [[ -z "${TAP_BACKUP_WRAPPER_LOCKED:-}" ]]; then
     echo "scripts/tap-backup: cannot read the compose project's name; nothing was stopped and no capture was taken" >&2
     exit 1
   fi
-  exec "$ROOT/scripts/py" - "/tmp/tap-backup-$PROJECT.lock" "${BASH_SOURCE[0]}" "$@" <<'PY'
+  # The lock program is passed with -c, never on standard input: the run's standard input is the
+  # operator's (a terminal for the passphrase prompt, or a piped --passphrase-stdin line), and the
+  # re-executed wrapper and the tool must inherit it untouched.
+  read -r -d '' LOCK_PY <<'PY' || true
 import fcntl, os, sys
 lock, script, *args = sys.argv[1:]
 held = f"another scripts/tap-backup is running on this stack: it holds {lock}. `fuser {lock}` (or `lsof {lock}`) names it"
@@ -59,6 +62,7 @@ os.set_inheritable(fd, True)
 os.environ["TAP_BACKUP_WRAPPER_LOCKED"] = lock
 os.execvp("bash", ["bash", script, *args])
 PY
+  exec "$ROOT/scripts/py" -c "$LOCK_PY" "/tmp/tap-backup-$PROJECT.lock" "${BASH_SOURCE[0]}" "$@"
 fi
 
 OUTPUT="$ROOT/.tap-backups"
@@ -104,15 +108,23 @@ else
   mkdir -p -m 0700 "$OUTPUT"
   OUTPUT="$(cd "$OUTPUT" && pwd)"
 fi
-# Where restore stages the secrets root's contents. Built from OUTPUT, an absolute path just resolved,
-# and checked against that form before anything is ever removed from it.
+# Where restore checks the archive (CHECK, every member in the clear) and stages the secrets root's
+# contents (STAGE). Both are built from OUTPUT, an absolute path just resolved, and checked against that
+# form before anything is ever removed from them. Either one already there is another run's, or one that
+# did not finish: refused, in either --secrets mode, before anything is stopped, so the exit trap below
+# only ever removes what this run made.
 STAGE="$OUTPUT/.tap-restore-secrets"
+CHECK="$OUTPUT/.tap-restore-check"
 HOST_SECRETS=""
+if [[ "$VERB" == restore ]]; then
+  for leftover in "$STAGE" "$CHECK"; do
+    if [[ -e "$leftover" || -L "$leftover" ]]; then
+      echo "scripts/tap-backup: $leftover already exists: a restore that did not finish left it, or one is running. Remove it, and the target's volumes, and run again; nothing was stopped" >&2
+      exit 1
+    fi
+  done
+fi
 if [[ "$VERB" == restore && "$SECRETS" == install ]]; then
-  if [[ -e "$STAGE" || -L "$STAGE" ]]; then
-    echo "scripts/tap-backup: $STAGE already exists: a restore that did not finish left it. Remove it, and the target's volumes, and run again; nothing was stopped" >&2
-    exit 1
-  fi
   # The host directory compose binds at the web service's secrets root.
   if ! HOST_SECRETS="$("${DC[@]}" config --format json | "$ROOT/scripts/py" -c '
 import json, sys
@@ -189,11 +201,14 @@ restart_services() {
   fi
   STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
-# The secrets staging directory holds secret values in the clear: it goes on every exit, and only when
-# its path is exactly the one built above from a resolved, absolute OUTPUT.
+# Restore's two directories hold the archive's members, secret values included, in the clear: they go
+# on every exit, and only when each path is exactly the one built above from a resolved, absolute OUTPUT.
 remove_stage() {
   if [[ -n "$OUTPUT" && "$OUTPUT" == /* && "$STAGE" == "$OUTPUT/.tap-restore-secrets" && -d "$STAGE" && ! -L "$STAGE" ]]; then
     rm -rf -- "$STAGE"
+  fi
+  if [[ -n "$OUTPUT" && "$OUTPUT" == /* && "$CHECK" == "$OUTPUT/.tap-restore-check" && -d "$CHECK" && ! -L "$CHECK" ]]; then
+    rm -rf -- "$CHECK"
   fi
 }
 on_exit() {
@@ -224,7 +239,7 @@ if [[ -t 0 ]]; then TTY=(); fi
 if [[ "$VERB" == create ]]; then
   TOOL=(create --output /tap-backups "${ARGS[@]}")
 else
-  TOOL=(restore "/tap-backups/$ARCHIVE_NAME" "${ARGS[@]}")
+  TOOL=(restore "/tap-backups/$ARCHIVE_NAME" "${ARGS[@]}" --check-staging /tap-backups/.tap-restore-check)
   if [[ "$SECRETS" == install ]]; then TOOL+=(--secrets-staging /tap-backups/.tap-restore-secrets); fi
 fi
 LOG="$(mktemp -p "$OUTPUT" .tap-backup-run.XXXXXX)"

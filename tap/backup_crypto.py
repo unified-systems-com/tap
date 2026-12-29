@@ -171,7 +171,7 @@ class SealingWriter:
 
 
 def is_sealed(path: os.PathLike[str] | str) -> bool:
-    with open(path, "rb") as handle:
+    with open(path, "rb") as handle:  # NOSONAR (S8707) — the archive the operator names; only its magic bytes are read
         return handle.read(len(MAGIC)) == MAGIC
 
 

@@ -442,7 +442,7 @@ def run(
     left in place and unused. A record that moves to ``mint`` on a volume holding no key mints one once
     and keeps it.
 
-    TAP-IMPLEMENTS: req-tap-bake-initializer@24cfb2b10ec7/263df7b752b8 (derivation) — the one place an installation
+    TAP-IMPLEMENTS: req-tap-bake-initializer@b183eb8e6847/263df7b752b8 (derivation) — the one place an installation
         is classified and its road chosen, under the installation lock.
     TAP-IMPLEMENTS: req-tap-bake-activate@a83553e68081/263df7b752b8 (enforcement) — values are stored pending
         before any is applied, applied from the stored values, and never minted twice.
