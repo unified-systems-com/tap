@@ -220,7 +220,7 @@ def restore_custom(database_url: str | None, dump: Path) -> None:
     role yet loads the same as the old one.
     """
     conn = connection(database_url)
-    result = subprocess.run(  # nosec B603  # nosemgrep — fixed argv: the resolved pg_restore binary
+    result = subprocess.run(  # nosec B603  # nosemgrep — fixed argv: the resolved pg_restore binary  # NOSONAR (S8705) — argument list, shell=False; the dump is a file under the operator-supplied CLI path; the operator already holds the host  # fmt: skip
         [
             _binary("pg_restore"),
             "--exit-on-error",

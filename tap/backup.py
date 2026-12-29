@@ -1332,7 +1332,7 @@ def _check_archive(
     hashes, the manifest against its schema, its form and its members, the dump's table of contents and
     every volume tar. Returns the report and the manifest.
 
-    TAP-IMPLEMENTS: req-tap-backup-verify@6101e27a28c4/36b59edf97d3 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-verify@6101e27a28c4/47e7cc636c5c (derivation) —
         the one check verify and restore both run.
     """
     sealed = backup_crypto.is_sealed(archive)
@@ -1377,6 +1377,12 @@ def _check_archive(
         raise BackupError(
             f"the manifest says the archive is {'' if manifest['encrypted'] else 'not '}encrypted, and it is "
             f"{'' if sealed else 'not'}"
+        )
+    # Q416 on the read side too: secret values never sit in an unencrypted archive, whoever wrote it.
+    if manifest["form"] == FORMS["include"] and not sealed:
+        raise Refused(
+            "this archive is with-secrets and not encrypted: secret values never sit in an unencrypted archive "
+            "(owner ruling Q416), so it is not read; take a new one with --encrypt"
         )
     contents_ = manifest["contents"]
     for component in CORE_REQUIRED:
@@ -1543,7 +1549,7 @@ def plan_restore(
     if profile_id != instance["boot_profile"]:
         raise Refused(f"this host boots {profile_id!r}, and the archive was taken under {instance['boot_profile']!r}")
     active = REPO_ROOT / "boot" / f"{profile_id}.boot.json"
-    if not active.is_file() or active.read_bytes() != (staging / PROFILE).read_bytes():
+    if not active.is_file() or active.read_bytes() != (staging / PROFILE).read_bytes():  # NOSONAR (S8707) — operator-supplied CLI path; the operator already holds the host; a fixed member name under it  # fmt: skip
         raise Refused(
             f"{active} is not the boot profile the archive holds: put the archive's {PROFILE} in place "
             "(verify --extract reads it out) and run restore again"
@@ -1582,21 +1588,20 @@ def plan_restore(
             staged_secrets = secrets_staging
             trees.append((SECRETS_ROOT_TAR, secrets_staging))
         # A host whose record takes its grid id from the environment boots that grid, whatever the
-        # archive installs; it must be the archive's. A bare host (an empty installation volume) has
-        # none of its own yet, and takes the archive's.
+        # archive installs, so it must be the archive's. That follows the grid declaration alone, whatever
+        # the record says of its secret key. Any other declaration takes the grid id from the installation
+        # volume this restore writes.
         try:
             declaration = installation_identity.read_declaration(profile_id)
         except installation_identity.IdentityError as exc:
             raise BackupError(f"the boot record's identity declaration cannot be read: {exc}") from None
-        if not declaration.needs_initializer:
-            try:
-                host = resolve_source(environ)
-            except BackupError as exc:
-                raise Refused(f"--secrets install: this host's grid id cannot be read: {exc}") from None
-            if host.grid_id != instance["grid_id"]:
+        if declaration.grid_id == installation_identity.ENVIRONMENT:
+            host_grid = (environ.get("TAP_GRID_ID") or "").strip()
+            if host_grid != instance["grid_id"]:
                 raise Refused(
-                    f"--secrets install: this host's environment sets grid {host.grid_id}, and the archive is grid "
-                    f"{instance['grid_id']}; set TAP_GRID_ID to the archive's (env/tap.env holds it) and run again"
+                    f"--secrets install: this host's environment sets grid {host_grid or 'nothing'}, and the archive "
+                    f"is grid {instance['grid_id']}; set TAP_GRID_ID to the archive's (env/tap.env holds it) and "
+                    "run again"
                 )
         passwords = [bootstrap]
     else:
@@ -1619,7 +1624,7 @@ def _remove_plaintext(staging: Path, *, failing: bool) -> None:
     """Remove a directory holding archive members in the clear. A failure is never silent: it fails a
     run that otherwise succeeded, and is printed beside the error of one that did not."""
     try:
-        shutil.rmtree(staging)
+        shutil.rmtree(staging)  # NOSONAR (S8707) — operator-supplied CLI path; the operator already holds the host; the directory this run created  # fmt: skip
     except FileNotFoundError:
         return
     except OSError as exc:
@@ -1631,9 +1636,9 @@ def _remove_plaintext(staging: Path, *, failing: bool) -> None:
 
 def _extract_tree(tar_path: Path, root: Path) -> None:
     """A volume tar into its root, through the standard library's ``data`` filter (checked already)."""
-    root.mkdir(mode=0o700, exist_ok=True)
-    with tarfile.open(tar_path, mode="r:") as tar:
-        tar.extractall(root, filter="data")  # nosec B202 — every entry passed data_filter in _check_archive
+    root.mkdir(mode=0o700, exist_ok=True)  # NOSONAR (S8707) — the volume root from the host's own environment, which the operator controls  # fmt: skip
+    with tarfile.open(tar_path, mode="r:") as tar:  # NOSONAR (S8707) — operator-supplied CLI path; the operator already holds the host; a fixed member name under it  # fmt: skip
+        tar.extractall(root, filter="data")  # nosec B202 — every entry passed data_filter in _check_archive  # NOSONAR (S8707) — operator-supplied CLI path; the operator already holds the host; data filter, every entry checked first  # fmt: skip
 
 
 def restore(
@@ -1670,10 +1675,10 @@ def restore(
     if check_staging is not None:
         if check_staging.exists() or check_staging.is_symlink():
             raise Refused(f"{check_staging} already exists: a restore that did not finish left it; remove it")
-        check_staging.mkdir(mode=0o700)
+        check_staging.mkdir(mode=0o700)  # NOSONAR (S8707) — operator-supplied CLI path; the operator already holds the host; refused if it exists  # fmt: skip
         staging = check_staging
     else:
-        staging = Path(tempfile.mkdtemp(prefix=".tap-backup-restore-", dir=archive.resolve().parent))
+        staging = Path(tempfile.mkdtemp(prefix=".tap-backup-restore-", dir=archive.resolve().parent))  # NOSONAR (S8707) — operator-supplied CLI path; the operator already holds the host; a new 0700 directory beside it  # fmt: skip
     try:
         report, manifest = _check_archive(archive, staging, keys=keys, expected_digest=expected_digest)
         target, passwords = plan_restore(manifest, staging, secrets, secrets_staging, environ)

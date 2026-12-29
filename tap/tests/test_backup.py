@@ -1824,3 +1824,64 @@ def test_a_plaintext_directory_that_cannot_be_removed_is_never_silent(
         backup._remove_plaintext(tmp_path, failing=False)
     backup._remove_plaintext(tmp_path, failing=True)  # beside another error: printed, not raised
     assert "holds the archive in the clear" in capsys.readouterr().err
+
+
+# --- round 2 of the review on tap#2179 ------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-backup-declarations-2")
+def test_a_plaintext_with_secrets_archive_is_never_read(taken: tuple[Path, list[str]], tmp_path: Path) -> None:
+    """Q416 on the read side: an archive another writer made with secrets in the clear is refused."""
+    manifest = json.loads(_members(taken[0])[backup.MANIFEST])
+    manifest["form"] = backup.FORMS["include"]
+    for name in backup.SECRET_COMPONENTS:
+        manifest["contents"][name] = {"state": "none-exists", "note": "forged"}
+    forged = _rewritten(
+        taken[0], tmp_path / "forged.tar.zst", {backup.MANIFEST: (json.dumps(manifest) + "\n").encode()}, resum=True
+    )
+    with pytest.raises(backup.Refused, match="with-secrets and not encrypted"):
+        backup.verify(forged, expected_digest=None)
+
+
+@pytest.mark.spec("req-tap-backup-restore-3")
+def test_install_checks_an_environment_grid_whatever_the_key_declares(
+    django_db_blocker: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record with ``grid_id: environment`` and a minted key still boots the environment's grid."""
+    root = tmp_path / "secrets-root"
+    (root / "tap").mkdir(parents=True)
+    (root / "tap" / "api.secret.json").write_text('{"scope": "tap", "key": "api"}\n')
+    monkeypatch.setenv("TAP_SECRETS_ROOT", str(root))
+    with django_db_blocker.unblock():
+        archive = _create(tmp_path / "out", declared=["--reason", "mixed", "--secrets", "include", "--encrypt"],
+                          passphrase=PASSPHRASE)  # fmt: skip
+    checked = tmp_path / "checked"
+    backup.verify(archive, expected_digest=None, keys=backup_crypto.KeyCache(PASSPHRASE.encode()), extract_to=checked)
+    manifest = json.loads((checked / backup.MANIFEST).read_text())
+    empty = tmp_path / "target-secrets"
+    empty.mkdir()
+    monkeypatch.setenv("TAP_SECRETS_ROOT", str(empty))
+    mixed = installation_identity.IdentityDeclaration(profile_id="core_dev", grid_id="environment", key_source="mint")
+    assert mixed.needs_initializer  # the case the first version of the check skipped
+    monkeypatch.setattr(installation_identity, "read_declaration", lambda _profile: mixed)
+    roots = {"TAP_FILES_ROOT": tmp_path / "f", "TAP_PLUGIN_DATA_ROOT": tmp_path / "p"}
+    for path in roots.values():
+        path.mkdir()
+    installation = tmp_path / "installation"
+    installation.mkdir()
+    environ = _environ(TAP_GRID_ID=str(uuid.uuid7()), TAP_INSTALLATION_DIR=str(installation),
+                       **{k: str(v) for k, v in roots.items()})  # fmt: skip
+    with pytest.raises(backup.Refused, match="this host's environment sets grid"):
+        backup.plan_restore(manifest, checked, "install", tmp_path / "stage", environ)
+
+
+@pytest.mark.spec("req-tap-backup-restore-5")
+def test_a_stage_that_cannot_be_removed_still_restarts_the_services(tmp_path: Path) -> None:
+    wrapper, calls, archive, _host = _restore_scene(tmp_path, run_status=3)
+    rm = wrapper.parent.parent / "bin" / "rm"
+    rm.write_text("#!/usr/bin/env bash\necho \"rm $*\" >&2\nexit 1\n")
+    rm.chmod(0o755)
+    done = _run_restore(wrapper, archive, "--secrets", "install")
+    assert done.returncode != 0
+    assert "could not be removed" in done.stderr
+    assert "start web" in calls.read_text().splitlines()

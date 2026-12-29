@@ -126,9 +126,10 @@ This spec uses these names and no others:
 
 [`req-tap-backup-tiers`](spec-tap-backup.md#three-tiers-one-name-each) names three ways to carry an
 instance: export, full backup and frozen containers. A seed uses the full-backup archive format, so
-it shares that tier's manifest, integrity rules and leak gate. Its boot is a third mode beside
-restore and clone, not a fourth tier. All three are roads of the same initializer: a seed and a
-clone activate a new identity, and a restore keeps its own ([`req-tap-bake-restore`](#restoring-an-installation)).
+it shares that tier's manifest, integrity rules and leak gate. Its boot is a road of the initializer,
+not a fourth tier: a seed and a clone activate a new identity. A restore is not a road of the
+initializer: `tap.backup restore` loads with the stack stopped and keeps the archived identity
+([`req-tap-backup-restore`](spec-tap-backup.md#restore), owner ruling Q415).
 The backup spec's archive reader, manifest and restore are still Proposed, so this spec depends on
 building them. The shared part built first is the narrowest
 one a seed needs: the checked reader, the manifest schema, the database member, and the plugin-data
@@ -468,7 +469,9 @@ has already loaded and stamped the database before the start that follows it (ow
 
 The seed is consulted only in the pristine row. A Codespace being restarted is in the activated-installation
 row and goes straight to Finish. The progress record names its road from the first phase written, so a
-restore interrupted after its load began is resumed as a restore, never as a seed load.
+seed load interrupted after it began is resumed as a seed load. A restore is not resumed here: one
+that stops part-way leaves the target partly written, and the operator empties it and restores again
+([`req-tap-backup-restore`](spec-tap-backup.md#restore)).
 
 **Any refusal of the seed itself falls back to the full initialization of the pristine stores**:
 pre-boot, schema and every population step, as today. A refusal is a bad digest, a key mismatch or a
@@ -523,9 +526,8 @@ got an identity and stopped at migrate with `SECRET_KEY is not set`.
   boot is fatal. On the first activation only, it records `issuing`, then prints a one-time
   `enroll_admin` link, so a crash can never issue a second one. Where an instance owner is named, as
   in a Codespace, it records `owner` and issues no link.
-- **Not built yet.** The seed rows, clone activation, the restore road ([`req-tap-bake-restore`](#restoring-an-installation))
-  with its two classification rows (the restore-prepare marker and the pending identity), and
-  per-installation role names.
+- **Not built yet.** The seed rows, clone activation and per-installation role names. The restore road
+  ([`req-tap-bake-restore`](#restoring-an-installation)) is retired, not pending (owner ruling Q415).
 - **Measured locally, 2026-11-22.** The playground's 15-plugin record, with no seed, on a compose file
   carrying only a bootstrap password. From `compose up` to HTTP 302, with one admin link printed: 107.6
   s on Docker and 113.5 s on rootless Podman, on a shared 12-core host.
@@ -565,7 +567,7 @@ the state somebody's. It applies to both:
 | Entity ids | Kept | Kept | Kept |
 | `SECRET_KEY` | Carried when the archive included it; otherwise as the record declares | Always new | New (`mint`), or the secret store's when the record points at one |
 | Minted secrets | Carried when the archive included them; otherwise minted | Always new | Minted ([`req-tap-bake-minted-secrets`](#the-install-mints-what-it-can-generate)) |
-| Database roles | The installation's own, re-keyed with new passwords (owner ruling 2026-12-20) | The installation's own, re-keyed | The installation's own, created or re-keyed for it |
+| Database roles | The installation's own: the owner role takes the archived installation's password (`apply_owner_password`), and boot provisions the search role again (owner ruling Q415) | The installation's own, re-keyed | The installation's own, created or re-keyed for it |
 | Users and passkeys | Kept | Kept | Seed: none. Clone: kept only when the operator declares the clone keeps people |
 | Collector schedules | As captured | Paused | As the record declares for a seed; paused for a clone |
 

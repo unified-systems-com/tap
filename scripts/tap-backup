@@ -203,19 +203,26 @@ restart_services() {
 }
 # Restore's two directories hold the archive's members, secret values included, in the clear: they go
 # on every exit, and only when each path is exactly the one built above from a resolved, absolute OUTPUT.
+# A removal that fails is reported and fails the run, but never stops the services from starting again:
+# this function always returns 0, under set -e and inside the exit trap alike.
+CLEANUP_FAILED=""
 remove_stage() {
-  if [[ -n "$OUTPUT" && "$OUTPUT" == /* && "$STAGE" == "$OUTPUT/.tap-restore-secrets" && -d "$STAGE" && ! -L "$STAGE" ]]; then
-    rm -rf -- "$STAGE"
-  fi
-  if [[ -n "$OUTPUT" && "$OUTPUT" == /* && "$CHECK" == "$OUTPUT/.tap-restore-check" && -d "$CHECK" && ! -L "$CHECK" ]]; then
-    rm -rf -- "$CHECK"
-  fi
+  local dir
+  for dir in "$STAGE" "$CHECK"; do
+    if [[ -n "$OUTPUT" && "$OUTPUT" == /* && ( "$dir" == "$OUTPUT/.tap-restore-secrets" || "$dir" == "$OUTPUT/.tap-restore-check" ) && -d "$dir" && ! -L "$dir" ]]; then
+      if ! rm -rf -- "$dir"; then
+        CLEANUP_FAILED=1
+        echo "scripts/tap-backup: $dir could not be removed; it holds archive members in the clear. Remove it by hand" >&2
+      fi
+    fi
+  done
+  return 0
 }
 on_exit() {
   local status=$?
   if [[ "$VERB" == restore ]]; then remove_stage; fi
   restart_services
-  if [[ "$RESTART" == failed && "$status" == 0 ]]; then status=1; fi
+  if [[ ( "$RESTART" == failed || -n "$CLEANUP_FAILED" ) && "$status" == 0 ]]; then status=1; fi
   exit "$status"
 }
 trap on_exit EXIT
@@ -276,7 +283,7 @@ if [[ "$VERB" == restore ]]; then
   rm -f "$LOG"
   remove_stage
   restart_services
-  if [[ "$RESTART" == failed ]]; then exit 1; fi
+  if [[ "$RESTART" == failed || -n "$CLEANUP_FAILED" ]]; then exit 1; fi
   exit "$STATUS"
 fi
 
