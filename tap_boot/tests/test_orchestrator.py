@@ -305,6 +305,18 @@ def test_preflight_disabled_by_env_is_loud(monkeypatch, caplog):
 
 
 @pytest.mark.django_db
+@pytest.mark.spec("req-boot-offline-bool-values-1")
+def test_preflight_env_typo_aborts_instead_of_disabling(monkeypatch):
+    # "ture" used to read as false and fire every collector without its readiness check.
+    monkeypatch.setenv("TAP_BOOT_POPULATION__COLLECTOR_PREFLIGHT", "ture")
+    fake_fire, calls = _mode_aware_fire()
+    monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)
+    with pytest.raises(BootError, match="TAP_BOOT_POPULATION__COLLECTOR_PREFLIGHT"):
+        run_boot(_profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True)))
+    assert calls == []
+
+
+@pytest.mark.django_db
 def test_preflight_disabled_by_profile_field(monkeypatch):
     fake_fire, calls = _mode_aware_fire()
     monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)

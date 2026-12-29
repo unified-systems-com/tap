@@ -129,6 +129,14 @@ class PrebootError(Exception):
     """Raised on any fatal pre-boot condition. Aborts the standup before migrate."""
 
 
+class _BootSettingValueError(PrebootError):
+    """A boolean boot setting given a value that is not a boolean word (`req-boot-offline-bool-values`).
+
+    A PrebootError, so pre-boot aborts on it; the boot, which resolves through the same function,
+    turns it into its own abort.
+    """
+
+
 # =============================================================================
 # Boot-variable resolution (req-boot-variable-resolution)
 # =============================================================================
@@ -150,8 +158,46 @@ def env_var_name(section: str, key: str) -> str:
     return boot_settings.env_name(section, key)
 
 
-def _coerce_bool(raw: str) -> bool:
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+def _strict_bool(section: str, key: str, raw: object, layer: str) -> bool:
+    """The boolean ``raw`` means, or _BootSettingValueError naming the setting, the layer and the value.
+
+    A word that is neither a true nor a false word is refused, never read as false: a typo such as
+    ``ture`` must not silently turn a safety setting off (`req-boot-offline-bool-values-1`, `-2`). A flag
+    or the environment is text, so it takes the boolean words. The record is JSON read before its schema
+    is checked, so it takes only a JSON true or false: a string there, even ``"false"``, is refused rather
+    than allowed to switch a safety setting off on a record the schema would reject.
+
+    The refusal shows the value as given (owner ruling Q400): a string, a number or null. An object or list
+    is named by its JSON type only, so a configuration block pasted into a boolean field stays out of the log.
+
+    TAP-IMPLEMENTS: req-boot-offline-bool-values@b7f6f94a976b/082fa7b8793b (enforcement) — every layer of a
+        boolean setting resolved through ``resolve_var`` passes here, so no layer reads an unknown word as false.
+    """
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str) and layer != "profile":
+        meant = boot_settings.bool_word(raw)
+        if meant is not None:
+            return meant
+    declared = boot_settings.setting(section, key)
+    record = declared.record if declared else f"{section}.{key}"
+    where = {
+        boot_settings.SOURCE_FLAG: f"the flag --set {section}.{key}",
+        "env": f"the environment variable {env_var_name(section, key)}",
+        "profile": f"the record's {record}",
+    }[layer]
+    if isinstance(raw, (dict, list)):
+        shown = f"a JSON {'object' if isinstance(raw, dict) else 'array'}"
+    elif raw is None:
+        shown = "null"
+    else:
+        shown = repr(raw)
+    wanted = (
+        "the record takes a JSON true or false"
+        if layer == "profile"
+        else f"which is not one of {', '.join(boot_settings.BOOL_WORDS)}"
+    )
+    raise _BootSettingValueError(f"{section}.{key}: {where} is {shown}, {wanted}")
 
 
 def resolve_var(
@@ -164,7 +210,7 @@ def resolve_var(
 ) -> ResolvedVar:
     """Resolve a boot variable by the precedence ladder (`req-boot-variable-resolution-1`).
 
-    TAP-IMPLEMENTS: req-boot-variable-resolution@45388d2bf42e/9a2cce3b0b77 (derivation) — the one function every boot setting
+    TAP-IMPLEMENTS: req-boot-variable-resolution@45388d2bf42e/bf9b7371a6d3 (derivation) — the one function every boot setting
         is resolved by: a flag over the environment over the record, with the source of the winner.
 
     Precedence: flag > env > profile > default. The flag layer is the flags the running command put
@@ -175,7 +221,8 @@ def resolve_var(
     """
     raw_flag = boot_settings.flag_value(section, key)
     if raw_flag is not None:
-        return ResolvedVar(_coerce_bool(raw_flag) if is_bool else raw_flag, boot_settings.SOURCE_FLAG)
+        flag_value = _strict_bool(section, key, raw_flag, boot_settings.SOURCE_FLAG) if is_bool else raw_flag
+        return ResolvedVar(flag_value, boot_settings.SOURCE_FLAG)
 
     env_name = env_var_name(section, key)
     raw_env = os.environ.get(env_name)
@@ -184,11 +231,12 @@ def resolve_var(
     # override (else a prod standup that leaves the var unset would parse "" as False
     # and silently disable the snapshot). Fall through to profile/default.
     if raw_env is not None and raw_env.strip() != "":
-        value = _coerce_bool(raw_env) if is_bool else raw_env
+        value = _strict_bool(section, key, raw_env, "env") if is_bool else raw_env
         return ResolvedVar(value, "env")
 
     if profile_section is not None and key in profile_section:
-        return ResolvedVar(profile_section[key], "profile")
+        raw_profile = profile_section[key]
+        return ResolvedVar(_strict_bool(section, key, raw_profile, "profile") if is_bool else raw_profile, "profile")
 
     return ResolvedVar(default, "default")
 
