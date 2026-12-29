@@ -50,7 +50,6 @@ GROUP_EMITTER = "tap_cares.emitter"
 GROUP_ACTION = "tap_cares.action"
 GROUP_RECEIVER = "tap_cares.receiver"
 GROUP_WORKFLOW = "tap_cares.workflow"
-GROUP_FLIP_MIGRATION = "tap_grid.flip_migration"
 
 ACTOR_BOOTLOADER = "tap_bootloader"
 ACTOR_SCHEDULER = "tap_cares.scheduler"
@@ -59,7 +58,6 @@ ACTOR_EMITTER = "tap_cares.emitter"
 ACTOR_ACTION = "tap_cares.action"
 ACTOR_RECEIVER = "tap_cares.receiver"
 ACTOR_WORKFLOW = "tap_cares.workflow"
-ACTOR_FLIP_MIGRATION = "tap_grid.flip_migration"
 ACTOR_TEST = "tap_test"
 
 # Built-in program-actor descriptions, flowed (hard-synced) to User.description so
@@ -103,12 +101,6 @@ _ACTOR_DESCRIPTIONS: dict[str, str] = {
         "it. It starts no run in 5a; the start capabilities arrive with the start call (PR 5b), checked against "
         "the requester (Q69a)."
     ),
-    ACTOR_FLIP_MIGRATION: (
-        "The FLIP migration owner: the one writer that owns a dimension or tracked-field key whose batch is "
-        "unknown or recorded no source, given to it by the one-time FLIP cutover pass that boot runs for nested FLIP rule 12. No other "
-        "writer runs as it, so no writer's source matches it (req-grid-flip-nested rule 12, rule 13; Q368, "
-        "Q377, Q387a). It opens that one cutover batch and nothing else."
-    ),
     ACTOR_TEST: (
         "Test-only program actor (TAP_TEST_MODE): a tap_admin member used as the authorized actor "
         "for the test suite."
@@ -132,7 +124,6 @@ _GROUP_BUNDLES: dict[str, tuple[str, ...]] = {
         GROUP_ACTION,
         GROUP_RECEIVER,
         GROUP_WORKFLOW,
-        GROUP_FLIP_MIGRATION,
     )
 }
 
@@ -349,7 +340,6 @@ def sync_builtin_actors() -> None:
         _ensure_program_actor(ACTOR_ACTION, GROUP_ACTION)
         _ensure_program_actor(ACTOR_RECEIVER, GROUP_RECEIVER)
         _ensure_program_actor(ACTOR_WORKFLOW, GROUP_WORKFLOW)
-        _ensure_program_actor(ACTOR_FLIP_MIGRATION, GROUP_FLIP_MIGRATION)
 
         if getattr(settings, "TAP_TEST_MODE", False):
             # tap_test is a program actor in tap_admin (broad fixture).

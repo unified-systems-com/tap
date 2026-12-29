@@ -137,16 +137,6 @@
       "assignable_to": [
         "program"
       ]
-    },
-    "tap_grid.flip_migration": {
-      "description": "The FLIP migration owner (req-grid-flip-nested rule 12, \"Existing rows\"; Q377, Q387a): the one-time FLIP cutover pass boot runs (Q387a) opens one batch as it and gives every dimension or tracked-field key whose batch is unknown, or recorded no source, an entry naming that batch. No other writer runs as it. grid.read, to read the rows it gives entries, and grid.write, to open that batch and write them; it starts nothing. Program-only.",
-      "capabilities": [
-        "grid.read",
-        "grid.write"
-      ],
-      "assignable_to": [
-        "program"
-      ]
     }
   }
 }

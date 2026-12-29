@@ -234,10 +234,7 @@ class TestRunConfigurationIdentity:
 @pytest.mark.django_db
 @pytest.mark.spec("req-grift-yield-12")
 class TestJoiningABatch:
-    """A batch is joined only by the identity it was opened with (req-grift-yield rule 1; Q376b).
-
-    And by no write at all once it was opened before the cutover (Q373b): its identity is unknown.
-    """
+    """A batch is joined only by the identity it was opened with (req-grift-yield rule 1; Q376b)."""
 
     @pytest.fixture
     def writer(self, django_user_model: Any) -> Any:
@@ -307,22 +304,6 @@ class TestJoiningABatch:
         with pytest.raises(CodedServiceValidationError, match="cannot land in it") as refused:
             self._join(other, Batch(entity_id=uuid.UUID(batch_id)))
         assert refused.value.code == "batch_identity_mismatch"
-
-    @pytest.mark.spec("req-grift-yield-15")
-    def test_a_batch_opened_before_the_cutover_is_joined_by_no_write(self, writer: Any) -> None:
-        from tap_grid.exceptions import CodedServiceValidationError
-        from tap_grid.tests.test_grift import _mark_opened_before_cutover
-
-        opener = writer("pre-cutover-opener")
-        batch = create_batch(name="before", source="test", actor=opener)
-        _mark_opened_before_cutover(str(batch.entity_id))
-
-        with pytest.raises(CodedServiceValidationError, match="opened before the cutover") as refused:
-            self._join(opener, batch)
-        assert refused.value.code == "batch_identity_mismatch"
-        # A batch the same writer opens after the cutover is joined as before.
-        fresh = create_batch(name="after", source="test", actor=opener)
-        assert self._join(opener, fresh).success
 
 
 @pytest.mark.django_db(transaction=True)

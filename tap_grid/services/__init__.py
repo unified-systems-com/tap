@@ -187,9 +187,9 @@ class _JoinedBatchRenameRefused(Exception):
 
 
 class _JoinIdentityRefused(Exception):
-    """Carries `batch_identity_mismatch` out of write_batch's transaction: a join by another identity, or
-    into a batch opened before the cutover (req-grift-yield rule 1; Q376b, Q373b). Re-raised as the
-    coded refusal once the transaction has rolled back, never logged as a failure to ensure the batch."""
+    """Carries `batch_identity_mismatch` out of write_batch's transaction: a join by another identity
+    (req-grift-yield rule 1; Q376b). Re-raised as the coded refusal once the transaction has rolled
+    back, never logged as a failure to ensure the batch."""
 
     def __init__(self, refusal: Exception) -> None:
         super().__init__(str(refusal))

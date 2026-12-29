@@ -289,8 +289,7 @@ def stamp_keys(
         unchanged = key in before and values_equal(before[key], value)
         if unchanged and key in entries and key in confirmed:
             # A different source sending the same value takes a yielded entry; the moved entry is not
-            # yielded (req-grift-yield rules 7 and 8). Entries the FLIP cutover gave the migration owner
-            # are written yielded, so a run that reloads its data takes them back (owner ruling Q383a).
+            # yielded (req-grift-yield rules 7 and 8).
             out[key] = batch_id
         elif unchanged and key in entries:
             out[key] = entries[key]

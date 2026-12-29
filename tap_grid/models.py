@@ -2548,9 +2548,7 @@ class Batch(BaseModel):
     # 2026-11-23). No stored value changes; the step is the identity (model_links).
     # Version 3: the `write_identity` column (req-grift-yield rule 1). A document carries no value
     # for it, so the step is the identity.
-    # Version 4: the `opened_before_cutover` column (req-grift-yield rule 1, req-grid-flip-nested rule 12).
-    # A document carries no value for it, so the step is the identity.
-    MODEL_VERSION: ClassVar[int] = 4
+    MODEL_VERSION: ClassVar[int] = 3
 
     _DESCRIPTION_JSON_SCHEMA: ClassVar[dict] = {
         "oneOf": [
@@ -2643,18 +2641,6 @@ class Batch(BaseModel):
             "Who wrote this batch, recorded by core when it opened: a collector (plugin slug and "
             "collector name), the acting user, or none. Null on a batch opened before identities "
             "were recorded."
-        ),
-    )
-    # True on every batch that existed when the release that builds nested FLIP was migrated, and on
-    # no batch opened after it: the migration adds the column with true as its default and then
-    # makes false the default (req-grift-yield rule 1; owner rulings Q373b, Q376b). Such a batch's
-    # identity is unknown, so it is joined or re-executed by no write. Set by that migration alone.
-    opened_before_cutover = models.BooleanField(
-        default=False,
-        editable=False,
-        help_text=(
-            "True on a batch opened before the release that records ownership per key: its identity is "
-            "unknown, so no later write joins it or re-executes it."
         ),
     )
     started_at = models.DateTimeField(

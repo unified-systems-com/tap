@@ -25,8 +25,7 @@ A batch recorded under an earlier shape (``{"kind": "collector", "plugin", "coll
 configuration) is a different source from every identity recorded now; its data is reloaded, not
 mapped (owner decision d, 2026-12-28).
 
-The identity is fixed: a write that joins or re-executes a batch under another identity, or into a
-batch opened before the cutover, is refused with ``batch_identity_mismatch`` (:func:`assert_may_join`).
+The identity is fixed: a write that joins or re-executes a batch under another identity is refused with ``batch_identity_mismatch`` (:func:`assert_may_join`).
 """
 
 from __future__ import annotations
@@ -165,7 +164,7 @@ def resolve_write_identity(actor: Any) -> dict[str, str | None]:
     Returns:
         The identity to record on the batch.
 
-    TAP-IMPLEMENTS: req-grift-yield@1cef46a9e1df/3fd8d32e2d92 (derivation) — the one place a write's
+    TAP-IMPLEMENTS: req-grift-yield@d0a9d58c5c28/3fd8d32e2d92 (derivation) — the one place a write's
         source is decided, from the write boundary and never from the document.
     """
     run = _RUN.get()
@@ -227,21 +226,11 @@ def assert_may_join(batch: Any, actor: Any, *, how: str) -> None:
     Raises:
         tap_grid.exceptions.CodedServiceValidationError: The identities differ, naming the batch,
             its identity and the writer's. Nothing is written; the batch is never restamped.
-            Also when the batch was opened before the cutover, whoever writes.
     """
     recorded = getattr(batch, "write_identity", None)
     writer = resolve_write_identity(actor)
     from tap_grid.exceptions import CodedServiceValidationError
 
-    if getattr(batch, "opened_before_cutover", False):
-        # Its identity is unknown, its own writer's included: a batch opened before the release that
-        # records ownership per key is joined or re-executed by no write after it, so no new FLIP
-        # entry names a batch whose source is untrusted (req-grift-yield rule 1; Q373b, Q376b).
-        raise CodedServiceValidationError(
-            BATCH_IDENTITY_MISMATCH,
-            f"batch {batch.entity_id} was opened before the cutover, so its identity is unknown and a {how} "
-            f"by {writer} cannot land in it; open a new batch (req-grift-yield rule 1)",
-        )
     if may_join(recorded, writer):
         return
     raise CodedServiceValidationError(

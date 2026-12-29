@@ -666,8 +666,7 @@ class TestCoreTypes:
         assert "keystone" in carried
         versions = {slug: mv.applied_version(slug) for slug in sorted(carried)}
         assert all(version is not None and version >= 1 for version in versions.values()), versions
-        # 2 at the floor (Issue# 1288 - tap); 3 adds write_identity and 4 opened_before_cutover (req-grift-yield rule 1)
-        assert versions["batch"] == 4
+        assert versions["batch"] == 3  # 2 at the floor (Issue# 1288 - tap); 3 adds write_identity (req-grift-yield rule 1)
 
 
 # ---------------------------------------------------------------------------
