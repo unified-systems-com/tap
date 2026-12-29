@@ -436,8 +436,8 @@ def test_no_service_write_reaches_a_batch_that_recorded_no_source(tracked: None)
 
 
 def _yield(entity_id: str, field: str, key: str) -> str:
-    """Rewrite one per-key entry in rule 10's yielded form, as the FLIP cutover pass writes the migration
-    owner's entries (owner ruling Q383a). Returns the batch the entry names."""
+    """Rewrite one per-key entry in rule 10's yielded form, as `on_other_source: yield` will write it.
+    Returns the batch the entry names."""
     from tap_grid.write_guard import unguarded_write
 
     row = _row(entity_id)
@@ -462,8 +462,8 @@ def _observe_metadata(batch_id: str, entity_id: str) -> Any:
 @pytest.mark.django_db
 class TestAConfirmingWriteTakesAYieldedEntry:
     """req-grift-yield rules 7 and 8: a different source sending the same value takes a yielded entry,
-    in a provenance-only write. The FLIP cutover writes the migration owner's entries yielded, so a run
-    that reloads its data takes them back (owner ruling Q383a)."""
+    in a provenance-only write. Until `on_other_source: yield` lands, no write produces a yielded
+    entry, so these tests write one by hand."""
 
     def test_a_different_source_takes_a_yielded_key_without_a_revision(self, tracked: None) -> None:
         nid = str(uuid.uuid4())
@@ -522,3 +522,52 @@ def test_the_identities_cache_is_never_shared_between_contexts() -> None:
     batch_id = str(uuid.uuid4())
     contextvars.Context().run(flip_keys.identities, [batch_id], writing_batch=None)
     assert contextvars.Context().run(flip_keys._IDENTITIES.get) is None
+
+
+@pytest.mark.django_db
+class TestReviewRoundThree:
+    """Two defects round 3 of the AI review of PR# 2166 - tap found, each pinned here."""
+
+    @pytest.mark.spec("req-grid-flip-nested-14")
+    def test_a_re_imported_edge_takes_its_changed_dimension_and_entry(self, dims: dict[str, str]) -> None:
+        """Finding 2: replace_edge carried no spine intent, so an existing edge never took a changed dimension."""
+        a, b, eid = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+
+        def edge(dimensions: dict[str, Any]) -> dict[str, Any]:
+            body = {"from_entity_id": a, "to_entity_id": b, "edge_type": _EDGE, "properties": {}}
+            return {"entity": {"entity_id": eid, "entity_type": "edge", "dimensions": dimensions}, "edge": body}
+
+        nodes = [_node(a, {"name": "a"}), _node(b, {"name": "b"})]
+        _import("b", nodes, [edge({"flipnest.region": "eu"})])
+        moved = _import("b", nodes, [edge({"flipnest.region": "apac"})])
+        region = dims["flipnest.region"]
+        row = Edge.objects.get(entity_id=uuid.UUID(eid))
+        assert Entity.objects.get(pk=uuid.UUID(eid)).dimensions[region]["v"] == "apac"
+        assert row.flip_map["spine_dimensions"][region] == moved
+
+        version, history = row.entity.version, row.history.count()
+        _import("b", nodes, [edge({"flipnest.region": "apac"})])
+        again = Edge.objects.get(entity_id=uuid.UUID(eid))
+        assert (again.entity.version, again.history.count()) == (version, history)  # unchanged: no revision
+
+    @pytest.mark.spec("req-grid-flip-nested-17")
+    def test_an_identical_re_import_over_a_kept_ownerless_key_writes_no_revision(self, tracked: None) -> None:
+        """Finding 3: a kept key with no entry read as first asserted on every identical keep-absent write."""
+        from tap_grid.write_guard import unguarded_write
+
+        nid = str(uuid.uuid4())
+        _import("b", [_node(nid, {"tags": {"a": 1, "k": 2}})])
+        row = _row(nid)
+        flip_map = dict(row.flip_map)
+        flip_map["tags"] = {key: entry for key, entry in flip_map["tags"].items() if key != "k"}  # no writer's
+        with unguarded_write():
+            PgNode.objects.filter(pk=row.pk).update(flip_map=flip_map)
+
+        _import("b", [_node(nid, {"tags": {"a": 1}})])
+        settled = _row(nid)
+        version, history = settled.entity.version, settled.history.count()
+        _import("b", [_node(nid, {"tags": {"a": 1}})])
+        after = _row(nid)
+        assert after.tags == {"a": 1, "k": 2}
+        assert "k" not in after.flip_map["tags"]  # never stamped as b's
+        assert (after.entity.version, after.history.count()) == (version, history)

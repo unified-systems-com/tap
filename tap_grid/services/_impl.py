@@ -1241,6 +1241,8 @@ def _execute_write_pipeline(
                     op.spine_intent
                     and unasserted_dimensions(instance.flip_map, op.spine_intent.get("envelope_dims"))
                 ),
+                # Under keep-absent only the keys sent are this writer's to assert (review round 3).
+                sent_keys=_carried_keys(instance, payload) if op.absent == "keep" else None,
             )
 
         # Steps 10 & 11: Persistence and provenance recording.

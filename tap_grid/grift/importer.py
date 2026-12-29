@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/9b20a3d2efc0 (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/115ad0f62d48 (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -436,8 +436,7 @@ _ERROR_CODES = frozenset(
         "tracked_field_whole_null_refused",
         # A write whose batch has no source carrying an ownable key (req-grid-flip-nested rule 13).
         "sourceless_write_refused",
-        # A join or force re-import by an identity other than the batch's, or into a batch opened before
-        # the cutover (req-grift-yield rule 1; Q376b).
+        # A join or force re-import by an identity other than the batch's (req-grift-yield rule 1; Q376b).
         "batch_identity_mismatch",
         "duplicate_entity_id",
         "duplicate_batch_id",
@@ -3105,7 +3104,7 @@ def _execute_grift_batch(
     transaction each ref node is resolved through ``resolve_identity`` and a found row's
     id replaces the provisional one everywhere the batch names it (gate slice 2).
 
-    TAP-IMPLEMENTS: req-grid-import-grift-batch@320946903a46/5a8727cec5d5 (derivation) — each
+    TAP-IMPLEMENTS: req-grid-import-grift-batch@320946903a46/910b82916df9 (derivation) — each
         batch executes as its own import unit here.
     """
     from tap_grid.models import Batch
@@ -3530,6 +3529,20 @@ def _execute_grift_batch(
                     raise _BatchFailed()
 
                 if edge_exists:
+                    # An existing edge's envelope dimensions are settled as a replaced node's are: the
+                    # replace carries them, so the pipeline classifies a moved or newly asserted key as
+                    # a change and stamps its entry, and the post-pass writes the spine. Without this an
+                    # edge kept the dimensions of its first write forever (review of PR# 2166 - tap,
+                    # round 3; req-grid-flip-nested rule 12).
+                    edge_spine_intent = {
+                        "entity_id": edge_entity_id,
+                        "entity_type": "edge",
+                        # An edge takes its defaults from its edge type, not its model class (req-grid-dimension-dc-4).
+                        "edge_type": edge["edge_type"],
+                        "envelope_name": edge_obj["entity"].get("name"),
+                        "envelope_dims": envelope_dims,
+                        "batch_id": batch_entity_id,
+                    }
                     ops.append(
                         WriteOperation(
                             verb="replace_edge",
@@ -3537,8 +3550,10 @@ def _execute_grift_batch(
                             payload={"properties": properties},
                             entity_expected_version=envelope_expected_version,
                             absent="keep",
+                            spine_intent=edge_spine_intent,
                         )
                     )
+                    replace_spine_intents.append(edge_spine_intent)
                     upserted_entities.append(
                         GriftUpsertedEntity(
                             entity_id=edge_entity_id,
