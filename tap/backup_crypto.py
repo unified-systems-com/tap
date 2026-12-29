@@ -203,13 +203,15 @@ def _header(raw: IO[bytes], where: str) -> tuple[bytes, dict[str, Any]]:
         and cipher.get("chunk") == CHUNK
         and len(salt) == SALT_BYTES
         and len(prefix) == PREFIX_BYTES
+        # Exactly the count this version writes (owner ruling Q432a): the header is not authenticated
+        # until a key is derived, so a count read from it is never trusted to set the work.
         and type(iterations) is int
-        and iterations > 0
+        and iterations == ITERATIONS
     )
     if not known:
         raise EncryptionError(
             f"{where}: the encryption header names parameters this version does not read "
-            f"(it reads {SCHEMA}: {KDF}, {CIPHER}, {CHUNK}-byte chunks)"
+            f"(it reads {SCHEMA}: {KDF} at {ITERATIONS} iterations, {CIPHER}, {CHUNK}-byte chunks)"
         )
     return magic + size_bytes + body, {"salt": salt, "prefix": prefix, "iterations": iterations}
 

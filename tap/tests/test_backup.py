@@ -22,6 +22,7 @@ from collections.abc import Iterator
 from compression import zstd
 from pathlib import Path
 from typing import Any
+from unittest import mock
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
@@ -1272,8 +1273,10 @@ def _seal(plain: bytes, passphrase: str = PASSPHRASE) -> bytes:
 
 
 def _unseal(sealed: bytes, passphrase: str = PASSPHRASE) -> bytes:
+    """Open a stream sealed at ``_FAST``: the reader accepts only the count it is told this version writes."""
     keys = backup_crypto.KeyCache(backup_crypto.check_passphrase(passphrase))
-    return backup_crypto.OpeningReader(io.BytesIO(sealed), keys, "test").read()
+    with mock.patch.object(backup_crypto, "ITERATIONS", _FAST):
+        return backup_crypto.OpeningReader(io.BytesIO(sealed), keys, "test").read()
 
 
 def _header_size(sealed: bytes) -> int:
@@ -1576,9 +1579,10 @@ def test_restore_recreates_the_database_and_the_volumes_on_an_empty_target(
     printed: list[str] = []
     with _scratch_database(django_db_blocker) as url:
         environ = _environ(DATABASE_URL=url, **target)
+        digest = json.loads(archive.with_name(archive.name + ".digest").read_text())["archive_digest"]
         backup.restore(
-            archive, secrets="keep", keys=None, expected_digest=None, secrets_staging=None, environ=environ,
-            print_=printed.append,
+            archive, secrets="keep", keys=None, expected_digest=digest, trust_unanchored=False,
+            secrets_staging=None, environ=environ, print_=printed.append,
         )  # fmt: skip
         assert _rows(url) == {name: entry["rows"] for name, entry in manifest["instance"]["tables"].items()}
         assert (tmp_path / "t-files" / "objects" / "ab" / "v1").read_bytes() == b"stored bytes\n"
@@ -1586,14 +1590,14 @@ def test_restore_recreates_the_database_and_the_volumes_on_an_empty_target(
         assert printed[-1].startswith(f"restored: {archive.name}")
         # The same target again: its volumes are no longer empty, so nothing is written.
         with pytest.raises(backup.Refused, match="is not empty"):
-            backup.restore(archive, secrets="keep", keys=None, expected_digest=None, secrets_staging=None,
+            backup.restore(archive, secrets="keep", keys=None, expected_digest=None, trust_unanchored=True, secrets_staging=None,
                            environ=environ, print_=printed.append)  # fmt: skip
         # Empty volumes, the loaded database: refused before any volume is written.
         fresh = {"TAP_FILES_ROOT": str(tmp_path / "f2"), "TAP_PLUGIN_DATA_ROOT": str(tmp_path / "p2")}
         for root in fresh.values():
             Path(root).mkdir()
         with pytest.raises(backup.Refused, match=r"holds \d+ relation"):
-            backup.restore(archive, secrets="keep", keys=None, expected_digest=None, secrets_staging=None,
+            backup.restore(archive, secrets="keep", keys=None, expected_digest=None, trust_unanchored=True, secrets_staging=None,
                            environ=_environ(DATABASE_URL=url, **fresh), print_=printed.append)  # fmt: skip
         assert not any(any(Path(root).iterdir()) for root in fresh.values())
 
@@ -1654,7 +1658,7 @@ def test_restore_with_secrets_installs_them_and_stamps_the_database(
     keys = backup_crypto.KeyCache(PASSPHRASE.encode())
     with _scratch_database(django_db_blocker) as url:
         target = {**environ, "DATABASE_URL": url, "TAP_INSTALLATION_DIR": str(installation)}
-        backup.restore(archive, secrets="install", keys=keys, expected_digest=None, secrets_staging=stage,
+        backup.restore(archive, secrets="install", keys=keys, expected_digest=None, trust_unanchored=False, secrets_staging=stage,
                        environ=target, print_=lambda _l: None)  # fmt: skip
         import psycopg
 
@@ -1809,7 +1813,7 @@ def test_restore_refuses_a_check_directory_that_exists(taken: tuple[Path, list[s
     left = tmp_path / "check"
     left.mkdir()
     with pytest.raises(backup.Refused, match="already exists"):
-        backup.restore(taken[0], secrets="keep", keys=None, expected_digest=None, secrets_staging=None,
+        backup.restore(taken[0], secrets="keep", keys=None, expected_digest=None, trust_unanchored=True, secrets_staging=None,
                        environ=_environ(), print_=lambda _l: None, check_staging=left)  # fmt: skip
 
 
@@ -1885,3 +1889,138 @@ def test_a_stage_that_cannot_be_removed_still_restarts_the_services(tmp_path: Pa
     assert done.returncode != 0
     assert "could not be removed" in done.stderr
     assert "start web" in calls.read_text().splitlines()
+
+
+# --- round 3 of the review on tap#2179 ------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-backup-secrets-1")
+def test_an_environment_identity_leaves_a_mounted_installation_volume_out(
+    django_db_blocker: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record taking grid id and key from the environment owns no installation volume: a leftover one
+    mounted here is another installation's, and its passwords never leave the host."""
+    assert not installation_identity.read_declaration("core_dev").needs_initializer
+    leftover = _installation(tmp_path / "leftover", "another-installations-" + secrets.token_hex(8))
+    monkeypatch.setenv("TAP_SECRETS_ROOT", str(tmp_path / "no-secrets-root"))
+    environ = _environ(TAP_INSTALLATION_DIR=str(tmp_path / "leftover"))
+    declared = ["--reason", "leftover", "--secrets", "include", "--encrypt"]
+    with django_db_blocker.unblock():
+        archive = _create(tmp_path / "out", declared=declared, environ=environ, passphrase=PASSPHRASE)
+    out = tmp_path / "extracted"
+    backup.verify(archive, expected_digest=None, keys=backup_crypto.KeyCache(PASSPHRASE.encode()), extract_to=out)
+    manifest = json.loads((out / backup.MANIFEST).read_text())
+    assert manifest["contents"]["installation"]["state"] == "none-exists"
+    assert not (out / backup.INSTALLATION_TAR).exists()
+    assert leftover["owner_password"] not in "".join(
+        p.read_text(errors="replace") for p in out.rglob("*") if p.is_file() and p.suffix != ".dump"
+    )
+
+
+@pytest.mark.spec("req-tap-backup-restore-3")
+def test_an_archived_identity_of_another_grid_is_refused_before_anything_is_written(
+    django_db_blocker: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    environ, _identity = _with_secrets_scene(tmp_path, monkeypatch)
+    declared = ["--reason", "mismatch", "--secrets", "include", "--encrypt"]
+    with django_db_blocker.unblock():
+        archive = _create(tmp_path / "out", declared=declared, environ=environ, passphrase=PASSPHRASE)
+    checked = tmp_path / "checked"
+    backup.verify(archive, expected_digest=None, keys=backup_crypto.KeyCache(PASSPHRASE.encode()), extract_to=checked)
+    manifest = json.loads((checked / backup.MANIFEST).read_text())
+    other = dict(json.loads((tmp_path / "installation" / installation_identity.IDENTITY_FILE).read_text()))
+    other["grid_id"] = str(uuid.uuid7())
+    body = json.dumps(other).encode()
+    with tarfile.open(checked / backup.INSTALLATION_TAR, mode="w") as tar:
+        info = tarfile.TarInfo(installation_identity.IDENTITY_FILE)
+        info.size = len(body)
+        tar.addfile(info, io.BytesIO(body))
+    target = tmp_path / "target-installation"
+    target.mkdir()
+    empty_secrets = tmp_path / "target-secrets"
+    empty_secrets.mkdir()
+    monkeypatch.setenv("TAP_SECRETS_ROOT", str(empty_secrets))
+    restore_env = _environ(TAP_BOOT_PROFILE="operator_sso", TAP_INSTALLATION_DIR=str(target))
+    with pytest.raises(backup.Refused, match="installation volume holds grid .* another installation's"):
+        backup.plan_restore(manifest, checked, "install", tmp_path / "stage", restore_env)
+    assert not any(target.iterdir())
+
+
+@pytest.mark.spec("req-tap-backup-restore-3")
+def test_a_restored_volume_keeps_its_permission_bits(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    (source / "locked").mkdir(parents=True)
+    (source / "locked" / "inner").write_bytes(b"inner\n")
+    (source / "read-only").write_bytes(b"kept read-only\n")
+    (source / "read-only").chmod(0o444)
+    (source / "run.sh").write_bytes(b"#!/bin/sh\n")
+    (source / "run.sh").chmod(0o750)
+    (source / "locked" / "inner").chmod(0o400)
+    (source / "locked").chmod(0o550)
+    tar_path = tmp_path / "volume.tar"
+    try:
+        with tarfile.open(tar_path, mode="w") as tar:
+            for name in ("locked", "read-only", "run.sh"):
+                tar.add(source / name, arcname=name)
+        root = tmp_path / "root"
+        backup._extract_tree(tar_path, root)
+        modes = {n: (root / n).stat().st_mode & 0o777 for n in ("locked", "locked/inner", "read-only", "run.sh")}
+        assert modes == {"locked": 0o550, "locked/inner": 0o400, "read-only": 0o444, "run.sh": 0o750}
+    finally:
+        for base in (source, tmp_path / "root"):
+            if (base / "locked").exists():
+                (base / "locked").chmod(0o750)
+
+
+@pytest.mark.spec("req-tap-backup-restore-6")
+def test_an_archive_in_the_old_layout_is_refused_by_its_version(tmp_path: Path) -> None:
+    """A pre-0.10 archive with its own members (files/, installation/) is refused naming its version,
+    not for a member the new layout does not have."""
+    old = {"schema": "tap.backup-manifest/1", "instance": {"tap_version": "0.9.2"}}
+    archive = _repack(tmp_path / "old.tar.zst", [
+        _file(backup.MANIFEST, (json.dumps(old) + "\n").encode()),
+        _file(backup.SUMS, b""),
+        _file("files/objects/ab/v1", b"stored bytes\n"),
+        _file("installation/identity.json", b"{}\n"),
+    ])  # fmt: skip
+    with pytest.raises(backup.Refused, match=r"tap\.backup-manifest/1 \(TAP 0\.9\.2\).*no restore across versions"):
+        backup.verify(archive, expected_digest=None)
+
+
+# --- owner rulings Q431 and Q432a ------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-backup-restore-8")
+def test_an_unencrypted_restore_needs_a_digest_or_a_declared_trust(taken: tuple[Path, list[str]], tmp_path: Path) -> None:
+    """Q431: nothing is read, created or stopped for an unanchored unencrypted archive unless declared."""
+    check = tmp_path / "check"
+    with pytest.raises(backup.Refused, match="no --expected-digest was given.*--trust-unanchored"):
+        backup.restore(taken[0], secrets="keep", keys=None, expected_digest=None, trust_unanchored=False,
+                       secrets_staging=None, environ=_environ(), print_=lambda _l: None, check_staging=check)  # fmt: skip
+    assert not check.exists()
+    parser = backup.build_parser()
+    assert parser.parse_args(["restore", "a", "--secrets", "keep", "--trust-unanchored"]).trust_unanchored
+    assert not parser.parse_args(["restore", "a", "--secrets", "keep"]).trust_unanchored
+
+
+@pytest.mark.spec("req-tap-backup-encryption-2")
+@pytest.mark.parametrize("count", [_FAST, 600_001, 2**31])
+def test_a_header_with_another_iteration_count_is_refused_before_any_key_is_derived(
+    monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    """Q432a: the reader derives a key only at the count this version writes, so a header cannot set the work."""
+    original = _seal(b"x")
+    start = len(backup_crypto.MAGIC) + 4
+    body = original[start : _header_size(original)].replace(b'"iterations":1000', f'"iterations":{count}'.encode())
+    sealed = backup_crypto.MAGIC + len(body).to_bytes(4, "big") + body + original[_header_size(original) :]
+    derived: list[int] = []
+
+    def derive_key(_passphrase: bytes, _salt: bytes, iterations: int) -> bytes:
+        derived.append(iterations)
+        return bytes(32)
+
+    monkeypatch.setattr(backup_crypto, "derive_key", derive_key)
+    keys = backup_crypto.KeyCache(backup_crypto.check_passphrase(PASSPHRASE))
+    with pytest.raises(backup_crypto.EncryptionError, match="at 600000 iterations"):
+        backup_crypto.OpeningReader(io.BytesIO(sealed), keys, "test").read()
+    assert derived == []

@@ -136,7 +136,7 @@ Operators run it through `scripts/tap-backup`, from the host:
 
 ```
 scripts/tap-backup [--output DIR] create -- --reason TEXT --secrets include|exclude --encrypt|--no-encrypt [--passphrase-stdin] [--replace]
-scripts/tap-backup restore ARCHIVE -- --secrets install|keep [--expected-digest HEX] [--passphrase-stdin]
+scripts/tap-backup restore ARCHIVE -- --secrets install|keep [--expected-digest HEX | --trust-unanchored] [--passphrase-stdin]
 ```
 
 The wrapper runs the tool in a one-off container of the web service (the same image, environment and
@@ -159,7 +159,7 @@ through the reader settings uses, and never prints, logs or writes it outside th
 | req-tap-backup-command-1 | Runs Without Django | Proposed | `python -m tap.backup create` succeeds in an environment where `django.setup()` would fail, given every declaration and a reachable database, and importing `tap.backup` loads no Django module. | |
 | req-tap-backup-command-2 | Wrapper Is Thin | Proposed | `manage.py backup` delegates to `tap.backup` with the same arguments and adds no behaviour. | |
 | req-tap-backup-command-3 | Private By Mode | Proposed | The output directory is `0700` and the archive and its digest `0600` on creation. | |
-| req-tap-backup-command-4 | Ignored By Git | Proposed | `.tap-backups/` and `.tap-restore-secrets/` are in `.gitignore`. | |
+| req-tap-backup-command-4 | Ignored By Git | Proposed | `.tap-backups/`, `.tap-restore-check/` and `.tap-restore-secrets/` are in `.gitignore`. | |
 | req-tap-backup-command-5 | Owner Password From The Volume | Proposed | On an initialized installation whose deploy-config `DATABASE_URL` still carries the bootstrap password, `create` connects with the owner password kept in the installation volume, and that password appears in no output and no member of a no-secrets archive. | |
 
 ### Required Declarations
@@ -433,7 +433,10 @@ literally everything except the secrets."
   volume (`secrets/installation.tar`: the identity, the minted secret key and role passwords, the
   minted secrets), the secrets root (`secrets/secrets-root.tar`), and `env/secrets.env`, every
   `secret` and `minted` variable set and `DATABASE_URL` in full. A boot record that keeps its identity
-  in the installation volume, with no volume to read, refuses this form.
+  in the installation volume, with no volume to read, refuses this form. One that takes both its grid
+  id and its key from the environment keeps nothing there, so any installation volume mounted is not
+  its own: it is left out, recorded none-exists, and its passwords never leave the host. On restore, an
+  archived identity whose grid is not the manifest's is refused before anything is written.
 - **Without secrets** (`--secrets exclude`): the database, the volumes, the boot profile and the
   environment. It never reads the installation volume's secrets or the secrets root. Restoring it
   needs this grid's secrets already on the target.
@@ -459,7 +462,7 @@ Status: `Proposed`
 
 | Part | Choice | Why |
 | --- | --- | --- |
-| Key derivation | PBKDF2-HMAC-SHA-512, 600,000 iterations, a random 16-byte salt per archive, a 32-byte key | PBKDF2 is the FIPS-approved password-based KDF (NIST SP 800-132), so it works under the FIPS provider on every crypto profile. Argon2id resists GPU guessing better but is not FIPS-approved. |
+| Key derivation | PBKDF2-HMAC-SHA-512, exactly 600,000 iterations (a reader accepts no other count, Q432a), a random 16-byte salt per archive, a 32-byte key | PBKDF2 is the FIPS-approved password-based KDF (NIST SP 800-132), so it works under the FIPS provider on every crypto profile. Argon2id resists GPU guessing better but is not FIPS-approved. |
 | Cipher | AES-256-GCM in the STREAM construction: 1 MiB chunks, nonce `prefix(7) ‖ counter(4) ‖ last(1)`, the header as associated data | A changed header, a changed, dropped or reordered chunk, a stream cut short, or bytes after the last chunk each fail authentication (Hoang, Reyhanitabar, Rogaway and Vizár, CRYPTO 2015). |
 | Format | `TAP-BACKUP-ENC\n`, a 4-byte header length, a canonical JSON header naming every parameter, then the chunks | Self-describing: a reader takes the iteration count and salt from the header, and accepts only the algorithms and chunk size this version writes. |
 | Library | `cryptography` (`PBKDF2HMAC`, `AESGCM`) | Already a dependency, built against the system OpenSSL and its FIPS provider. |
@@ -481,7 +484,7 @@ the passphrase.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-backup-encryption-1 | Never In The Clear | Proposed | An encrypted archive holds no plaintext member text, opens to the same members at every chunk boundary, and verifies with its passphrase. | |
-| req-tap-backup-encryption-2 | Parameters Recorded | Proposed | The header names PBKDF2-HMAC-SHA-512, the iteration count, the salt and the cipher; `create` writes 600,000 iterations and a fresh salt every time. | |
+| req-tap-backup-encryption-2 | Parameters Recorded | Proposed | The header names PBKDF2-HMAC-SHA-512, the iteration count, the salt and the cipher; `create` writes 600,000 iterations and a fresh salt every time, and a reader refuses any other count before deriving a key (owner ruling Q432a). | |
 | req-tap-backup-encryption-3 | Tamper Fails | Proposed | A wrong passphrase, a changed header, a changed, dropped or reordered chunk, a cut stream or appended bytes each fail to open, and nothing unauthenticated is read. | |
 | req-tap-backup-encryption-4 | Passphrase Controlled | Proposed | A passphrase shorter than 16 characters is refused by its length, never its text; it is read only from a terminal or with `--passphrase-stdin`, and no option or variable takes it. | |
 
@@ -524,6 +527,11 @@ Status: `Proposed`
 rulings Q411, Q415). With every service but the database stopped, the tool checks the whole archive
 as `verify` does, then checks the target, and refuses anything below before it writes:
 
+- **A trust anchor** (owner ruling Q431). Loading a dump runs its SQL as the owner, and its checksums
+  show only that it is whole, not who wrote it. So an unencrypted archive is restored only with
+  `--expected-digest` (the digest kept apart from it, its `.digest` file) or a declared
+  `--trust-unanchored`, which restore prints. Without either, it is refused before anything is read,
+  created or stopped. An encrypted archive is authenticated by its passphrase and needs neither.
 - **The same versions.** The archive's TAP version, web and database image ids and boot profile must
   equal this host's. An archive from before 0.10 (manifest `tap.backup-manifest/1`) is refused,
   naming its version: there is no restore across versions. A version move goes through a GRIFT
@@ -542,7 +550,9 @@ Then, under the initializer's advisory lock on the maintenance database, with it
 1. **Load** the dump into the empty database: `pg_restore --single-transaction --exit-on-error
    --no-owner --no-privileges`, all or nothing. The owner role owns what it loads, and boot provisions
    the search role and its grants again.
-2. **Volumes**: each volume tar into its root, through the `data` filter. Under `--secrets install`,
+2. **Volumes**: each volume tar into its root, through the `data` filter, then each file and directory
+   given back its archived permission bits, which the filter changes. The setuid, setgid and sticky
+   bits stay dropped. Under `--secrets install`,
    the installation volume into its root, and the secrets root into `<archive's directory>/.tap-restore-secrets`
    (`0700`), because the container mounts the secrets root read-only. `scripts/tap-backup` copies it
    into the host's secrets root and removes the staging directory on every exit, success or failure.
@@ -573,6 +583,7 @@ claims come back as they were at the capture; the next start treats them as afte
 | req-tap-backup-restore-5 | Plaintext Staging Removed | Proposed | `scripts/tap-backup restore` copies the staged secrets into the host's secrets root, removes the secrets staging and the checked extraction on success and on failure, and refuses either one that already exists, in both `--secrets` modes, before stopping anything and without removing it. | |
 | req-tap-backup-restore-6 | Before 0.10 Refused | Proposed | An archive whose manifest is `tap.backup-manifest/1` is refused, naming its schema and TAP version. | |
 | req-tap-backup-restore-7 | All Or Nothing Load | Proposed | A dump that fails part-way leaves the target database empty. | `--single-transaction` |
+| req-tap-backup-restore-8 | Anchor Before Load | Proposed | `restore` of an unencrypted archive with neither `--expected-digest` nor `--trust-unanchored` is refused before its check directory is created. | Owner ruling Q431 |
 
 ### Scheduled Backups
 ----

@@ -177,7 +177,7 @@ def client_version() -> tuple[str, int]:
 
 def table_of_contents(dump: Path) -> str:
     """``pg_restore --list`` of a custom-format dump: proof its header parses, not that its data loads."""
-    listing = subprocess.run(  # nosec B603  # nosemgrep — fixed argv: the resolved pg_restore binary
+    listing = subprocess.run(  # nosec B603  # nosemgrep — fixed argv: the resolved pg_restore binary  # NOSONAR (S8705) — argument list, shell=False; the dump is a file under the operator-supplied CLI path; the operator already holds the host  # fmt: skip
         [_binary("pg_restore"), "--list", str(dump)],
         capture_output=True,
         text=True,

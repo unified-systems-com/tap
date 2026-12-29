@@ -178,6 +178,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     restore.add_argument("--expected-digest", metavar="HEX", help="the archive digest kept outside the archive")
     restore.add_argument(
+        "--trust-unanchored",
+        action="store_true",
+        help="load an unencrypted archive with no --expected-digest: you vouch for where it came from (Q431)",
+    )
+    restore.add_argument(
         "--passphrase-stdin", action="store_true", help="read the passphrase from standard input's first line"
     )
     restore.add_argument("--secrets-staging", metavar="DIR", help=argparse.SUPPRESS)
@@ -410,7 +415,7 @@ def leak_gate(component: str, member: str, body: bytes) -> None:
     under another name aborts ``create``, naming the component and the file and never the value. The
     scanner knows credential shapes, not every secret; the manifest says so.
 
-    TAP-IMPLEMENTS: req-tap-backup-secrets@2327af216670/1ed92653e9ad (enforcement) —
+    TAP-IMPLEMENTS: req-tap-backup-secrets@4dda229ce944/1ed92653e9ad (enforcement) —
         the archive-wide leak gate every scanned member passes.
     """
     name = PurePosixPath(member).name
@@ -508,13 +513,18 @@ def volume_sources(plan: Plan, environ: Mapping[str, str], profile_id: str) -> l
             f"boot record {profile_id!r} keeps this installation's identity in the installation volume, but "
             f"TAP_INSTALLATION_DIR is {raw or 'unset'!r}: --secrets include would leave it out"
         )
+    if not declaration.needs_initializer:
+        # The record takes grid id and key from the environment, so an installation volume mounted here
+        # is not this installation's: it may be another one's leftover, and its passwords never leave.
+        installation = None
     secrets = secrets_root.resolve()
     sources += [
         VolumeSource(
             "installation",
             INSTALLATION_TAR,
             installation,
-            f"boot record {profile_id!r} keeps nothing in an installation volume",
+            f"boot record {profile_id!r} takes its identity from the environment and keeps nothing in an "
+            "installation volume",
         ),
         VolumeSource(
             "secrets-root",
@@ -844,7 +854,7 @@ def pack(staging: Path, names: Sequence[str], target: Path, *, passphrase: bytes
     with a passphrase sealed as it is written (``tap.backup_crypto``): the archive is never on disk in
     the clear.
 
-    TAP-IMPLEMENTS: req-tap-backup-encryption@270fcd42563a/49d4e7e23876 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-encryption@759b45643188/49d4e7e23876 (derivation) —
         tar, then zstd, then the sealed stream, in one pass.
     """
     order = [MANIFEST, SUMS, *sorted(n for n in names if n not in (MANIFEST, SUMS))]
@@ -1220,13 +1230,29 @@ def open_archive(archive: Path, keys: backup_crypto.KeyCache | None = None) -> I
         yield stream  # type: ignore[misc]  # ZstdFile is a binary stream; typeshed does not say IO[bytes]
 
 
+def _refuse_other_schema(manifest: object) -> None:
+    """Refuse, by name, a manifest this version does not write. An archive from before 0.10
+    (tap.backup-manifest/1) is refused naming its version: 0.10 starts a fresh grid, and no archive
+    crosses versions (owner ruling, 2026-12-29)."""
+    if isinstance(manifest, dict) and manifest.get("schema") == MANIFEST_SCHEMA_ID:
+        return
+    schema = manifest.get("schema") if isinstance(manifest, dict) else None
+    instance = manifest.get("instance") if isinstance(manifest, dict) else None
+    version = instance.get("tap_version") if isinstance(instance, dict) else None
+    raise Refused(
+        f"this archive's manifest is {schema or 'unnamed'} (TAP {version or 'version unrecorded'}); this TAP "
+        f"reads {MANIFEST_SCHEMA_ID}, written from 0.10 on. An archive from before 0.10 is not restored: "
+        "there is no restore across versions"
+    )
+
+
 def extract_checked(archive: Path, staging: Path, keys: backup_crypto.KeyCache | None = None) -> list[str]:
     """Check every member, then extract the regular files into ``staging`` (``0700``, fresh).
 
     Nothing is written until every member has passed (`req-tap-backup-safe-read`); every extracted path
     is resolved and must lie inside ``staging``. ``tarfile.extractall`` is never used.
 
-    TAP-IMPLEMENTS: req-tap-backup-safe-read@d3ec16e9abfa/64a189c04e88 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-safe-read@d3ec16e9abfa/00312a429d47 (derivation) —
         the one checked reader every archive read goes through.
     """
     seen: set[str] = set()
@@ -1234,6 +1260,15 @@ def extract_checked(archive: Path, staging: Path, keys: backup_crypto.KeyCache |
     try:
         with open_archive(archive, keys) as stream, tarfile.open(fileobj=stream, mode="r|") as tar:
             for info in tar:
+                if info.name == MANIFEST and info.isreg() and not seen:
+                    # Every writer puts the manifest first. Reading it before the layout check lets an
+                    # archive of another version be refused by its version, not by a member name its
+                    # layout used (req-tap-backup-restore-6).
+                    body = tar.extractfile(info)
+                    try:
+                        _refuse_other_schema(json.loads(body.read()) if body is not None else None)
+                    except ValueError:
+                        pass  # an unreadable manifest is reported by the full check, after extraction
                 name = check_member(info, seen)
                 if info.isreg():
                     files.append(name)
@@ -1257,11 +1292,11 @@ def extract_checked(archive: Path, staging: Path, keys: backup_crypto.KeyCache |
             target = (root / info.name).resolve()
             if not target.is_relative_to(root):
                 raise BackupError(f"member {info.name!r} resolves outside the staging directory")
-            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)  # NOSONAR (S8707) — operator-supplied CLI path; the operator already holds the host; inside the 0700 staging, path checked first  # fmt: skip
             source = tar.extractfile(info)
             if source is None:  # pragma: no cover — a regular member always has a body
                 raise BackupError(f"member {info.name!r} has no body")
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # NOSONAR (S8707) — operator-supplied CLI path; the operator already holds the host; inside the 0700 staging, path checked first, O_EXCL  # fmt: skip
             with os.fdopen(fd, "wb") as handle:
                 shutil.copyfileobj(source, handle)
     if extracted != files:
@@ -1332,7 +1367,7 @@ def _check_archive(
     hashes, the manifest against its schema, its form and its members, the dump's table of contents and
     every volume tar. Returns the report and the manifest.
 
-    TAP-IMPLEMENTS: req-tap-backup-verify@6101e27a28c4/47e7cc636c5c (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-verify@6101e27a28c4/a11eee9d7880 (derivation) —
         the one check verify and restore both run.
     """
     sealed = backup_crypto.is_sealed(archive)
@@ -1362,16 +1397,7 @@ def _check_archive(
         manifest = json.loads((staging / MANIFEST).read_text(encoding="utf-8"))  # NOSONAR (S8707) — a fixed member in the checked staging  # fmt: skip
     except (OSError, ValueError) as exc:
         raise BackupError(f"MANIFEST.json is unreadable: {type(exc).__name__}") from None
-    if not isinstance(manifest, dict) or manifest.get("schema") != MANIFEST_SCHEMA_ID:
-        # An archive from before 0.10 (tap.backup-manifest/1) is refused by name: 0.10 starts a fresh
-        # grid, and no archive crosses versions (owner ruling, 2026-12-29).
-        schema = manifest.get("schema") if isinstance(manifest, dict) else None
-        version = (manifest.get("instance") or {}).get("tap_version") if isinstance(manifest, dict) else None
-        raise Refused(
-            f"this archive's manifest is {schema or 'unnamed'} (TAP {version or 'version unrecorded'}); this TAP "
-            f"reads {MANIFEST_SCHEMA_ID}, written from 0.10 on. An archive from before 0.10 is not restored: "
-            "there is no restore across versions"
-        )
+    _refuse_other_schema(manifest)
     validate_manifest(manifest)
     if manifest["encrypted"] != sealed:
         raise BackupError(
@@ -1448,14 +1474,14 @@ def verify(
     else:
         parent = staging_parent or archive.resolve().parent
         # mkdtemp creates the directory 0700 (owner only), as the checked reader requires.
-        staging = Path(tempfile.mkdtemp(prefix=".tap-backup-verify-", dir=parent))
+        staging = Path(tempfile.mkdtemp(prefix=".tap-backup-verify-", dir=parent))  # NOSONAR (S8707) — operator-supplied CLI path; the operator already holds the host; a new 0700 directory beside it  # fmt: skip
     try:
         report, _manifest = _check_archive(archive, staging, keys=keys, expected_digest=expected_digest)
     except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(staging, ignore_errors=True)  # NOSONAR (S8707) — operator-supplied CLI path; the operator already holds the host; the directory this run created  # fmt: skip
         raise
     if extract_to is None:
-        shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(staging, ignore_errors=True)  # NOSONAR (S8707) — operator-supplied CLI path; the operator already holds the host; the directory this run created  # fmt: skip
     return report
 
 
@@ -1465,7 +1491,7 @@ def verify(
 
 
 def _is_empty(root: Path) -> bool:
-    return not [name for name in os.listdir(root) if name != LOST_AND_FOUND]
+    return not [name for name in os.listdir(root) if name != LOST_AND_FOUND]  # NOSONAR (S8707) — the volume root from the host's own environment, which the operator controls  # fmt: skip
 
 
 def _empty_root(component: str, root: Path | None, variable: str) -> Path:
@@ -1570,6 +1596,12 @@ def plan_restore(
     staged_secrets = None
     if secrets == "install":
         if contents_["installation"]["state"] == "included":
+            archived = _archived_identity(staging / INSTALLATION_TAR)
+            if archived is not None and archived.get("grid_id") != instance["grid_id"]:
+                raise Refused(
+                    f"the archive's installation volume holds grid {archived.get('grid_id')}, and its manifest "
+                    f"names grid {instance['grid_id']}: the volume is another installation's, so nothing is restored"
+                )
             installation = _empty_root("installation", installation, "TAP_INSTALLATION_DIR")
             trees.append((INSTALLATION_TAR, installation))
         if contents_["secrets-root"]["state"] == "included":
@@ -1620,6 +1652,25 @@ def plan_restore(
     return RestoreTarget(tuple(trees), installation, staged_secrets), passwords
 
 
+def _archived_identity(tar_path: Path) -> dict[str, Any] | None:
+    """The identity record inside the archived installation volume, or None when it holds none."""
+    with tarfile.open(tar_path, mode="r:") as tar:  # NOSONAR (S8707) — operator-supplied CLI path; the operator already holds the host; a fixed member name under it  # fmt: skip
+        try:
+            member = tar.getmember(installation_identity.IDENTITY_FILE)
+        except KeyError:
+            return None
+        handle = tar.extractfile(member)
+        if handle is None:
+            raise Refused(f"the archive's installation volume holds {member.name}, and it is not a file")
+        try:
+            record = json.loads(handle.read())
+        except ValueError as exc:
+            raise Refused(f"the archive's installation identity cannot be read: {exc}") from None
+    if not isinstance(record, dict):
+        raise Refused("the archive's installation identity is not a JSON object")
+    return record
+
+
 def _remove_plaintext(staging: Path, *, failing: bool) -> None:
     """Remove a directory holding archive members in the clear. A failure is never silent: it fails a
     run that otherwise succeeded, and is printed beside the error of one that did not."""
@@ -1635,10 +1686,17 @@ def _remove_plaintext(staging: Path, *, failing: bool) -> None:
 
 
 def _extract_tree(tar_path: Path, root: Path) -> None:
-    """A volume tar into its root, through the standard library's ``data`` filter (checked already)."""
+    """A volume tar into its root, through the standard library's ``data`` filter (checked already), then
+    each file and directory given back its archived permission bits, which the filter changes. The
+    setuid, setgid and sticky bits stay dropped (req-tap-backup-restore, step 2)."""
     root.mkdir(mode=0o700, exist_ok=True)  # NOSONAR (S8707) — the volume root from the host's own environment, which the operator controls  # fmt: skip
     with tarfile.open(tar_path, mode="r:") as tar:  # NOSONAR (S8707) — operator-supplied CLI path; the operator already holds the host; a fixed member name under it  # fmt: skip
         tar.extractall(root, filter="data")  # nosec B202 — every entry passed data_filter in _check_archive  # NOSONAR (S8707) — operator-supplied CLI path; the operator already holds the host; data filter, every entry checked first  # fmt: skip
+        kept = [(m.name, m.mode & 0o777, m.isdir()) for m in tar.getmembers() if m.isreg() or m.isdir()]
+    # Files first, then directories deepest first, so a directory archived without write or search
+    # permission is set only after everything beneath it.
+    for name, mode, _is_dir in sorted(kept, key=lambda k: (k[2], -k[0].count("/"))):
+        os.chmod(root / name, mode)  # NOSONAR (S8707) — operator-supplied CLI path; the operator already holds the host; a checked member under the volume root  # fmt: skip
 
 
 def restore(
@@ -1647,6 +1705,7 @@ def restore(
     secrets: str,
     keys: backup_crypto.KeyCache | None,
     expected_digest: str | None,
+    trust_unanchored: bool,
     secrets_staging: Path | None,
     environ: Mapping[str, str],
     print_: Callable[[str], None] = print,
@@ -1661,7 +1720,7 @@ def restore(
     read-only here, so its contents go to ``secrets_staging``, and ``scripts/tap-backup`` moves them into
     place.
 
-    TAP-IMPLEMENTS: req-tap-backup-restore@f103dd10526e/143386bb470d (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-restore@1ce438c02334/bc84425ae53e (derivation) —
         the one restore: check, refuse unless empty, load under the initializer's lock, stamp.
     """
     from tap import initialize
@@ -1669,6 +1728,18 @@ def restore(
     check_services_stopped(environ)
     if not archive.is_file():
         raise BackupError(f"{archive} is not a file")
+    # Loading a dump runs its SQL as the owner. Its checksums show it is whole, not who wrote it, so an
+    # unencrypted archive is loaded only against a digest kept apart from it or on the operator's declared
+    # word (owner ruling Q431). An encrypted one is authenticated by its passphrase.
+    unanchored = expected_digest is None and not backup_crypto.is_sealed(archive)
+    if unanchored and not trust_unanchored:
+        raise Refused(
+            "this archive is not encrypted and no --expected-digest was given: nothing shows who wrote its "
+            "database dump, which restore runs as the owner. Pass the digest kept apart from the archive "
+            "(its .digest file), or declare --trust-unanchored"
+        )
+    if unanchored:
+        print_("restore: --trust-unanchored declared: loading an unencrypted archive with no expected digest")
     # Every member lands here in the clear. scripts/tap-backup names it (``check_staging``), refuses one
     # that exists, and removes it on every exit, even one this process never reaches; run alone, it is a
     # fresh directory beside the archive. Either way 0700, the operator's chosen place, never /tmp.
@@ -1731,7 +1802,7 @@ def _keys_for(archive: Path, from_stdin: bool) -> backup_crypto.KeyCache | None:
 def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = None) -> int:
     """Run one command and return its exit status: 0, ``EXIT_REFUSED`` or ``EXIT_FAILED``.
 
-    TAP-IMPLEMENTS: req-tap-backup-command@13ee736f9bd6/76377c16c218 (derivation) —
+    TAP-IMPLEMENTS: req-tap-backup-command@9b6a9daa277a/0269c8d06ea2 (derivation) —
         the settings-free entry point: python -m tap.backup and manage.py backup both run it.
     """
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -1773,6 +1844,7 @@ def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = 
                 secrets=args.secrets,
                 keys=_keys_for(archive, args.passphrase_stdin),
                 expected_digest=args.expected_digest,
+                trust_unanchored=args.trust_unanchored,
                 secrets_staging=Path(args.secrets_staging) if args.secrets_staging else None,
                 check_staging=Path(args.check_staging) if args.check_staging else None,
                 environ=environ,
