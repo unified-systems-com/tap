@@ -613,3 +613,23 @@ def test_a_failure_to_set_the_level_leaves_the_read_connection_out_of_any_transa
         assert not connection.in_atomic_block
         assert connection.get_autocommit()
         assert call().rows  # the next call opens its own transaction and answers
+
+
+@pytest.mark.spec("req-grid-history-as-of-14")
+def test_a_transaction_opened_by_switching_autocommit_off_is_the_callers_too() -> None:
+    a, b = _create("a"), _create("b")
+    _edge(a, b)
+    instant = timezone.now()
+    connection = connections[SEARCH_READONLY]
+    for call in _calls(a, instant):
+        connection.set_autocommit(False)
+        try:
+            Entity.objects.using(SEARCH_READONLY).filter(pk=a).exists()  # the caller's transaction has begun
+            assert not connection.in_atomic_block
+            with CaptureQueriesContext(connection) as captured:
+                assert call().rows
+            assert not [q for q in captured.captured_queries if "SET TRANSACTION" in q["sql"].upper()]
+            assert not [q for q in captured.captured_queries if "SAVEPOINT" in q["sql"].upper()]
+        finally:
+            connection.rollback()
+            connection.set_autocommit(True)

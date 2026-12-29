@@ -1240,7 +1240,8 @@ def _one_snapshot() -> Iterator[None]:
     A call issues one statement per history table it touches. Outside a transaction each would
     see whatever had committed by its own start, so an edge row and its endpoint flags could
     describe different states. This opens one read-only REPEATABLE READ transaction for the
-    call. When the connection is already inside a transaction (a caller's own, or a test's),
+    call. When the connection is already inside a transaction (a caller's own, however it was
+    opened, or a test's),
     that transaction's snapshot rules stand and nothing is changed: the isolation level of a
     transaction can only be set before its first statement.
 
@@ -1252,7 +1253,9 @@ def _one_snapshot() -> Iterator[None]:
     from tap.db_aliases import SEARCH_READONLY
 
     connection = connections[SEARCH_READONLY]
-    if connection.in_atomic_block:
+    # A caller's transaction is an atomic block or autocommit switched off by hand. Entering
+    # ``atomic`` inside the second would open a savepoint, where the level cannot be set.
+    if connection.in_atomic_block or not connection.get_autocommit():
         yield
         return
     with transaction.atomic(using=SEARCH_READONLY):
@@ -1273,7 +1276,7 @@ def _read_as_of(
 ) -> list[dict[str, Any]]:
     """Rule 4: every candidate subject's last history row recorded at or before ``as_of``, in ONE statement.
 
-    TAP-IMPLEMENTS: req-grid-history-as-of@fe5bff0cfd53/f16b24efd302 (derivation) — the one reader both as-of
+    TAP-IMPLEMENTS: req-grid-history-as-of@4faff0cdb06f/f16b24efd302 (derivation) — the one reader both as-of
         listings and the endpoint flags are answered from.
 
     The statement is driven from the entity rows of the candidates, so a subject with no
