@@ -559,6 +559,7 @@ This had to be settled before `req-grid-dimension-reference` moved past `Propose
 | req-grid-dimension-reference-7 | Absence | Implemented | The rule for the service layer. A GRIFT document, which is format "1" (format "0" is refused), follows `req-grid-flip-nested` rule 12 instead (Proposed): there a `nodes` or `edges` write removes only the keys its own source owns, a `replaces` record takes the map whole, an `updates` record removes only the keys it names in `remove`, a null key is refused, and a write with no source that would set or remove a key is refused. For the service layer, this extends `req-grid-node-observation` to the map (#714; aws-build Q46): a missing key is unasserted and null is never stored. No core service verb writes dimensions today: a service replace or patch verb handed a dimensions map refuses it rather than dropping it. The rules any verb that writes them must use are the `dimension_map` helpers. `dimension_map.supplied` treats a supplied map as authoritative for the caller's values, with `{}` clearing them, and re-merges the type's defaults under it, `src: default` (aws-build Q59 D6). `dimension_map.patch` leaves an omitted key unchanged and removes a null key. `dimension_map.rederive` replaces only a `derived` (or absent) value, never a `declared` or `default` one. None of these is the GRIFT rule, which is rule 12. | `dimension_map.supplied`, `patch`, `rederive`; `grift/importer.py::_sync_spine_for_replaced_nodes`; `test_dimension_map.py::TestAbsence`. GRIFT follows `req-grid-flip-nested` rule 12 (Proposed, not built; Issue# 2066 - tap). This criterion stays the rule for the service layer. |
 | req-grid-dimension-reference-8 | Static Vocabulary Table (temporary) | Retired | Retired 2026-11-13 by unified-systems-com/tap#1188 (ruled aws-build Q67c: "drop the seed [table], we should just seed dimensions at boot from the files themselves"); replaced by `req-grid-dimension-reference-9`. It was a WORKAROUND: names and every write-time knob resolved through a table built, without a database, from core's and every installed plugin's GRIFT seed documents, because plugin Dimension rows landed only in boot's seed-plugin steps, after `migrate`. Boot now imports every installed plugin's dimension bundle before any other population step (`req-boot-phases-5`), so the rows are there to read. Migration `0012_dimensions_keyed_by_node`, which runs before boot, keeps a frozen copy of the seed reading for itself (`req-grid-dimension-reference-0`). | Retired. |
 | req-grid-dimension-reference-9 | Names and Knobs Read Live Dimension Rows | Implemented | unified-systems-com/tap#1188, ruled 2026-11-13 (aws-build Q67c). A name or id resolves to the one **live** Dimension node carrying it, and every write-time knob (`values`, `empty_is_meaningful`, `usable_in_keys`) is read from that row: a retired (tombstoned) node stops resolving, and an edit to a row's knobs is enforced on the next write. A grid with no Dimension rows (a write before boot ran: a fresh database, a command on a fresh grid) refuses every dimension (`UnknownDimension`); nothing is minted. `import_plugin_grift` therefore imports the vocabulary itself, through boot's op, before a plugin's bundles, so it works on a fresh grid (`req-tap-plugin-load-v0-upsert-7`, aws-build Q69b). **Cost:** the rows are held per process as one table (`tap_grid.live_dimensions`); each use checks it is current with one aggregate over the dimension spine rows (count, version sum, latest update), so another process's write is seen, and inside a scope (an HTTP request, a GRIFT import, a `write_batch`, a Search or raw Gryphon read) the check runs once, on first use, never once per dimension per row. A Dimension node written or retired in this process clears the table at once (model signals, and the tombstone path, which is a queryset update), so the next use in the same scope reloads it, before commit. The check and the reload are grid metadata reads, so a Gryphon SQL capture leaves them out (`req-grid-traversal-exec-sql-capture-6`). **A document's own declarations:** a GRIFT import resolves the Dimension nodes the document declares (in batches not already imported) over the live table, by id, before their rows exist, so core's bundle can stamp `tap.meta` on the node that declares it (the bootstrap question raised under the open question above) and a plugin bundle can declare and use a dimension at once; an already-imported batch declares nothing new, so a retired node stays retired on a re-boot. **Judged when written:** a Dimension node whose name another live node carries is refused (`DuplicateDimensionName`), and so is a wrong-typed knob (`InvalidDimensionKnob`), at import or service write; a row that bypassed that check fails the table's load naming the node, so a malformed knob never reads as open or true; two live ids that still share a name make that name ambiguous (`AmbiguousDimension`), not the whole vocabulary. A renamed node keeps its id and resolves under its current name only. | `tap_grid/live_dimensions.py`; `tap_grid/models.py::Dimension.validate`; `grift/importer.py::_grift_import_impl`; `tap_grid/tests/test_live_dimensions.py`; `tap_grid/tests/test_dimension_names.py::TestOnlyLiveNodesResolve`. |
+| req-grid-dimension-reference-10 | One Live Node Per Name, Kept by the Database | Implemented | Owner ruling 2026-12-29: duplicate dimension names are prevented by a uniqueness constraint (the choice T3 under `req-grid-dimension-tabled` left open). The Dimension table carries a unique constraint on `name` over live rows (`tap_dimension_live_name_unique`, where `spine_deleted_at` is empty, `req-grid-entity-spine-copies`), so a retired node's name is free and a renamed node keeps its id. The model's own check (`-9`, *Judged when written*) still runs first and names the node that holds the name; it reads and then writes, so two writers at once can both pass it, and the constraint is what decides. A write the constraint refuses surfaces as `DuplicateDimensionName` on create, rename and GRIFT import, never as a bare database error, and leaves the caller's transaction usable. Matching is exact: no case folding and no treating `-` and `_` as equal. TAP 0.10 starts only on a fresh grid (`req-boot-schema-floor`), so the migration adds the constraint and reconciles no rows. The constraint is part of the type's definition, so dimension moves to model version 2 (`req-grid-entity-model-version`); the step changes nothing a record asserts, and a version-1 GRIFT document imports unchanged. | `tap_grid/models.py::Dimension.Meta`, `::Dimension.save`; `tap_grid/migrations/0006_dimension_live_name_unique.py`, `0007_dimension_version_2.py`; `tap_grid/model_links.py`; `tap_grid/tests/test_live_dimensions.py::TestOneLiveNodePerNameIsKeptByTheDatabase`. |
 
 #### Future
 
@@ -595,7 +596,7 @@ query of its own.
 A name resolves only to a **live** Dimension node. Nodes are seeded,
 never created on demand (ruled 2026-11-12, aws-build Q48a), because minting on first sight is how a
 vocabulary fills with misspellings, exactly as tags do. A name with no node is refused, naming it;
-a name declared by two nodes is refused, naming both (`Dimension.name` is not unique).
+a name declared by two nodes is refused, naming both (the database keeps one live node per name, `req-grid-dimension-reference-10`; two declarations in a document that has not landed can still share one).
 
 Declarations (`DEFAULT_DIMENSIONS`, an edge's `default_dimensions`) are names today and are read by
 name by the domain-article guard (`tap/domain_articles.py`), a static source scan with no database.
@@ -822,10 +823,11 @@ documentary**. A reserved-prefix convention is a rule that must be remembered; a
 is a fact that must be contended with. TAP gets the coordination point for free because the
 node *is* the registry entry.
 
-**Occupancy is necessary and NOT sufficient — name uniqueness is an unclosed gap.**
-`Dimension.name` is a plain `CharField(max_length=255)` with no uniqueness constraint at the
-model or database layer. First-mover occupancy stops a plugin **overwriting** core's node; it
-does not stop a plugin **creating a second node with the same name and a different uuid**.
+**Occupancy is necessary and NOT sufficient. Until the 2026-12-29 ruling, name uniqueness was an unclosed gap; this paragraph and the two after it record that earlier position.**
+When this section was written, `Dimension.name` was a plain `CharField(max_length=255)` with no
+uniqueness constraint at the model or database layer. First-mover occupancy stops a plugin
+**overwriting** core's node; it does not stop a plugin **creating a second node with the same
+name and a different uuid**. The gap is now closed; see *Closed* below.
 
 `req-grid-dimension-node-identity` is what makes that newly possible. While the name *was* the
 identity, a duplicate name was by construction the same dimension. Once identity is the uuid,
@@ -840,13 +842,17 @@ cannot support. The conclusion — no reserved prefix is needed — survives, be
 would not have prevented duplicate names either. The reasoning that occupancy alone is
 sufficient does not.
 
-**Unclosed:** a uniqueness constraint on `Dimension.name`, or a name-collision check on the
-GRIFT import path, or an explicit ruling that duplicate names are permitted and name-based
-lookup is therefore never authoritative. None is chosen here. Raised by the Codex review seat
-on PR# 715 - tap.
+**Closed (owner ruling 2026-12-29):** the three options were a uniqueness constraint on
+`Dimension.name`, a name-collision check on the GRIFT import path, or an explicit ruling that
+duplicate names are permitted and name-based lookup is therefore never authoritative. The owner
+chose the uniqueness constraint. It is built as `req-grid-dimension-reference-10`: one live
+Dimension node per name, kept by the database, with the named refusal (`DuplicateDimensionName`)
+on create, rename and GRIFT import. A retired node's name is free. No namespace is reserved: the
+title of this section stands. Raised by the Codex review seat on PR# 715 - tap.
 
-**Revisit when:** the name-uniqueness gap above is closed or ruled on, the no-overwrite
-property changes, or a plugin is observed shipping a node that shadows a core one.
+**Revisit when:** the no-overwrite property changes, a plugin is observed shipping a node that
+shadows a core one, or names that differ only in case or in `-` and `_` are observed causing
+confusion (matching is exact today).
 
 #### T4 — The second map, raised and parked
 
@@ -875,7 +881,7 @@ same word.)
 | req-grid-dimension-tabled-1 | Tabling Is Recorded, Not Implied | Proposed | Each tabled capability carries its reasoning and an explicit revisit condition in this spec. | The requirement is satisfied by this section existing and staying accurate. |
 | req-grid-dimension-tabled-2 | No Mandate Ships Without a Validator | Proposed | No change makes any dimension mandatory while the dotted-name grammar remains unenforced. | T1. |
 | req-grid-dimension-tabled-3 | No Generic Delete-by-Dimension | Proposed | The service layer exposes no delete-by-dimension primitive. Deletion driven by a dimension is a named per-case function. | T2. |
-| req-grid-dimension-tabled-4 | Name Ambiguity Is Ruled, Not Assumed | Proposed | Before `req-grid-dimension-node-identity` is built, duplicate `Dimension.name` is either prevented (a uniqueness constraint or an import-path collision check) or explicitly permitted with name-based lookup declared non-authoritative. Occupancy alone does not satisfy this. | T3. The gap is created by making the name mutable; it did not exist while the name was the identity. |
+| req-grid-dimension-tabled-4 | Name Ambiguity Is Ruled, Not Assumed | Proposed | Before `req-grid-dimension-node-identity` is built, duplicate `Dimension.name` is either prevented (a uniqueness constraint or an import-path collision check) or explicitly permitted with name-based lookup declared non-authoritative. Occupancy alone does not satisfy this. | T3. The gap is created by making the name mutable; it did not exist while the name was the identity. Ruled 2026-12-29: prevented, by a uniqueness constraint over live rows (`req-grid-dimension-reference-10`). |
 
 
 ## Status Vocabulary

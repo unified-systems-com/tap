@@ -382,6 +382,10 @@ def test_other_issues_carry_neither_field() -> None:
     with _bound(_holding("other", *BASE)):
         result = grift_import(_minimal_doc([_dangling()]))
     assert result.errors and all(i.capability is None and i.refusal_kind is None for i in result.errors)
+    # On the wire both keys are there with no value: a caller tests the value, not the key's presence.
+    answer = _call(VALIDATE, _minimal_doc([_dangling()]), _holding("other-wire", *BASE))
+    issues = answer["errors"] + answer["warnings"]
+    assert issues and all(i["capability"] is None and i["refusal_kind"] is None for i in issues)
 
 
 # --- req-grid-import-grift-agent-tools -----------------------------------------------------------

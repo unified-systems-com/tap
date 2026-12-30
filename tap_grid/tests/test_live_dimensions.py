@@ -260,3 +260,69 @@ class TestRetiredAndAbsentNodes:
 
         assert _json_spine_inner_path([KeyStep("tap.meta")], context="test") == META
         assert _json_spine_inner_path([KeyStep("tap.test.nobody")], context="test") == "tap.test.nobody"
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-grid-dimension-reference-10")
+class TestOneLiveNodePerNameIsKeptByTheDatabase:
+    """The model's own check reads then writes, so the database holds the rule (owner ruling 2026-12-29)."""
+
+    def test_a_write_that_passed_the_model_check_is_refused_by_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Two writers that both passed `validate`: the second gets the named refusal, not a database error."""
+        Dimension.objects.create(name="tap.test.raced")
+        monkeypatch.setattr(Dimension, "validate", lambda self: None)
+        with pytest.raises(live_dimensions.DuplicateDimensionName, match=r"tap\.test\.raced"):
+            Dimension.objects.create(name="tap.test.raced")
+        assert Dimension.objects.filter(name="tap.test.raced").count() == 1
+
+    def test_a_rename_onto_a_taken_name_is_refused_by_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        Dimension.objects.create(name="tap.test.held")
+        other = Dimension.objects.create(name="tap.test.other")
+        monkeypatch.setattr(Dimension, "validate", lambda self: None)
+        other.name = "tap.test.held"
+        with pytest.raises(live_dimensions.DuplicateDimensionName, match=r"tap\.test\.held"):
+            other.save()
+        assert Dimension.objects.get(entity_id=other.entity_id).name == "tap.test.other"
+
+    def test_a_write_below_the_model_is_refused_by_the_database(self) -> None:
+        from django.db import IntegrityError, transaction
+
+        Dimension.objects.create(name="tap.test.below")
+        other = Dimension.objects.create(name="tap.test.below-2")
+        with pytest.raises(IntegrityError, match=Dimension.LIVE_NAME_CONSTRAINT), transaction.atomic():
+            Dimension.all_objects.filter(entity_id=other.entity_id).update(name="tap.test.below")  # type: ignore[misc]
+
+    def test_a_retired_nodes_name_is_free(self) -> None:
+        from tap_grid.grift import grift_import
+        from tap_grid.services import delete_node
+
+        first = str(uuid.uuid7())
+        second = str(uuid.uuid7())
+        assert grift_import(_document(_dimension("tap.test.reused", first))).success
+        assert delete_node(first, reason="operator").success
+        result = grift_import(_document(_dimension("tap.test.reused", second)))
+        assert result.success, _errors(result)
+        assert str(dimension_names.resolve("tap.test.reused")) == second
+
+    def test_an_import_that_passed_the_model_check_is_refused_by_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from tap_grid.grift import grift_import
+
+        taken = str(uuid.uuid7())
+        assert grift_import(_document(_dimension("tap.test.raced", taken))).success
+        # Two writers at once both pass the model's check; the database is what refuses the second.
+        monkeypatch.setattr(Dimension, "validate", lambda self: None)
+        result = grift_import(_document(_dimension("tap.test.raced")))
+        assert not result.success
+        messages = [message for _c, _p, message in _errors(result)]
+        # The wording is the database refusal's (`Dimension.save`), not the model check's.
+        assert any("DuplicateDimensionName" in m and "carried by a live Dimension node;" in m for m in messages), messages
+        carriers = Dimension.objects.filter(name="tap.test.raced").values_list("entity_id", flat=True)
+        assert list(carriers) == [uuid.UUID(taken)]
+
+    def test_the_refusal_leaves_the_callers_transaction_usable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        Dimension.objects.create(name="tap.test.usable")
+        monkeypatch.setattr(Dimension, "validate", lambda self: None)
+        with pytest.raises(live_dimensions.DuplicateDimensionName):
+            Dimension.objects.create(name="tap.test.usable")
+        assert Dimension.objects.filter(name="tap.test.usable").count() == 1
+        Dimension.objects.create(name="tap.test.usable-after")

@@ -20,7 +20,7 @@ from django.db.models.signals import post_migrate
 from tap_grid import model_definition as definition
 from tap_grid import model_version as mv
 from tap_grid import spine_version
-from tap_grid.models import BaseModel, Edge, Entity, SpineVersion
+from tap_grid.models import BaseModel, Dimension, Edge, Entity, SpineVersion
 
 AC = {n: pytest.mark.spec(f"req-grid-entity-spine-version-{n}") for n in (1, 2, 6)}
 
@@ -192,5 +192,11 @@ class TestTheSpineDefinition:
         spine = next(state for state in states if state.kind == definition.SPINE)
         for state in states:
             if state.kind != definition.SPINE:
-                assert "spine" not in str(state.definition).lower(), state.slug
+                # One constraint is excepted, by name: dimension's live-name constraint reads the
+                # database-kept `spine_deleted_at` copy on its own table (req-grid-dimension-reference-10).
+                # That is a use of an inherited column, not a statement of the spine's version or fields.
+                # Every other constraint is still read.
+                own = dict(state.definition)
+                own["constraints"] = [c for c in own.get("constraints", ()) if Dimension.LIVE_NAME_CONSTRAINT not in str(c)]
+                assert "spine" not in str(own).lower(), state.slug
         assert set(spine.definition) == {"entity", "base_model", "edge"}

@@ -34,7 +34,7 @@ def boot_dir(tmp_path, monkeypatch):
 
 
 def _write(boot_dir, profile_id: str, web: dict[str, Any]) -> None:
-    (boot_dir / f"{profile_id}.boot.json").write_text(json.dumps({"version": 1, "identity": _DEV_IDENTITY, "web": web, "population": {"steps": []}}))
+    (boot_dir / f"{profile_id}.boot.json").write_text(json.dumps({"version": 1, "identity": _DEV_IDENTITY, "install": {"offline": False}, "web": web, "population": {"steps": []}}))
 
 
 @pytest.mark.spec("req-boot-web-branding-1")

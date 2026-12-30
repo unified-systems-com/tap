@@ -1,6 +1,9 @@
 {
   "version": 1,
   "profile_kind": "dev_local",
+  "install": {
+    "offline": false
+  },
   "identity": {
     "grid_id": "environment",
     "secret_key": "environment",

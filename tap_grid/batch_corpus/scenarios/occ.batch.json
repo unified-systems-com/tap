@@ -624,6 +624,9 @@
                   "from": "A",
                   "to": "C",
                   "type": "PG_LINKS__grid_fixtures",
+                  "properties": {
+                    "seen": 1
+                  },
                   "expected_version": 1
                 }
               ]

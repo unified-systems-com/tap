@@ -62,10 +62,10 @@ def uses_refs(document: dict[str, Any]) -> bool:
     for batch in _batches(document):
         if "ref" in _envelope(batch.get("batch_entity")):
             return True
-        for node in _items(batch, "nodes"):
+        for _, node in _records(batch, "nodes"):
             if "ref" in _envelope(node.get("entity")):
                 return True
-        for edge in _items(batch, "edges"):
+        for _, edge in _records(batch, "edges"):
             if "ref" in _envelope(edge.get("entity")):
                 return True
             payload = edge.get("edge")
@@ -82,7 +82,7 @@ def uses_endpoint_keys(document: dict[str, Any]) -> bool:
     exactly as a document carrying refs is: the caller's dict is never rewritten.
     """
     for batch in _batches(document):
-        for edge in _items(batch, "edges"):
+        for _, edge in _records(batch, "edges"):
             payload = edge.get("edge")
             if isinstance(payload, dict) and ("from_key" in payload or "to_key" in payload):
                 return True
@@ -92,7 +92,7 @@ def uses_endpoint_keys(document: dict[str, Any]) -> bool:
 def resolve_refs(document: dict[str, Any], *, resolver: IdentityResolver = mint_only) -> RefResolution:
     """Rewrite every ref in ``document`` to an id, on a copy; report what could not be resolved.
 
-    TAP-IMPLEMENTS: req-grid-import-grift-identity@2f2ad067d7b6/6d49a134f0d2 (derivation) — the one
+    TAP-IMPLEMENTS: req-grid-import-grift-identity@2f2ad067d7b6/974659cc95fd (derivation) — the one
         pass that turns a batch-local ref into the id every later stage and record sees
         (acceptance -3); the id itself is assigned by the resolver, never derived from the ref.
 
@@ -102,7 +102,7 @@ def resolve_refs(document: dict[str, Any], *, resolver: IdentityResolver = mint_
     the same batch. A batch entity is never a ref — it is the import identity.
     """
     if not uses_refs(document):
-        if uses_endpoint_keys(document):
+        if uses_endpoint_keys(document) or uses_write_sections(document):
             return RefResolution(document=copy.deepcopy(document))
         return RefResolution(document=document)
 
@@ -131,13 +131,11 @@ def _resolve_batch(
 
     refs: dict[str, str] = {}
     node_refs: set[str] = set()
-    for idx, node in enumerate(_items(batch, "nodes")):
-        path = f"{batch_path}.nodes[{idx}].entity"
-        ref = _take_ref(_envelope(node.get("entity")), path, refs, batch_entity_id, resolver, resolution)
+    for path, node in _records(batch, "nodes", batch_path):
+        ref = _take_ref(_envelope(node.get("entity")), f"{path}.entity", refs, batch_entity_id, resolver, resolution)
         if ref is not None:
             node_refs.add(ref)
-    for idx, edge in enumerate(_items(batch, "edges")):
-        path = f"{batch_path}.edges[{idx}]"
+    for path, edge in _records(batch, "edges", batch_path):
         _take_ref(_envelope(edge.get("entity")), f"{path}.entity", refs, batch_entity_id, resolver, resolution)
         payload = edge.get("edge")
         if not isinstance(payload, dict):
@@ -196,6 +194,21 @@ def _batches(document: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _items(batch: dict[str, Any], key: str) -> list[dict[str, Any]]:
     return [i for i in (batch.get(key) or []) if isinstance(i, dict)]
+
+
+def _records(batch: dict[str, Any], key: str, batch_path: str = "") -> list[tuple[str, dict[str, Any]]]:
+    """``(path, record)`` for every node or edge of one batch: its ``key`` list, then its ``updates`` section's.
+
+    A ref, or an endpoint ref, in an ``updates`` record is batch-local exactly as one in the plain
+    list is (req-grift-write-sections rule 7): one namespace per batch across both sections.
+    """
+    sections = ((f"{batch_path}.{key}", batch), (f"{batch_path}.updates.{key}", _envelope(batch.get("updates"))))
+    return [(f"{prefix}[{idx}]", item) for prefix, holder in sections for idx, item in enumerate(_items(holder, key))]
+
+
+def uses_write_sections(document: dict[str, Any]) -> bool:
+    """True when any batch carries an ``updates`` section, which preflight folds into the batch on a copy."""
+    return any("updates" in batch for batch in _batches(document))
 
 
 def _envelope(value: Any) -> dict[str, Any]:

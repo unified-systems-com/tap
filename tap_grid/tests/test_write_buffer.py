@@ -657,7 +657,8 @@ def test_an_edge_with_a_receiver_reads_its_endpoints_as_stored_by_the_operations
 
 
 def test_a_type_that_overrides_a_hook_is_never_buffered() -> None:
-    assert write_buffer.own_behaviour(Dimension) == "hook:validate"
+    # Dimension overrides two hooks, `save` and `validate`; the first in `HOOKS` order is the one named.
+    assert write_buffer.own_behaviour(Dimension) == "hook:save"
     assert write_buffer.own_behaviour(Edge) is None
 
     class Plain(PgNode):

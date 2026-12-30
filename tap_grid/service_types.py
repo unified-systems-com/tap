@@ -75,6 +75,16 @@ class WriteOperation:
             event and on the object's spine row. Omitted means not stated: both are left empty,
             never filled with the write time. It is not a field of the object and never makes
             an operation a change.
+        partial: The operation is a GRIFT ``updates`` record (req-grift-partial-update). Only a
+            keep-absent replace accepts it. The type's required fields are not applied (rule 1); a
+            required field sent as null is refused, naming it (rule 3); a field tracked per key, an
+            edge's ``properties`` included, keeps every key the payload does not carry, whoever owns
+            it (rules 5 and 8); and an edge's identity-declared properties cannot change (rule 8).
+            Set by the GRIFT importer; never read from a request.
+        remove: The paths a ``partial`` operation releases (req-grift-partial-update rule 9): a
+            field, ``[field]``, reset to its model default with its FLIP entries removed, or a key of
+            a field tracked per key, ``[field, key]``, removed with its entry. Dimension paths are the
+            spine's and travel in ``spine_intent``. Set by the GRIFT importer; never read from a request.
     """
 
     verb: str
@@ -93,6 +103,8 @@ class WriteOperation:
     absent: Literal["reset", "keep"] = "reset"
     spine_intent: dict[str, Any] | None = None
     collected: CollectionWindow | None = None
+    partial: bool = False
+    remove: list[list[str]] | None = None
 
 
 # Retirement reasons — a closed vocabulary (req-grid-service-delete-reason-3). A third
@@ -163,6 +175,9 @@ class ServiceError:
         # The type's rows are behind its code; migrations are not applied yet
         # (req-grid-entity-model-version rule 4).
         "model_version_pending",
+        # `partial` or `remove` on a write the importer did not build from an `updates` record
+        # (req-grift-partial-update rule 1).
+        "partial_not_allowed",
     ]
     message: str
     field: str | None = None

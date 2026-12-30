@@ -265,8 +265,8 @@ def test_a_refusal_after_the_write_names_what_landed(
 @pytest.mark.spec("req-tap-ai-write-tools-7")
 @pytest.mark.parametrize(
     "defect",
-    ["non-finite number", "unorderable keys", "schema", "validator"],
-    ids=["non-finite", "keys", "schema", "validator"],
+    ["non-finite number", "unorderable keys", "schema", "validator", "encoder"],
+    ids=["non-finite", "keys", "schema", "validator", "encoder"],
 )
 def test_an_output_defect_after_the_write_names_what_landed(
     detached: None, ran: _Ran, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, defect: str
@@ -279,8 +279,16 @@ def test_an_output_defect_after_the_write_names_what_landed(
             "unorderable keys": {"pad": "", 1: "an int key beside a str key cannot be sorted"},
             "schema": {"pad": 7},
             "validator": {"pad": ""},
+            "encoder": {"pad": ""},
         }
         output = outputs[defect]
+        if defect == "encoder":
+            # Broken from here on, after the input was measured: the encoder fails with something that is
+            # neither of the two errors strict JSON raises.
+            def too_deep(payload: Any) -> int:
+                raise RecursionError("maximum recursion depth exceeded")
+
+            monkeypatch.setattr(registry, "encoded_size", too_deep)
         if defect == "validator":
             # Broken from here on, after the input was validated: the output validator itself fails, with
             # something other than a ValidationError.
