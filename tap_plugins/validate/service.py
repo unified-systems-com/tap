@@ -1,6 +1,6 @@
 """Plugin validation service.
 
-TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/c8801db3e187 (derivation) — the
+TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/393d73f48431 (derivation) — the
     validation capability's own package subtree, as the requirement locates it.
 
 Implements req-tap-plugin-validate-* from spec-tap-plugin-validation.md.
@@ -1569,7 +1569,7 @@ def _check_requires_tap(manifest: Any, result: ValidationResult, *, core_version
 def _run_loads_checks(manifest: Any, result: ValidationResult, *, package_root: Path | None = None) -> None:
     """Run loads-level checks: class-path validation via Django imports.
 
-    TAP-IMPLEMENTS: req-tap-plugin-validate-loads@536872f47b7b/015ed30b8b02 (derivation) — the
+    TAP-IMPLEMENTS: req-tap-plugin-validate-loads@536872f47b7b/b2c76db61f03 (derivation) — the
         loads level's import-and-contract checks.
     """
     _check_model_classes(manifest, result)
@@ -1580,6 +1580,7 @@ def _run_loads_checks(manifest: Any, result: ValidationResult, *, package_root: 
     _check_falsifier_coverage(manifest, result)
     _check_history_opt_outs(manifest, result)
     _check_history_fields(manifest, result)
+    _check_reserved_prefix(manifest, result)
     _check_event_time_declarations(manifest, result)
     _check_collector_versions(manifest, result, package_root=package_root)
     _check_edge_event_time(manifest, result)
@@ -1839,6 +1840,31 @@ def _check_history_fields(manifest: Any, result: ValidationResult) -> None:
     if not problems:
         check.info("Every field of every node type that keeps history reaches its history model")
     check.details = {"problems": [str(p) for p in problems]}
+    result.checks.append(check)
+
+
+def _check_reserved_prefix(manifest: Any, result: ValidationResult) -> None:
+    """No type of the plugin carries a ``tap_`` field core does not supply (req-grid-node-reserved-prefix-5).
+
+    A failure: boot refuses the same model (``tap_grid.E008``). It calls the one checker boot calls
+    (``tap_grid.reserved_prefix.problems``) on the plugin's own classes; a class that does not
+    import is ``model-classes``' failure, not this check's.
+    """
+    if not manifest.models:
+        return
+
+    from django.utils.module_loading import import_string
+
+    from tap_grid.reserved_prefix import problems
+
+    check = CheckResult(id="reserved-prefix", name="No field uses the reserved tap_ prefix")
+    classes = [cls for entry in manifest.models if (cls := _import_or_none(import_string, entry.class_path)) is not None]
+    found = problems(classes)
+    for problem in found:
+        check.fail(str(problem))
+    if not found:
+        check.info("No type carries a tap_ field that core does not supply")
+    check.details = {"problems": [str(p) for p in found]}
     result.checks.append(check)
 
 

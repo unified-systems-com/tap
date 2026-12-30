@@ -7,7 +7,8 @@
   "additionalProperties": false,
   "required": [
     "version",
-    "identity"
+    "identity",
+    "install"
   ],
   "not": {
     "description": "Declare secrets in 'secrets' or the deprecated 'required_secrets', never both.",
@@ -97,10 +98,17 @@
       "type": "object"
     },
     "install": {
-      "description": "The install section (req-boot-install-section): the desired package-mode plugin set for this instance plus the pre-migrate snapshot switch. Consumed by the settings-free PRE-BOOT stage as plain JSON BEFORE Django starts (req-boot-preboot), separately from and earlier than `population` (which enables/seeds them) — the NetBox local_requirements.txt-vs-PLUGINS split. Build-baked plugins (hardcoded in INSTALLED_APPS during the transition to full package-mode) are NOT listed here; only plugins installed from a source. Omit for an all-build-baked instance: pre-boot install then no-ops (the snapshot still runs).",
+      "description": "The install section (req-boot-install-section): the desired package-mode plugin set for this instance plus the pre-migrate snapshot switch. Consumed by the settings-free PRE-BOOT stage as plain JSON BEFORE Django starts (req-boot-preboot), separately from and earlier than `population` (which enables/seeds them) — the NetBox local_requirements.txt-vs-PLUGINS split. Build-baked plugins (hardcoded in INSTALLED_APPS during the transition to full package-mode) are NOT listed here; only plugins installed from a source. Required, because `offline` is (req-boot-offline-declared): an all-build-baked instance carries {\"offline\": false} or true, with no plugins, and pre-boot install then no-ops (the snapshot still runs).",
       "type": "object",
       "additionalProperties": false,
+      "required": [
+        "offline"
+      ],
       "properties": {
+        "offline": {
+          "description": "Whether this instance installs its plugins with no outside system (req-boot-offline-declared, spec-tap-boot-offline.md). Required, with no default (Q341b): a record that omits it is refused, even when a flag or the environment gives the value for one launch. true: pre-boot checks every plugin entry against the host first and names every one it can see cannot install offline in one verdict before any install (a missing build backend its check cannot see fails at that plugin's install instead, Q426c), installs from the venv and the uv cache only with no online retry, and makes no forge tag check. false: the install behaviour of earlier releases, cache first, then the network. This is a boot-variable: the effective value resolves flag (python -m tap.preboot --set install.offline=) > env (TAP_BOOT_INSTALL__OFFLINE) > this field (req-boot-variable-resolution); the boot run record carries the resolved value and its source.",
+          "type": "boolean"
+        },
         "snapshot_before_migrate": {
           "description": "Pre-migrate full-DB snapshot switch (req-boot-snapshot). Absent ⇒ true (safe-by-default: a prod profile that forgets the field still snapshots). This is a boot-variable: the effective value resolves flag > env (TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE) > this profile field > default-true (req-boot-variable-resolution). Dev worktrees set the env override to false since dev DBs reset freely; a skipped snapshot logs loud (WARNING).",
           "type": "boolean"

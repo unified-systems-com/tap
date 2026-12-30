@@ -210,7 +210,7 @@ def resolve_var(
 ) -> ResolvedVar:
     """Resolve a boot variable by the precedence ladder (`req-boot-variable-resolution-1`).
 
-    TAP-IMPLEMENTS: req-boot-variable-resolution@45388d2bf42e/bf9b7371a6d3 (derivation) — the one function every boot setting
+    TAP-IMPLEMENTS: req-boot-variable-resolution@ed4d941dc5e0/bf9b7371a6d3 (derivation) — the one function every boot setting
         is resolved by: a flag over the environment over the record, with the source of the winner.
 
     Precedence: flag > env > profile > default. The flag layer is the flags the running command put
@@ -647,12 +647,8 @@ def _build_isolation_args(src_dir: Path, slug: str) -> list[str]:
     keeps isolation, and the log names why by package name only, never the raw requirement,
     which could carry a URL with credentials in it.
     """
-    import tomllib
-
-    from packaging.requirements import InvalidRequirement, Requirement
-    from packaging.utils import canonicalize_name
-
-    def _isolated(why: str) -> list[str]:
+    why, name = _isolation_reason(src_dir)
+    if why is not None:
         # NOSONAR (S5145) — `_one_log_line` replaces every control character in both values.
         logger.info(
             "[b245] pre-boot: plugin '%s' builds in isolation (needs the package index): %s",
@@ -660,12 +656,33 @@ def _build_isolation_args(src_dir: Path, slug: str) -> list[str]:
             _one_log_line(why),
         )  # NOSONAR (S5145)
         return []
+    return ["--no-build-isolation-package", str(name)]
+
+
+def _read_pyproject(src_dir: Path) -> dict[str, Any]:
+    """The parsed ``pyproject.toml`` of a plugin directory, or ``{}`` when it is missing or unreadable."""
+    import tomllib
 
     try:
         with open(src_dir / "pyproject.toml", "rb") as fh:
-            pyproject = tomllib.load(fh)
+            return tomllib.load(fh)
     except OSError, tomllib.TOMLDecodeError:
-        pyproject = {}
+        return {}
+
+
+def _isolation_reason(src_dir: Path) -> tuple[str | None, str | None]:
+    """Why the plugin in ``src_dir`` must build in isolation, or ``(None, its name)`` when the venv can build it.
+
+    The reasons are the ones `_build_isolation_args` logs at ``[b245]``; the offline preflight names an
+    entry with the same reason (`req-boot-offline-preflight-5`).
+    """
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.utils import canonicalize_name
+
+    def _isolated(why: str) -> tuple[str | None, str | None]:
+        return why, None
+
+    pyproject = _read_pyproject(src_dir)
     build_system, project = pyproject.get("build-system"), pyproject.get("project")
     build_system = build_system if isinstance(build_system, dict) else {}
     requires, backend = build_system.get("requires"), build_system.get("build-backend")
@@ -699,7 +716,7 @@ def _build_isolation_args(src_dir: Path, slug: str) -> list[str]:
             unmet.append(canonicalize_name(req.name))
     if unmet:
         return _isolated("the venv does not satisfy " + ", ".join(unmet))
-    return ["--no-build-isolation-package", name]
+    return None, name
 
 
 def _declares_hatch_build_extras(pyproject: dict[str, Any]) -> bool:
@@ -938,7 +955,9 @@ def _no_credential_message(slug: str, url: str, rev: str) -> str:
     )
 
 
-def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachable: dict[str, str]) -> None:
+def _check_git_pin(
+    entry: dict[str, Any], cred: GitCredential | None, unreachable: dict[str, str], *, offline: bool = False
+) -> None:
     """Report, never block: does this git source's tag still name the commit it pins? (tap#512).
 
     The pinned ``commit`` decides what installs, so a moved tag cannot change the code; what
@@ -958,6 +977,9 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
     ``unreachable`` maps forge endpoint (scheme, host, port) → why, for this boot: once it fails to answer, later
     entries on it skip the network call (still WARNING, still neither verdict), so a forge
     outage costs one timeout per host rather than one per plugin (Codex review, PR 516).
+
+    ``offline`` (``install.offline`` true): the unpinned Flaw, which needs no network, is still
+    raised, and the tag check is not attempted at all; the caller logs that once at INFO.
     """
     slug = entry["slug"]
     source = entry["source"]
@@ -977,6 +999,8 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
             url=source["url"],
             rev=rev,
         )
+        return
+    if offline:
         return
     endpoint = _endpoint(source["url"])
     if endpoint in unreachable:
@@ -1031,13 +1055,227 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
     )
 
 
-def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
+def _resolve_offline(profile: dict[str, Any]) -> ResolvedVar:
+    """Resolve ``install.offline``, which every boot record must declare (`req-boot-offline-declared`).
+
+    The record must carry the key even when a flag or the environment gives the value for this
+    launch: the ladder decides which value wins, and never excuses the record from declaring one
+    (Q341b). So a missing key, or a missing ``install`` section, is refused before anything
+    installs, whatever the layers above say. Read before the schema is checked, so this refusal is
+    pre-boot's own, and a typo'd value is refused by `resolve_var` as every boolean is.
+
+    TAP-IMPLEMENTS: req-boot-offline-declared@db2f8f4bcf70/7c163b41bc8f (enforcement) —
+        pre-boot is the first reader of the record, so the missing key is refused here before
+        any install; the schema refuses the same record at load.
+    """
+    install = profile.get("install")
+    if not isinstance(install, dict) or "offline" not in install:
+        raise PrebootError(
+            "install.offline: the boot record does not declare it. Every record declares it as true or false, "
+            "with no default, even when --set install.offline= or "
+            f"{env_var_name('install', 'offline')} gives the value for one launch. "
+            'Add "install": {"offline": false} to the record to keep the install behaviour of earlier releases.'
+        )
+    # The record's own value is checked even when a flag or the environment wins, so a record the
+    # schema would refuse (a string such as "false") never reaches an install (req-boot-offline-bool-values-2).
+    _strict_bool("install", "offline", install["offline"], "profile")
+    resolved = resolve_var("install", "offline", profile_section=install, default=None, is_bool=True)
+    logger.info("[0f1a] install.offline = %s (source: %s)", resolved.value, resolved.source)
+    return resolved
+
+
+# What a uv offline failure names as missing, from its own diagnostic lines: a registry package
+# ("Because toolz==0.11.0 needs to be downloaded from a registry"), a package uv reports absent
+# from its cache, or a git commit it could not fetch.
+_MISSING_FROM_CACHE = (
+    re.compile(r"Because (\S+) needs to be downloaded from a registry"),
+    re.compile(r"(\S+) was not found in the cache"),
+    re.compile(r"failed to fetch commit `([0-9a-fA-F]+)`"),
+)
+_UV_DIAGNOSTIC = re.compile(r"^\s*(?:error|cause): (.*)$", re.MULTILINE)
+
+
+def _offline_failure_detail(stderr: str) -> str:
+    """What an offline uv run could not find, in one line: the packages or commits it names, else uv's error lines."""
+    named: list[str] = []
+    for pattern in _MISSING_FROM_CACHE:
+        for match in pattern.finditer(stderr):
+            item = match.group(1).strip("`'\"")
+            if item not in named:
+                named.append(item)
+    if named:
+        return "not in the uv cache: " + ", ".join(_one_log_line(n) for n in named)
+    lines = [m.group(1).strip() for m in _UV_DIAGNOSTIC.finditer(stderr)]
+    return _one_log_line("; ".join(lines) if lines else stderr.strip() or "uv gave no reason")
+
+
+_TAG_ONLY_FIX = (
+    "pin a `commit` beside `rev`, or use a `wheelhouse` source. If this is the record's own self entry, which may "
+    "omit `commit` (Q62), use a `wheelhouse` or `path` source for it"
+)
+_UNCACHED_FIX = (
+    "install it ahead of time, bring the commit and its install closure into the uv cache, or use a `wheelhouse` source"
+)
+
+
+def _carried_requirement(entry: dict[str, Any]) -> list[str]:
+    """``entry``'s own part of its ``uv pip install`` command, to carry into a later entry's dry run.
+
+    Everything after the shared prefix: the source and its build-isolation flags. A wheelhouse's
+    ``--no-index`` is left out, because it would apply to the whole command; the dry run is offline,
+    so no index is read anyway.
+    """
+    return [a for a in _uv_install_args(entry)[len(_uv_pip_install()) :] if a != "--no-index"]
+
+
+def _offline_verdict(entry: dict[str, Any], secrets_root: Path | None, carried: list[dict[str, Any]]) -> str | None:
+    """Why ``entry`` cannot be installed with no outside system, or None when it can (`req-boot-offline-preflight`).
+
+    Satisfiable means installed already, or installable from the venv and the uv cache alone. That is
+    checked by the install pre-boot would run, as an ``--offline --dry-run``: it resolves, and builds
+    what it must to learn metadata, from the cache only, and installs nothing.
+
+    The installs run in record order, so an entry may depend on an earlier one that is not installed
+    yet. ``carried`` holds the earlier entries whose own dry run passed; each is resolved together with
+    this one, as the ordered install would find it. An entry whose dry run passes is added to it.
+    """
+    slug, source = entry["slug"], entry["source"]
+    stype = source["type"]
+    if stype == "git" and source.get("commit") is None:
+        # A tag-only pin is never satisfied (tap#512): it reinstalls from the forge on every boot. The
+        # unpinned Flaw needs no network, so it is still raised here, before the verdict stops the boot.
+        _check_git_pin(entry, None, {}, offline=True)
+        return f"'{slug}' pins tag {source['rev']} with no commit, so it needs the forge on every boot: {_TAG_ONLY_FIX}"
+    if _is_satisfied(entry):
+        return None
+    if stype in ("editable", "path") and not (REPO_ROOT / source["path"]).is_dir():
+        return f"'{slug}': its {stype} directory {source['path']} is not present"
+    if stype == "wheelhouse":
+        # uv reads the wheelhouse in the dry run, so its bytes are checked first, as before the install.
+        # A mismatch is one of the verdict's problems, so the entries after it are still named.
+        try:
+            _verify_wheelhouse_digest(entry)
+        except PrebootError as exc:
+            return str(exc)
+    cred = resolve_git_credential(secrets_root, source)
+    own = _offline(_uv_install_args(entry))
+    prefix = len(_offline(_uv_pip_install()))
+    earlier = [a for e in carried for a in _carried_requirement(e)]
+    result = _run_install([*own[:prefix], *earlier, *own[prefix:], "--dry-run"], cred)
+    if result.returncode == 0:
+        carried.append(entry)
+        return None
+    detail = _offline_failure_detail(result.stderr)
+    if stype == "git":
+        return (
+            f"'{slug}' is not installed at commit {source['commit']} and cannot install from the uv cache "
+            f"({detail}): {_UNCACHED_FIX}"
+        )
+    if stype in ("editable", "path"):
+        why, _name = _isolation_reason(REPO_ROOT / source["path"])
+        if why is not None:
+            return (
+                f"'{slug}' builds in isolation ({why}), and its install, build backend included, "
+                f"cannot come from the uv cache ({detail})"
+            )
+        return f"'{slug}' cannot install from the venv and the uv cache ({detail})"
+    return f"'{slug}' cannot install offline ({detail})"
+
+
+def _offline_preflight(entries: list[dict[str, Any]], secrets_root: Path | None) -> None:
+    """With ``install.offline`` true: one verdict naming every entry that cannot install offline, before any install.
+
+    TAP-IMPLEMENTS: req-boot-offline-preflight@2908631510e4/c22d09ac9960 (enforcement) —
+        the one place an offline install is checked against the host before any install runs.
+
+    Entries whose ``pyproject.toml`` declares hatch build hooks or target dependencies are named in
+    a WARNING as code that may make its own outside call; that does not fail the preflight
+    (`req-boot-offline-preflight-7`, Q343c).
+    """
+    hooks = [
+        e["slug"]
+        for e in entries
+        if e["source"]["type"] in ("editable", "path")
+        and _declares_hatch_build_extras(_read_pyproject(REPO_ROOT / e["source"]["path"]))
+    ]
+    if hooks:
+        logger.warning(
+            "[0f1b] pre-boot offline preflight: %s declare(s) hatch build hooks or target dependencies, code that "
+            "may make its own outside call while it builds; pre-boot does not stop that in process",
+            ", ".join(f"'{_one_log_line(h)}'" for h in hooks),
+        )
+    carried: list[dict[str, Any]] = []
+    problems = [v for v in (_offline_verdict(e, secrets_root, carried) for e in entries) if v is not None]
+    if problems:
+        logger.error("[0f1c] pre-boot offline preflight: %d plugin entr(ies) cannot install offline", len(problems))
+        raise PrebootError(
+            f"install.offline is true, and {len(problems)} plugin entr{'y' if len(problems) == 1 else 'ies'} "
+            "cannot be installed with no outside system; nothing was installed:\n"
+            + "\n".join(f"  - {p}" for p in problems)
+        )
+
+
+def _configured_outside_dependencies(profile: dict[str, Any]) -> list[str]:
+    """The outside dependencies the record itself configures (`req-boot-offline-warn-configured`).
+
+    Listed, never refused: they are the record author's choices (Q343b, Q342b, Q342c).
+    """
+    found: list[str] = []
+    for entry in profile.get("secrets") or []:
+        if isinstance(entry, dict) and entry.get("source") == "aws_secrets_manager":
+            found.append(f"secret {entry.get('scope')}/{entry.get('key')} (source aws_secrets_manager)")
+    identity = profile.get("identity")
+    secret_key = identity.get("secret_key") if isinstance(identity, dict) else None
+    if isinstance(secret_key, dict):
+        pointer = str(secret_key.get("secret", ""))
+        scope, _, key = pointer.partition(":")
+        sources = {
+            (e.get("scope"), e.get("key")): e.get("source") for e in profile.get("secrets") or [] if isinstance(e, dict)
+        }
+        if sources.get((scope, key)) == "aws_secrets_manager":
+            found.append(f"identity.secret_key -> {pointer} (source aws_secrets_manager)")
+    auth = profile.get("auth")
+    for provider in (auth.get("providers") or []) if isinstance(auth, dict) else []:
+        if isinstance(provider, dict) and provider.get("critical_for_boot", True) is not False:
+            found.append(f"sign-in provider {provider.get('id')} ({provider.get('type')}, critical_for_boot)")
+    population = profile.get("population")
+    population = population if isinstance(population, dict) else {}
+    steps = population.get("steps") or []
+    fires = [s for s in steps if isinstance(s, dict) and s.get("type") == "fire-collector" and s.get("enabled")]
+    if fires and population.get("collector_preflight", True) is not False:
+        found.append("population.collector_preflight (self-tests every enabled collector against its upstream)")
+    found.extend(f"fire-collector step {s.get('key')}" for s in fires)
+    return found
+
+
+def _warn_configured(profile: dict[str, Any]) -> None:
+    """With ``install.offline`` true: one WARNING listing every outside dependency the record configures.
+
+    TAP-IMPLEMENTS: req-boot-offline-warn-configured@30837608ce69/69b92d04ac55 (enforcement) —
+        the one WARNING that lists what the record still reaches out to, refusing none.
+    """
+    found = _configured_outside_dependencies(profile)
+    if found:
+        logger.warning(
+            "[0f1d] install.offline is true, and this record still configures %d outside dependenc%s, none refused: %s",
+            len(found),
+            "y" if len(found) == 1 else "ies",
+            "; ".join(_one_log_line(f) for f in found),
+        )
+
+
+def _install_plugins(entries: list[dict[str, Any]], profile_id: str, *, offline: bool = False) -> None:
     """Install each enabled plugin, skipping any already satisfied (idempotent).
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/e760ab9e7612 (surface) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/fac79d6a1c3b (surface) —
         plugin-local dependency ownership lands here: each plugin's own pyproject is
         installed profile-driven via the pre-boot install section, never by blanket
         workspace membership.
+    TAP-IMPLEMENTS: req-boot-offline-no-fetch@a7959ea1ce17/fac79d6a1c3b (enforcement) —
+        every install runs here with --offline; with ``offline`` a cache miss is fatal and the
+        online retry is never made.
+    TAP-IMPLEMENTS: req-boot-offline-forge-check@2f03c51d6c6b/fac79d6a1c3b (enforcement) —
+        the loop that runs the forge tag check skips it with ``offline`` and says so once.
     """
     secrets_root = _secrets_root()
     # Enumerate-first preflight (req-tap-plugin-arch-source-secret-7): every declared
@@ -1058,6 +1296,10 @@ def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
             ", ".join(f"{p.declared.key} ({p.problem})" for p in problems),
         )
         raise PrebootError(unsatisfied_message(problems, profile_id=profile_id, secrets_root=secrets_root))
+    if offline:
+        _offline_preflight(entries, secrets_root)
+        if any(e.get("source", {}).get("type") == "git" for e in entries):
+            logger.info("[0f1e] pre-boot install: the forge tag check was not made, because install.offline is true")
     unreachable: dict[str, str] = {}  # forge endpoint (scheme, host, port) → why, for the tag checks this boot
     for entry in entries:
         slug = entry["slug"]
@@ -1069,7 +1311,7 @@ def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
             logger.error("[0d9b] pre-boot install: source credential error for '%s': %s", slug, exc)
             raise PrebootError(f"plugin '{slug}' source credential could not be resolved: {exc}") from exc
         if entry.get("source", {}).get("type") == "git":
-            _check_git_pin(entry, cred, unreachable)
+            _check_git_pin(entry, cred, unreachable, offline=offline)
         if _is_satisfied(entry):
             logger.info("[a245] pre-boot install: '%s' already satisfied — no-op", slug)
             continue
@@ -1083,6 +1325,16 @@ def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
         # --no-index, so not even a direct URL in a wheel's metadata can be fetched.
         offline_first = entry.get("source", {}).get("type") != "wheelhouse"
         result = _run_install(_offline(args), cred)
+        if offline and result.returncode != 0 and _CACHE_MISS.search(result.stderr):
+            # A miss the preflight did not foresee is fatal and never retried with the network.
+            logger.error(
+                "[0f1f] pre-boot install: '%s' is not all in the uv cache, and install.offline is true",
+                _one_log_line(slug),
+            )
+            raise PrebootError(
+                f"plugin '{slug}' could not install from the uv cache, and install.offline is true, so it is not "
+                f"installed with the network ({_offline_failure_detail(result.stderr)})"
+            )
         if offline_first and result.returncode != 0 and _CACHE_MISS.search(result.stderr):
             # Cache-first, then the network: the exact boot sync removed this plugin and its own
             # dependencies, and a reinstall that reads only the uv cache survives a restart with
@@ -1634,6 +1886,23 @@ def resolve_schema_from_models(profile_id: str) -> ResolvedVar:
     return resolved
 
 
+def _hand_on_resolved(profile_id: str, resolved: list[ResolvedVar]) -> None:
+    """Leave the settings pre-boot resolved for `manage.py boot` to record (`req-boot-offline-recorded`).
+
+    Only ``install.offline`` is handed on today. A file that cannot be written fails pre-boot: the run
+    record is what proves which mode a boot ran in (Q347a), so a boot that could not say so does not start.
+    """
+    entries = [{"section": "install", "key": "offline", "value": r.value, "source": r.source} for r in resolved]
+    try:
+        path = boot_settings.write_preboot_resolved(profile_id, entries)
+    except OSError as exc:
+        raise PrebootError(
+            "could not hand the resolved install.offline on to the boot at "
+            f"{boot_settings.preboot_resolved_path()}: {exc}"
+        ) from exc
+    logger.info("[70b5] pre-boot: resolved settings handed on to the boot at %s", path)
+
+
 def run_preboot(profile_id: str) -> list[str]:
     """Execute the pre-boot stage for a profile; return the resolved TAP_PLUGINS list.
 
@@ -1642,11 +1911,14 @@ def run_preboot(profile_id: str) -> list[str]:
     """
     logger.info("[43c1] pre-boot stage starting for profile '%s'", profile_id)
     profile = _read_profile(profile_id)
+    offline = _resolve_offline(profile)
+    if offline.value:
+        _warn_configured(profile)
 
     entries = _install_plugin_specs(profile)
     manifest = _product_manifest(profile_id)
     if manifest is None:
-        _install_plugins(entries, profile_id)
+        _install_plugins(entries, profile_id, offline=bool(offline.value))
     else:
         _check_product_plugins(entries, manifest)
 
@@ -1661,6 +1933,8 @@ def run_preboot(profile_id: str) -> list[str]:
     _static_coherence_guard(profile, install_slugs)
 
     _maybe_snapshot(profile)
+
+    _hand_on_resolved(profile_id, [offline])
 
     logger.info("[70b4] pre-boot stage complete: %d package-mode plugin(s) -> TAP_PLUGINS", len(app_configs))
     return app_configs
@@ -1681,7 +1955,7 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         metavar="SECTION.KEY=VALUE",
         help="set one boot setting this stage reads, over the environment and the record; repeatable "
-        "(install.snapshot_before_migrate, install.schema_from_models).",
+        "(install.offline, install.snapshot_before_migrate, install.schema_from_models).",
     )
     parser.add_argument(
         "--schema-from-models",

@@ -140,6 +140,8 @@ REGISTRY: Final[dict[str, VariableClass]] = {
     "TAP_SEARCH_READONLY_PASSWORD": MINTED,
     # --- runtime: never captured ------------------------------------------------------------------
     "DJANGO_SETTINGS_MODULE": RUNTIME,
+    # Where pre-boot hands what it resolved on to the boot (req-boot-offline-recorded); a per-run file.
+    "TAP_PREBOOT_RESOLVED_FILE": RUNTIME,
     # The backup tool's own input. Its passphrase is never an environment variable (owner ruling Q414):
     # it comes from a terminal prompt or standard input, so it is not registered here and a host that
     # sets the old TAP_BACKUP_PASSWORD is refused by name.
