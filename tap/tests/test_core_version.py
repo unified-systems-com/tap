@@ -36,6 +36,16 @@ def test_parse_requires_tap_malformed_raises() -> None:
         (">=0.1,<0.3", "0.2.0rc1", True),
         # but PEP 440 exclusive-ordered still excludes a prerelease OF the bound itself.
         (">=0.1,<0.2", "0.2.0rc1", False),
+        # Release candidates (tap#2202). A floor on the release does not admit a candidate of it;
+        # a floor on the candidate, spelled as its tag, admits later candidates and the release.
+        (">=0.10.0", "0.10.0-rc.1", False),
+        (">=0.10.0", "0.10.0rc1", False),
+        (">=0.10.0-rc.1", "0.10.0-rc.1", True),
+        (">=0.10.0-rc.1", "0.10.0rc2", True),
+        (">=0.10.0-rc.1", "0.10.0", True),
+        (">=0.10.0-rc.1", "0.10.1", True),
+        (">=0.10.0-rc.2", "0.10.0-rc.1", False),
+        (">=0.10.0-rc.1", "0.9.3", False),
     ],
 )
 def test_core_satisfies_requires_tap(requires_tap: str, core: str, expected: bool) -> None:

@@ -68,7 +68,7 @@ assertion verifies. Self-contained, styled with the shared auth.css.
         </div>
     </main>
     {% if passkeys_offered %}
-    <script>
+    <script nonce="{{ csp_nonce }}">
     (function () {
         "use strict";
         var CSRF = "{{ csrf_token }}";
