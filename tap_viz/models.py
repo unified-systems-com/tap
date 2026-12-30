@@ -158,7 +158,7 @@ class Layout(BaseModel):
     TAP-IMPLEMENTS: req-viz-layout-artifact@dbd78fbb7bd6/4bc220348a98 (derivation) — the
         TAP-managed layout artifact whose definition carries the file-backed module
         reference.
-    TAP-IMPLEMENTS: req-viz-layout-dual-mode@a95dc4ce54b4/4bc220348a98 (derivation) — the
+    TAP-IMPLEMENTS: req-viz-layout-dual-mode@4b953a677e79/4bc220348a98 (derivation) — the
         dual-mode definition contract: optional js_file, optional ordered arrangements,
         both or neither, admitted by the definition schema.
     TAP-IMPLEMENTS: req-viz-arrangement-layout-hotlink@958618d0f494/4bc220348a98 (derivation) —

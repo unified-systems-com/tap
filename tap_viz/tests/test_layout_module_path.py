@@ -74,8 +74,13 @@ def test_a_value_has_one_reading_so_a_refusal_is_one_pass() -> None:
     would not finish. No timing is asserted; the test completing is the check.
     """
     assert "(?:(?!static/)" in LAYOUT_MODULE_PATH_PATTERN
-    assert not is_layout_module_path("a/" + "static/" * 200_000 + "!")
-    assert is_layout_module_path("a/" + "static/" * 2_000 + "x.js")
+    # Ending ".js", so the segment check reads every segment; and through the schema, so the pattern runs.
+    hostile = "a/" + "static/" * 200_000 + "!.js"
+    assert not is_layout_module_path(hostile)
+    assert not _schema_accepts(hostile)
+    accepted = "a/" + "static/" * 2_000 + "x.js"
+    assert is_layout_module_path(accepted)
+    assert _schema_accepts(accepted)
 
 
 def _schema_accepts(path: str) -> bool:
@@ -145,16 +150,28 @@ def test_the_version_link_carries_accepted_records_unchanged_and_refuses_the_res
         assert "definition.js_file" in str(refused.value)
 
 
-def _js_pattern() -> str:
-    declared = re.search(r"^const layoutModulePath = /(.*)/;$", LOADER_JS, re.MULTILINE)
-    assert declared is not None, "layout-loader.js no longer declares layoutModulePath as one regex literal"
-    # A regex literal writes "/" as "\\/"; that is its only difference from the server's text.
-    return declared.group(1).replace("\\/", "/")
+#: The browser's check, line for line. It is the server's ``is_layout_module_path`` written in JavaScript;
+#: CI has no node, so what CI holds is that this text has not moved. Change both checks together, and run
+#: ``layout_loader.test.mjs`` with node, which puts the browser's check over the shared case table.
+_BROWSER_CHECK = [
+    'if (typeof value !== "string" || !value.endsWith(".js")) return false;',
+    'const segments = value.split("/");',
+    'const firstStatic = segments.indexOf("static");',
+    "if (firstStatic < 1 || firstStatic === segments.length - 1) return false;",
+    'if (!segments.every((segment) => layoutModuleSegment.test(segment) && segment !== "." && segment !== "..")) return false;',
+    'return segments[segments.length - 1].length > ".js".length;',
+]
 
 
 @pytest.mark.spec("req-viz-layout-dual-mode-6")
-def test_the_browser_pattern_is_the_server_pattern() -> None:
-    assert _js_pattern() == LAYOUT_MODULE_PATH_PATTERN
+def test_the_browser_check_is_the_server_check() -> None:
+    assert "const layoutModuleSegment = /^[A-Za-z0-9._-]+$/;" in LOADER_JS
+    start = LOADER_JS.index("export function isLayoutModulePath(value) {")
+    body = LOADER_JS[start : LOADER_JS.index("\n}\n", start)].splitlines()[1:]
+    assert [line.strip() for line in body] == _BROWSER_CHECK
+    # No pattern with a repeated group is left in the loader to be matched against a stored value.
+    assert "new RegExp" not in LOADER_JS
+    assert LOADER_JS.count(".test(") == 1
 
 
 @pytest.mark.spec("req-viz-layout-dual-mode-6")
@@ -162,7 +179,7 @@ def test_the_loader_builds_the_url_itself_and_passes_nothing_through() -> None:
     """Read from the shipped source, so it holds where node is absent."""
     start = LOADER_JS.index("export function resolveLayoutUrl")
     body = LOADER_JS[start : LOADER_JS.index("\n}\n", start)]
-    assert "layoutModulePath.test(jsFile)" in body
+    assert "if (!isLayoutModulePath(jsFile)) {" in body
     assert "throw new Error" in body
     returns = re.findall(r"^\s*return (.*);$", body, re.MULTILINE)
     # The whole expression, not its start: /static/ plus exactly what follows the first "/static/".

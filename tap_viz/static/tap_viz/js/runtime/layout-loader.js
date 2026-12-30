@@ -13,18 +13,26 @@
 
 const moduleCache = new Map();
 
-/**
- * The one form a layout module path takes: one or more segments (none of them `static`), a `static`
- * segment, one or more segments, ending `.js`. A segment is one or more of `A-Z a-z 0-9 . _ -` and is never `.` or `..`.
- *
- * The same pattern as LAYOUT_MODULE_PATH_PATTERN in tap_viz/layout_module_path.py, which the
- * server applies when a Layout is written; tap_viz/tests/test_layout_module_path.py fails if the
- * two differ.
- */
-const layoutModulePath = /^(?:(?!static\/)(?!\.{1,2}\/)[A-Za-z0-9._-]+\/)+static\/(?:(?!\.{1,2}\/)[A-Za-z0-9._-]+\/)*(?!\.{1,2}\/)[A-Za-z0-9._-]+\.js(?![\s\S])/;
+const layoutModuleSegment = /^[A-Za-z0-9._-]+$/;
 
-/** The pattern's text, as the server writes it. */
-export const LAYOUT_MODULE_PATH_PATTERN = layoutModulePath.source.replace(/\\\//g, "/");
+/**
+ * Whether `value` is a layout module path in the one accepted form: one or more segments (none of
+ * them `static`), a `static` segment, one or more segments, ending `.js`. A segment is one or more
+ * of `A-Z a-z 0-9 . _ -` and is never `.` or `..`.
+ *
+ * The same rule, read the same way (segment by segment, one pass), as is_layout_module_path in
+ * tap_viz/layout_module_path.py, which the server applies when a Layout is written.
+ * tap_viz/tests/test_layout_module_path.py fails if this function's text changes without it, and
+ * tap_viz/tests/js/layout_loader.test.mjs runs both over one table of cases.
+ */
+export function isLayoutModulePath(value) {
+    if (typeof value !== "string" || !value.endsWith(".js")) return false;
+    const segments = value.split("/");
+    const firstStatic = segments.indexOf("static");
+    if (firstStatic < 1 || firstStatic === segments.length - 1) return false;
+    if (!segments.every((segment) => layoutModuleSegment.test(segment) && segment !== "." && segment !== "..")) return false;
+    return segments[segments.length - 1].length > ".js".length;
+}
 
 /**
  * Convert a layout module path to its same-origin /static/ URL.
@@ -39,7 +47,7 @@ export const LAYOUT_MODULE_PATH_PATTERN = layoutModulePath.source.replace(/\\\//
  * ".." segment, a query or fragment, percent-encoding, whitespace, or no "static" segment.
  */
 export function resolveLayoutUrl(jsFile) {
-    if (typeof jsFile !== "string" || !layoutModulePath.test(jsFile)) {
+    if (!isLayoutModulePath(jsFile)) {
         throw new Error(
             `resolveLayoutUrl: layout js_file ${JSON.stringify(jsFile)} is not a relative static path ` +
                 "(<package path>/static/<path>.js, segments of A-Z a-z 0-9 . _ - only, never '.' or '..')"
