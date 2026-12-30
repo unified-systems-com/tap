@@ -125,7 +125,9 @@ def test_a_supplied_name_without_the_mixin_is_refused(supplied: Any) -> None:
 
 @SPEC_UNCHANGED
 def test_a_supplied_field_redefined_on_an_inheritor_is_refused(supplied: Any) -> None:
-    model = _node_type("PrefixRedefines", {"tap_stamp": models.CharField(max_length=36, blank=True, default="")}, supplied)
+    model = _node_type(
+        "PrefixRedefines", {"tap_stamp": models.CharField(max_length=36, blank=True, default="")}, supplied
+    )
     [problem] = reserved_prefix.problems([model])
     assert problem.field == "tap_stamp" and "redefines" in problem.reason
 
