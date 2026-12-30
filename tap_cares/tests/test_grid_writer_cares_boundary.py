@@ -135,9 +135,9 @@ def test_a_writer_cannot_change_a_run_configuration_through_grift(
         _node(
             "run_configuration",
             configuration.entity_id,
-            name="renamed-by-writer",
+            name=before.name,
             configurability=before.configurability,
-            settings=before.settings,
+            settings={"regions": ["eu-west-1"]},
         ),
     )
     assert not landed, told
@@ -163,10 +163,15 @@ def test_the_same_documents_land_for_an_administrator(
         _node(
             "run_configuration",
             configuration.entity_id,
-            name="renamed-by-admin",
+            name=before.name,
             configurability=before.configurability,
-            settings=before.settings,
+            settings={"regions": ["eu-west-1"]},
         ),
     )
     assert landed, told
-    assert RunConfiguration.objects.get(entity_id=configuration.entity_id).name == "renamed-by-admin"
+    assert RunConfiguration.objects.get(entity_id=configuration.entity_id).settings == {"regions": ["eu-west-1"]}
+    # Creating a schedule: the document the writer was refused lands for an administrator.
+    schedule_id = uuid.uuid7()
+    landed, told = _submit(administrator, _node("schedule", schedule_id, name="smuggled", cron_expression="* * * * *"))
+    assert landed, told
+    assert Schedule.objects.filter(entity_id=schedule_id).exists()

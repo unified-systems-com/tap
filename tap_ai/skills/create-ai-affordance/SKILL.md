@@ -133,7 +133,7 @@ place it should not (health: a future boundary-crossing probe must bind its own 
   plugin report.
 - If none fits, **propose** a new one: its name, description, risk, which roles hold it
   (`tap_auth/tap_auth.roles.json`; `tap_admin` holds every capability through `*`), and whether the agent reader
-  role (`tap_agent_reader`) should, so a person can let an agent use the tool over `/api/mcp/`. The GRIFT submission tools (`grid.grift.submit`, `grid.grift.validate`) need no new role: `tap_grid_writer` holds what an add-only submission asks for. A new capability is an owner decision; never widen an existing one's meaning silently, and never borrow a
+  role (`tap_agent_reader`) should, so a person can let an agent use the tool over `/api/mcp/`. The GRIFT submission tools (`grid.grift.submit`, `grid.grift.validate`) need no new role: `tap_grid_writer` holds what an add-only submission asks for, and a person who submits through an agent holds `tap_agent_reader` as well, because the writer role does not carry `ai.delegate`. A new capability is an owner decision; never widen an existing one's meaning silently, and never borrow a
   broader one because it is convenient. Precedents: `grid.read_history` landed with the service that needed it
   (`f3dba453`); `health.read` (admin-only, risk `medium`) landed with `health.report`. A capability needs no migration:
   `sync_auth` (run by boot and by the test harness) hard-syncs the JSON into the tables; on a running session stack,
