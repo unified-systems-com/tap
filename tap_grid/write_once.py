@@ -17,10 +17,13 @@ The grid knows no particular field. `tap_cares.runs.RunMinted` declares `tap_run
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
+
+_log = logging.getLogger(__name__)
 
 #: The code a refusal carries, on a service error and on a GRIFT issue.
 WRITE_ONCE_REFUSED = "write_once_refused"
@@ -109,6 +112,8 @@ def _hooked(model: Any, row: Any, fields: Mapping[str, object], dimensions: obje
     its own: one that could not run on the record alone contributes nothing, and what another
     hook returned still counts. A hook left out here runs again when the row persists, with
     everything the write pipeline gives it, and the check there refuses its batch.
+    A hook left out is logged at debug by name and exception type only: the exception's text
+    could carry submitted values.
     """
     from copy import copy
 
@@ -124,7 +129,8 @@ def _hooked(model: Any, row: Any, fields: Mapping[str, object], dimensions: obje
                 setattr(instance, name, value)
         if row is None and isinstance(dimensions, Mapping):
             instance._initial_dimensions = dict(dimensions)
-    except Exception:  # noqa: BLE001 — a row that cannot be built here is judged at persist time
+    except Exception as exc:  # noqa: BLE001 — a row that cannot be built here is judged at persist time
+        _log.debug("%s row could not be built for the document check (%s)", model.__name__, type(exc).__name__)
         return found
     try:
         declared = getattr(model, "NATURAL_KEY", None)
@@ -140,16 +146,16 @@ def _hooked(model: Any, row: Any, fields: Mapping[str, object], dimensions: obje
                     if name in before and not same_value(normalized[name], before[name])
                 }
             )
-    except Exception:  # noqa: BLE001 — see the docstring
-        pass
+    except Exception as exc:  # noqa: BLE001 — see the docstring
+        _log.debug("%s.normalize_natural_key left to the persist-time check (%s)", model.__name__, type(exc).__name__)
     try:
         held = {name: getattr(instance, name, None) for name in names}
         instance.prepare_for_write()
         for name in names:
             if name not in found and not same_value(getattr(instance, name, None), held[name]):
                 found[name] = getattr(instance, name, None)
-    except Exception:  # noqa: BLE001 — see the docstring
-        pass
+    except Exception as exc:  # noqa: BLE001 — see the docstring
+        _log.debug("%s.prepare_for_write left to the persist-time check (%s)", model.__name__, type(exc).__name__)
     return found
 
 
