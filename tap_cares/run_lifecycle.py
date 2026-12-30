@@ -1454,7 +1454,7 @@ def stamp_run_minted(document: dict[str, Any], run_id: uuid.UUID | str) -> list[
     `updates` included, so no record of a run reaches the grid without the run's id. A document that is
     not shaped like one is not read: the importer's preflight refuses it with its own issue.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-id@2be5b312f8fa/b0e573799d60 (derivation) — the stamp and its refusal, decided by the
+    TAP-IMPLEMENTS: req-tap-cares-run-id@b96a127e4315/b0e573799d60 (derivation) — the stamp and its refusal, decided by the
         marker and over the whole document, on the upgraded payload.
     """
     from tap_cares.runs import RUN_STAMP_REFUSED, TAP_RUN_ID, mints

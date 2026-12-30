@@ -1044,6 +1044,26 @@ def test_each_hook_is_judged_on_its_own_when_another_cannot_run_on_the_record() 
     # The key hook's answer survives the other hook's failure.
     assert _hooked(_Needs, _Row(), {}, {}) == {"tap_run_id": swapped}
 
+    class _Respelled(_Needs):
+        """The key hook returns the same UUID in another spelling; the other hook swaps it."""
+
+        class Meta:
+            abstract = True
+            app_label = "tap_grid"
+
+        @classmethod
+        def normalize_natural_key(cls, values: dict[str, object]) -> dict[str, object]:
+            return {"tap_run_id": str(values["tap_run_id"]).upper()}
+
+        def prepare_for_write(self) -> None:
+            self.tap_run_id = swapped
+
+    class _RespelledRow(_Row):
+        prepare_for_write = _Respelled.prepare_for_write
+
+    # An equivalent spelling from one hook does not hide the other hook's change.
+    assert _hooked(_Respelled, _RespelledRow(), {}, {}) == {"tap_run_id": swapped}
+
 
 @TRANSACTIONAL
 @pytest.mark.spec("req-tap-cares-run-id-13")

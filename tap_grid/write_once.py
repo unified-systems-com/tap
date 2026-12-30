@@ -72,7 +72,7 @@ def refuse_if_changed(instance: Any, held: Mapping[str, object], *, existing: bo
     ``after`` names what just ran ("the submitted values" or "the type's write hooks"), so the
     message says whether the writer or the model changed the value.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-id@2be5b312f8fa/de0f0e221aba (enforcement) — the one refusal
+    TAP-IMPLEMENTS: req-tap-cares-run-id@b96a127e4315/de0f0e221aba (enforcement) — the one refusal
         every service write and every GRIFT row meets as it persists: a stored stamp does not
         change, and a hook does not replace the one submitted (-run-id-10, -17, -18).
     """
@@ -131,8 +131,14 @@ def _hooked(model: Any, row: Any, fields: Mapping[str, object], dimensions: obje
         if isinstance(declared, tuple) and all(name in columns for name in declared):
             before = {name: getattr(instance, name, None) for name in declared}
             normalized = normalized_key_values(model, before)
+            # Compared as stored values: an equivalent spelling is no change, and must not stand in
+            # for what the next hook returns.
             found.update(
-                {name: normalized[name] for name in names if name in before and normalized[name] != before[name]}
+                {
+                    name: normalized[name]
+                    for name in names
+                    if name in before and not same_value(normalized[name], before[name])
+                }
             )
     except Exception:  # noqa: BLE001 — see the docstring
         pass
@@ -140,7 +146,7 @@ def _hooked(model: Any, row: Any, fields: Mapping[str, object], dimensions: obje
         held = {name: getattr(instance, name, None) for name in names}
         instance.prepare_for_write()
         for name in names:
-            if name not in found and getattr(instance, name, None) != held[name]:
+            if name not in found and not same_value(getattr(instance, name, None), held[name]):
                 found[name] = getattr(instance, name, None)
     except Exception:  # noqa: BLE001 — see the docstring
         pass
