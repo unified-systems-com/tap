@@ -114,7 +114,8 @@ def load_explicit_parents() -> dict[str, str]:
     parent_slug = parent_page.values("slug")[:1]  # type: ignore[misc]
     parent_weight = parent_page.values("nav_weight")[:1]  # type: ignore[misc]
     rows = (
-        Edge.objects.filter(edge_type=NESTS_UNDER)
+        # The same friction for an annotation named in values_list() (django-stubs 6.1.4).
+        Edge.objects.filter(edge_type=NESTS_UNDER)  # type: ignore[misc]
         .annotate(
             child_slug=Subquery(child_slug),
             parent_slug=Subquery(parent_slug),

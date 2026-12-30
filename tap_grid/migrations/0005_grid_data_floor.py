@@ -7,8 +7,6 @@ fresh database records it on its first migrate, whether built from the models or
 later boot finds it.
 """
 
-from typing import Any, ClassVar
-
 from django.db import migrations
 
 
@@ -18,4 +16,4 @@ class Migration(migrations.Migration):
     ]
 
     # Nothing: the migration is the marker.
-    operations: ClassVar[list[Any]] = []
+    operations = []

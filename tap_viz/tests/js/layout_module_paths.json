@@ -48,6 +48,10 @@
     {"path": "a/static//x.js", "why": "empty segment"},
     {"path": "a/static/@other.example/x.js", "why": "character outside the set"},
     {"path": "a/static/x:y.js", "why": "character outside the set"},
-    {"path": "a/static/\u00e9.js", "why": "character outside the set"}
+    {"path": "a/static/\u00e9.js", "why": "character outside the set"},
+    {"path": "a/static/..\n/x.js", "why": "a '..' segment followed by a line feed"},
+    {"path": "a/static/..\r/x.js", "why": "a '..' segment followed by a carriage return"},
+    {"path": "a/static/x\n/y.js", "why": "a line feed at the end of a segment"},
+    {"path": "a/static/x.js\n", "why": "a line feed after the name"}
   ]
 }
