@@ -548,6 +548,9 @@ MIDDLEWARE = [
     # First: drop a forwarded scheme header that did not come from the declared proxy, before
     # anything reads request.is_secure() (req-tap-serving-proxy-1, tap#503).
     "tap.proxy_trust.UntrustedForwardedHeaderMiddleware",
+    # Second: time the request and its SQL, and tell a signed-in caller in the Server-Timing header
+    # (req-tap-serving-server-timing). Near the top so the time covers the rest of the stack and the view.
+    "tap.server_timing.ServerTimingMiddleware",
     # Development-only: no-store on page responses so reloads pick up edits.
     # Outermost so it has the final say on Cache-Control; inert in the production
     # serving profile. Static is WhiteNoise's job below, not this one.
