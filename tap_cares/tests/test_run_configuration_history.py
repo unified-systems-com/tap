@@ -16,6 +16,7 @@ import pytest
 
 from tap_cares.models import RunConfiguration
 from tap_cares.tests import test_run_configuration_model as model_tests
+from tap_cares.tests.fakes import RECONCILE_OFF
 from tap_cares.tests.test_run_configuration_model import SCOPE, _create, _errors, _write
 from tap_grid.grift import grift_import
 from tap_grid.history_invariant import history_drift
@@ -38,7 +39,7 @@ def _seed_doc(config_id: str, dimensions: dict[str, str], edge_id: str | None = 
             "name": "fixed",
             "dimensions": dimensions,
         },
-        "node": {"name": "fixed", "configurability": "not_configurable", "settings": {}},
+        "node": {"name": "fixed", "configurability": "not_configurable", **RECONCILE_OFF, "settings": {}},
     }
     edge = {
         "entity": {"entity_id": edge_id or str(uuid.uuid7()), "entity_type": "edge", "dimensions": {}},
@@ -64,7 +65,12 @@ class TestHistoryCountEqualsVersion:
             WriteOperation(
                 verb="replace_node",
                 target=config_id,
-                payload={"name": "replaced", "configurability": "configurable", "settings": {"regions": ["b"]}},
+                payload={
+                    "name": "replaced",
+                    "configurability": "configurable",
+                    **RECONCILE_OFF,
+                    "settings": {"regions": ["b"]},
+                },
             ),
             WriteOperation(verb="patch_node", target=config_id, payload={"name": "replaced"}),  # unchanged
             WriteOperation(verb="delete_node", target=config_id),

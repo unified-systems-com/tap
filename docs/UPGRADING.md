@@ -47,6 +47,29 @@ applied.
 
 Introduced by PR# 2166 - tap.
 
+### 2. Check for a group named `tap_grid_writer` before you upgrade; granting the new role is optional
+
+**Before you upgrade, check for an existing group named `tap_grid_writer`.** Boot sync adopts a
+group that already has a built-in role's name: it becomes the protected group for the role and its
+members keep their membership. If your install has an ordinary group with exactly this name, every
+member of it would gain `grid.read`, `grid.write` and `grid.import_grift` at the first boot on this
+release, with no new grant. Rename that group or remove its members first. An install with no group
+of that name has nothing to do.
+
+**Granting the role is optional.** A new human role, `tap_grid_writer`, holds `grid.read`,
+`grid.write` and `grid.import_grift`: enough to submit an add-only GRIFT document, and nothing else.
+It holds no `grid.delete`, so a writer's document cannot carry deletes. No existing role changes,
+and apart from the case above nobody holds the role until an administrator grants it. It is a value of `auth.initial_grants` and
+of an identity provider's `group_roles` in the boot record, beside `tap_viewer` and
+`tap_agent_reader`.
+
+To write through an agent over `/api/mcp/`, a person holds `tap_agent_reader` as well: every bearer
+caller needs `ai.delegate`, and the writer role does not carry it.
+
+**How to check.** Before upgrading, the admin's group list shows no group named `tap_grid_writer`,
+or one with no members. After the first boot on this release the group is in that list, with the
+members you expect.
+
 ## v0.9.0
 
 This release is v0.9.0, not v0.8.1, because entry 2 is a breaking change: the boot record field

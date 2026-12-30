@@ -18,6 +18,7 @@ from tap_cares.run_configuration import ConfigurationDeclarationError, check_dec
 from tap_cares.run_record import RunConfigurationRefusedAtStart, take_snapshot
 from tap_cares.services import configuration_state, create_run_configuration, update_run_configuration
 from tap_cares.services.run_configuration import RunConfigurationRefused
+from tap_cares.tests.fakes import RECONCILE_OFF
 from tap_grid.caller_context import CallerContext
 from tap_grid.service_types import WriteOperation
 from tap_grid.services import write_batch
@@ -58,7 +59,7 @@ def components(isolate_collector_registry) -> dict[str, Collector]:
 
 
 def _create(key: str, secret_ref: str) -> RunConfiguration:
-    return create_run_configuration(component=f"{SCOPE}:{key}", name="cfg", settings={}, secret_ref=secret_ref)
+    return create_run_configuration(**RECONCILE_OFF, component=f"{SCOPE}:{key}", name="cfg", settings={}, secret_ref=secret_ref)
 
 
 def _refusal(exc: RunConfigurationRefused) -> str:
@@ -133,7 +134,7 @@ class TestRefusedAtSave:
                     verb="create_node",
                     type_slug="run_configuration",
                     entity_id=config_id,
-                    payload={"name": "s", "configurability": "configurable", "settings": {}, "secret_ref": "x:y"},
+                    payload={"name": "s", "configurability": "configurable", **RECONCILE_OFF, "settings": {}, "secret_ref": "x:y"},
                 ),
                 WriteOperation(
                     verb="create_edge",

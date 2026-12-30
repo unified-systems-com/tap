@@ -55,6 +55,7 @@ The doctrine:
 | req-tap-auth-signed-request | [Signed Requests](#signed-requests) | Proposed | A mount may accept an HMAC-SHA256 signature over the raw body, in the sender's own header convention, declared field by field by the mount's owner (added 2026-12-06; contract #2 SR1-SR7) |
 | req-tap-auth-oauth-delegated-actor | [Delegated Agent Actor](#delegated-agent-actor) | Proposed | A token call runs as the human, made the request user by the credential middleware on `tap_api` routes (changed 2026-12-06, ruling l1; was the receiver gate); the client and scopes are carried as attribution; it never exceeds the human (owner ruling 2026-12-05, Q72a: replaces the delegated program actor built per call) |
 | req-tap-auth-oauth-agent-role | [Agent Reader Role](#agent-reader-role) | Proposed | A new human-assignable role holding `grid.read`, `grid.discover`, `plugins.read` and `ai.delegate`; the viewer role is unchanged |
+| req-tap-auth-oauth-writer-role | [Grid Writer Role](#grid-writer-role) | Implemented | A human-assignable role holding exactly `grid.read`, `grid.write` and `grid.import_grift`: a person who writes to the grid without administering it (added 2026-12-29, Q425) |
 | req-tap-auth-oauth-login-wall | [Machine Endpoints Answer Machines](#machine-endpoints-answer-machines) | Proposed | Discovery, token, JWKS and revocation endpoints and agent endpoints are exempt from the login wall and answer with JSON or 401; an agent endpoint that is not serving is treated as an unmounted path |
 | req-tap-auth-oauth-revoke | [See And Revoke](#see-and-revoke) | Proposed | A page listing a user's authorized clients with revoke; admins revoke for anyone; deactivation revokes everything |
 | req-tap-auth-oauth-lifetimes | [Lifetimes Measured, Not Defaulted](#lifetimes-measured-not-defaulted) | Proposed | Access and refresh token lifetimes are required settings with no default; the server stays off until both are set |
@@ -417,6 +418,37 @@ Status: `Proposed`
 | --- | --- | :---: | --- | --- |
 | req-tap-auth-oauth-agent-role-1 | Role Defined | Proposed | `tap_agent_reader` exists with exactly `grid.read`, `grid.discover`, `plugins.read` and `ai.delegate`, assignable to humans only. | |
 | req-tap-auth-oauth-agent-role-2 | Viewer Untouched | Proposed | `tap_viewer`'s capabilities are the same before and after. | |
+
+---
+
+### Grid Writer Role
+----
+RID: `req-tap-auth-oauth-writer-role`
+
+Status: `Implemented`
+
+Until this role, the only human role that could write to the grid was `tap_admin`, which holds every capability. A person who submits GRIFT documents, by hand or through an agent, needs three capabilities and none of the rest. This role carries those three (owner ruling 2026-12-29, Q425).
+
+#### Status Details
+Built 2026-12-29. Additive: no existing role changes, and nobody holds the new role until an administrator grants it, with one exception. Boot sync adopts an existing group that has a built-in role's name, members included, as it does for every built-in role; an install that already has an ordinary group named `tap_grid_writer` must rename or empty it before upgrading, and `docs/UPGRADING.md` says so (owner ruling 2026-12-30, Q451: warn in the upgrade notes, no change to sync).
+
+#### Implementation
+
+- **`tap_grid_writer`** in `tap_auth.roles.json`: `grid.read`, `grid.write` and `grid.import_grift`, which together are what importing a GRIFT document asks of every actor (`req-grid-import-grift-required-capabilities`); assignable to humans only. It is a protected group like the other human roles, and a value of both grantable-role lists in the boot record's auth section.
+- **What it leaves out, deliberately.** No `grid.delete`, so a writer's document cannot carry a `deletes` section: the role does not grant retiring. Submitted through the agent tool (`grid.grift.submit`), such a document is refused whole, because the tool checks what the whole document asks for before the first batch (`req-grid-import-grift-agent-tools`). Imported directly, the batch that carries the deletes is refused and rolls back, and batches that committed before it stay (`req-grid-import-grift-permission-denied`). No `grid.purge`, `grid.reconcile` or `grid.admin`. No `grid.read_history` and no `grid.discover`: a person who needs history also holds `tap_viewer`, and one who needs the schema catalog also holds `tap_agent_reader`. No `auth`, `config`, `plugins`, `cares`, `files` or `ai` capability.
+- **Writing through an agent takes two roles.** `ai.delegate` is required of every bearer caller (`req-tap-auth-oauth-scopes`) and this role does not hold it, so a person who writes through an agent holds `tap_agent_reader` as well. The writer role alone writes only from a session or the command line.
+- **What the role does not limit.** The role has no node-type allowlist: nothing in it limits which node or edge types a writer's document may carry. Restricting a role to named node types is backlog and not built (unified-systems-com/tap#2190). A check that a service applies to its own types still applies, whatever the role: a schedule or a run configuration is a grid node, and writing one still needs its `cares` capability, which this role does not hold (criterion 2). Per-key ownership on the grid is provenance, a record of which batch last set a value, and not protection: a writer can change a value another actor set (unified-systems-com/tap#1341). What a writer did is answered by the batch: every batch they land names them as its actor, and the grid's history shows it.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-auth-oauth-writer-role-1 | Role Defined | Implemented | `tap_grid_writer` exists with exactly `grid.read`, `grid.write` and `grid.import_grift`, assignable to humans only, and is a protected group and a grantable role in the boot record. | |
+| req-tap-auth-oauth-writer-role-2 | No Scheduling Or Configuration | Implemented | A person holding only this role is refused `cares.manage_schedules` and `cares.configure`, and a GRIFT document of theirs that creates or changes a schedule, or changes a run configuration, is refused naming the capability with nothing changed. | |
+| req-tap-auth-oauth-writer-role-3 | No Deletes | Implemented | A document with a `deletes` section submitted through `grid.grift.submit` by a person holding only this role is refused whole, naming `grid.delete`; nothing it describes is written and the target stays live. Imported directly, the batch carrying the deletes is refused with `permission_denied` naming `grid.delete`, and the target stays live. | |
+| req-tap-auth-oauth-writer-role-4 | The Batch Names The Writer | Implemented | A batch a writer lands has the writer as its actor, the node it wrote points at that batch as the source of its values, and the node's history record names that batch. | |
+| req-tap-auth-oauth-writer-role-5 | Not A Bearer Caller Alone | Implemented | A bearer call by a person holding only this role is refused for lack of `ai.delegate`. | |
+| req-tap-auth-oauth-writer-role-6 | With The Reader Role, Writes Through An Agent | Implemented | A bearer call by a person holding this role and `tap_agent_reader`, with the three scopes, lands an add-only document as that person. | |
 
 ---
 

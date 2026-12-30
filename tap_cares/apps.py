@@ -22,6 +22,7 @@ class TapCaresConfig(AppConfig):
     edge_types: list[dict[str, Any]] = [
         {
             "slug": "HAS_COLLECTION_JOB",
+            "at_most_one_live_per_source": False,
             "internal_only": True,
             "sources": [{"type": "collector"}],
             "targets": [{"type": "collection_job"}],
@@ -37,6 +38,7 @@ class TapCaresConfig(AppConfig):
         {
             # Emitter edges (req-tap-cares-v0-emitter-2): the collector twins, internal-only and keyless.
             "slug": "HAS_EMISSION_JOB",
+            "at_most_one_live_per_source": False,
             "internal_only": True,
             "sources": [{"type": "emitter"}],
             "targets": [{"type": "emission_job"}],
@@ -51,6 +53,7 @@ class TapCaresConfig(AppConfig):
         },
         {
             "slug": "TRIGGERED_EMISSION",
+            "at_most_one_live_per_source": False,
             "internal_only": True,
             "sources": [{"type": "schedule_fire"}],
             "targets": [{"type": "emission_job"}],
@@ -66,6 +69,7 @@ class TapCaresConfig(AppConfig):
         {
             # Action edges (req-tap-cares-action-job): the emitter twins, internal-only and keyless.
             "slug": "HAS_ACTION_JOB",
+            "at_most_one_live_per_source": False,
             "internal_only": True,
             "sources": [{"type": "action"}],
             "targets": [{"type": "action_job"}],
@@ -80,6 +84,7 @@ class TapCaresConfig(AppConfig):
         },
         {
             "slug": "TRIGGERED_ACTION",
+            "at_most_one_live_per_source": False,
             "internal_only": True,
             "sources": [{"type": "schedule_fire"}],
             "targets": [{"type": "action_job"}],
@@ -96,6 +101,7 @@ class TapCaresConfig(AppConfig):
             # An opt-in reception job's lifecycle edge (req-tap-cares-receiver-record): internal-only and
             # keyless, written as the shared receiver actor on the reception's own lifecycle batch.
             "slug": "HAS_RECEPTION_JOB",
+            "at_most_one_live_per_source": False,
             "internal_only": True,
             "sources": [{"type": "receiver"}],
             "targets": [{"type": "reception_job"}],
@@ -112,6 +118,7 @@ class TapCaresConfig(AppConfig):
             # Written only when the emitter asks (ctx.link_payload_source): what it sent was made
             # from this node. Never required.
             "slug": "EMITTED_PAYLOAD",
+            "at_most_one_live_per_source": False,
             "internal_only": True,
             "sources": [{"type": "emission_job"}],
             "identity": {
@@ -131,6 +138,7 @@ class TapCaresConfig(AppConfig):
             # (req-tap-cares-v0-emitter). Version 2: or an action (req-tap-cares-runconfig-action).
             # Version 3: or a receiver (req-tap-cares-receiver-amendments, -activation).
             "slug": "CONFIGURES",
+            "at_most_one_live_per_source": False,
             "version": 3,
             "sources": [{"type": "run_configuration"}],
             "targets": [{"type": "collector"}, {"type": "emitter"}, {"type": "action"}, {"type": "receiver"}],
@@ -141,6 +149,7 @@ class TapCaresConfig(AppConfig):
             # configuration, never a collector (req-tap-cares-runconfig-selection-1): the scheduler
             # runs the component the configuration CONFIGURES, with it.
             "slug": "SCHEDULED_TARGET",
+            "at_most_one_live_per_source": False,
             "version": 2,
             "sources": [{"type": "schedule"}],
             "targets": [{"type": "run_configuration"}],
@@ -148,6 +157,7 @@ class TapCaresConfig(AppConfig):
         },
         {
             "slug": "HAS_FIRED",
+            "at_most_one_live_per_source": False,
             "internal_only": True,
             "sources": [{"type": "schedule"}],
             "targets": [{"type": "schedule_fire"}],
@@ -162,6 +172,7 @@ class TapCaresConfig(AppConfig):
         },
         {
             "slug": "TRIGGERED_JOB",
+            "at_most_one_live_per_source": False,
             "internal_only": True,
             "sources": [{"type": "schedule_fire"}],
             "targets": [{"type": "collection_job"}],

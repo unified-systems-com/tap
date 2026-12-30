@@ -68,6 +68,7 @@ def register_core_edges() -> None:
         get_edge_type_constraints,
         is_internal_edge_type,
         register_edge_internal_only,
+        register_edge_one_live_per_source,
         register_edge_property_schema,
         register_edge_type_constraints,
     )
@@ -91,3 +92,6 @@ def register_core_edges() -> None:
     # (req-grid-edge-internal, req-grid-edge-produced-batch-claims-5).
     if not is_internal_edge_type("PRODUCED_BATCH"):
         register_edge_internal_only("PRODUCED_BATCH")
+    # Required from 0.10 (req-grid-edge-one-live-per-source-1): a producer may write many batches, so
+    # the declaration is an explicit false, not an absent key.
+    register_edge_one_live_per_source("PRODUCED_BATCH", False)

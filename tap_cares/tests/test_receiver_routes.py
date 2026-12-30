@@ -466,3 +466,24 @@ def test_a_routes_write_configuration_is_its_one_configuration_and_two_are_refus
     with pytest.raises(RouteConfigurationAmbiguous, match="more than one live run configuration") as refused:
         route_configuration_id(WITH_SETTINGS)
     assert refused.value.code == "route_configuration_ambiguous"
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-cares-runconfig-reconcile-8")
+@pytest.mark.parametrize(("field", "value"), [("reconcile_authority", False), ("reconcile_budget", 0)])
+def test_a_routes_configuration_that_states_a_reconcile_field_is_refused(
+    routes: list[Any], field: str, value: Any
+) -> None:
+    """Only a collector's run reconciles: a receiver's configuration states neither field."""
+    from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor
+    from tap_cares.models import RunConfiguration
+    from tap_cares.services.run_configuration import RunConfigurationRefused, create_run_configuration
+
+    _reconcile()
+    before = RunConfiguration.all_objects.count()
+    with acting_as(get_builtin_actor(BOOTLOADER)), pytest.raises(RunConfigurationRefused) as refused:
+        create_run_configuration(
+            component=WITH_SETTINGS, name="w", settings={"allowed_origins": []}, **{field: value}
+        )
+    assert any(f"{field} is not valid on a receiver configuration" in message for _, message in refused.value.errors)
+    assert RunConfiguration.all_objects.count() == before

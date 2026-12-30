@@ -110,6 +110,8 @@ def create_run_configuration(
     secret_ref: str = "",
     max_concurrent_runs: int | None = None,
     import_workers: int | None = None,
+    reconcile_authority: bool | None = None,
+    reconcile_budget: int | None = None,
     seeded_by: str = "",
     entity_id: uuid.UUID | None = None,
     caller_context: CallerContext | None = None,
@@ -118,6 +120,11 @@ def create_run_configuration(
     receiver's app label).
 
     `entity_id` is the author's UUIDv7 for a boot profile entry; omitted, the service mints one.
+
+    `reconcile_authority` and `reconcile_budget` are a collector configuration's, and both are
+    required there: omitted, nothing is filled in and the write is refused on the field. On an
+    action's, an emitter's or a receiver's configuration either one is refused
+    (req-tap-cares-runconfig-reconcile-2, -8).
     """
     target = _component(component)
     config_id = entity_id or uuid.uuid7()
@@ -133,6 +140,10 @@ def create_run_configuration(
         payload["max_concurrent_runs"] = max_concurrent_runs
     if import_workers is not None:
         payload["import_workers"] = import_workers
+    if reconcile_authority is not None:
+        payload["reconcile_authority"] = reconcile_authority
+    if reconcile_budget is not None:
+        payload["reconcile_budget"] = reconcile_budget
     _write(
         [
             WriteOperation(verb="create_node", type_slug="run_configuration", entity_id=config_id, payload=payload),
@@ -156,13 +167,16 @@ def update_run_configuration(
     secret_ref: Any = _UNSET,
     max_concurrent_runs: Any = _UNSET,
     import_workers: Any = _UNSET,
+    reconcile_authority: Any = _UNSET,
+    reconcile_budget: Any = _UNSET,
     seeded_by: Any = _UNSET,
     caller_context: CallerContext | None = None,
 ) -> RunConfiguration:
     """Change the named fields of a configuration; fields not passed are left as they are.
 
     `max_concurrent_runs=None` clears the cap, and `import_workers=None` withdraws the declared
-    workers. The component, configurability, schema stamp and arming fields are not parameters: none
+    workers. `reconcile_authority` and `reconcile_budget` are a collector configuration's: setting
+    either to None there is refused, as is setting either on any other kind's. The component, configurability, schema stamp and arming fields are not parameters: none
     of them is the editor's to change.
     """
     changes = {
@@ -174,6 +188,8 @@ def update_run_configuration(
             "secret_ref": secret_ref,
             "max_concurrent_runs": max_concurrent_runs,
             "import_workers": import_workers,
+            "reconcile_authority": reconcile_authority,
+            "reconcile_budget": reconcile_budget,
             "seeded_by": seeded_by,
         }.items()
         if v is not _UNSET

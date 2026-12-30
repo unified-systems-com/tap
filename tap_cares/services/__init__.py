@@ -252,10 +252,12 @@ def arm_reconcile(
     collector_registry: str,
     *,
     authority: bool,
-    budget: int | None = None,
     caller_context: CallerContext | None = None,
 ) -> dict[str, Any]:
-    """The operator's switch (Issue# 655 - tap): set a collector's reconcile authority and budget.
+    """The operator's switch (Issue# 655 - tap): set a collector's reconcile authority.
+
+    Arming sets the collector's switch and nothing else; the budget is not the collector's to
+    hold (``req-tap-cares-runconfig-reconcile-10``).
 
     ``Collector`` is INTERNAL_ONLY (``req-tap-cares-collector-model-9``), so the public verbs
     refuse it and holding ``grid.write`` never arms a collector. This verb is the one sanctioned
@@ -263,24 +265,24 @@ def arm_reconcile(
     running the verb (``grid.reconcile``) and from triggering a run (``cares.run_collectors``) —
     and the write itself is made as the collector program actor through the trusted-internal
     patch, on a batch of its own whose metadata is the audit record: who armed what, from what,
-    to what, when. The next run's lifecycle batch carries the new configuration
+    to what, when. The next run's lifecycle batch carries the new switch
     (``_reconcile_config``) and the verb reads it from there and nowhere else.
 
-    ``budget`` is validated the way the run reads it (``tap_grid.reconcile.run_config``): a
-    non-negative integer or None (the collector class's default); anything else is refused
-    before any write. Off stays the default; disarming sets authority false and clears the
-    budget unless one is given.
+    This is one of two switches. A run retires only when this one and its run configuration's
+    ``reconcile_authority`` are both on, and its budget is that configuration's
+    ``reconcile_budget`` (``req-tap-cares-runconfig-reconcile``): arming takes no budget
+    (``-10``). Off stays the default.
 
     Raises:
         CollectorNotFoundError: no Collector node carries ``collector_registry``.
-        ReconcileError: ``invalid_config`` — the budget is not a non-negative integer or None.
+        ReconcileError: ``invalid_config`` — ``authority`` is not a bool.
     """
     import getpass
 
     from tap_auth.actors import COLLECTOR, acting_as, get_builtin_actor
     from tap_auth.errors import MissingActor
     from tap_cares.models import Collector
-    from tap_grid.reconcile import run_config
+    from tap_grid.reconcile import ReconcileError
 
     ctx = caller_context if caller_context is not None else _ambient_context()
     if ctx is None or ctx.user is None:
@@ -290,8 +292,9 @@ def arm_reconcile(
         shell_user: str | None = getpass.getuser()  # the OS principal behind a shell invocation, for the audit
     except Exception:  # noqa: BLE001 — no OS identity available (a request thread, a container without passwd)
         shell_user = None
-    config = run_config(authority=authority, budget=budget, collector=collector_registry)  # refuses a bad budget
-    after = {"authority": config["authority"], "budget": config["budget"]}
+    if authority is not True and authority is not False:
+        raise ReconcileError("invalid_config", f"authority must be a bool, got {authority!r}")
+    after = {"authority": authority}
     now = datetime.now(UTC)
     actor = get_builtin_actor(COLLECTOR)
     pctx = CallerContext(user=actor)
@@ -309,7 +312,7 @@ def arm_reconcile(
         if row is None:
             raise CollectorNotFoundError(f"no Collector node carries collector_registry {collector_registry!r}")
         collector = cast(Collector, row)  # django-stubs sees the BaseModel manager
-        before = {"authority": collector.reconcile_authority, "budget": collector.reconcile_budget}
+        before = {"authority": collector.reconcile_authority}
         audit = {
             ARM_RECONCILE_AUDIT_KEY: {
                 "operator": operator,
@@ -325,8 +328,7 @@ def arm_reconcile(
             name=f"Reconcile authority {'ON' if after['authority'] else 'OFF'}: {collector_registry}",
             description=(
                 f"Operator {operator!r} set reconcile authority for {collector_registry!r} to "
-                f"{after['authority']} (budget {after['budget']!r}) at {now.isoformat()}; "
-                f"before: authority {before['authority']}, budget {before['budget']!r}."
+                f"{after['authority']} at {now.isoformat()}; before: authority {before['authority']}."
             ),
             source=ARM_RECONCILE_BATCH_SOURCE,
             actor=actor,
@@ -334,7 +336,7 @@ def arm_reconcile(
         )
         result = _patch_node_internal(
             collector.entity_id,
-            {"reconcile_authority": after["authority"], "reconcile_budget": after["budget"]},
+            {"reconcile_authority": after["authority"]},
             caller_context=CallerContext(user=actor, batch_id=str(batch.entity_id)),
         )
         if not result.success:
@@ -342,13 +344,11 @@ def arm_reconcile(
             raise RuntimeError(f"arm_reconcile failed: {[(e.code, e.message) for e in result.errors]}")
         close_batch(batch)
     logger.warning(
-        "[9bac] reconcile authority for %s set to %s (budget %r) by operator %r — before: %s/%r; audit batch %s",
+        "[9bac] reconcile authority for %s set to %s by operator %r — before: %s; audit batch %s",
         collector_registry,
         after["authority"],
-        after["budget"],
         operator,
         before["authority"],
-        before["budget"],
         batch.entity_id,
     )
     return {**audit[ARM_RECONCILE_AUDIT_KEY], "batch": str(batch.entity_id)}
@@ -360,23 +360,44 @@ def _ambient_context() -> CallerContext | None:
     return get_caller_context()
 
 
-def _reconcile_config(collector: Any) -> dict[str, Any]:
-    """The run's reconcile configuration, from the Collector node: authority (off by default);
-    budget from the node, else the collector class's ``RECONCILE_BUDGET_DEFAULT``, else 100 when
-    the class cannot be resolved (that failure is reported by the run itself). Carried into the
-    lifecycle batch at creation, so no row is written outside the service for it."""
-    from tap_cares.registry import get_collector
-    from tap_grid.reconcile import run_config
+def _reconcile_config(collector: Any, configuration: Any) -> dict[str, Any]:
+    """The run's reconcile configuration: the two switches, and the configuration's budget.
 
-    budget = getattr(collector, "reconcile_budget", None)
-    if budget is None:
-        try:
-            budget = int(getattr(get_collector(collector.collector_registry), "RECONCILE_BUDGET_DEFAULT", 100))
-        except Exception:  # noqa: BLE001 — an unresolvable class is the run's own failure, reported later
-            budget = 100
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-reconcile@eff48e867547/fc12483d9bb5 (derivation) — a run retires only when the
+        collector's switch and its configuration's are both on, and its budget is the
+        configuration's alone.
+
+    Authority is the collector's switch AND the configuration's; the stamp names which was off
+    (``authority_off``), so a run that never reaches the verb still says why it would retire
+    nothing. The budget is the configuration's ``reconcile_budget`` and nothing else: no collector
+    field, no class default and no built-in number stands behind it. Carried into the lifecycle
+    batch at creation, so no row is written outside the service for it.
+
+    Raises:
+        RunConfigurationSelectionError: the configuration states no ``reconcile_authority`` or no
+            ``reconcile_budget``. Every write path refuses such a configuration, so this is a row
+            written below the pipeline; the run is refused before any write, and nothing is filled in.
+    """
+    from tap_cares.run_record import RunConfigurationSelectionError
+    from tap_grid.reconcile import authority_off, run_config
+
+    missing = [
+        name
+        for name in ("reconcile_authority", "reconcile_budget")
+        if getattr(configuration, name, None) is None
+    ]
+    if missing:
+        raise RunConfigurationSelectionError(
+            f"run configuration {configuration.entity_id} of {collector.collector_registry} states no "
+            f"{' and no '.join(missing)}; a collector configuration states both, and nothing fills either in "
+            "(req-tap-cares-runconfig-reconcile-2). Set them on the configuration, then run again."
+        )
     return run_config(
-        authority=bool(getattr(collector, "reconcile_authority", False)),
-        budget=budget,
+        authority_off=authority_off(
+            collector=bool(getattr(collector, "reconcile_authority", False)),
+            configuration=configuration.reconcile_authority,
+        ),
+        budget=configuration.reconcile_budget,
         collector=str(collector.entity_id),
     )
 
@@ -679,6 +700,9 @@ def run_collection(
     # or the one named. Refused here, before any write. The job records the configuration's id now;
     # the task body pins the revision it reads at start (-traceability).
     configuration = select_configuration(collector, run_configuration)
+    # Its reconcile switch and budget, read once and carried on the lifecycle batch. A configuration
+    # that states neither refuses the run here too (req-tap-cares-runconfig-reconcile-2).
+    reconcile = _reconcile_config(collector, configuration)
 
     ctx = CallerContext(user=get_builtin_actor(COLLECTOR))
     now = datetime.now(UTC)
@@ -730,7 +754,7 @@ def run_collection(
         with transaction.atomic():
             # One batch for this run's own lifecycle writes, opened before the first of them so every
             # one of them lands in it, including the worker's (req-tap-cares-collector-run-collection-10).
-            lifecycle_batch = _open_lifecycle_batch(collector_label, now, ctx, reconcile=_reconcile_config(collector))
+            lifecycle_batch = _open_lifecycle_batch(collector_label, now, ctx, reconcile=reconcile)
             lifecycle_batch_entity_id = str(lifecycle_batch.entity_id)
             ctx = CallerContext(user=ctx.user, batch_id=lifecycle_batch_entity_id, scope_ceiling=ctx.scope_ceiling)
 

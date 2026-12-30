@@ -24,6 +24,11 @@ class TapCoreConfig(AppConfig):
 
         from tap_grid import checks  # noqa: F401
 
+        # At most one live edge per source (req-grid-edge-one-live-per-source): the pre-commit count.
+        from tap_grid.one_live import register as register_one_live
+
+        register_one_live()
+
         # Layer 2 of the read backstop (req-tap-auth-orm-read-backstop): attach the
         # SQL execute_wrapper to every DB connection as it is created, so reads
         # that bypass BaseModelQuerySet._fetch_all (.count/.exists/.raw/cursor) and

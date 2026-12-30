@@ -31,6 +31,7 @@ def _definition(**extra: Any) -> dict[str, Any]:
         "description": "A package depends on another package.",
         "sources": ["package"],
         "targets": ["package"],
+        "at_most_one_live_per_source": False,
         **extra,
     }
 

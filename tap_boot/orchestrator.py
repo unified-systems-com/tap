@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/5035ac612bcc (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/20e25de9a5c8 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/5035ac612bcc (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/20e25de9a5c8 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -333,6 +333,11 @@ def run_boot(
         with rec.phase("grid_infra"):
             _phase_grid_infra(say)
 
+        # Read-only: after the grid is migrated, log the undeclared edge types and the sources that
+        # already hold more than one live edge of a true type. It never refuses the boot
+        # (req-grid-edge-one-live-per-source-1, -7).
+        _report_one_live_per_source()
+
         # The dimension vocabulary, first, on every boot and for every profile: core's bundle, then
         # every installed plugin's, so every name the seeds and collectors after it stamp resolves to
         # a live Dimension row; dimensions are declared, never minted (aws-build Q63, Q67c;
@@ -432,6 +437,13 @@ def check_profile(profile: BootProfile | None, *, echo: Echo | None = None) -> i
     plan = _resolve_steps(profile, say)
     say(f"Profile '{profile_label}': {len(plan)} population step(s) resolved cleanly.")
     return len(plan)
+
+
+def _report_one_live_per_source() -> None:
+    """Read-only boot report for the one-live-per-source rule: logs, never refuses (req-grid-edge-one-live-per-source-7)."""
+    from tap_grid.one_live import report_one_live_at_boot
+
+    report_one_live_at_boot()
 
 
 def _phase_posture(say: Echo) -> None:
@@ -1541,6 +1553,12 @@ def _apply_profile_configurations(profile: BootProfile, say: Echo, rec: NullBoot
             "secret_ref": entry.secret,
             "seeded_by": seeded_by,
         }
+        # A collector entry states both, and the profile loader refused one that did not; any other
+        # entry states neither, and nothing is passed for it (req-tap-cares-runconfig-reconcile).
+        if entry.reconcile_authority is not None:
+            wanted["reconcile_authority"] = entry.reconcile_authority
+        if entry.reconcile_budget is not None:
+            wanted["reconcile_budget"] = entry.reconcile_budget
         record: dict[str, Any] = {"type": "configuration", "entity_id": entry.entity_id, "component": entry.component}
         try:
             existing = cast("RunConfiguration | None", RunConfiguration.objects.filter(entity_id=entity_id).first())

@@ -18,7 +18,7 @@ from tap_cares.registry import reconcile_collector_nodes, register_collector
 from tap_cares.run_record import RunConfigurationSelectionError, source_hash
 from tap_cares.runs import RunStatus
 from tap_cares.services import create_run_configuration, run_collection, update_run_configuration
-from tap_cares.tests.fakes import NotConfigurable, report_summary, seed_test_configurations
+from tap_cares.tests.fakes import RECONCILE_OFF, NotConfigurable, report_summary, seed_test_configurations
 
 SCOPE = "tap_cares.tests.runrecord"
 SCHEMA: dict[str, Any] = {
@@ -100,7 +100,7 @@ def collectors(isolate_collector_registry) -> dict[str, Collector]:
 
 
 def _config(key: str, regions: list[str]) -> RunConfiguration:
-    return create_run_configuration(component=f"{SCOPE}:{key}", name="/".join(regions), settings={"regions": regions})
+    return create_run_configuration(**RECONCILE_OFF, component=f"{SCOPE}:{key}", name="/".join(regions), settings={"regions": regions})
 
 
 @pytest.mark.django_db(transaction=True)
@@ -272,8 +272,8 @@ class TestAdmission:
         assert (first.status, second.status) == ("complete", "complete")
 
     def test_across_configurations_refused_when_forbidden(self, admission):
-        a = create_run_configuration(component=f"{SCOPE}:capped", name="a", settings={"regions": ["a"]})
-        b = create_run_configuration(component=f"{SCOPE}:capped", name="b", settings={"regions": ["b"]})
+        a = create_run_configuration(**RECONCILE_OFF, component=f"{SCOPE}:capped", name="a", settings={"regions": ["a"]})
+        b = create_run_configuration(**RECONCILE_OFF, component=f"{SCOPE}:capped", name="b", settings={"regions": ["b"]})
         blocker = _live_run(a.entity_id)
         job = run_collection(admission["capped"], run_configuration=b)
         assert (job.refusal_reason, job.blocked_by_job_id) == ("overlap_refused", blocker)
@@ -281,6 +281,7 @@ class TestAdmission:
 
     def test_overlap_within_allowed_until_the_cap(self, admission):
         cfg = create_run_configuration(
+            **RECONCILE_OFF,
             component=f"{SCOPE}:capped", name="c", settings={"regions": ["a"]}, max_concurrent_runs=2
         )
         _live_run(cfg.entity_id)
@@ -453,8 +454,8 @@ class TestObservedByOtherConfigurations:
         register_collector(key="regimports", cls=RegionalImports, scope=SCOPE, name="rr ri", description="series")
         reconcile_collector_nodes()
         collector = cast("Collector", Collector.objects.get(collector_registry=f"{SCOPE}:regimports"))
-        a = create_run_configuration(component=f"{SCOPE}:regimports", name="a", settings={"regions": ["a"]})
-        b = create_run_configuration(component=f"{SCOPE}:regimports", name="b", settings={"regions": ["b"]})
+        a = create_run_configuration(**RECONCILE_OFF, component=f"{SCOPE}:regimports", name="a", settings={"regions": ["a"]})
+        b = create_run_configuration(**RECONCILE_OFF, component=f"{SCOPE}:regimports", name="b", settings={"regions": ["b"]})
         STAMP_BATCH.clear()
         STAMP_BATCH.update(id=str(uuid.uuid7()))
         job = run_collection(collector, run_configuration=b)
@@ -558,7 +559,7 @@ class TestReadinessTakesTheConfiguration:
     def test_the_hook_receives_the_runs_config(self, collectors):
         register_collector(key="checks", cls=ChecksItsSettings, scope=SCOPE, name="rr checks", description="hook")
         reconcile_collector_nodes()
-        create_run_configuration(component=f"{SCOPE}:checks", name="c", settings={"regions": ["ap-south-1"]})
+        create_run_configuration(**RECONCILE_OFF, component=f"{SCOPE}:checks", name="c", settings={"regions": ["ap-south-1"]})
         SEEN_SELF_TEST.clear()
         job = run_collection(cast("Collector", Collector.objects.get(collector_registry=f"{SCOPE}:checks")))
         assert job.status == RunStatus.COMPLETE, report_summary(job)
@@ -570,7 +571,7 @@ class TestReadinessTakesTheConfiguration:
     def test_a_bad_configuration_ends_misconfigured_without_calling_the_hook(self, collectors):
         register_collector(key="checks2", cls=ChecksItsSettings, scope=SCOPE, name="rr checks2", description="hook")
         reconcile_collector_nodes()
-        cfg = create_run_configuration(component=f"{SCOPE}:checks2", name="c", settings={"regions": ["a"]})
+        cfg = create_run_configuration(**RECONCILE_OFF, component=f"{SCOPE}:checks2", name="c", settings={"regions": ["a"]})
         RunConfiguration.objects.filter(entity_id=cfg.entity_id).update(settings={"regions": []})  # type: ignore[misc]
         SEEN_SELF_TEST.clear()
         job = run_collection(cast("Collector", Collector.objects.get(collector_registry=f"{SCOPE}:checks2")))
@@ -594,6 +595,7 @@ class TestCredential:
 
         with pytest.raises(RunConfigurationRefused, match="other_kind"):
             create_run_configuration(
+                **RECONCILE_OFF,
                 component=f"{SCOPE}:regional", name="x", settings={"regions": ["a"]}, secret_ref=f"{SCOPE}:wrong_kind"
             )
 
@@ -604,6 +606,7 @@ class TestCredential:
         reconcile_collector_nodes()
         with pytest.raises(RunConfigurationRefused, match="declares no SECRET_KINDS"):
             create_run_configuration(
+                **RECONCILE_OFF,
                 component=f"{SCOPE}:nokinds", name="x", settings={"regions": ["a"]}, secret_ref=f"{SCOPE}:account_a"
             )
 
@@ -623,9 +626,11 @@ class TestCredential:
     def test_two_configurations_run_with_their_own_envelopes(self, collectors, envelopes):
         """-credential-3."""
         a = create_run_configuration(
+            **RECONCILE_OFF,
             component=f"{SCOPE}:regional", name="a", settings={"regions": ["a"]}, secret_ref=f"{SCOPE}:account_a"
         )
         b = create_run_configuration(
+            **RECONCILE_OFF,
             component=f"{SCOPE}:regional", name="b", settings={"regions": ["b"]}, secret_ref=f"{SCOPE}:account_b"
         )
         run_collection(collectors["regional"], run_configuration=a)
@@ -653,6 +658,7 @@ def test_a_caught_instance_refusal_still_ends_the_run_misconfigured(collectors, 
     reconcile_collector_nodes()
     collector = cast("Collector", Collector.objects.get(collector_registry=f"{SCOPE}:swallows"))
     create_run_configuration(
+        **RECONCILE_OFF,
         component=f"{SCOPE}:swallows", name="s", settings={"regions": ["a"]}, secret_ref=f"{SCOPE}:account_a"
     )
     job = run_collection(collector)
@@ -677,6 +683,7 @@ class TestAccountIdentity:
         reconcile_collector_nodes()
         collector = cast("Collector", Collector.objects.get(collector_registry=f"{SCOPE}:verifies"))
         create_run_configuration(
+            **RECONCILE_OFF,
             component=f"{SCOPE}:verifies", name="v", settings={"regions": ["a"]}, secret_ref=f"{SCOPE}:account_a"
         )
         ACCOUNT["reached"] = "123456789012"

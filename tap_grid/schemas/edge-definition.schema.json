@@ -5,7 +5,7 @@
   "description": "Edge type definition file (.edge.json). See tap_plugins/specs/spec-tap-plugin-manifest-v0.md.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["slug", "name", "description"],
+  "required": ["slug", "name", "description", "at_most_one_live_per_source"],
   "properties": {
     "slug": {
       "type": "string",
@@ -52,6 +52,10 @@
     "internal_only": {
       "type": "boolean",
       "description": "The type is bookkeeping that only subsystem code writes (req-grid-edge-internal): the generic edge verbs and GRIFT import refuse it, and GRIFT export leaves it out. Defaults to false."
+    },
+    "at_most_one_live_per_source": {
+      "type": "boolean",
+      "description": "A source may hold at most one live edge of this type (req-grid-edge-one-live-per-source). Required on every edge definition from 0.10; an absent key fails to load."
     },
     "version": {
       "type": "integer",

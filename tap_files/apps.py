@@ -19,6 +19,7 @@ class TapFilesConfig(AppConfig):
     edge_types: list[dict[str, Any]] = [
         {
             "slug": "CONTAINS_TAP_DIRECTORY",
+            "at_most_one_live_per_source": False,
             "internal_only": True,
             "sources": [{"type": "tap_directory"}],
             "targets": [{"type": "tap_directory"}],
@@ -27,6 +28,7 @@ class TapFilesConfig(AppConfig):
         },
         {
             "slug": "CONTAINS_TAP_FILE",
+            "at_most_one_live_per_source": False,
             "internal_only": True,
             "sources": [{"type": "tap_directory"}],
             "targets": [{"type": "tap_file"}],
@@ -38,6 +40,7 @@ class TapFilesConfig(AppConfig):
         # reports them (req-tap-files-check-10), and the holding helper drops a replaced file's edge.
         {
             "slug": "FILE_CONTENTS",
+            "at_most_one_live_per_source": False,
             "sources": [{"type": "tap_file"}],
             "property_schema": {
                 "type": "object",
