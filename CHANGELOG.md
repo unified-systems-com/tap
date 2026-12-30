@@ -1,5 +1,102 @@
 # Changelog
 
+## [0.10.0-rc.1](https://github.com/unified-systems-com/tap/compare/v0.9.3...v0.10.0-rc.1) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cares:** from the first 0.10 boot every collector run configuration, including a plugin's seed and a boot profile entry, must state both fields; a configuration that omits one is refused, and a run whose configuration holds no value does not start.
+* **boot:** a boot record without install.offline is refused. The in-tree records declare "offline": false; plugin records declare it in the 0.10 fleet bump (tap#1760).
+
+### Features
+
+* **auth:** the tap_grid_writer role ([5890dab](https://github.com/unified-systems-com/tap/commit/5890dab78e46ba939cbb08176d2eac3dfa9f657d))
+* **auth:** the tap_grid_writer role [via reality-check] ([252e4a3](https://github.com/unified-systems-com/tap/commit/252e4a31382e097fc9c792383f819434adb9e204))
+* **boot:** install.offline, required, and enforced ([785bb2d](https://github.com/unified-systems-com/tap/commit/785bb2da7d83caf82945c87f818bc5783a1fff51))
+* **cares:** reconcile authority and budget are set on the run configuration ([7fd291a](https://github.com/unified-systems-com/tap/commit/7fd291a5fde55bcad5feb86256486c549062b8ec))
+* **cares:** run-minted types declare RunMinted and carry tap_run_id ([1811fa8](https://github.com/unified-systems-com/tap/commit/1811fa866cccd50cb85d61a7a607ed3515c3894b))
+* **cares:** run-minted types declare RunMinted and carry tap_run_id [via run-minted] ([d27f661](https://github.com/unified-systems-com/tap/commit/d27f6614a48608a92bb4cd1b48b61239ac8ebdef))
+* **cares:** tap_run_id is written once and survives model hooks ([3e36824](https://github.com/unified-systems-com/tap/commit/3e36824eaef7ddc0a13f7592e69ef4b65bedeced))
+* **cares:** tap_run_id is written once and survives model hooks [via run-minted] ([1c5cb7f](https://github.com/unified-systems-com/tap/commit/1c5cb7f1e9ee03a9bbdf412996b65180319878fd))
+* **grid:** `updates` records write only what they carry (tap[#1173](https://github.com/unified-systems-com/tap/issues/1173) step 4) ([d9a0c9e](https://github.com/unified-systems-com/tap/commit/d9a0c9e8e56bd5ed9cf8a0a5a7cd5f25abd89057))
+* **grid:** dimension moves to model version 2 with the live-name constraint ([841cd99](https://github.com/unified-systems-com/tap/commit/841cd991c990f8bbe8b16da37e453fb69975c464))
+* **grid:** list the edges and nodes that existed at an instant (edges_as_of, nodes_as_of) [via coalfire-method] ([75e31b2](https://github.com/unified-systems-com/tap/commit/75e31b21ece5f2305eedd2fde572857b72399e3e))
+* **grid:** the database keeps one live Dimension node per name ([1ea696d](https://github.com/unified-systems-com/tap/commit/1ea696df2e149dd1e5e0fdb41f2642499cc3a0cf))
+* **grid:** the database keeps one live Dimension node per name (+1 more) [via grid-names] ([d9fcce7](https://github.com/unified-systems-com/tap/commit/d9fcce7f190581b82570cb092b7c142100411e7b))
+* **grid:** the tap_ field prefix is reserved for fields core supplies ([02c71df](https://github.com/unified-systems-com/tap/commit/02c71df5063fd2d497970c46e72152dffaa46ba1))
+* **grid:** the tap_ field prefix is reserved for fields core supplies (+5 more) [via grid-names.prefix] ([d097960](https://github.com/unified-systems-com/tap/commit/d097960b059fb21f035e5b1d70d74738fcf99cbd))
+* **grift:** admit the `updates` write section (tap[#1173](https://github.com/unified-systems-com/tap/issues/1173) step 3) ([852c791](https://github.com/unified-systems-com/tap/commit/852c791b6bc07300a86c717d3dbcfdb0ae401afd))
+* **grift:** admit the `updates` write section (tap[#1173](https://github.com/unified-systems-com/tap/issues/1173) step 3) (+2 more) [via hard-things] ([f10ae16](https://github.com/unified-systems-com/tap/commit/f10ae1674844a94c48b42c26db9d50d9774ef9c6))
+* **release:** release candidates, gated the same and never the latest ([c530035](https://github.com/unified-systems-com/tap/commit/c530035f3583839673b40c92af802652c06c82b9))
+* **release:** release candidates, gated the same and never the latest [via fleet-010] ([0a28dcd](https://github.com/unified-systems-com/tap/commit/0a28dcd21c79b0ce3dd1800a2e8167f90b7c8a92))
+* **serving:** a content security policy on every page response ([fe7d462](https://github.com/unified-systems-com/tap/commit/fe7d4622f65f86e8a04038853504b5265108919e))
+* **serving:** a content security policy on every page response [via web-builds.csp] ([3a0beea](https://github.com/unified-systems-com/tap/commit/3a0beea76264502f627e4aafcf52f172bb03d0ea))
+* **serving:** Server-Timing header for signed-in users (tap[#2232](https://github.com/unified-systems-com/tap/issues/2232)) ([31d2350](https://github.com/unified-systems-com/tap/commit/31d2350ce94c99baba156f089ec05fb891f2ad49))
+* **serving:** Server-Timing header for signed-in users (tap[#2232](https://github.com/unified-systems-com/tap/issues/2232)) [via server-timing] ([841daba](https://github.com/unified-systems-com/tap/commit/841dabac3203917747060bc3bb1e534c8a234d68))
+
+
+### Bug Fixes
+
+* **ai:** review cleanup for agent write tools ([d454da8](https://github.com/unified-systems-com/tap/commit/d454da80fe4229cacdf2fc39e9f9e595d235cd37))
+* **ai:** review cleanup for agent write tools [via reality-check] ([0b5a3e4](https://github.com/unified-systems-com/tap/commit/0b5a3e419ea969d0b6b746b172b74c0308e908b9))
+* **ai:** submit refuses a document it cannot check; canon stops overstating the import scope (PR [#2181](https://github.com/unified-systems-com/tap/issues/2181) review, round 4) ([aa6762d](https://github.com/unified-systems-com/tap/commit/aa6762d8a287b1edc4128f765742eede8d1dbd5f))
+* **backup:** PR [#2179](https://github.com/unified-systems-com/tap/issues/2179) round 3 and rulings Q431/Q432a ([985b3f9](https://github.com/unified-systems-com/tap/commit/985b3f97d97070b836c78c722499dad204fbcdb9))
+* **boot:** a migrate run by hand refuses grid data from before 0.10 (review round 5) ([5df0574](https://github.com/unified-systems-com/tap/commit/5df05741df5164498f258f715ce9d858498d75d8))
+* **boot:** check offline installs in record order ([#2194](https://github.com/unified-systems-com/tap/issues/2194) round 2) ([f73b148](https://github.com/unified-systems-com/tap/commit/f73b148d9ddfb997ca3342cc286ce746465397a9))
+* **boot:** close the round 1 review findings ([#2194](https://github.com/unified-systems-com/tap/issues/2194) round 1) ([5fedc4a](https://github.com/unified-systems-com/tap/commit/5fedc4afd2da7ce3c051e3a784dadc6d02c79703))
+* **cares:** a stamp without a usable budget carries no authority; review round 1 on PR 2228 ([0afb119](https://github.com/unified-systems-com/tap/commit/0afb11903d8a2d712084ca8a4253e82d6c483167))
+* **cares:** the document check judges every record, and each hook on its own (review round 1) ([4a57c6d](https://github.com/unified-systems-com/tap/commit/4a57c6dc9e531a49ecab4b4247bb12c1b9eb6c61))
+* **cares:** the stamp walks every write section and survives malformed input (review round 1) ([03eb070](https://github.com/unified-systems-com/tap/commit/03eb0706dd18982d90ddfef7f128871f2a1b9450))
+* **deps:** django-allauth 65.23.4, and a test for the emails-endpoint 404 path ([78433c1](https://github.com/unified-systems-com/tap/commit/78433c10a6fefba433a83c20ce4adb48b317e087))
+* **deps:** django-allauth 65.23.4, and a test for the emails-endpoint 404 path [via reality-check] ([6844d18](https://github.com/unified-systems-com/tap/commit/6844d186c7a3fc5f50103a5914fb916bc5dcefe7))
+* **deps:** django-stubs 6.1.4, with the typing it newly reports fixed ([a493dda](https://github.com/unified-systems-com/tap/commit/a493ddaee7fb0ada9486b8a11056ad5d7f56557a))
+* **deps:** django-stubs 6.1.4, with the typing it newly reports fixed [via reality-check] ([f023aa5](https://github.com/unified-systems-com/tap/commit/f023aa58bec0e59f52e997a9ca8c0821ed7655a7))
+* **grid:** a field a child mixin declares again differently is the child's own; the guard's label says what it checks ([46d8a34](https://github.com/unified-systems-com/tap/commit/46d8a34e497bc0d789f663e6b5177922a4e69c81))
+* **grid:** a mixin that extends a mixin owns only its own fields; the inventory requirement says what the guard enforces ([0346e4e](https://github.com/unified-systems-com/tap/commit/0346e4e2aa6a623f2811b4270dde1c4a872e6345))
+* **grid:** an equivalent spelling from one hook does not hide the other hook's change (review round 2) ([1aa23b3](https://github.com/unified-systems-com/tap/commit/1aa23b3491477860c2f108c9dfd3a51ec6ca5e92))
+* **grid:** log a hook the document check leaves to the persist-time check ([7f19e08](https://github.com/unified-systems-com/tap/commit/7f19e087108db9706ec659916b6bfd9803dba3ed))
+* **grid:** own_fields reads _meta through a typed local, so mypy sees no new error ([aaaf010](https://github.com/unified-systems-com/tap/commit/aaaf010d9c345bea78b9e4007b55447d9208460f))
+* **grid:** review round 1 on the live-name constraint: narrower test exception, import-path test, spec wording ([b78a0cc](https://github.com/unified-systems-com/tap/commit/b78a0cc0f0065a2e9c30541b52cd827a40bd6ddd))
+* **grid:** the boot report logs each duplicate once, naming its edges ([c497e90](https://github.com/unified-systems-com/tap/commit/c497e90e9e89a0c46aa0782442af889045d64366))
+* **grid:** the boot report's edge query and duplicate list type-check ([fbfaca0](https://github.com/unified-systems-com/tap/commit/fbfaca0061df5ead4da317a9b771093f0780808f))
+* **grid:** the inventory guard names its file without resolving a path ([905f708](https://github.com/unified-systems-com/tap/commit/905f70837f8f42f1dab8e8c0e345402f407ad0b2))
+* **grid:** the prefix checker skips what is not a model; one citation waits for its requirement ([6ea3b60](https://github.com/unified-systems-com/tap/commit/6ea3b60d46fe3e0002c74f4e8023f865194ea2db))
+* **grid:** the write-identity spec text matches rule 1; a test stub builds no subprocess result (review round 4) ([f83d529](https://github.com/unified-systems-com/tap/commit/f83d52936cd6489b959630dba9f253c682694cbb))
+* **grift:** authorise grid.read for update targets; judge removals on create (review round 2) ([1ead3a8](https://github.com/unified-systems-com/tap/commit/1ead3a85705b3cb0a424ec6cedb364d6ba0d2c2d))
+* **grift:** enforce the `updates` refusals the spec states (review round 1) ([180486f](https://github.com/unified-systems-com/tap/commit/180486fa6c72b044ea0f58e14cc5dbd70e8ff626))
+* **grift:** grid.read before preflight reads an update target; a dangling update edge on a tombstone fails (review round 3) ([4ea60dc](https://github.com/unified-systems-com/tap/commit/4ea60dc00e9b4967ba254f74301a14c2323aec6f))
+* **release:** a release already on the tag must be what the job publishes; spec states one rule (PR [#2210](https://github.com/unified-systems-com/tap/issues/2210) review, round 1) ([a30ac3f](https://github.com/unified-systems-com/tap/commit/a30ac3f71bbb1e483406f1ae170832dfbaffbfc4))
+* **serving:** Server-Timing varies on Cookie; name what it counts (tap[#2232](https://github.com/unified-systems-com/tap/issues/2232)) ([bb337d7](https://github.com/unified-systems-com/tap/commit/bb337d7b5318e003643f2374f9aaabd684a174cc))
+* **serving:** the browser row says what was run; review round 1 on PR 2206 ([94ce48c](https://github.com/unified-systems-com/tap/commit/94ce48c08543837904d9233e839e364472d4f24f))
+* **serving:** the CSP requirement says what 'self' allows; review round 2 on PR 2206 ([e599c4d](https://github.com/unified-systems-com/tap/commit/e599c4d80a686c822bb9b0a3d569063878027a32))
+* **viz:** a layout module path has one reading; review round 1 on PR 2198 ([2ebd632](https://github.com/unified-systems-com/tap/commit/2ebd63215cfaf94f89a305148a2e17c93014793d))
+* **viz:** layout module paths are static-relative only ([f3aefa2](https://github.com/unified-systems-com/tap/commit/f3aefa2df519d8b34a2d1767b16dc7e39ef650d3))
+* **viz:** layout module paths are static-relative only [via web-builds] ([623fd30](https://github.com/unified-systems-com/tap/commit/623fd30750a11c0f53f4429e91a43d3cfd6275b9))
+* **viz:** the loader reads a layout module path segment by segment ([1385c88](https://github.com/unified-systems-com/tap/commit/1385c8848a6d9b3bc2fbd880e77ad44ab4a2c0a7))
+* **viz:** the spec says where the layout path rule is written; review round 3 on PR 2198 ([aca156e](https://github.com/unified-systems-com/tap/commit/aca156e06e1d57308ad5f6863e1dbb1dad045c53))
+* **viz:** the spec says where the layout path rule is written; review round 3 on PR 2198 [via web-builds] ([0d6c070](https://github.com/unified-systems-com/tap/commit/0d6c070b1b9b65e907c10f78e42c55859f0e8602))
+
+
+### Performance Improvements
+
+* **grid:** every history table is indexed by subject and history key ([f7c3498](https://github.com/unified-systems-com/tap/commit/f7c349898fcae9156c18003a364906557721d347))
+* **grid:** every history table is indexed by subject and history key (+4 more) [via coalfire-method] ([f0252fa](https://github.com/unified-systems-com/tap/commit/f0252fad9d1a7cf66104e0548b4a269e24063094))
+* **grid:** history index migrations for every core app, regenerated on main ([fcd3a4d](https://github.com/unified-systems-com/tap/commit/fcd3a4dc6efa2049bc28c6eeb74f51ab5b9da742))
+* **grid:** pin grid_fixtures v0.5.0-rc.3 and move the tap_cares index migration to 0034 ([3441da3](https://github.com/unified-systems-com/tap/commit/3441da3dc8d3658e590b41db7b1cff159cb48066))
+* **grid:** the history index migration follows main's tap_grid 0007 ([23400a3](https://github.com/unified-systems-com/tap/commit/23400a3bcb8d51b09bf3a4e9e30783a5c07c933d))
+* **grid:** the validation_sample index migration follows main's 0004 ([ef583f3](https://github.com/unified-systems-com/tap/commit/ef583f3fb4974062c1728bd4de17ceb81a2f2677))
+
+
+### Documentation
+
+* **ai:** agent-facing text names tap_run_id where it says how minted nodes are found ([2f75a53](https://github.com/unified-systems-com/tap/commit/2f75a53f46276682f22c042c62d9099a93e8e36a))
+* **ai:** agent-facing text names tap_run_id where it says how minted nodes are found [via run-minted] ([333ddb6](https://github.com/unified-systems-com/tap/commit/333ddb64530de278c8e5f59e9de5c6e4f04cb8f9))
+* **auth:** review round 1 for the tap_grid_writer role ([df3f867](https://github.com/unified-systems-com/tap/commit/df3f8674921ff36b2c570f4eef45ee8762e56f9c))
+* **auth:** say what the writer role does not limit, exactly ([db84e43](https://github.com/unified-systems-com/tap/commit/db84e434dc7bcc84cd66b5c13a7554fc3d80d64d))
+* **grid:** say what refusal_kind capability covers ([7f198e7](https://github.com/unified-systems-com/tap/commit/7f198e7593664448d91397875c8bcba6f201f5fb))
+* **upgrading:** 0.10 ships as release candidates first ([4d4b8c5](https://github.com/unified-systems-com/tap/commit/4d4b8c5f7c884f3b97d4fe2a68d2a24d36157773))
+* **upgrading:** 0.10 ships as release candidates first [via hard-things-workflows] ([9aba89d](https://github.com/unified-systems-com/tap/commit/9aba89df3e50626655c5b1ce47869281fa162418))
+
 ## [0.9.3](https://github.com/unified-systems-com/tap/compare/v0.9.2...v0.9.3) (2026-12-29)
 
 
