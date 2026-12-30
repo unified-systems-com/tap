@@ -102,7 +102,10 @@ class TestTheDeclaration:
 
     @SPEC[1]
     def test_an_edge_types_list_entry_declares_it(self, restored_registry: None) -> None:
-        register_edge_types_from_list([{"slug": "T948_INTERNAL", "internal_only": True}, {"slug": "T948_PUBLIC"}])
+        register_edge_types_from_list([
+            {"slug": "T948_INTERNAL", "internal_only": True, "at_most_one_live_per_source": False},
+            {"slug": "T948_PUBLIC", "at_most_one_live_per_source": False},
+        ])
         assert is_internal_edge_type("T948_INTERNAL")
         assert not is_internal_edge_type("T948_PUBLIC")
 
@@ -114,7 +117,13 @@ class TestTheDeclaration:
 
     @staticmethod
     def _load(tmp_path: Path, **extra: Any) -> Any:
-        data = {"slug": "T948_FILE", "name": "T948", "description": "A test edge type.", **extra}
+        data = {
+            "slug": "T948_FILE",
+            "name": "T948",
+            "description": "A test edge type.",
+            "at_most_one_live_per_source": False,
+            **extra,
+        }
         edge_file = tmp_path / "edges" / "t948.edge.json"
         edge_file.parent.mkdir(parents=True, exist_ok=True)
         edge_file.write_text(json.dumps(data))

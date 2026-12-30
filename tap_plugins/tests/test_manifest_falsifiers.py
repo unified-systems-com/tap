@@ -63,7 +63,7 @@ test_plugin__loner = "{FAKE_MODULE}.Loner"
 
 
 def _edge(slug: str, targets: list[str] | None) -> str:
-    body: dict[str, Any] = {"slug": slug, "name": slug, "description": f"fixture edge {slug}"}
+    body: dict[str, Any] = {"slug": slug, "name": slug, "description": f"fixture edge {slug}", "at_most_one_live_per_source": False}
     if targets is not None:
         body["targets"] = targets
     return json.dumps(body)

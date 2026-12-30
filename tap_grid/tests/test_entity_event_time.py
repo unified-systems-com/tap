@@ -531,7 +531,7 @@ class TestEdges:
         import jsonschema
 
         schema = json.loads((SPEC.parents[1] / "schemas" / "edge-definition.schema.json").read_text(encoding="utf-8"))
-        base = {"slug": "X__y", "name": "X", "description": "x"}
+        base = {"slug": "X__y", "name": "X", "description": "x", "at_most_one_live_per_source": False}
         jsonschema.validate(base, schema)  # none is the default, and validation does not fail
         moment = {"shape": "moment", "field": "since", "kind": "first_seen"}
         interval = {"shape": "interval", "start": "from", "end": "until", "kind": "created"}

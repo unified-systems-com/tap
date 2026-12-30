@@ -30,6 +30,7 @@ class TapVizConfig(AppConfig):
     edge_types: list[dict[str, Any]] = [
         {
             "slug": "USES_ARRANGEMENT",
+            "at_most_one_live_per_source": False,
             "name": "Uses Arrangement",
             "identity": {"discriminators": []},
             "description": (
@@ -41,6 +42,7 @@ class TapVizConfig(AppConfig):
         },
         {
             "slug": "USES_LAYOUT",
+            "at_most_one_live_per_source": False,
             "name": "Uses Layout",
             "identity": {"discriminators": []},
             "description": (
@@ -53,6 +55,7 @@ class TapVizConfig(AppConfig):
         },
         {
             "slug": "USES_ELEVATION",
+            "at_most_one_live_per_source": False,
             "name": "Uses Elevation",
             "identity": {"discriminators": []},
             "description": (
@@ -64,6 +67,7 @@ class TapVizConfig(AppConfig):
         },
         {
             "slug": "USES_DEFAULT_ELEVATION",
+            "at_most_one_live_per_source": False,
             "name": "Uses Default Elevation",
             "identity": {"discriminators": []},
             "description": (
@@ -75,6 +79,7 @@ class TapVizConfig(AppConfig):
         },
         {
             "slug": "NAVIGATES_TO",
+            "at_most_one_live_per_source": False,
             "name": "Navigates To",
             "identity": {"discriminators": []},
             "description": (
@@ -87,6 +92,7 @@ class TapVizConfig(AppConfig):
         },
         {
             "slug": "USES_PROJECTION",
+            "at_most_one_live_per_source": False,
             "name": "Uses Projection",
             "identity": {"discriminators": []},
             "description": (
