@@ -267,9 +267,13 @@ def write_preboot_resolved(profile_id: str, entries: Sequence[Mapping[str, Any]]
 def read_preboot_resolved() -> tuple[str, list[dict[str, Any]]] | None:
     """The profile id and the entries pre-boot handed on, or None when there is no hand-off file.
 
+    Read once: a well-formed hand-off is deleted as it is read, so it speaks only for the boot that
+    follows the pre-boot that wrote it. A later boot with no fresh pre-boot finds none and records
+    nothing, rather than an earlier launch's value and source.
+
     Raises `ValueError` for a file that is not ``{profile, settings}`` with a list of
     ``{section, key, value, source}`` objects, so a damaged hand-off is refused rather than
-    recorded as something it is not.
+    recorded as something it is not, and is left in place to be looked at.
     """
     path = preboot_resolved_path()
     try:
@@ -286,4 +290,5 @@ def read_preboot_resolved() -> tuple[str, list[dict[str, Any]]] | None:
         or not all(isinstance(e, dict) and set(e) == fields for e in data["settings"])
     ):
         raise ValueError(f"{path}: not a pre-boot hand-off of {{profile, settings: [{{section, key, value, source}}]}}")
+    path.unlink()
     return data["profile"], data["settings"]

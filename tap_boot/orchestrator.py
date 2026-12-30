@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/37a74c48da98 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/5035ac612bcc (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/37a74c48da98 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/5035ac612bcc (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -198,13 +198,14 @@ def _with_effective_on_failure(profile: BootProfile, rec: NullBootRecord) -> Boo
 def _record_preboot_resolved(profile_id: str | None, rec: NullBootRecord) -> None:
     """Record in the run record the settings pre-boot resolved and handed on (`req-boot-offline-recorded`).
 
-    TAP-IMPLEMENTS: req-boot-offline-recorded@a4b2d16d7a94/0f5d69ff89ef (enforcement) —
+    TAP-IMPLEMENTS: req-boot-offline-recorded@68cf7d2b77a4/5580733f5fd7 (enforcement) —
         the boot writes the run record, so the value pre-boot resolved is recorded here.
 
     Pre-boot runs before Django and cannot write the run record, so it leaves what it resolved in
     a file (`tap.boot_settings.write_preboot_resolved`) and the boot records each entry with the
-    source pre-boot saw. A boot with no hand-off (one not started by the entrypoint) records
-    nothing for them and says so; a damaged hand-off aborts the boot rather than record a guess.
+    source pre-boot saw. The file is read once and deleted, so a later boot with no fresh pre-boot
+    finds none. A boot with no hand-off (one not started by the entrypoint) records nothing for them
+    and says so; a damaged hand-off aborts the boot rather than record a guess.
     """
     try:
         handed = boot_settings.read_preboot_resolved()
@@ -212,7 +213,7 @@ def _record_preboot_resolved(profile_id: str | None, rec: NullBootRecord) -> Non
         raise BootError(f"the pre-boot hand-off could not be read: {exc}. Aborting before any write.") from exc
     if handed is None:
         logger.warning(
-            "[0f20] no pre-boot hand-off at %s: this boot was not started after pre-boot, so the run record "
+            "[0f20] no pre-boot hand-off at %s: this boot did not follow a fresh pre-boot, so the run record "
             "does not carry install.offline",
             boot_settings.preboot_resolved_path(),
         )

@@ -1064,7 +1064,7 @@ def _resolve_offline(profile: dict[str, Any]) -> ResolvedVar:
     installs, whatever the layers above say. Read before the schema is checked, so this refusal is
     pre-boot's own, and a typo'd value is refused by `resolve_var` as every boolean is.
 
-    TAP-IMPLEMENTS: req-boot-offline-declared@db2f8f4bcf70/298f720e4884 (enforcement) —
+    TAP-IMPLEMENTS: req-boot-offline-declared@db2f8f4bcf70/7c163b41bc8f (enforcement) —
         pre-boot is the first reader of the record, so the missing key is refused here before
         any install; the schema refuses the same record at load.
     """
@@ -1076,6 +1076,9 @@ def _resolve_offline(profile: dict[str, Any]) -> ResolvedVar:
             f"{env_var_name('install', 'offline')} gives the value for one launch. "
             'Add "install": {"offline": false} to the record to keep the install behaviour of earlier releases.'
         )
+    # The record's own value is checked even when a flag or the environment wins, so a record the
+    # schema would refuse (a string such as "false") never reaches an install (req-boot-offline-bool-values-2).
+    _strict_bool("install", "offline", install["offline"], "profile")
     resolved = resolve_var("install", "offline", profile_section=install, default=None, is_bool=True)
     logger.info("[0f1a] install.offline = %s (source: %s)", resolved.value, resolved.source)
     return resolved
@@ -1133,6 +1136,9 @@ def _offline_verdict(entry: dict[str, Any], secrets_root: Path | None) -> str | 
         return None
     if stype in ("editable", "path") and not (REPO_ROOT / source["path"]).is_dir():
         return f"'{slug}': its {stype} directory {source['path']} is not present"
+    if stype == "wheelhouse":
+        # uv reads the wheelhouse in the dry run, so its bytes are checked first, as before the install.
+        _verify_wheelhouse_digest(entry)
     cred = resolve_git_credential(secrets_root, source)
     result = _run_install([*_offline(_uv_install_args(entry)), "--dry-run"], cred)
     if result.returncode == 0:
@@ -1157,7 +1163,7 @@ def _offline_verdict(entry: dict[str, Any], secrets_root: Path | None) -> str | 
 def _offline_preflight(entries: list[dict[str, Any]], secrets_root: Path | None) -> None:
     """With ``install.offline`` true: one verdict naming every entry that cannot install offline, before any install.
 
-    TAP-IMPLEMENTS: req-boot-offline-preflight@7911a60d0dc4/c9ad65e488f1 (enforcement) —
+    TAP-IMPLEMENTS: req-boot-offline-preflight@d4b18e517e35/c9ad65e488f1 (enforcement) —
         the one place an offline install is checked against the host before any install runs.
 
     Entries whose ``pyproject.toml`` declares hatch build hooks or target dependencies are named in

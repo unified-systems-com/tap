@@ -123,6 +123,21 @@ def _run_preboot_on(monkeypatch: pytest.MonkeyPatch, record: dict[str, Any]) -> 
     return preboot.run_preboot("someprofile")
 
 
+@pytest.mark.spec("req-boot-offline-bool-values-2")
+@pytest.mark.parametrize("layer", ["env", "flag"])
+def test_a_record_string_is_refused_even_under_an_override(monkeypatch: pytest.MonkeyPatch, layer: str) -> None:
+    """A higher layer winning does not excuse the record's own value: "false" as a string never installs."""
+    record = {"install": {"offline": "false", "plugins": [_git(commit=COMMIT)]}}
+    if layer == "env":
+        monkeypatch.setenv(_OFFLINE_ENV, "false")
+        with pytest.raises(preboot.PrebootError, match=r"install\.offline"):
+            _run_preboot_on(monkeypatch, record)
+    else:
+        with boot_settings.flags_in_force({("install", "offline"): "false"}):
+            with pytest.raises(preboot.PrebootError, match=r"install\.offline"):
+                _run_preboot_on(monkeypatch, record)
+
+
 @pytest.mark.spec("req-boot-offline-declared-1")
 def test_a_record_without_the_key_is_refused_before_any_install(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(preboot.PrebootError, match=r"install\.offline: the boot record does not declare it"):
@@ -254,6 +269,23 @@ def test_no_hand_off_reads_as_none() -> None:
     assert boot_settings.read_preboot_resolved() is None
 
 
+@pytest.mark.spec("req-boot-offline-recorded-2")
+def test_a_hand_off_speaks_for_one_boot_only(_hand_off_in_tmp: Path) -> None:
+    """Read once: a later boot with no fresh pre-boot finds no hand-off, not an earlier launch's value."""
+    preboot._hand_on_resolved("someprofile", [preboot.ResolvedVar(True, "flag")])
+    assert boot_settings.read_preboot_resolved() is not None
+    assert not _hand_off_in_tmp.exists()
+    assert boot_settings.read_preboot_resolved() is None
+
+
+def test_a_damaged_hand_off_is_left_in_place(_hand_off_in_tmp: Path) -> None:
+    _hand_off_in_tmp.parent.mkdir(parents=True)
+    _hand_off_in_tmp.write_text("{}")
+    with pytest.raises(ValueError):
+        boot_settings.read_preboot_resolved()
+    assert _hand_off_in_tmp.read_text() == "{}"
+
+
 # --- One verdict before any install (req-boot-offline-preflight) ---------------------------------
 
 
@@ -357,6 +389,19 @@ def test_a_backend_the_dry_run_cannot_see_stops_the_install_named_and_offline(ho
     assert len(host.dry_runs) == 1
     assert len(host.installs) == 1
     assert all("--offline" in argv for argv in host.installs)
+
+
+def test_a_wheelhouse_is_digest_checked_before_the_dry_run_reads_it(host: _Uv, tmp_path: Path) -> None:
+    """uv reads the wheelhouse in the dry run, so a wheel whose bytes are not the declared ones stops first."""
+    (tmp_path / "demo_tap-1.2.3-py3-none-any.whl").write_bytes(b"swapped")
+    entry = {
+        "slug": "demo",
+        "enabled": True,
+        "source": {"type": "wheelhouse", "dir": str(tmp_path), "version": "1.2.3", "sha256": "00" * 32},
+    }
+    with pytest.raises(preboot.PrebootError, match="does not match the declared"):
+        preboot._install_plugins([entry], "p", offline=True)
+    assert host.ran == []
 
 
 @pytest.mark.spec("req-boot-offline-preflight-6")

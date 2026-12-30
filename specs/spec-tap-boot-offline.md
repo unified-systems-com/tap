@@ -54,7 +54,7 @@ are listed, never refused ([`req-boot-offline-warn-configured`](#configured-depe
 downloading or cloning anything. A plugin's own build code, such as a hatch build hook, runs as the
 plugin wrote it, and uv's `--offline` does not stop it from opening a connection. Pre-boot adds no
 in-process tripwire for that (owner ruling 2026-12-28, Q343c). What covers it is narrower:
-the preflight names every entry that declares hatch build hooks, as a warning
+the preflight names every `editable` or `path` entry that declares hatch build hooks, as a warning
 (`req-boot-offline-preflight-7`), and the CI lane ([`req-boot-offline-ci-lane`](#proved-in-ci))
 proves the boot completes on a network with no route anywhere, so a hook whose failed connection
 fails the boot turns the lane red. A hook that ignores a failed connection and carries on is not
@@ -195,8 +195,10 @@ Built: pre-boot writes what it resolved, with the profile id, to `/run/tap/prebo
 (`TAP_PREBOOT_RESOLVED_FILE` overrides it), beside the persisted plugin set, and stops if it cannot.
 `manage.py boot` records each entry before any phase. A boot with no matching pre-boot hand-off (none
 at all, as for a `manage.py boot` run by hand, or one pre-boot wrote for a different record) records
-no `install.offline` entry and logs a WARNING saying why; the item shape is unchanged. A damaged
-hand-off aborts the boot.
+no `install.offline` entry and logs a WARNING saying why; the item shape is unchanged. The boot
+deletes the hand-off as it reads it, so a later boot with no fresh pre-boot finds none and records
+nothing, rather than an earlier launch's value. A damaged hand-off aborts the boot and is left in
+place.
 
 ### One Verdict Before Any Install
 ----
@@ -257,7 +259,7 @@ example an offline dry run of the install each entry would perform.
 | req-boot-offline-preflight-4 | Tag-Only Pin Named | Implemented | A git entry with no `commit` is named as needing the forge, with the fixes for a tag-only entry: pin a `commit` or use a `wheelhouse` source, and for a record's self entry, which may omit `commit` (Q62), a `wheelhouse` or `path` source. It does not offer installing ahead of time. | |
 | req-boot-offline-preflight-5 | Isolated Build Named | Implemented | An entry that would build in isolation and whose backend is not cached is stopped, never built with the network. When the preflight's dry run reaches the backend, the entry is named in the verdict with its isolation reason; when it does not (static metadata), the install fails, fatal and naming the entry and the missing backend, with no online retry. | Q426c, ruled 2026-12-29 |
 | req-boot-offline-preflight-6 | Flag Off Unchanged | Implemented | With the flag off, the preflight does not run and pre-boot behaves as today. | |
-| req-boot-offline-preflight-7 | Build Hooks Named | Implemented | With the flag on, every entry whose `pyproject.toml` declares hatch build hooks or target dependencies is named in the verdict as code that may make its own outside call. It is a warning, and it does not fail the preflight. | The in-process limit is Q343c; the CI lane is the catch |
+| req-boot-offline-preflight-7 | Build Hooks Named | Implemented | With the flag on, every `editable` or `path` entry whose `pyproject.toml` declares hatch build hooks or target dependencies is named in the verdict as code that may make its own outside call. It is a warning, and it does not fail the preflight. A `git` entry is not named: its `pyproject.toml` is not on the host until it installs, and uv's cache is not read (Q426c). | The in-process limit is Q343c; the CI lane is the catch, for `git` entries too |
 
 #### Status Details
 
