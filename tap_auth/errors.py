@@ -80,8 +80,8 @@ class CapabilityDenied(AuthzError):
 
     reason = "capability_denied"
 
-    def __init__(self, message: str = "", *, capability: str | None = None) -> None:
-        super().__init__(message)
+    def __init__(self, message: str = "", *, reason: str | None = None, capability: str | None = None) -> None:
+        super().__init__(message, reason=reason)
         self.capability = capability
 
 
