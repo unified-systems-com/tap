@@ -8,11 +8,17 @@
 # Which release, declared by the caller, never inferred (`from`):
 #   latest-release    GitHub's "latest" release of unified-systems-com/tap, as trivy-nightly.yml
 #                     resolves the supported release. Every PR, nightly and dispatch road.
-#   previous-release  the newest vX.Y.Z tag strictly behind the checked-out commit
-#                     (`git describe` of HEAD^). The release gate: read from the history of the
-#                     commit being gated, which has no tag of its own yet (tap is tagged last,
-#                     tap#1683), so the lookup needs nothing the release itself creates. Needs the
-#                     history and tags (`fetch-depth: 0`).
+#   previous-release  the newest vX.Y.Z tag, by version, among the tags in the history of the
+#                     checked-out commit's first parent (`git tag --merged HEAD^`). The release
+#                     gate: read from the history of the commit being gated, which has no tag of
+#                     its own yet (tap is tagged last, tap#1683), so the lookup needs nothing the
+#                     release itself creates. Needs the history and tags (`fetch-depth: 0`).
+#                     A release candidate's tag (`vX.Y.Z-rc.N`, tap#2202) is never the answer and
+#                     is stepped over: a candidate is not a supported release, so the gate of the
+#                     next candidate, and of the release itself, still starts from the release
+#                     before them. (`git describe --match 'v[0-9]*.[0-9]*.[0-9]*'` was the lookup
+#                     until tap#2202; its glob also matches a candidate tag, which the
+#                     whole-string check below then refused, failing the gate.)
 #   main-tip          not a release: the pair publish-images last promoted to `:latest`
 #                     (product-health.yml, which asks whether a product boots against what core
 #                     has shipped; tap#1424). The commit is the one tap-web:latest's provenance
@@ -204,15 +210,24 @@ runs:
               exit 1
             fi
             load_never_published
-            tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD^)" \
+            # Every tag in HEAD^'s history that looks like a version. The glob is loose (it also
+            # lists a release candidate's vX.Y.Z-rc.N); the choice below is not.
+            merged="$(git tag --merged HEAD^ --list 'v[0-9]*.[0-9]*.[0-9]*')" \
+              || { echo "::error::ci-release-images: the tags behind HEAD could not be listed"; exit 1; }
+            # The newest EXACT vX.Y.Z among them, BY VERSION, not the nearest by ancestry, which a
+            # tag cut out of version order would make older than the release it should be. A
+            # candidate tag is not vX.Y.Z and is never chosen (tap#2202).
+            newest=""
+            while read -r merged_tag; do
+              [[ "$merged_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+              if [ -z "$newest" ] || older_than "$newest" "$merged_tag"; then newest="$merged_tag"; fi
+            done <<< "$merged"
+            [ -n "$newest" ] \
               || { echo "::error::ci-release-images: no vX.Y.Z tag behind HEAD (is the checkout's history and tags fetched?)"; exit 1; }
+            tag="$newest"
             if is_never_published "$tag"; then
-              # The nearest tag is listed: take the newest unlisted tag in HEAD^'s history that is
-              # strictly older than it BY VERSION, not the next one by ancestry, which a tag cut
-              # out of version order would make older than the release it should be.
+              # The newest is listed: take the newest unlisted one strictly older than it.
               listed="$tag"
-              merged="$(git tag --merged HEAD^ --list 'v[0-9]*.[0-9]*.[0-9]*')" \
-                || { echo "::error::ci-release-images: the tags behind HEAD could not be listed"; exit 1; }
               tag="$(newest_unlisted_below "$listed" <<< "$merged")"
               [ -n "$tag" ] || { echo "::error::ci-release-images: no unlisted release behind HEAD is older than ${listed}"; exit 1; }
               notice_skips "$tag" "$listed" "$merged"
