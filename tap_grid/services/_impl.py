@@ -10,6 +10,7 @@ nothing from the gateway (``__init__.py``); the dependency is strictly one-way.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import uuid
@@ -65,6 +66,7 @@ from tap_grid.write_classification import (
     SYSTEM_MANAGED_FIELDS,
     WriteClassification,
     classify,
+    refuse_dimension_removals,
     snapshot,
     spine_delta,
 )
@@ -121,6 +123,25 @@ def _flip_stamped(payload: dict[str, Any], classification: WriteClassification |
     if classification is None:
         return list(payload.keys())
     return classification.stamped
+
+
+def _release_entries(
+    instance: Any, classification: WriteClassification, released: frozenset[str]
+) -> WriteClassification:
+    """Drop the FLIP entries of the fields an ``updates`` record released whole (req-grift-partial-update rule 9).
+
+    A released field is reset to its model default and left unasserted, so no writer is stamped on it, and
+    a field tracked per key loses every key's entry, whoever owns it (rule 10). A release that drops an entry
+    is a change although the value may already have been the default.
+    """
+    dropped = frozenset(name for name in released if name in (instance.flip_map or {}))
+    instance.flip_map = {key: value for key, value in (instance.flip_map or {}).items() if key not in released}
+    return dataclasses.replace(
+        classification,
+        changed_fields=classification.changed_fields | dropped,
+        first_asserted=classification.first_asserted - released,
+        flip_fields=classification.flip_fields - released,
+    )
 
 
 def _apply_patch(instance: Any, payload: dict[str, Any]) -> None:
@@ -200,31 +221,103 @@ def _confirm_yielded_entries(instance: Any, payload: dict[str, Any], op: Any, ba
 
 
 def _carried_keys(instance: Any, payload: dict[str, Any]) -> dict[str, list[str]]:
-    """The keys a keep-absent replace sent for each field tracked per key (req-grid-flip-nested rule 4).
+    """The keys a replace sent for each field tracked per key (req-grid-flip-nested rule 4).
 
-    The applied value also holds the stored keys the writer left out and that stayed; those are
-    not the writer's, so only the keys sent are stamped as its.
+    Under keep-absent the applied value also holds the stored keys the writer left out and that
+    stayed; a full replace fills a field it omits with the type's default. Neither is the writer's,
+    so only the keys sent are stamped as its, and a field not sent has no key sent (rule 13;
+    Issue# 2183 - tap).
     """
     return {
-        name: list(value)
-        for name, value in payload.items()
-        if name in tracked_fields(type(instance)) and isinstance(value, dict)
+        name: list(payload[name]) if name in payload else []
+        for name in tracked_fields(type(instance))
+        if name not in payload or isinstance(payload[name], dict)
     }
 
 
-def _apply_replace_keep(instance: Any, payload: dict[str, Any], reset_to_default: frozenset[str]) -> None:
+def _apply_replace_keep(
+    instance: Any,
+    payload: dict[str, Any],
+    reset_to_default: frozenset[str],
+    *,
+    partial: bool = False,
+    remove: list[list[str]] | None = None,
+) -> frozenset[str]:
     """Apply a keep-absent replace (``WriteOperation.absent == "keep"``).
 
     A field the payload omits is left alone. A present field replaces its stored value whole, so a JSON object
     is never merged. A field in ``reset_to_default`` was sent as an explicit null on a field that does not permit
     null, and takes its model default (req-grid-service-write-keepabsent-3 and -4).
+
+    ``partial`` (a GRIFT ``updates`` record) writes a field tracked per key key by key: the keys sent are set
+    and every other stored key stays, whoever owns it (req-grift-partial-update rules 5 and 8). It then applies
+    ``remove`` (rule 9): a named field takes its model default, a named key of a tracked field is removed.
+    Returns the fields released whole, whose FLIP entries the save drops rather than stamps.
     """
-    from tap_grid.caller_context import get_caller_context
-    from tap_grid.flip_keys import identities, key_entries, owned_view, tracked_fields
+    if partial:
+        _apply_partial(instance, payload, reset_to_default)
+        return _apply_removals(instance, payload, remove or [])
+    _apply_owned_replace(instance, payload, reset_to_default)
+    return frozenset()
+
+
+def _apply_partial(instance: Any, payload: dict[str, Any], reset_to_default: frozenset[str]) -> None:
+    """Write an ``updates`` record's fields; a tracked field takes its sent keys over the stored ones."""
+    from tap_grid.flip_keys import tracked_fields
 
     tracked = tracked_fields(type(instance))
-    # A tracked field sent whole as null is refused, nullable or not: its per-key entries have no
-    # place for an assertion about the container (req-grift-partial-update rule 10).
+    _refuse_whole_null(tracked, payload, reset_to_default)
+    if isinstance(instance, Edge) and isinstance(payload.get("properties"), dict):
+        _refuse_edge_identity_change(instance, payload["properties"])
+    for field_name, value in payload.items():
+        if field_name in tracked and isinstance(value, dict):
+            stored = getattr(instance, field_name, None)
+            value = {**(stored if isinstance(stored, dict) else {}), **value}
+        setattr(instance, field_name, value)
+    for field_name in reset_to_default:
+        setattr(instance, field_name, _model_default(instance, field_name))
+
+
+def _refuse_edge_identity_change(instance: Any, sent: dict[str, Any]) -> None:
+    """An update never moves an edge: a property its type's identity names cannot change (rule 8)."""
+    from tap_grid.edge_identity import edge_identity_values, get_edge_identity
+
+    identity = get_edge_identity(instance.edge_type)
+    if identity is None:
+        return
+    stored = instance.properties if isinstance(instance.properties, dict) else {}
+    before = edge_identity_values(identity, stored)
+    after = edge_identity_values(identity, {**stored, **sent})
+    moved = sorted(path for path in identity.paths if before[path] != after[path])
+    if moved:
+        raise CodedServiceValidationError(
+            "edge_identity_change_refused",
+            f"{instance.edge_type}: {', '.join(moved)} is named by the edge type's identity and an update cannot "
+            "change it; a different value is a different edge (req-grift-partial-update rule 8).",
+        )
+
+
+def _apply_removals(instance: Any, payload: dict[str, Any], remove: list[list[str]]) -> frozenset[str]:
+    """Release what an ``updates`` record's ``remove`` names (req-grift-partial-update rule 9).
+
+    The importer has refused every path the type alone rules out. A field path resets the field to its
+    model default; a key path removes the key, and a key not stored writes nothing. A dimension path is
+    the spine's and is applied with the envelope. Returns the fields released whole.
+    """
+    released: set[str] = set()
+    for path in remove:
+        if len(path) == 1:
+            setattr(instance, path[0], _model_default(instance, path[0]))
+            released.add(path[0])
+        elif len(path) == 2:
+            stored = getattr(instance, path[0], None)
+            if isinstance(stored, dict) and path[1] in stored:
+                setattr(instance, path[0], {key: value for key, value in stored.items() if key != path[1]})
+    return frozenset(released)
+
+
+def _refuse_whole_null(tracked: frozenset[str], payload: dict[str, Any], reset_to_default: frozenset[str]) -> None:
+    """A tracked field sent whole as null is refused, nullable or not (req-grift-partial-update rule 10)."""
     whole_null = sorted(
         name for name in tracked if (name in payload and payload[name] is None) or name in reset_to_default
     )
@@ -234,6 +327,15 @@ def _apply_replace_keep(instance: Any, payload: dict[str, Any], reset_to_default
             f"{', '.join(whole_null)} is tracked per key and cannot be sent as null; send null per key instead "
             "(req-grift-partial-update rule 10).",
         )
+
+
+def _apply_owned_replace(instance: Any, payload: dict[str, Any], reset_to_default: frozenset[str]) -> None:
+    """A ``nodes``/``edges`` keep-absent replace: a tracked field is the writer's whole view of its own keys."""
+    from tap_grid.caller_context import get_caller_context
+    from tap_grid.flip_keys import identities, key_entries, owned_view, tracked_fields
+
+    tracked = tracked_fields(type(instance))
+    _refuse_whole_null(tracked, payload, reset_to_default)
     writer: Any = None
     batch_id: str | None = None
     if tracked & set(payload):
@@ -925,6 +1027,20 @@ def _execute_write_pipeline(
                     )
                 ],
             )
+        # A GRIFT `updates` record is a keep-absent replace; `remove` comes only with one
+        # (req-grift-partial-update rules 2 and 9). Refused elsewhere rather than ignored.
+        if (op.partial and op.absent != "keep") or (op.remove and not op.partial):
+            return WriteResult(
+                success=False,
+                batch_id=batch_id,
+                operation=op.verb,
+                errors=[
+                    ServiceError(
+                        code="partial_not_allowed",
+                        message=f"{op.verb}: partial needs absent='keep', and remove needs partial.",
+                    )
+                ],
+            )
 
         # OCC pre-check: reject `entity_expected_version` on create verbs.
         # No prior version exists to expect, so this is always a caller mistake.
@@ -947,6 +1063,9 @@ def _execute_write_pipeline(
         model_cls: type
         instance: Any
         reset_to_default: frozenset[str] = frozenset()
+        # The fields an `updates` record releases whole: reset, and left with no FLIP entry (rule 9).
+        released: frozenset[str] = frozenset()
+        removed_fields = frozenset(path[0] for path in (op.remove or []) if len(path) <= 2)
         from_entity: Entity | None = None
         to_entity: Entity | None = None
         target_uuid = _coerce_uuid(op.target)
@@ -1144,6 +1263,19 @@ def _execute_write_pipeline(
         if not is_delete:
             verb_key = _verb_to_schema_key(op.verb)
             schema = model_cls.SERVICE_CRUD_SCHEMA.get(verb_key, {})
+            if op.partial:
+                # An `updates` record need not carry the required fields, and may not null one
+                # (req-grift-partial-update rules 1 and 3).
+                nulled = sorted(
+                    name for name in schema.get("required", ()) if name in payload and payload[name] is None
+                )
+                if nulled:
+                    raise CodedServiceValidationError(
+                        "required_field_null_refused",
+                        f"{', '.join(nulled)} is required and cannot be sent as null in updates "
+                        "(req-grift-partial-update rule 3).",
+                    )
+                schema = {key: value for key, value in schema.items() if key != "required"}
             # Drop an explicit null only where the field does not permit null; preserve it
             # where the schema allows null so it clears the field and earns FLIP
             # (req-grid-service-write-observation-1/2).
@@ -1165,7 +1297,11 @@ def _execute_write_pipeline(
 
         # The stored state an update-shaped write is compared against, taken before the payload
         # is applied (req-grid-flip-change rule 1).
-        before = None if is_create or is_delete else snapshot(instance, frozenset(payload) | reset_to_default)
+        before = (
+            None
+            if is_create or is_delete
+            else snapshot(instance, frozenset(payload) | reset_to_default | removed_fields)
+        )
 
         # Apply field changes to the instance.
         if op.verb in ("create_node",):
@@ -1178,7 +1314,9 @@ def _execute_write_pipeline(
             _apply_patch(instance, payload)
         elif op.verb in ("replace_node", "replace_edge"):
             if op.absent == "keep":
-                _apply_replace_keep(instance, payload, reset_to_default)
+                released = _apply_replace_keep(
+                    instance, payload, reset_to_default, partial=op.partial, remove=op.remove
+                )
             else:
                 _apply_replace(instance, payload, model_cls)
 
@@ -1221,6 +1359,10 @@ def _execute_write_pipeline(
         # read this one result (req-grid-history-reobservation rule 5).
         classification: WriteClassification | None = None
         if before is not None:
+            carried = _carried_keys(instance, payload) if op.verb in ("replace_node", "replace_edge") else None
+            # An `updates` record's dimension removals are judged once, against the stored map,
+            # before any pass computes the map they leave (req-grift-partial-update rule 9).
+            refuse_dimension_removals(op.spine_intent)
             if isinstance(instance, Edge):
                 # Edge.save validates the properties against the edge type's schema; an unchanged
                 # edge skips the save, so the check runs here for every update-shaped write.
@@ -1242,8 +1384,10 @@ def _execute_write_pipeline(
                     and unasserted_dimensions(instance.flip_map, op.spine_intent.get("envelope_dims"))
                 ),
                 # Under keep-absent only the keys sent are this writer's to assert (review round 3).
-                sent_keys=_carried_keys(instance, payload) if op.absent == "keep" else None,
+                sent_keys=carried,
             )
+            if released:
+                classification = _release_entries(instance, classification, released)
 
         # Steps 10 & 11: Persistence and provenance recording.
         # For deletes: record provenance BEFORE tombstoning so the entity row
@@ -1548,7 +1692,9 @@ def _execute_write_pipeline(
                         _spine_just_created=spine_just_created,
                         flip_changed_fields=_flip_stamped(payload, classification),
                         _flip_before=before.values if before is not None else None,
-                        _flip_carried=_carried_keys(instance, payload) if op.absent == "keep" else None,
+                        _flip_carried=(
+                            _carried_keys(instance, payload) if op.verb in ("replace_node", "replace_edge") else None
+                        ),
                         _collected=collected.as_columns(),
                         _spine_intent=op.spine_intent,
                     )
