@@ -105,7 +105,8 @@ def refuse_foreign_join(batch_id: str) -> None:
     mismatched = sorted(
         key
         for key, value in opened.items()
-        if not rows.annotate(_provenance=KeyTransform(key, "metadata")).filter(_provenance=value).exists()
+        # django-stubs 6.1.4 resolves a filter keyword against the model's fields only, not an annotation.
+        if not rows.annotate(_provenance=KeyTransform(key, "metadata")).filter(_provenance=value).exists()  # type: ignore[misc]
     )
     if mismatched:
         raise ForeignBatchJoinError(

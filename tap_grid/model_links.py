@@ -30,4 +30,9 @@ LINKS: dict[str, TypeLinks] = {
     # batch 3: the core-set `write_identity` column (req-grift-yield rule 1). No document carries a
     # value for it, so a version-2 record is already a version-3 record.
     "batch": TypeLinks({3: Step(_unchanged)}, oldest=2),
+    # dimension 2: the database keeps one live node per name (req-grid-dimension-reference-10). The
+    # constraint changes nothing a record asserts, so a version-1 record is already a version-2
+    # record. A document that declares a name a live node already carries was refused at version 1
+    # too, by the model's own check (`DuplicateDimensionName`).
+    "dimension": TypeLinks({2: Step(_unchanged)}),
 }

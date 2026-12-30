@@ -172,7 +172,7 @@ These invariants are surfaced as `ValidationError`s on save with codes `default_
 Existing v0 projections (genericom EC2 internal, LOTR saga) are migrated in a single pass when the v1 implementation ships:
 
 1. Author Elevation entities for each inline elevation, populated from the v0 `elevations[]` payload.
-2. Author Layout entities for each inline tap-layout, populated with `js_file` from the v0 `tap_layouts[]` entry. Add `arrangements` if the layout's positioning would benefit (genericom EC2 internal does; see [spec-viz-arrangement.md](spec-viz-arrangement.md)).
+2. Author Layout entities for each inline tap-layout, populated with `js_file` from the v0 `tap_layouts[]` entry. Add `arrangements` if the layout's positioning would benefit (genericom EC2 internal does; see [spec-viz-arrangement.md](spec-viz-arrangement.md)). A `js_file` value must be in the one accepted form (`req-viz-layout-dual-mode-5` in [spec-viz-layouts.md](spec-viz-layouts.md)); nothing converts a value in another form.
 3. Replace the projection's `definition.elevations` with the array of Elevation entity_ids and `definition.default_elevation_id` with the single UUID.
 4. Update `tap-plugin.toml` to register the new arrangement / elevation / layout grift bundles.
 5. Run `import_plugin_grift --force-batches` to reseat the projection definition.

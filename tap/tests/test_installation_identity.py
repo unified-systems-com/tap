@@ -40,7 +40,7 @@ def _entry(kind: str = ii.SECRET_KEY_KIND) -> dict[str, Any]:
 
 
 def _record(identity: Any = None, *, secrets: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    record: dict[str, Any] = {"version": 1}
+    record: dict[str, Any] = {"version": 1, "install": {"offline": False}}
     if identity is not None:
         record["identity"] = identity
     if secrets is not None:

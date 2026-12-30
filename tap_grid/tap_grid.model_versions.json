@@ -496,6 +496,102 @@
         },
         "fingerprint": "3d4c72936918cf8aa934b242c1e44245d5df4a50c62b7f19eae2e041f8fc4f2a",
         "version": 1
+      },
+      {
+        "definition": {
+          "constraints": [
+            {
+              "args": [],
+              "class": "django.db.models.UniqueConstraint",
+              "kwargs": {
+                "condition": {
+                  "children": [
+                    [
+                      "spine_deleted_at__isnull",
+                      true
+                    ]
+                  ],
+                  "negated": false,
+                  "q": "AND"
+                },
+                "fields": [
+                  "name"
+                ],
+                "name": "tap_dimension_live_name_unique"
+              }
+            }
+          ],
+          "edge_rules": {
+            "inbound": null,
+            "outbound": null
+          },
+          "event_time": {
+            "shape": "none"
+          },
+          "fields": {
+            "description": {
+              "null": false,
+              "type": "TextField"
+            },
+            "empty_is_meaningful": {
+              "null": false,
+              "type": "BooleanField"
+            },
+            "id": {
+              "null": false,
+              "primary_key": true,
+              "type": "BigAutoField"
+            },
+            "name": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "usable_in_keys": {
+              "null": false,
+              "type": "BooleanField"
+            },
+            "values": {
+              "null": true,
+              "type": "JSONField"
+            }
+          },
+          "key": "keyless",
+          "service_schema": {
+            "create_required": [
+              "name"
+            ],
+            "fields": {
+              "description": {
+                "type": "string"
+              },
+              "empty_is_meaningful": {
+                "type": "boolean"
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "usable_in_keys": {
+                "type": "boolean"
+              },
+              "values": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "uniqueItems": true
+              }
+            },
+            "validation": {}
+          }
+        },
+        "fingerprint": "e6f416229cbabb9889a85e2907758eb215aca2ef5e1b3aee8c235aa8fb0df8b0",
+        "version": 2
       }
     ],
     "keystone": [

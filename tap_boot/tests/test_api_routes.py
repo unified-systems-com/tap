@@ -121,7 +121,7 @@ def test_the_schema_carries_the_section_and_refuses_what_it_does_not_name(
     monkeypatch.setattr("tap_boot.profile.boot_dir", lambda: tmp_path)
 
     def write(name: str, api: Any) -> None:
-        doc = {"version": 1, "identity": _DEV_IDENTITY, "api": api, "population": {"steps": []}}
+        doc = {"version": 1, "identity": _DEV_IDENTITY, "install": {"offline": False}, "api": api, "population": {"steps": []}}
         (tmp_path / f"{name}.boot.json").write_text(json.dumps(doc))
 
     write("good", {"routes": ["mcp"]})

@@ -559,12 +559,16 @@ def types_carried(document: Any) -> set[str]:
         if not isinstance(batch, dict):
             continue
         carried.add("batch")
-        for node in _listed(batch.get("nodes")):
-            entity = node.get("entity") if isinstance(node, dict) else None
-            if isinstance(entity, dict) and isinstance(entity.get("entity_type"), str):
-                carried.add(entity["entity_type"])
-        for edge in _listed(batch.get("edges")):
-            carried |= _edge_record_types(edge)
+        # A write section's records are carried like `nodes` and `edges` (req-grift-write-sections rule 7).
+        updates = batch.get("updates")
+        sections = [batch, updates] if isinstance(updates, dict) else [batch]
+        for section in sections:
+            for node in _listed(section.get("nodes")):
+                entity = node.get("entity") if isinstance(node, dict) else None
+                if isinstance(entity, dict) and isinstance(entity.get("entity_type"), str):
+                    carried.add(entity["entity_type"])
+            for edge in _listed(section.get("edges")):
+                carried |= _edge_record_types(edge)
         deletes = batch.get("deletes")
         for target in _listed(deletes.get("edges")) if isinstance(deletes, dict) else []:
             # An edge named by identity (no id) is found through its type's key.

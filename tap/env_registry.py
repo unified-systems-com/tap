@@ -140,11 +140,14 @@ REGISTRY: Final[dict[str, VariableClass]] = {
     "TAP_SEARCH_READONLY_PASSWORD": MINTED,
     # --- runtime: never captured ------------------------------------------------------------------
     "DJANGO_SETTINGS_MODULE": RUNTIME,
-    # The backup tool's own inputs: an archive never holds the password that opens it.
+    # Where pre-boot hands what it resolved on to the boot (req-boot-offline-recorded); a per-run file.
+    "TAP_PREBOOT_RESOLVED_FILE": RUNTIME,
+    # The backup tool's own input. Its passphrase is never an environment variable (owner ruling Q414):
+    # it comes from a terminal prompt or standard input, so it is not registered here and a host that
+    # sets the old TAP_BACKUP_PASSWORD is refused by name.
     "TAP_BACKUP_DIR": RUNTIME,
-    "TAP_BACKUP_PASSWORD": RUNTIME,
-    # Set by scripts/tap-backup for the run it starts: the time it stopped the services (maintenance),
-    # and the facts only the host can read (the TAP commit, whether the tree is dirty, image digests).
+    # Set by scripts/tap-backup for the run it starts: the time it stopped the services, and the facts
+    # only the host can read (the TAP commit, whether the tree is dirty, the image ids).
     "TAP_BACKUP_HOST_COMMIT": RUNTIME,
     "TAP_BACKUP_HOST_DIRTY": RUNTIME,
     "TAP_BACKUP_IMAGE_DB": RUNTIME,

@@ -70,6 +70,7 @@ reachable before release.
 | req-tap-serving-static | [Static Assets Without Debug](#static-assets-without-debug) | Implemented | WhiteNoise over the finders in BOTH environments; nothing is collected |
 | req-tap-serving-static-plugins | [Plugin Assets Are Withdrawn From Collection](#plugin-assets-are-withdrawn-from-collection) | Retired | **Withdrawn, not resolved.** Its fork has no answer to get wrong once nothing is collected |
 | req-tap-serving-static-unhashed | [Static Filenames Are Not Hashed](#static-filenames-are-not-hashed) | Implemented | Inconsistent module versioning, and a runtime-resolved import no build step can follow |
+| req-tap-serving-csp | [A Content Security Policy On Every Page](#a-content-security-policy-on-every-page) | Implemented | Script runs only from our own files or with the response's nonce; set in Django because the nonce is per request |
 | req-tap-serving-debug-scope | [`DEBUG` Governs Error Presentation Only](#debug-governs-error-presentation-only) | Proposed | No behavior outside error rendering may branch on `DEBUG` |
 | req-tap-serving-error-pages | [Graceful Error Pages](#graceful-error-pages) | Backlog | No `404.html`/`500.html` exist today; `DEBUG=false` falls back to Django's bare unstyled response |
 | req-tap-serving-error-reference | [Error Reference For User Reports](#error-reference-for-user-reports) | Backlog | A `handler500` reference id routed through the existing `tap/flaws.py` signal, not a new one |
@@ -1120,6 +1121,93 @@ nothing is collected. The 660K measurement behind that is in
 
 - Coherent module versioning via import maps, including a strategy for the data-resolved layout URL.
   Until then static is served without long-lived cache headers, which is the deliberate trade.
+
+### A Content Security Policy On Every Page
+----
+RID: `req-tap-serving-csp`
+
+Status: `Implemented`
+
+Every response Django renders carries an enforced `Content-Security-Policy` header. A browser that
+honours it runs script only from TAP's own origin (`'self'`: any URL the instance itself serves, not
+only `/static/`), or from an inline script that carries the
+nonce made for that one response. The policy is not report-only, and it is the same in both serving
+profiles.
+
+The policy:
+
+```
+default-src 'self';
+script-src 'self' 'nonce-<per response>';
+style-src 'self' 'unsafe-inline';
+img-src 'self' data: blob:;
+font-src 'self';
+connect-src 'self';
+object-src 'none';
+base-uri 'self';
+frame-ancestors 'none'
+```
+
+- **`script-src`** has no `'unsafe-inline'`, no `'unsafe-eval'` and no other host. An inline event
+  handler, an `hx-on` attribute and a `javascript:` link are all inline script, and none of them runs.
+- **`style-src 'unsafe-inline'`** is kept. Core templates carry `style=""` attributes and htmx adds its
+  indicator style. Tightening styles is separate work.
+- **`img-src data: blob:`** is for inline icons and graph image export.
+- **`frame-ancestors 'none'`**: nothing frames TAP. Django's `XFrameOptionsMiddleware` already answers
+  `DENY`; this says the same in the newer header.
+- **Left out on purpose:** `form-action`, because a browser applies it to the redirect that follows a
+  form post, which would stop the sign-in hop to an identity provider; and any reporting endpoint.
+
+**Why Django sets it and not nginx.** The nonce is made per response and has to appear both in the
+header and in the page. nginx keeps the transport header it already owns (HSTS).
+
+**An inline script is allowed only on a full page.** A full page's template writes
+`<script nonce="{{ csp_nonce }}">`. A panel is different: htmx fetches it as its own response and puts
+it into a page that was already answered, and the browser checks a script against the policy of the
+page it runs in. A nonce in the panel's response is a different nonce, so the script would not run and
+nothing would say why. So a panel template holds no inline script. Its JavaScript lives in a static
+file and starts from the markup: a graph container carries `data-tap-graph="<panel id>"`, and
+`panel-graph.js` starts every such container once, on page load and when htmx adds one. htmx is not
+told to stamp the page's nonce on scripts it swaps in (`inlineScriptNonce`), because that would hand
+the nonce to any script in any fragment.
+
+**The same rule for a plugin.** A plugin's panel template holds no inline script, and a plugin's full
+page puts `nonce="{{ csp_nonce }}"` on one it needs.
+
+**The API description page.** `ninja` is an installed app so that `/api/docs` serves django-ninja's
+packaged Swagger UI from `/static/ninja/`, with no inline script. Without it django-ninja serves a page
+that loads Swagger UI from a public CDN, which the policy refuses and which loaded third-party script
+into a signed-in page.
+
+#### Implementation
+
+- `tap/settings.py`: `SECURE_CSP`, written with `django.utils.csp.CSP` constants;
+  `django.middleware.csp.ContentSecurityPolicyMiddleware` after WhiteNoise and before the session,
+  CSRF and login middleware; the `django.template.context_processors.csp` context processor; `ninja`
+  in `INSTALLED_APPS`.
+- The five full pages with an inline script carry the nonce: the two admin registry pages and the
+  device sign-in, passkey sign-in and enrolment pages.
+- `tap_viz/templates/tap_viz/panels/graph_panel.html` and `tap_viz/templates/tap_viz/graph_context.html`
+  hold no script; `tap_viz/static/tap_viz/js/panel-graph.js` (`startGraphsIn`) starts graphs.
+- The two "Back" links that were `javascript:` links are marked `data-tap-back` and served by
+  `tap_web/static/tap_web/js/back-link.js`.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-serving-csp-1 | The Policy | Implemented | `SECURE_CSP` holds exactly the nine directives above and no report-only policy is set. `script-src` holds `'self'` and the nonce and nothing else. | |
+| req-tap-serving-csp-2 | On Every Page Response | Implemented | The CSP middleware is configured once, after WhiteNoise and before the session, CSRF and login middleware. A page request, a redirect included, answers with the enforced header. The policy reads no environment variable and does not branch on `DEBUG`. | Static files are answered by WhiteNoise without it |
+| req-tap-serving-csp-3 | Per-Response Nonce | Implemented | `{{ csp_nonce }}` in a template is the nonce in that response's header. Two responses get different nonces. A response whose template used no nonce has `script-src 'self'` alone. Each of the five full pages with an inline script carries the nonce on it. | |
+| req-tap-serving-csp-4 | No Inline Script Elsewhere | Implemented | No other core template holds an executable inline script, an inline event handler, an `hx-on` attribute or a `javascript:` link. Graphs start from `data-tap-graph`, once per container, on page load and on htmx load. `inlineScriptNonce` is set nowhere. | A scan, so a new inline script fails the test |
+| req-tap-serving-csp-5 | API Description Page From Our Own Files | Implemented | `ninja` is an installed app, and its packaged docs template names no outside host and holds no inline script. | |
+| req-tap-serving-csp-6 | No Violations In A Browser | Implemented | In a real browser, the login, passkey login and enrollment pages, a page with a graph panel loaded by htmx, a page with a table panel, the viewer, the editor, the admin registry pages and `/api/docs` load with no script the policy blocked, and the graph draws. The device login page is not part of this row: it is served only where a provider declares device flow, and criterion 3 holds its nonce. | Run by hand with the `drive-browser` skill; the vendored libraries are not in git, so only a browser run shows whether one needs `eval` |
+
+#### Future
+
+- A `form-action` directive that names the configured identity providers' hosts.
+- `style-src` without `'unsafe-inline'`.
+
 
 ### `DEBUG` Governs Error Presentation Only
 ----

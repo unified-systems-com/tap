@@ -26,6 +26,7 @@ from typing import Any
 
 import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
+from django.utils.csp import CSP
 
 # The settings-free serving-profile facts (worker count, dev-vs-prod column). Shared
 # with the gunicorn master, which loads docker/gunicorn.conf.py before Django exists —
@@ -363,6 +364,8 @@ TAP_SECRETS_ROOT = os.environ.get("TAP_SECRETS_ROOT", "/run/tap-secrets")
 # boot aborts. A default path would make "not configured" and "configured but broken" look the
 # same. Every consumer reads this setting; nothing else reads the variable (guard-pinned by
 # plugin-data-root-resolution). The repository's compose files set it to the named volume's mount.
+# TAP-KNOWN-DUPE(plugin-data-root): the settings-free partner lookup is tap_plugins/data_root.py, for
+# callers that run without settings (python -m tap.backup). Editing this line means putting eyes on it.
 TAP_PLUGIN_DATA_ROOT = os.environ.get("TAP_PLUGIN_DATA_ROOT") or ""
 
 # File store root (specs/spec-tap-file-store.md, req-tap-files-root). NO default, for the same reason
@@ -409,6 +412,10 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "django.contrib.postgres",
+    # django-ninja as an installed app, for its packaged API docs page only (req-tap-serving-csp-5): with it
+    # installed, /api/docs serves Swagger UI from /static/ninja/ and carries no inline script. Without it,
+    # django-ninja falls back to a page that loads Swagger UI from a public CDN. No models, no migrations.
+    "ninja",
     # django.contrib.sites — required by django-allauth (SITE_ID below). One
     # Site row per install; allauth resolves provider apps + callback URLs
     # against it.
@@ -552,6 +559,10 @@ MIDDLEWARE = [
     # reaching authorization, rather than by an exempt-prefix list that has to stay
     # correct. Everything below this line is page-request machinery only.
     "whitenoise.middleware.WhiteNoiseMiddleware",
+    # The Content-Security-Policy header and the per-request nonce (req-tap-serving-csp). After WhiteNoise, so
+    # a static file is answered without it, and before every view and every middleware that can answer a
+    # page request, so their responses carry it too (a response's header is set on the way out).
+    "django.middleware.csp.ContentSecurityPolicyMiddleware",
     # The SAML routes' gate (spec-tap-auth-saml-v0): a request under /auth/saml/ off the canonical origin is
     # refused before allauth builds any URL from its Host; the ACS Response passes TAP's algorithm allow-list
     # before python3-saml; a metadata failure renders sign-in-unavailable. Inert on every other path.
@@ -620,12 +631,41 @@ TEMPLATES = [
                 "django.template.context_processors.request",
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
+                # {{ csp_nonce }}: the request's nonce, for a full page's inline script (req-tap-serving-csp-3).
+                "django.template.context_processors.csp",
                 "tap_web.context_processors.branding",
                 "tap_web.navigation.breadcrumb",
             ],
         },
     },
 ]
+
+# =============================================================================
+# Content Security Policy (req-tap-serving-csp)
+# =============================================================================
+# Enforced, not report-only, on every response Django renders. Set here and not at nginx because the
+# script nonce is made per request. The same value in both serving profiles: it is not derived from DEBUG.
+#
+#   script-src   our own files, and an inline script that carries this response's nonce. No 'unsafe-inline',
+#                no 'unsafe-eval', no other host.
+#   style-src    'unsafe-inline' is kept: core templates carry style="" attributes and htmx adds its
+#                indicator style. Tightening styles is separate work.
+#   img-src      data: and blob: for inline icons and graph image export.
+#   frame-ancestors 'none'  nothing frames TAP; XFrameOptionsMiddleware already says DENY.
+#
+# Left out on purpose: form-action (a browser applies it to the redirect after a form post, which would
+# stop the sign-in hop to an identity provider) and any reporting endpoint.
+SECURE_CSP = {
+    "default-src": [CSP.SELF],
+    "script-src": [CSP.SELF, CSP.NONCE],
+    "style-src": [CSP.SELF, CSP.UNSAFE_INLINE],
+    "img-src": [CSP.SELF, "data:", "blob:"],
+    "font-src": [CSP.SELF],
+    "connect-src": [CSP.SELF],
+    "object-src": [CSP.NONE],
+    "base-uri": [CSP.SELF],
+    "frame-ancestors": [CSP.NONE],
+}
 
 WSGI_APPLICATION = "tap.wsgi.application"
 

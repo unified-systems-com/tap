@@ -138,3 +138,13 @@ class TestBundleMatrix:
         ctx = CallerContext(user=_no_caps_user())
         for cap in ("grid.read", "grid.write", "grid.delete", "cares.run_collectors", "auth.manage_users"):
             assert policy.can(ctx, cap) is False
+
+
+def test_capability_denied_keeps_the_reason_keyword_and_carries_the_capability() -> None:
+    """The base class's ``reason=`` still works beside ``capability=`` (lost once, PR #2181 review round 5)."""
+    from tap_auth.errors import CapabilityDenied
+
+    plain = CapabilityDenied("no")
+    assert plain.reason == "capability_denied" and plain.capability is None
+    both = CapabilityDenied("no", reason="custom_reason", capability="grid.write")
+    assert both.reason == "custom_reason" and both.capability == "grid.write"
