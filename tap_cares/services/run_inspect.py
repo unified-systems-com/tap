@@ -7,9 +7,10 @@ only (owner ruling 2026-12-01, Q119d):
   run's lifecycle status, conclusion and conclusion reason beside it, and the configuration
   revision the run pinned, as its job holds it. Nothing is derived from it; the report was
   sanitized at seal, so it is returned as stored;
-- **the nodes the run minted**: every node of a type that keys on `run_id`
-  (req-tap-cares-run-id-1) whose `run_id` is the run's id, read through Gryphon on the read-only
-  role, the same read path `grid.query` uses. Nothing is inferred from timestamps.
+- **the nodes the run minted**: every node of a type that inherits `RunMinted`
+  (req-tap-cares-run-id-8) whose `tap_run_id` is the run's id, read through Gryphon on the
+  read-only role, the same read path `grid.query` uses. Nothing is inferred from timestamps, and
+  a plugin's own `run_id`, of whatever type, is never compared with a run's id.
 
 It does **not** say which persistent entities a run created, re-observed or retired: that history
 is not stored per run (`last_observed_batch_id` moves on every later observation), so there is
@@ -30,8 +31,6 @@ from tap_auth.capabilities import READ_CAPABILITY
 from tap_auth.enforcement import requires_capability
 from tap_grid.caller_context import CallerContext
 from tap_grid.exceptions import ServiceNotFoundError
-
-RUN_ID_FIELD = "run_id"
 
 
 @dataclass(frozen=True)
@@ -61,19 +60,15 @@ class RunInspection:
 
 
 def _run_minted_types() -> list[str]:
-    """The node types a run mints: those that declare `run_id` in their `NATURAL_KEY` (-run-id-1).
+    """The node types a run mints: the registered types that inherit `RunMinted` (req-tap-cares-run-id-8).
 
-    Read from the model registry (declarations, not rows), sorted by slug.
+    Read from the model registry (declarations, not rows), sorted by slug. Never decided by a
+    field's name: a type with its own `run_id`, in its key or not, is not one (Issue# 2043 - tap).
     """
+    from tap_cares.runs import is_run_minted
     from tap_grid.registry import get_model_class, list_entity_types
 
-    found = []
-    for slug in list_entity_types():
-        model = get_model_class(slug)
-        key = getattr(model, "NATURAL_KEY", ())
-        if isinstance(key, (tuple, list)) and RUN_ID_FIELD in key:  # a keyless type declares no fields
-            found.append(slug)
-    return sorted(found)
+    return sorted(slug for slug in list_entity_types() if is_run_minted(get_model_class(slug)))
 
 
 def _run_types() -> list[type[Any]]:
@@ -153,11 +148,12 @@ def _select_by_configuration(configuration_id: uuid.UUID, count: int) -> list[An
 
 
 def _minted(run_ids: list[uuid.UUID], layer: str) -> dict[uuid.UUID, list[dict[str, Any]]]:
-    """Every node whose `run_id` is one of `run_ids`, per run, read through Gryphon.
+    """Every `RunMinted` node whose `tap_run_id` is one of `run_ids`, per run, read through Gryphon.
 
     One query per run and minted type, so a node is attributed by the query that found it and
     every return layer works (the lite layer carries no data lane to group by).
     """
+    from tap_cares.runs import TAP_RUN_ID
     from tap_grid.gryphon.executor import execute_gryphon_raw
 
     types = _run_minted_types()
@@ -165,7 +161,7 @@ def _minted(run_ids: list[uuid.UUID], layer: str) -> dict[uuid.UUID, list[dict[s
     for run_id in run_ids:
         nodes: list[dict[str, Any]] = []
         for slug in types:
-            query = f"MATCH (n:{slug}) WHERE n.data.{RUN_ID_FIELD} = $run_id RETURN n"
+            query = f"MATCH (n:{slug}) WHERE n.data.{TAP_RUN_ID} = $run_id RETURN n"
             envelope = execute_gryphon_raw(query, {"run_id": str(run_id)}, layer=layer)  # type: ignore[arg-type]
             nodes.extend(sorted(envelope.get("nodes") or [], key=lambda n: str(n.get("entity_id", ""))))
         by_run[run_id] = nodes
@@ -184,7 +180,7 @@ def inspect_runs(
 ) -> list[RunInspection]:
     """The selected runs' stored reports, pinned revisions and the nodes each minted (req-tap-ai-run-inspect).
 
-    TAP-IMPLEMENTS: req-tap-ai-run-inspect@24be88302665/16b767fb5709 (derivation) —
+    TAP-IMPLEMENTS: req-tap-ai-run-inspect@a02ef6af1af8/16b767fb5709 (derivation) —
         the one gated read: selection by run, job or configuration, the report as stored, minted nodes by run_id.
 
     Exactly one selector:

@@ -1,6 +1,6 @@
 """Plugin validation service.
 
-TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/393d73f48431 (derivation) — the
+TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/394f82900a8b (derivation) — the
     validation capability's own package subtree, as the requirement locates it.
 
 Implements req-tap-plugin-validate-* from spec-tap-plugin-validation.md.
@@ -1569,7 +1569,7 @@ def _check_requires_tap(manifest: Any, result: ValidationResult, *, core_version
 def _run_loads_checks(manifest: Any, result: ValidationResult, *, package_root: Path | None = None) -> None:
     """Run loads-level checks: class-path validation via Django imports.
 
-    TAP-IMPLEMENTS: req-tap-plugin-validate-loads@536872f47b7b/b2c76db61f03 (derivation) — the
+    TAP-IMPLEMENTS: req-tap-plugin-validate-loads@536872f47b7b/c57070321b39 (derivation) — the
         loads level's import-and-contract checks.
     """
     _check_model_classes(manifest, result)
@@ -1581,6 +1581,7 @@ def _run_loads_checks(manifest: Any, result: ValidationResult, *, package_root: 
     _check_history_opt_outs(manifest, result)
     _check_history_fields(manifest, result)
     _check_reserved_prefix(manifest, result)
+    _check_run_minted(manifest, result)
     _check_event_time_declarations(manifest, result)
     _check_collector_versions(manifest, result, package_root=package_root)
     _check_edge_event_time(manifest, result)
@@ -1865,6 +1866,35 @@ def _check_reserved_prefix(manifest: Any, result: ValidationResult) -> None:
     if not found:
         check.info("No type carries a tap_ field that core does not supply")
     check.details = {"problems": [str(p) for p in found]}
+    result.checks.append(check)
+
+
+def _check_run_minted(manifest: Any, result: ValidationResult) -> None:
+    """Every `RunMinted` type of the plugin keys on the stamp and keeps the mixin's field (req-tap-cares-run-id-5).
+
+    A failure: boot refuses the same model (``tap_cares.E003``). It calls the one checker boot
+    calls (``tap_cares.runs.run_minted_problems``) on the plugin's own classes; a class that does
+    not import is ``model-classes``' failure, not this check's. A plugin with no such type gets
+    no check row.
+    """
+    if not manifest.models:
+        return
+
+    from django.utils.module_loading import import_string
+
+    from tap_cares.runs import is_run_minted, run_minted_problems
+
+    classes = [cls for entry in manifest.models if (cls := _import_or_none(import_string, entry.class_path)) is not None]
+    minted = [cls for cls in classes if is_run_minted(cls)]
+    if not minted:
+        return
+    check = CheckResult(id="run-minted", name="Every run-minted type keys on tap_run_id")
+    found = [problem for cls in minted for problem in run_minted_problems(cls)]
+    for problem in found:
+        check.fail(problem)
+    if not found:
+        check.info(f"{len(minted)} run-minted type(s) list tap_run_id in NATURAL_KEY and keep the mixin's field")
+    check.details = {"problems": found, "run_minted": sorted(f"{c.__module__}.{c.__qualname__}" for c in minted)}
     result.checks.append(check)
 
 
@@ -2159,7 +2189,7 @@ def _check_search_callables(manifest: Any, result: ValidationResult) -> None:
 def _run_runs_checks(manifest: Any, result: ValidationResult) -> None:
     """Run runs-level checks inside a transaction that is always rolled back.
 
-    TAP-IMPLEMENTS: req-tap-plugin-validate-runs@dcd316ca9338/cdbd7c7b0337 (derivation) — the
+    TAP-IMPLEMENTS: req-tap-plugin-validate-runs@9e8ab4f43fb9/cdbd7c7b0337 (derivation) — the
         runs level's service-layer exercise.
     """
     from django.db import transaction
@@ -2216,7 +2246,7 @@ def _synthetic_value(schema: dict[str, Any]) -> Any:
         if enum:
             return enum[0]
         if schema.get("format") == "uuid":
-            # A field declared a UUID takes only one: a run-minted type's required `run_id`, for one.
+            # A field declared a UUID takes only one: a run-minted type's required `tap_run_id`, for one.
             import uuid
 
             return str(uuid.uuid4())

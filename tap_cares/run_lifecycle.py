@@ -963,7 +963,7 @@ def open_run(run_type: type[Any], *, owner_job_id: Any, **fields: Any) -> RunHan
     as a context manager (step 5); without `with`, the run is closed by another process through
     `attach_run`, as an owner job opened at kickoff is closed by its task.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-helper@edf789d8f07d/898dcd74ba9a (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@ab18c1510d4b/898dcd74ba9a (derivation) —
         the one opener of every run, owner jobs included: registration, the open-time mop-up and
         overlap lock, the owner check, the UUIDv7 mint and the open write.
     """
@@ -1133,7 +1133,7 @@ class RunHandle:
     `failed` / `cancelled` for any other `BaseException`, or what `fail` set. The exception
     propagates unchanged after the close. Nothing is retried; a retry is a new run.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-helper@edf789d8f07d/753715c4afe0 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@ab18c1510d4b/20bf32bdda23 (enforcement) —
         the run's stamp, its row lock inside each result batch's transaction, and the one
         conditional close a run's own code writes, with the ending classified on the way out.
     """
@@ -1285,9 +1285,10 @@ class RunHandle:
     ) -> Any:
         """Import a GRIFT document as this run's results (req-tap-cares-run-helper, step 4).
 
-        Every node of a type that declares `run_id` gets this run's id; a node of such a type that
-        names another run's id refuses the whole document before anything is written
-        (`ForeignRunIdRefused`). In one transaction the run row is locked, the document is refused
+        Every node of a `RunMinted` type that leaves `tap_run_id` empty gets this run's id; one that
+        names anything else refuses the whole document before anything is written (`stamp_run_minted`;
+        raised as `ForeignRunIdRefused` under `on_rejection="abort"`, carried by the result as
+        `run_stamp_refused` issues under `"return"`). In one transaction the run row is locked, the document is refused
         whole (`RunNotRunning`) unless the run is still `running`, the import runs, and
         `results_written` rises by the rows each landed batch wrote (nodes and edges created,
         changed or removed, `count_rows_written`), inside that batch's transaction. The mop-up's abandon takes the
@@ -1296,10 +1297,10 @@ class RunHandle:
         `GriftRejectedError` after what landed is committed and counted.
         """
         from tap_cares.exceptions import GriftRejectedError
-        from tap_cares.runs import RunNotRunning
+        from tap_cares.runs import RUN_STAMP_REFUSED, TAP_RUN_ID, ForeignRunIdRefused, RunNotRunning
         from tap_grid.grift import grift_import
 
-        stamped = self._stamp(document)
+        stamped = _own_copy(document)
         with transaction.atomic():
             row = self.run_type.objects.select_for_update().filter(entity_id=self.run_id).first()
             if row is None or row.status != RunStatus.RUNNING.value:
@@ -1311,6 +1312,12 @@ class RunHandle:
                 stamped,
                 dangling_edge_mode=dangling_edge_mode,  # type: ignore[arg-type]
                 on_landing=self.count_landing,
+                after_upgrade=self.stamp,
+            )
+        if on_rejection == "abort" and any(issue.code == RUN_STAMP_REFUSED for issue in result.errors):
+            raise ForeignRunIdRefused(
+                f"run {self.run_id} refused a document naming a {TAP_RUN_ID} that is not its own; nothing was "
+                f"written: {'; '.join(issue.message for issue in result.errors[:5])}"
             )
         if result.errors and on_rejection == "abort":
             raise GriftRejectedError(
@@ -1327,44 +1334,9 @@ class RunHandle:
         """
         count_rows_written(self.run_type, self.run_id, rows)
 
-    def _stamp(self, document: dict[str, Any] | str | bytes) -> Any:
-        """A copy of `document` with `run_id` on every run-minted node."""
-        import copy
-        import json
-
-        from tap_cares.runs import ForeignRunIdRefused
-
-        if isinstance(document, (str, bytes)):
-            try:
-                document = json.loads(document)
-            except ValueError:
-                return document  # not a document: the importer rejects it as it would
-        if not isinstance(document, dict):
-            return document
-        stamped = copy.deepcopy(document)
-        foreign: list[str] = []
-        mine = str(self.run_id)
-        for batch in stamped.get("batches") or []:
-            if not isinstance(batch, dict):
-                continue
-            for node in batch.get("nodes") or []:
-                entity = node.get("entity") if isinstance(node, dict) else None
-                body = node.get("node") if isinstance(node, dict) else None
-                if not isinstance(entity, dict) or not isinstance(body, dict):
-                    continue
-                entity_type = str(entity.get("entity_type", ""))
-                if not _mints(entity_type):
-                    continue  # a persistent node is written unchanged (req-tap-cares-run-id-3)
-                named = body.get("run_id")
-                if named in (None, ""):
-                    body["run_id"] = mine
-                elif str(named) != mine:
-                    foreign.append(f"{entity_type} {entity.get('entity_id', '?')} names run_id {named}")
-        if foreign:
-            raise ForeignRunIdRefused(
-                f"run {mine} refused a document naming another run's id; nothing was written: {'; '.join(foreign[:5])}"
-            )
-        return stamped
+    def stamp(self, document: dict[str, Any]) -> list[Any]:
+        """`grift_import`'s `after_upgrade` for this run: fill and check `tap_run_id` (see `stamp_run_minted`)."""
+        return stamp_run_minted(document, self.run_id)
 
     # -- the close -------------------------------------------------------------
 
@@ -1433,21 +1405,110 @@ class RunHandle:
         )
 
 
-def _mints(entity_type: str) -> bool:
-    """Whether `entity_type` is run-minted: its model declares a `run_id` field (req-tap-cares-run-id)."""
-    from django.core.exceptions import FieldDoesNotExist
+def _own_copy(document: Any) -> Any:
+    """A parsed copy of `document` the import may fill in place; anything that is no document, unchanged."""
+    import copy
+    import json
 
-    from tap_grid.registry import get_model_class
+    if isinstance(document, (str, bytes)):
+        try:
+            return json.loads(document)
+        except ValueError:
+            return document  # not a document: the importer rejects it as it would
+    return copy.deepcopy(document) if isinstance(document, dict) else document
 
-    try:
-        model = cast("Any", get_model_class(entity_type))
-    except KeyError:
-        return False  # an unknown type: the importer refuses it
-    try:
-        model._meta.get_field("run_id")
-    except FieldDoesNotExist:
-        return False
-    return True
+
+#: The batch sections whose node records a run stamps. `nodes` is a list; the others are the write
+#: sections of `req-grift-write-sections`, each an object holding a `nodes` list. A record in `updates`
+#: names fields of a row that already exists, so an empty stamp there is left empty; everywhere else it
+#: is filled. Sections the importer does not read yet (`inserts`, `replaces`) are walked all the same,
+#: so the day it reads them they are stamped.
+_STAMPED_SECTIONS = ("nodes", "inserts", "updates", "replaces")
+
+
+def _section_nodes(value: Any, section: str) -> list[Any]:
+    """The node records of a batch's `nodes` list or of one of its write sections; [] for any other shape."""
+    if section != "nodes":
+        value = value.get("nodes") if isinstance(value, dict) else None
+    return value if isinstance(value, list) else []
+
+
+def stamp_run_minted(document: dict[str, Any], run_id: uuid.UUID | str) -> list[Any]:
+    """Fill `tap_run_id` on every `RunMinted` node of `document`, in place; the refusals, as GRIFT issues.
+
+    The one stamp of every path that imports a run's results (a run handle's `submit_grift`, and
+    through it an action's and a receiver's; a collector context's `submit_grift` and
+    `submit_grift_batches`). It is passed to `grift_import` as `after_upgrade`, so it runs on
+    records already at the installed version and before validation and identity resolution
+    (req-tap-cares-run-id-12): the natural key a node is then found by holds the stamp.
+
+    A node whose type inherits `RunMinted` and whose `tap_run_id` is empty (the key omitted, or an
+    explicit null) is filled with `run_id`. One that names `""`, any other value that is not a
+    UUID, or a UUID other than `run_id` is refused, and one refusal refuses the whole document
+    with nothing written (req-tap-cares-run-id-7, -13). UUIDs are compared as UUIDs, so an
+    equivalent spelling of the run's id passes. A node of any other type is not read at all,
+    whatever fields it has (req-tap-cares-run-id-3, -6).
+
+    Every write section is walked (`_STAMPED_SECTIONS`); an empty stamp on an `updates` record is
+    left empty, since the record names fields of a row that already exists. A document that is
+    not shaped like one is not read: the importer's preflight refuses it with its own issue.
+
+    TAP-IMPLEMENTS: req-tap-cares-run-id@44699d9be8c3/06df4474b9a4 (derivation) — the stamp and its refusal, decided by the
+        marker and over the whole document, on the upgraded payload.
+    """
+    from tap_cares.runs import RUN_STAMP_REFUSED, TAP_RUN_ID, mints
+    from tap_grid.grift import GriftIssue
+
+    mine = uuid.UUID(str(run_id))
+    refused: list[Any] = []
+    minted: dict[str, bool] = {}
+    batches = document.get("batches")
+    # A document of any other shape is left for the importer's preflight to refuse, as it would.
+    for b, batch in enumerate(batches if isinstance(batches, list) else []):
+        if not isinstance(batch, dict):
+            continue
+        batch_entity = batch.get("batch_entity")
+        batch_id = batch_entity.get("entity_id") if isinstance(batch_entity, dict) else None
+        for section in _STAMPED_SECTIONS:
+            for n, node in enumerate(_section_nodes(batch.get(section), section)):
+                entity = node.get("entity") if isinstance(node, dict) else None
+                body = node.get("node") if isinstance(node, dict) else None
+                if not isinstance(entity, dict) or not isinstance(body, dict):
+                    continue
+                entity_type = str(entity.get("entity_type", ""))
+                if entity_type not in minted:
+                    minted[entity_type] = mints(entity_type)
+                if not minted[entity_type]:
+                    continue  # any other type is written unchanged (req-tap-cares-run-id-3)
+                named = body.get(TAP_RUN_ID)
+                if named is None:
+                    if section != "updates":
+                        body[TAP_RUN_ID] = str(mine)
+                    continue
+                try:
+                    same = isinstance(named, (str, uuid.UUID)) and uuid.UUID(str(named)) == mine
+                except ValueError:
+                    same = False
+                if same:
+                    continue
+                entity_id = entity.get("entity_id")
+                refused.append(
+                    GriftIssue(
+                        code=RUN_STAMP_REFUSED,
+                        message=(
+                            f"{entity_type} names {TAP_RUN_ID} {named!r}, which is not the submitting run's id "
+                            f"{mine}; the whole document was refused and nothing of it was written "
+                            "(req-tap-cares-run-id)"
+                        ),
+                        phase="preflight",
+                        path=f"$.batches[{b}].{section if section == 'nodes' else section + '.nodes'}[{n}].node.{TAP_RUN_ID}",
+                        entity_id=str(entity_id) if entity_id is not None else None,
+                        batch_entity_id=str(batch_id) if batch_id is not None else None,
+                        entity_type=entity_type,
+                        operation=None,
+                    )
+                )
+    return refused
 
 
 def rows_written(result: Any) -> int:
@@ -1468,7 +1529,7 @@ def count_rows_written(run_type: type[Any], run_id: uuid.UUID | str, rows: int) 
     the service layer like every other run-row write (`_write_run`); under that lock the read and the
     increment are one atomic step. A run already closed still has the batch counted: the rows landed.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-results-written@a96473af9c86/d0b82686bdd4 (derivation) — the one
+    TAP-IMPLEMENTS: req-tap-cares-run-results-written@dacedc2747ee/d0b82686bdd4 (derivation) — the one
         writer of results_written: every import path's on_landing counter lands here, inside the batch.
     """
     if isinstance(rows, bool) or not isinstance(rows, int) or rows < 0:

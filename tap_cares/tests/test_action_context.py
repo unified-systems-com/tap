@@ -26,7 +26,7 @@ from tap_cares import run_lifecycle
 from tap_cares.action_run import ActionFailed, run_action_job
 from tap_cares.exceptions import EffectInsideTransaction, GriftRejectedError
 from tap_cares.models import ActionJob
-from tap_cares.runs import ForeignRunIdRefused, RunNotRunning
+from tap_cares.runs import RunNotRunning
 from tap_cares.tests import action_kit as kit
 from tap_cares.tests.fakes import codes
 from tap_grid.caller_context import get_caller_context
@@ -697,7 +697,7 @@ class TestWrites:
         kit.BODIES["conf"] = body
         job = world.run(world.configure("conf"))
         assert (job.status, job.conclusion) == ("complete", "complete"), job.failure
-        assert set(result.objects.values_list("run_id", flat=True)) == {job.entity_id}
+        assert set(result.objects.values_list("tap_run_id", flat=True)) == {job.entity_id}
         assert result.objects.count() == 3 and note.objects.count() == 1 and job.effects_recorded == 2
         # Every row the batches created, minted or persistent (owner ruling 2026-12-05, Q78a).
         assert job.results_written == 4
@@ -788,7 +788,7 @@ class TestWrites:
         kit.BODIES["conf"] = body
         job = world.run(world.configure("conf"))
         assert (job.status, job.results_written) == ("failed", 0)
-        assert ForeignRunIdRefused.__name__ in job.failure or "another run's id" in job.failure
+        assert "run_stamp_refused" in job.failure and "not the submitting run's id" in job.failure
         assert not result.objects.exists() and not note.objects.exists()
 
     @pytest.mark.spec("req-tap-cares-action-writes-2")
@@ -810,7 +810,7 @@ class TestWrites:
         row = note.objects.get()
         assert (row.name, row.body) == ("kept", "second")
         # The first run created the note and the second updated it: one row written each (Q78a).
-        assert not hasattr(row, "run_id") and (first.results_written, second.results_written) == (1, 1)
+        assert not hasattr(row, "tap_run_id") and (first.results_written, second.results_written) == (1, 1)
 
     @pytest.mark.spec("req-tap-cares-action-context-2")
     def test_a_rejected_batch_raises_by_default_writes_nothing_and_fails_the_run(
@@ -859,14 +859,14 @@ class TestWrites:
         def body(action: Any, ctx: Any) -> None:
             ctx.submit_grift(kit.doc(kit.result_node("first")))
             status = ActionJob.objects.get(entity_id=ctx.job_entity_id).status
-            seen.append((status, result.objects.filter(run_id=ctx.job_entity_id).count()))
+            seen.append((status, result.objects.filter(tap_run_id=ctx.job_entity_id).count()))
             raise RuntimeError("failed after its first batch")
 
         kit.BODIES["conf"] = body
         job = world.run(world.configure("conf"))
         assert seen == [("running", 1)]
         assert (job.status, job.results_written) == ("failed", 1)
-        assert list(result.objects.filter(run_id=job.entity_id).values_list("name", flat=True)) == ["first"]
+        assert list(result.objects.filter(tap_run_id=job.entity_id).values_list("name", flat=True)) == ["first"]
         # The batch that landed before the failure is still linked to the job.
         assert Edge.objects.filter(edge_type="PRODUCED_BATCH", from_entity_id=job.entity_id).count() == 1
 

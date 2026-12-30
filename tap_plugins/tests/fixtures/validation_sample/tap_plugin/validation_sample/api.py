@@ -87,7 +87,7 @@ def message_of(body: bytes) -> str:
 def sample_receiver(request: HttpRequest) -> tuple[int, dict[str, str]]:
     """Record the signed message as one node.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-sample@0996920c7e0a/0d6f21ea109d (derivation) — the sample
+    TAP-IMPLEMENTS: req-tap-cares-receiver-sample@9625c7fb4eb6/0d6f21ea109d (derivation) — the sample
         receiver itself: a signed-only tap_api route, a validated JSON body, one run-minted node per
         accepted request through an opt-in reception job.
     """
@@ -99,7 +99,7 @@ def sample_receiver(request: HttpRequest) -> tuple[int, dict[str, str]]:
         return 400, {"error": refused.reason}
     node_id = str(uuid.uuid7())
     with reception(request, api_label=API_LABEL) as current:
-        # `run_id` is left out: the reception stamps it with its job's id.
+        # `tap_run_id` is left out: the reception stamps it with its job's id.
         current.submit_grift(_document(node_id, message))
         job_id = str(current.job_id)
     return 201, {"reception_job": job_id, "node": node_id}
