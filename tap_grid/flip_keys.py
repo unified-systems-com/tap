@@ -285,6 +285,7 @@ def stamp_keys(
     out: dict[str, Any] = {}
     sent = None if carried is None else frozenset(carried)
     stamped: list[str] = []
+    reset: list[str] = []
     confirmed = _confirmed_yielded(entries, before, after or {}, sent, writer=writer, batch_id=batch_id)
     for key, value in (after or {}).items():
         unchanged = key in before and values_equal(before[key], value)
@@ -296,14 +297,18 @@ def stamp_keys(
             out[key] = entries[key]
         elif sent is not None and key not in sent:
             # Not sent, so never this writer's: a stored key left out and kept, or a key of the type's
-            # default a full replace restored, which no writer owns (rule 13; Issue# 2183 - tap).
+            # default a full replace restored, which no writer owns (rule 13; Issue# 2183 - tap). A stored
+            # key whose value the restore moved has lost its entry, as a removed key has, so a writer
+            # with no source may not do it either.
+            if key in before and not unchanged:
+                reset.append(key)
             continue
         else:
             out[key] = batch_id
             stamped.append(key)
     removed = [key for key in before if key not in (after or {})]
-    if is_sourceless(writer) and (stamped or removed):
-        raise SourcelessWriteRefused(where, [*stamped, *removed])
+    if is_sourceless(writer) and (stamped or removed or reset):
+        raise SourcelessWriteRefused(where, [*stamped, *reset, *removed])
     return out
 
 

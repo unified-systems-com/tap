@@ -519,3 +519,123 @@ class TestIdentifyingFieldsOnly:
         after = Panel.objects.get(slug=present)
         assert (after.name, after.description, after.flip_map) == (before.name, before.description, before.flip_map)
         assert not Panel.objects.filter(slug=absent).exists()
+
+
+# ---------------------------------------------------------------------------
+# Review of PR# 2217 - tap, round 1: refusals the spec states, enforced
+# ---------------------------------------------------------------------------
+
+
+def _store_retired_key(nid: str) -> str:
+    """A key on the row for a dimension that is no longer declared: a node id stored as the key."""
+    from tap_grid.write_guard import unguarded_write
+
+    retired = str(uuid.uuid4())
+    row = Entity.objects.get(pk=uuid.UUID(nid))
+    with unguarded_write():
+        Entity.objects.filter(pk=row.pk).update(dimensions={**row.dimensions, retired: {"v": "old", "src": "declared"}})
+    return retired
+
+
+@pytest.mark.django_db
+class TestReviewRoundOne:
+    @PU[18]
+    def test_only_an_operator_removes_a_retired_dimension(self) -> None:
+        nid, _ = _seed()
+        retired = _store_retired_key(nid)
+        remove = [["entity", "dimensions", retired]]
+        result = _refused("a", updates=_section([_update(nid, {}, remove=remove)]))
+        assert _codes(result) == {"remove_path_refused"}
+        assert "only an operator" in _messages(result)
+        assert retired in _stored_dims(nid)
+        # No collector run: the batch is the acting user's, an operator's (tap_grid/write_identity.py).
+        _ok(None, updates=_section([_update(nid, {}, remove=remove)]))
+        assert retired not in _stored_dims(nid)
+
+    @PU[18]
+    def test_a_dimension_carried_under_another_spelling_cannot_be_removed(
+        self,
+        dims: dict[str, str],  # noqa: F811 - the fixture imported above
+    ) -> None:
+        nid, _ = _seed()
+        _ok("a", updates=_section([_update(nid, {}, {"flipnest.owner": "ops"})]))
+        for carried, named in (
+            ({"flipnest.owner": "dev"}, dims["flipnest.owner"]),
+            ({dims["flipnest.owner"]: "dev"}, "flipnest.owner"),
+        ):
+            result = _refused(
+                "a", updates=_section([_update(nid, {}, carried, remove=[["entity", "dimensions", named]])])
+            )
+            assert _codes(result) == {"remove_path_refused"}, named
+            assert "also carried" in _messages(result)
+        assert _stored_dims(nid)[dims["flipnest.owner"]]["v"] == "ops"
+
+    @PU[5]
+    def test_a_removal_is_judged_on_the_stored_edge_type(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        a, b, eid = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+        body = {"from_entity_id": a, "to_entity_id": b, "edge_type": _EDGE}
+        envelope = {"entity_id": eid, "entity_type": "edge", "dimensions": {}}
+        _ok(
+            "a",
+            nodes=[_node(a, {"name": "a"}), _node(b, {"name": "b"})],
+            edges=[{"entity": envelope, "edge": {**body, "properties": {"scope": "x", "n": 1}}}],
+        )
+        real = edge_identity.get_edge_identity
+        scoped = EdgeIdentity(discriminators=(Discriminator(path="scope", description="the scope"),))
+        monkeypatch.setattr(edge_identity, "get_edge_identity", lambda slug: scoped if slug == _EDGE else real(slug))
+        # The document names a type with no identity; the stored edge's type keys on `scope`.
+        other = {**body, "edge_type": "ALT_LINK__grid_fixtures", "properties": {}}
+        result = _refused(
+            "a", updates=_section(edges=[{"entity": envelope, "edge": other, "remove": [["properties", "scope"]]}])
+        )
+        assert _codes(result) == {"edge_identity_change_refused"}
+        assert Edge.objects.get(entity_id=uuid.UUID(eid)).properties == {"scope": "x", "n": 1}
+
+    @pytest.mark.usefixtures("tracked")
+    def test_a_sourceless_replace_that_moves_an_unsent_key_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # req-grid-flip-nested rule 13: a writer with no source owns nothing, so it may not move a stored key
+        # either, even one it did not send that a full replace reset to the type's default.
+        from tap_grid.flip_keys import SourcelessWriteRefused, stamp_keys
+
+        sourceless = {"kind": "none"}
+        with pytest.raises(SourcelessWriteRefused):
+            stamp_keys({"k": "b1"}, {"k": 1}, {"k": 2}, "b2", writer=sourceless, carried=[])
+        # Unmoved, or moved by a writer with a source: nothing is refused, and the moved key is unowned.
+        assert stamp_keys({"k": "b1"}, {"k": 1}, {"k": 1}, "b2", writer=sourceless, carried=[]) == {"k": "b1"}
+        assert stamp_keys({"k": "b1"}, {"k": 1}, {"k": 2}, "b2", writer={"kind": "user", "user": "1"}, carried=[]) == {}
+
+    def test_one_query_finds_the_tombstoned_targets(self) -> None:
+        live = [_seed()[0] for _ in range(3)]
+        _ok("a", updates=_section([_update(nid, {"kind": "k"}) for nid in live]))
+        doomed, _ = _seed()
+        delete_node(uuid.UUID(doomed))
+        result = _refused("a", updates=_section([_update(doomed, {"kind": "k"})]))
+        assert _codes(result) == {"entity_tombstoned"}
+        filtered = []
+        real = Entity.objects.filter
+
+        def counting(*args: Any, **kwargs: Any) -> Any:
+            if "deleted_at__isnull" in kwargs and "pk__in" in kwargs:
+                filtered.append(kwargs)
+            return real(*args, **kwargs)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Entity.objects, "filter", counting)
+            _ok("a", updates=_section([_update(nid, {"kind": "k3"}) for nid in live]))
+        assert len(filtered) == 1
+
+    def test_a_skipped_dangling_update_edge_is_counted_in_its_section(self) -> None:
+        # req-grift-write-sections rule 12, which has no ACID of its own.
+        a = _seed()[0]
+        eid = str(uuid.uuid4())
+        edge = {
+            "entity": {"entity_id": eid, "entity_type": "edge", "dimensions": {}},
+            "edge": {"from_entity_id": a, "to_entity_id": str(uuid.uuid4()), "edge_type": _EDGE, "properties": {}},
+        }
+        with _as("a"):
+            result = grift_import(
+                _doc(str(uuid.uuid4()), updates=_section(edges=[edge], on_missing="create")),
+                dangling_edge_mode="permissive",
+            )
+        assert result.success, result.errors
+        assert result.imported_batches[0].section_counts["updates"]["skipped"] == 1

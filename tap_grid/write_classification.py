@@ -308,7 +308,12 @@ def refuse_dimension_removals(intent: dict[str, Any] | None) -> None:
 
     The stored map is read as :func:`spine_delta` reads it, under the write's row lock. A key stored
     ``src: default`` or kept by the grid (``tap.time``) is refused, and so is a key that names no live
-    dimension, unless it is the id of one the row stores (owner ruling Q384a). Judged once, before the
+    dimension, unless it is the id of one the row stores and the writing batch is an operator's (owner
+    ruling Q384a): a batch whose recorded write identity is a user's (`{"kind": "user"}`,
+    `tap_grid/write_identity.py`), never a collector's, an action's, a receiver's or a sourceless one. A
+    key the envelope's `dimensions` also carries is refused, compared as node ids, so a name on one side
+    and an id on the other cannot slip past the preflight check, which compares what was written. Judged
+    once, before the
     write is classified: :func:`intent_dimensions` runs again at the save and in the importer's spine
     pass, where the released key already holds its default, so it computes and never refuses.
     """
@@ -324,21 +329,36 @@ def refuse_dimension_removals(intent: dict[str, Any] | None) -> None:
         stored = None
     persisted: Mapping[str, Any] = stored or {}
     grid_kept = grid_derived_ids()
+    carried = set((intent.get("envelope_dims") or {}).keys())
     refused = []
     for key, live, named in intent.get("remove_dims") or ():
         entry = persisted.get(key)
-        if key in grid_kept:
+        if key in carried:
+            refused.append(f"{named!r} is also carried in the envelope's dimensions")
+        elif key in grid_kept:
             refused.append(f"{named!r} is kept by the grid and no writer owns it")
         elif isinstance(entry, Mapping) and entry.get("src") == SRC_DEFAULT:
             refused.append(f"{named!r} holds the type's default, which no writer owns")
         elif not live and entry is None:
             refused.append(f"{named!r} names no live dimension")
+        elif not live and not _writer_is_operator(intent.get("batch_id")):
+            refused.append(f"{named!r} names a retired dimension, whose key only an operator's batch removes (Q384a)")
     if refused:
         raise CodedServiceValidationError(
             "remove_path_refused",
             f"{'; '.join(refused)} (req-grift-partial-update rule 9).",
         )
 
+
+def _writer_is_operator(batch_id: Any) -> bool:
+    """True when ``batch_id``'s recorded write identity is a user's, the operator of owner ruling Q384a."""
+    from tap_grid.flip_keys import identities
+    from tap_grid.write_identity import USER
+
+    if not batch_id:
+        return False
+    writer = identities([str(batch_id)], writing_batch=str(batch_id)).get(str(batch_id))
+    return isinstance(writer, Mapping) and writer.get("kind") == USER
 
 def _partial_dimensions(settled: dict[str, Any], persisted: dict[str, Any], intent: dict[str, Any]) -> dict[str, Any]:
     """The map an ``updates`` record's envelope leaves: its keys set, every other stored key kept (rule 5).

@@ -278,8 +278,13 @@ def _apply_partial(instance: Any, payload: dict[str, Any], reset_to_default: fro
         setattr(instance, field_name, _model_default(instance, field_name))
 
 
-def _refuse_edge_identity_change(instance: Any, sent: dict[str, Any]) -> None:
-    """An update never moves an edge: a property its type's identity names cannot change (rule 8)."""
+def _refuse_edge_identity_change(instance: Any, sent: dict[str, Any], *, removed: bool = False) -> None:
+    """An update never moves an edge: a property its type's identity names cannot change (rule 8).
+
+    Judged against the STORED edge's type, whatever type the document named. ``sent`` is merged over the
+    stored properties, or with ``removed`` it is the properties left after the record's ``remove``
+    (rule 9), so a removal cannot drop an identity property either.
+    """
     from tap_grid.edge_identity import edge_identity_values, get_edge_identity
 
     identity = get_edge_identity(instance.edge_type)
@@ -287,7 +292,7 @@ def _refuse_edge_identity_change(instance: Any, sent: dict[str, Any]) -> None:
         return
     stored = instance.properties if isinstance(instance.properties, dict) else {}
     before = edge_identity_values(identity, stored)
-    after = edge_identity_values(identity, {**stored, **sent})
+    after = edge_identity_values(identity, sent if removed else {**stored, **sent})
     moved = sorted(path for path in identity.paths if before[path] != after[path])
     if moved:
         raise CodedServiceValidationError(
@@ -305,6 +310,7 @@ def _apply_removals(instance: Any, payload: dict[str, Any], remove: list[list[st
     the spine's and is applied with the envelope. Returns the fields released whole.
     """
     released: set[str] = set()
+    edge_properties = instance.properties if isinstance(instance, Edge) else None
     for path in remove:
         if len(path) == 1:
             setattr(instance, path[0], _model_default(instance, path[0]))
@@ -313,6 +319,16 @@ def _apply_removals(instance: Any, payload: dict[str, Any], remove: list[list[st
             stored = getattr(instance, path[0], None)
             if isinstance(stored, dict) and path[1] in stored:
                 setattr(instance, path[0], {key: value for key, value in stored.items() if key != path[1]})
+    if edge_properties is not None and remove:
+        # Judged on the stored type: the document's `edge_type` is not compared with it, so the importer's
+        # own check of the path may have read a different type's identity.
+        left = instance.properties if isinstance(instance.properties, dict) else {}
+        current = instance.properties
+        instance.properties = edge_properties
+        try:
+            _refuse_edge_identity_change(instance, left, removed=True)
+        finally:
+            instance.properties = current
     return frozenset(released)
 
 

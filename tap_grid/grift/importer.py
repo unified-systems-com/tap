@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/3aac70174db1 (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/572682475d09 (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -3383,7 +3383,7 @@ def _execute_grift_batch(
     transaction each ref node is resolved through ``resolve_identity`` and a found row's
     id replaces the provisional one everywhere the batch names it (gate slice 2).
 
-    TAP-IMPLEMENTS: req-grid-import-grift-batch@320946903a46/765eb0b0ff29 (derivation) — each
+    TAP-IMPLEMENTS: req-grid-import-grift-batch@320946903a46/c781546c203d (derivation) — each
         batch executes as its own import unit here.
     """
     from tap_grid.models import Batch
@@ -3633,7 +3633,7 @@ def _execute_grift_batch(
                 req-grift-write-sections rule 12).
                 """
                 kind = "edge" if entity_type == "edge" else "node"
-                if exists and Entity.objects.filter(pk=uuid.UUID(entity_id), deleted_at__isnull=False).exists():
+                if exists and str(uuid.UUID(entity_id)) in tombstoned_targets:
                     issues.append(
                         _issue(
                             "entity_tombstoned",
@@ -3713,6 +3713,24 @@ def _execute_grift_batch(
                     caller_context=ctx,
                 )
             }
+            # Which of the `updates` targets that have a row are tombstoned, in one query for the batch
+            # (req-grift-write-sections rule 9), rather than one per record.
+            update_targets = [
+                record["entity"]["entity_id"]
+                for kind in ("nodes", "edges")
+                for record in batch_container.get(kind, [])
+                if _section_of(record) is not None and record["entity"]["entity_id"] in existing
+            ]
+            tombstoned_targets = (
+                {
+                    str(pk)
+                    for pk in Entity.objects.filter(
+                        pk__in=[uuid.UUID(entity_id) for entity_id in update_targets], deleted_at__isnull=False
+                    ).values_list("pk", flat=True)
+                }
+                if update_targets
+                else set()
+            )
 
             for node_idx, node_obj in enumerate(batch_container.get("nodes", [])):
                 node_entity_id = node_obj["entity"]["entity_id"]
@@ -3835,6 +3853,10 @@ def _execute_grift_batch(
 
                 if edge_entity_id in dangling_edge_ids:
                     edges_skipped += 1
+                    skipped_section = _section_of(edge_obj)
+                    if skipped_section is not None:
+                        # A skipped `updates` edge is counted in its section too (req-grift-write-sections rule 12).
+                        _tally(skipped_section["section"], "skipped")
                     issues.append(
                         _issue(
                             "dangling_edge",
