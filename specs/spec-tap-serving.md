@@ -1129,7 +1129,8 @@ RID: `req-tap-serving-csp`
 Status: `Implemented`
 
 Every response Django renders carries an enforced `Content-Security-Policy` header. A browser that
-honours it runs script only from TAP's own static files, or from an inline script that carries the
+honours it runs script only from TAP's own origin (`'self'`: any URL the instance itself serves, not
+only `/static/`), or from an inline script that carries the
 nonce made for that one response. The policy is not report-only, and it is the same in both serving
 profiles.
 
