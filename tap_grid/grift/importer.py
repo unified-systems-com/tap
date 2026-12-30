@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/77453cf8d77e (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/3c7b14469f28 (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -342,6 +342,12 @@ _SECTION_KEY = "_tap_section"
 _PATH_KEY = "_tap_path"
 _UPDATE_NODE_ALLOWED = frozenset(["entity", "node", "remove", _SECTION_KEY, _PATH_KEY])
 _UPDATE_EDGE_ALLOWED = frozenset(["entity", "edge", "remove", _SECTION_KEY, _PATH_KEY])
+
+
+def _carries_updates(document: Any) -> bool:
+    """Whether any batch of a parsed document, valid or not, carries an `updates` section."""
+    batches = document.get("batches") if isinstance(document, dict) else None
+    return isinstance(batches, list) and any(isinstance(batch, dict) and "updates" in batch for batch in batches)
 
 
 def _merge_write_sections(batch_container: dict[str, Any], batch_path: str) -> None:
@@ -3383,7 +3389,7 @@ def _execute_grift_batch(
     transaction each ref node is resolved through ``resolve_identity`` and a found row's
     id replaces the provisional one everywhere the batch names it (gate slice 2).
 
-    TAP-IMPLEMENTS: req-grid-import-grift-batch@320946903a46/b4386ab8381f (derivation) — each
+    TAP-IMPLEMENTS: req-grid-import-grift-batch@320946903a46/7e3155416c20 (derivation) — each
         batch executes as its own import unit here.
     """
     from tap_grid.models import Batch
@@ -3772,13 +3778,13 @@ def _execute_grift_batch(
                     caller_context=ctx,
                 )
             }
-            # Which of the `updates` targets that have a row are tombstoned, in one query for the batch
+            # Which `updates` targets are tombstoned, a dangling edge's included, in one query for the batch
             # (req-grift-write-sections rule 9), rather than one per record.
             update_targets = [
                 record["entity"]["entity_id"]
                 for kind in ("nodes", "edges")
                 for record in batch_container.get(kind, [])
-                if _section_of(record) is not None and record["entity"]["entity_id"] in existing
+                if _section_of(record) is not None
             ]
             tombstoned_targets = (
                 {
@@ -3913,6 +3919,12 @@ def _execute_grift_batch(
                 if edge_entity_id in dangling_edge_ids:
                     edges_skipped += 1
                     skipped_section = _section_of(edge_obj)
+                    if skipped_section is not None and str(uuid.UUID(edge_entity_id)) in tombstoned_targets:
+                        # A dangling endpoint does not excuse a tombstoned target: the record fails as one
+                        # whose endpoints stand does (req-grift-write-sections rule 9).
+                        _update_target_stands(
+                            skipped_section, edge_path, edge_entity_id, "edge", True, edge_obj, envelope_dims
+                        )
                     if skipped_section is not None:
                         # A skipped `updates` edge is counted in its section too (req-grift-write-sections rule 12).
                         _tally(skipped_section["section"], "skipped")
@@ -6565,6 +6577,16 @@ def _grift_import_parsed(
             warnings=[],
         )
     document = upgrade.document
+
+    # Preflight reads an `updates` target's stored type, so a document carrying one authorises grid.read
+    # first: whether a target exists, and what it is, is a read of the grid (req-grift-write-sections
+    # rule 10). Raised like a purge refusal, before anything is read or written.
+    if _carries_updates(document):
+        from tap_auth import policy
+        from tap_auth.capabilities import READ_CAPABILITY
+        from tap_grid.caller_context import CallerContext
+
+        policy.authorize(CallerContext(user=actor), READ_CAPABILITY, operation="grift_import_update_targets")
 
     preflight = _run_preflight(
         document,

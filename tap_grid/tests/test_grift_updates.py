@@ -664,14 +664,18 @@ class TestReviewRoundTwo:
             return real_authorize(ctx, capability, *args, **kwargs)
 
         monkeypatch.setattr(policy, "authorize", refuse_read)
-        monkeypatch.setattr(
-            grift_importer,
-            "existing_entity_ids",
-            lambda *args, **kwargs: pytest.fail("the target lookup ran before grid.read was authorised"),
-        )
-        result = _run("a", _doc(str(uuid.uuid4()), updates=_section([_update(nid, {"kind": "k2"})])))
+        # Preflight reads a target's stored type, and the batch looks up whether it exists: neither runs
+        # before grid.read is authorised (review of PR# 2217 - tap, rounds 2 and 3).
+        for name in ("_run_preflight", "existing_entity_ids"):
+            monkeypatch.setattr(
+                grift_importer,
+                name,
+                lambda *args, _name=name, **kwargs: pytest.fail(f"{_name} ran before grid.read was authorised"),
+            )
+        document = _doc(str(uuid.uuid4()), updates=_section([_update(nid, {"kind": "k2"})]))
+        with pytest.raises(PermissionError, match="grid.read refused"):
+            _run("a", document)
         assert asked == [READ_CAPABILITY]
-        assert not result.success
         assert _row(nid).kind == "k"
 
     @PU[2]
@@ -694,3 +698,22 @@ class TestReviewRoundTwo:
         record = _update(nid, {"name": "made"}, remove=[["entity", "dimensions", "flipnest.region"]])
         _ok("a", updates=_section([record], on_missing="create"))
         assert dims["flipnest.region"] not in _stored_dims(nid)
+
+    def test_a_dangling_update_edge_on_a_tombstone_is_refused(self) -> None:
+        # req-grift-write-sections rule 9: a tombstoned target fails the batch even when an endpoint is
+        # missing and the import is permissive, which would otherwise skip the edge.
+        a, b, eid = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+        envelope = {"entity_id": eid, "entity_type": "edge", "dimensions": {}}
+        body = {"from_entity_id": a, "to_entity_id": b, "edge_type": _EDGE, "properties": {}}
+        _ok("a", nodes=[_node(a, {"name": "a"}), _node(b, {"name": "b"})], edges=[{"entity": envelope, "edge": body}])
+        from tap_grid.services import delete_edge_by_entity
+
+        assert delete_edge_by_entity(uuid.UUID(eid)).success
+        dangling = {**body, "to_entity_id": str(uuid.uuid4())}
+        with _as("a"):
+            result = grift_import(
+                _doc(str(uuid.uuid4()), updates=_section(edges=[{"entity": envelope, "edge": dangling}])),
+                dangling_edge_mode="permissive",
+            )
+        assert not result.success
+        assert _codes(result) == {"entity_tombstoned"}
