@@ -4,7 +4,7 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 4 |
+| mapped | 5 |
 | unbuilt | 11 |
 | 0-ACID (payable) | 0 |
 
@@ -16,3 +16,4 @@
 | `req-tap-auth-oauth-lifetimes` | Proposed | Tested | — | `req-tap-auth-oauth-lifetimes-1` |
 | `req-tap-auth-oauth-scopes` | Proposed | Tested | — | `req-tap-auth-oauth-scopes-11`, `req-tap-auth-oauth-scopes-12`, `req-tap-auth-oauth-scopes-13`, `req-tap-auth-oauth-scopes-14`, `req-tap-auth-oauth-scopes-15` |
 | `req-tap-auth-oauth-server` | Proposed | Tested | — | `req-tap-auth-oauth-server-6`, `req-tap-auth-oauth-server-7` |
+| `req-tap-auth-oauth-writer-role` | Implemented | Tested | — | `req-tap-auth-oauth-writer-role-1`, `req-tap-auth-oauth-writer-role-2`, `req-tap-auth-oauth-writer-role-3`, `req-tap-auth-oauth-writer-role-4`, `req-tap-auth-oauth-writer-role-5`, `req-tap-auth-oauth-writer-role-6` |
