@@ -8,7 +8,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('tap_grid', '0006_history_subject_index'),
+        ('tap_grid', '0008_history_subject_index'),
         ('tap_viz', '0002_layout_version_2'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
