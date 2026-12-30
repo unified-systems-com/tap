@@ -5,6 +5,7 @@ tap/tests/test_baseline_owners.py
 tap/tests/test_compose_ports.py
 tap/tests/test_core_names_no_plugin_guard.py
 tap/tests/test_crypto_bom.py
+tap/tests/test_csp.py
 tap/tests/test_dockerignore_guard.py
 tap/tests/test_drive_browser.py
 tap/tests/test_env_registry.py
@@ -18,6 +19,7 @@ tap/tests/test_requirement_evidence.py
 tap/tests/test_sbom_oob.py
 tap/tests/test_skill_conformance.py
 tap_ai/tests/test_app.py
+tap_ai/tests/test_write_tools.py
 tap_api/tests/test_plugin_api.py
 tap_boot/tests/test_guards_command.py
 tap_cares/tests/test_action_run.py
@@ -42,4 +44,5 @@ tap_grid/tests/test_spine_copies.py
 tap_grid/tests/test_write_matrix.py
 tap_health/tests/test_probe_detail_leak.py
 tap_plugins/tests/test_plugin_data_directory.py
+tap_viz/tests/test_layout_module_path.py
 tap_web/tests/test_html_sanitize.py

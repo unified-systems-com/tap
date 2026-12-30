@@ -53,6 +53,7 @@ from tap_grid.caller_context import (
 )
 from tap_grid.constraints import validate_edge as _validate_edge_constraint
 from tap_grid.exceptions import (
+    CodedServiceValidationError,
     EdgePropertyValidationError,
     InvalidEdgeError,
     ServiceConflictError,
@@ -96,6 +97,7 @@ from tap_grid.services._impl import (
     _run_registered_batch_checks_into_results,
 )
 from tap_grid.write_guard import below_pipeline_write, service_write_scope
+from tap_grid.write_identity import BATCH_IDENTITY_MISMATCH
 
 logger = logging.getLogger(__name__)
 
@@ -184,6 +186,16 @@ class _JoinedBatchRenameRefused(Exception):
     once the transaction has rolled back (req-grid-service-batch-caller-name-4)."""
 
 
+class _JoinIdentityRefused(Exception):
+    """Carries `batch_identity_mismatch` out of write_batch's transaction: a join by another identity
+    (req-grift-yield rule 1; Q376b). Re-raised as the coded refusal once the transaction has rolled
+    back, never logged as a failure to ensure the batch."""
+
+    def __init__(self, refusal: Exception) -> None:
+        super().__init__(str(refusal))
+        self.refusal = refusal
+
+
 def _refuse_renaming_an_existing_batch(batch_id: str, name: str | None, description: str | None) -> None:
     """Refuse a batch name/description that disagrees with an existing batch.
 
@@ -219,6 +231,22 @@ def _refuse_renaming_an_existing_batch(batch_id: str, name: str | None, descript
             "batch_description differs from the description of the batch this write joins; "
             "a joined batch keeps its own description"
         )
+
+
+def _refuse_another_identity(batch_id: str, user: Any) -> None:
+    """Refuse, with ``batch_identity_mismatch``, a write landing in a batch opened by another identity.
+
+    Runs inside write_batch's transaction, after `_ensure_batch`, against the row the operations will
+    land in (req-grift-yield rule 1). It takes no lock: a batch's write identity is recorded when the
+    batch opens and never changes, so the row that exists now is the one to judge, and a row lock here
+    would serialise every writer of a shared batch against the entity locks they take after it.
+    """
+    from tap_grid.models import Batch
+    from tap_grid.write_identity import assert_may_join
+
+    existing = Batch.objects.filter(entity_id=batch_id).first()
+    if existing is not None:
+        assert_may_join(existing, user, how="join")
 
 
 # ---------------------------------------------------------------------------
@@ -280,6 +308,11 @@ def write_batch(
     # the write backstop.
     if not operations:
         raise ValueError("write_batch requires at least one operation; received an empty batch")
+    # The batch identities FLIP judges ownership by are read once per call and held only for it, so
+    # nothing is carried from one call to the next.
+    from tap_grid.flip_keys import fresh_identities
+
+    fresh_identities()
 
     # Resolve the acting context: inherit the ambient request/task/test actor
     # when the caller passed no context, or passed a batch scope without an actor,
@@ -392,6 +425,7 @@ def write_batch(
     from tap_grid.batch_provenance import ForeignBatchJoinError
 
     foreign_join: ForeignBatchJoinError | None = None
+    identity_refused: Exception | None = None
 
     try:
         with transaction.atomic():
@@ -421,8 +455,22 @@ def write_batch(
                     description=mint_description or "",
                     metadata=mint_metadata,
                 )
+            except CodedServiceValidationError as refused:
+                if refused.code == BATCH_IDENTITY_MISMATCH:
+                    raise _JoinIdentityRefused(refused) from None
+                logger.exception("[444b] Failed to ensure Batch entity for batch_id=%s", effective_batch_id)
             except Exception:
                 logger.exception("[fc60] Failed to ensure Batch entity for batch_id=%s", effective_batch_id)
+
+            # The batch this write lands in must have been opened under this write's identity
+            # (req-grift-yield rule 1). `_ensure_batch` checks a batch it finds, but one created
+            # concurrently, between its lookup and a create that then failed, it never sees: so the
+            # row the operations will land in is checked again here, as the label and the provenance
+            # below are (review round 2). A batch this call minted matches by construction.
+            try:
+                _refuse_another_identity(effective_batch_id, user)
+            except CodedServiceValidationError as refused:
+                raise _JoinIdentityRefused(refused) from None
 
             # The batch this write lands in may not carry a different label from the
             # one the caller supplied (req-grid-service-batch-caller-name-4). Checked
@@ -501,6 +549,8 @@ def write_batch(
         rename_refused = refused  # atomic() rolled back; nothing was written.
     except ForeignBatchJoinError as refused:
         foreign_join = refused  # atomic() rolled back; nothing was written (Q13b).
+    except _JoinIdentityRefused as refused:
+        identity_refused = refused.refusal  # atomic() rolled back; nothing was written.
     except _DryRunRollback:
         pass  # Expected; DB changes rolled back; results already collected.
     except _BailOut:
@@ -530,6 +580,9 @@ def write_batch(
     if foreign_join is not None:
         # Refused, like a rename: raised once the transaction has rolled back, never an internal error.
         raise foreign_join
+    if identity_refused is not None:
+        # Refused like a foreign join: raised once the transaction has rolled back.
+        raise identity_refused
 
     overall_success = not batch_errors and all(r.success for r in results)
     return BatchWriteResult(

@@ -62,9 +62,21 @@ def test_accepts_https_and_every_loopback_host() -> None:
     )
 
 
-def test_refuses_a_scope_no_read_tool_declares() -> None:
+def test_refuses_a_scope_no_tool_declares() -> None:
     with pytest.raises(CommandError, match="unknown scopes"):
-        _register("--name", "z", "--redirect-uri", LOOPBACK, "--scope", "grid.write")
+        _register("--name", "z", "--redirect-uri", LOOPBACK, "--scope", "grid.admin")
+
+
+@pytest.mark.spec("req-tap-auth-oauth-scopes-11")
+def test_accepts_a_write_tools_capabilities_as_scopes() -> None:
+    """The submit tool's admitting capability and one only some documents need are both in the vocabulary."""
+    from allauth.idp.oidc.models import Client
+
+    _register("--name", "writer", "--redirect-uri", LOOPBACK, "--scope", "grid.import_grift", "--scope", "grid.delete")
+    client = Client.objects.get(name="writer")
+    assert set(client.get_scopes()) == {"grid.import_grift", "grid.delete"}
+    # A scopeless request is offered exactly what the client was registered with (req-tap-auth-oauth-scopes-13).
+    assert set(client.get_default_scopes()) == {"grid.import_grift", "grid.delete"}
 
 
 def test_refuses_a_duplicate_name() -> None:

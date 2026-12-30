@@ -69,7 +69,7 @@ waiting on a human.
   {% endif %}
 </div>
 
-<script>
+<script nonce="{{ csp_nonce }}">
 (() => {
   const start = document.getElementById("dv-start");
   if (!start) return;

@@ -1,7 +1,7 @@
 """Prove a model-built database equals a migrated one (req-boot-schema-from-models-5, tap#1258), and a
 shallow-reload migrated one equals a stock-migrated one (req-boot-shallow-reload-5, tap#1275).
 
-TAP-IMPLEMENTS: req-boot-schema-from-models@caf1aaca1278/7d6e59bb3efb (enforcement) — the CI
+TAP-IMPLEMENTS: req-boot-schema-from-models@caf1aaca1278/fc4c672643ed (enforcement) — the CI
     check, on every from-zero trigger and every release, that the real migrations still run from
     zero and still produce exactly the schema the models build.
 
@@ -609,6 +609,47 @@ def _populated_source(database: str, env: dict[str, str], source_dump: Path | No
     )
 
 
+def _minted_below_grid_data_floor(source_dump: Path | None) -> str | None:
+    """The release a minted fixture was written by, when its data predates the grid data floor; else ``None``.
+
+    Judged as the boot's preflight judges a database: by whether the fixture's recorded migrations
+    include the floor's marker (``tap_boot.schema_floor.GRID_DATA_MARKER``), not by its version
+    string. A fixture minted from a development head carries the marker while its ``pyproject``
+    version still reads the last release, until release-please raises it.
+    """
+    if source_dump is None:
+        return None  # built from the current models: head's own data
+    from tap_boot.schema_floor import GRID_DATA_MARKER
+
+    manifest = json.loads((source_dump / MANIFEST).read_text(encoding="utf-8"))
+    recorded = set(manifest.get("migrations") or ())
+    if not any(name.startswith(f"{GRID_DATA_MARKER[0]}.") for name in recorded):
+        return None  # recorded no tap_grid migration: a fresh database, which the preflight passes too
+    return None if ".".join(GRID_DATA_MARKER) in recorded else str(manifest["tap_version"])
+
+
+def _refused_at_grid_data_floor(source: str, head_env: dict[str, str], minted_at: str) -> int:
+    """Exit 0 when head's schema preflight refuses the restored source at the grid data floor; 1 when it does not."""
+    from tap.compat_floor import GRID_DATA_FLOOR
+    from tap_boot.schema_floor import REFUSED_EXIT_CODE, UPGRADE_NOTE
+
+    print(
+        f"grid data floor: the source was minted at tap {minted_at}, older than {GRID_DATA_FLOOR}, so head must "
+        f"refuse it before anything migrates; checking that refusal instead of upgrade parity"
+    )
+    refused = _manage(source, head_env, "check_schema_floor")
+    said = refused.stderr + refused.stdout
+    expected = f"older than {GRID_DATA_FLOOR}"
+    if refused.returncode == REFUSED_EXIT_CODE and expected in said and UPGRADE_NOTE in said:
+        print(f"grid data floor: refused with exit {REFUSED_EXIT_CODE}, naming {GRID_DATA_FLOOR} and {UPGRADE_NOTE}")
+        return 0
+    print(
+        f"::error::head did not refuse grid data from tap {minted_at} at the grid data floor: check_schema_floor "
+        f"exited {refused.returncode}, wanted {REFUSED_EXIT_CODE} with {expected!r} and {UPGRADE_NOTE!r}:\n{said[-6000:]}"
+    )
+    return 1
+
+
 def upgraded(
     prefix: str,
     *,
@@ -619,7 +660,7 @@ def upgraded(
 ) -> int:
     """Upgrade a populated source to head twice (stock and shallow reload) and check the result.
 
-    TAP-IMPLEMENTS: req-boot-upgrade-parity@cbd6fa6f335f/cc62ac228ede (enforcement) — the one check
+    TAP-IMPLEMENTS: req-boot-upgrade-parity@4fee20a63529/51e44d6aa292 (enforcement) — the one check
         that a populated database survives an upgrade: schema against a fresh head, every row kept
         outside the declared transforms and drops, the fixture verified, stock against shallow.
 
@@ -636,6 +677,14 @@ def upgraded(
     try:
         if not _populated_source(source, source_env, source_dump):
             return 2
+        minted_at = _minted_below_grid_data_floor(source_dump)
+        if minted_at is not None:
+            # Grid data from before the grid data floor is refused at boot, never upgraded (owner
+            # ruling 2026-12-29). So while the release this lane upgrades from wrote data that predates
+            # the floor (it records no marker), the check is that refusal, not parity; from the first
+            # release that records the marker, parity runs again with no change here
+            # (req-boot-schema-floor-8).
+            return _refused_at_grid_data_floor(source, head_env, minted_at)
         before = meaning(source)
         _clone(source, stock)
         _clone(source, shallow)

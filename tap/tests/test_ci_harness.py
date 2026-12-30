@@ -86,6 +86,37 @@ class TestResolve:
         )
         assert out == {"ref": "a" * 40, "source": "override", "floor": ""}
 
+    @pytest.mark.spec("req-boot-release-tagged-last-6")
+    def test_a_floor_on_a_release_candidate_resolves_to_the_candidates_tag(self, tmp_path: Path) -> None:
+        """A candidate is tagged ``vX.Y.Z-rc.N`` (tap#2202) and the floor is written the way the tag is."""
+        tags = {**_TAGS, "v0.7.0-rc.1": "f" * 40}
+        out = resolve(
+            _manifest(tmp_path, ">=0.7.0-rc.1"),
+            repo="unified-systems-com/tap",
+            resolver=lambda _url, ref: tags.get(ref),
+        )
+        assert out == {"ref": "f" * 40, "source": "floor", "floor": "0.7.0-rc.1"}
+        assert floor_of(">=0.7.0-rc.1,<0.8") == "0.7.0-rc.1"
+
+    @pytest.mark.spec("req-boot-release-tagged-last-6")
+    def test_the_pep_440_spelling_of_a_candidate_names_no_tag(self, tmp_path: Path) -> None:
+        tags = {**_TAGS, "v0.7.0-rc.1": "f" * 40}
+        with pytest.raises(HarnessResolutionError, match="no tag v0.7.0rc1 .* the floor is written the way its tag is"):
+            resolve(
+                _manifest(tmp_path, ">=0.7.0rc1"),
+                repo="unified-systems-com/tap",
+                resolver=lambda _url, ref: tags.get(ref),
+            )
+
+    @pytest.mark.spec("req-boot-release-tagged-last-6")
+    def test_a_candidate_override_is_held_to_the_compatibility_floor(self, tmp_path: Path) -> None:
+        tags = {**_TAGS, "v0.5.0-rc.1": "9" * 40, "v0.7.0-rc.1": "f" * 40}
+        look_up = lambda _url, ref: tags.get(ref)  # noqa: E731 - a two-line fake
+        with pytest.raises(HarnessResolutionError, match=f"harness release 0.5.0-rc.1 is below .* {COMPAT_FLOOR}"):
+            resolve(_manifest(tmp_path, None), repo="unified-systems-com/tap", override="v0.5.0-rc.1", resolver=look_up)
+        out = resolve(_manifest(tmp_path, None), repo="unified-systems-com/tap", override="v0.7.0-rc.1", resolver=look_up)
+        assert out == {"ref": "f" * 40, "source": "override", "floor": ""}
+
     def test_unresolvable_override_fails(self, tmp_path: Path) -> None:
         with pytest.raises(HarnessResolutionError, match="does not resolve"):
             resolve(_manifest(tmp_path, None), repo="unified-systems-com/tap", override="nope", resolver=_fake_resolver)

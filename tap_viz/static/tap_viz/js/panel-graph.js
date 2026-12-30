@@ -5,7 +5,8 @@
  * Cytoscape instance inside the panel container, and attaches toolbar
  * controls (zoom in, zoom out, fit, fullscreen).
  *
- * Called per-panel via the inline IIFE in graph_panel.html:
+ * Started per panel by startGraphsIn() at the end of this file, for every container
+ * that carries data-tap-graph="<panel id>" (no inline script in the templates):
  *   initGraph(panelId)
  */
 
@@ -1244,4 +1245,35 @@ function _escapeHtml(str) {
     var div = document.createElement("div");
     div.appendChild(document.createTextNode(str));
     return div.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+
+// ---------------------------------------------------------------------------
+// Starting graphs — no inline script (req-tap-serving-csp-4)
+// ---------------------------------------------------------------------------
+// A graph container carries data-tap-graph="<panel id>". Every such container is started once: those
+// in the page when it loads, and those htmx swaps in later (a panel arrives as its own response, and an
+// inline script in it could not carry the page's nonce). The container is marked when started, so a
+// second pass over the same element does nothing.
+
+function startGraphsIn(root) {
+    var scope = root && root.querySelectorAll ? root : document;
+    var found = Array.prototype.slice.call(scope.querySelectorAll("[data-tap-graph]"));
+    if (scope !== document && scope.matches && scope.matches("[data-tap-graph]")) found.unshift(scope);
+    found.forEach(function (container) {
+        if (container.dataset.tapGraphStarted === "true") return;
+        container.dataset.tapGraphStarted = "true";
+        initGraph(container.dataset.tapGraph);
+    });
+}
+
+// Guarded so a test harness that evaluates this file with no page still loads it.
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", function () { startGraphsIn(document); });
+    } else {
+        startGraphsIn(document);
+    }
+    // htmx fires htmx:load on each element it adds to the page, after it has settled.
+    document.addEventListener("htmx:load", function (event) { startGraphsIn(event.target); });
 }

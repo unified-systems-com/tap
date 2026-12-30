@@ -104,7 +104,21 @@ a non-zero exit. The codes you will meet:
   Retrying the call will not help until the database is back; say so rather than guessing at an answer.
 
 Every tool listing and description names the `app` that registered the tool (`tap_ai` for most; `tap_health` for
-`health.report`).
+`health.report`; `tap_grid` for the two GRIFT tools below).
+
+## The one write: submitting a GRIFT document
+
+This skill is for reading. The same registry also holds one write tool, named here so nobody reaches for a
+`manage.py shell` import instead (`tap_grid/specs/spec-grid-import-grift.md`, `req-grid-import-grift-agent-tools`):
+
+- `grid.grift.validate` with `{"document": {...}, "dangling_edge_mode": "strict"}` runs the import's preflight and
+  writes nothing. Its answer says `in_transaction_checks_run: false`: a clean preflight does not prove every batch
+  will land. Needs `grid.import_grift` and `grid.read`.
+- `grid.grift.submit` with the same input imports the document as the named user, one transaction per batch, and
+  says which batches landed. Every call needs `grid.import_grift`, `grid.read` and `grid.write`; a document that
+  deletes or retires anything also needs `grid.delete`, one that purges also needs `grid.purge`, and one the caller may not import is refused whole
+  before anything is written. Its listing says `"class": "write"`. Validate first, and submit only when the user
+  asked for the change.
 
 A Gryphon wrong answer or crash is a defect: run `gryphon-defect-response`.
 

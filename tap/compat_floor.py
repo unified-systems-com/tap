@@ -7,6 +7,10 @@ all. Every check that needs a minimum reads it here, so there is one floor and n
 drift (``req-tap-plugin-extdev-compat-floor``, ``req-boot-schema-floor`` in
 ``specs/spec-tap-boot-v0.md``).
 
+``GRID_DATA_FLOOR`` (0.10.0) is a second floor, for grid data alone: 0.10 broke the grid's data
+without resetting a migration chain, so it refuses an older database's data and leaves the code
+floor where it is. Both docstrings below say why the two are kept apart.
+
 The release version, the migration lineage, the GRIFT format and each type's model version are
 related boundaries with different identifiers. This constant names the release; each check maps
 it to its own identifier as it stood at that release. It moves only by a written support-policy
@@ -32,7 +36,22 @@ from packaging.version import InvalidVersion, Version
 from tap.core_version import parse_requires_tap
 
 #: The oldest TAP release this core supports. Set to the reset release's version.
+#:
+#: It is not raised to 0.10.0 with :data:`GRID_DATA_FLOOR`: this floor also bounds every plugin's
+#: ``requires_tap`` and the plugin release lane, which resolves it to a release tag, so raising it
+#: before 0.10.0 is cut would refuse every plugin and look up a tag that does not exist yet.
 COMPAT_FLOOR = "0.6.0"
+
+#: The oldest TAP release whose grid data this core reads: a database holding grid data written by
+#: an older release is refused at boot, before anything migrates (``req-boot-schema-floor``; owner
+#: ruling 2026-12-29, "i'm willing to break pre-existing grids on this").
+#:
+#: A floor of its own, beside :data:`COMPAT_FLOOR` and not folded into it, because 0.10 breaks the
+#: grid's data without resetting any migration chain: the chains run on from 0.6.0 unchanged, and
+#: plugins built against 0.6.0 or later still install. The schema preflight maps it to the first
+#: migration of the 0.10 line (``tap_boot.schema_floor.GRID_DATA_MARKER``). The way across it is
+#: ``docs/upgrading-to-0.10.md``: back up, reset, boot 0.10, collect again.
+GRID_DATA_FLOOR = "0.10.0"
 
 #: The operators whose version is a lower bound of a ``requires_tap`` range.
 LOWER_BOUND_OPERATORS = (">=", "==", "~=", "===")

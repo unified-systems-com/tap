@@ -12,12 +12,14 @@ The call path, in order:
 2. a bearer caller (one whose context carries a ``scope_ceiling``) must hold ``ai.delegate``, checked before
    the name is looked up, so the refusal names no tool (``capability_denied`` naming ``ai.delegate``);
 3. the name is resolved within the caller's disclosure set: the adapter's ``listed`` tools (when it passes
-   a list) whose every declared capability the caller may use. For a bounded or bearer caller anything outside the set
+   a list) whose every required capability the caller may use (the admitting capability and
+   ``also_requires``; a capability only some inputs need, ``may_require``, hides nothing). For a bounded or bearer caller anything outside the set
    is ``unknown_tool``, except a listed tool the human holds but the token's scopes do not cover, which is
    ``insufficient_scope`` naming the missing scopes (req-tap-ai-mcp-7, -9; tap#1766 SC4). An unbounded
    session or CLI caller keeps ``capability_denied`` naming the capability (req-tap-ai-registry-3);
-4. every capability in the tool's declared set is authorized through ``tap_auth.policy``, once, before it runs
-   (``capability_denied``; req-tap-ai-tool-capabilities);
+4. every capability in the tool's required set is authorized through ``tap_auth.policy``, once, before it runs
+   (``capability_denied``; req-tap-ai-tool-capabilities). A tool that declares ``may_require`` checks what
+   its input needs itself, before its first write (req-tap-ai-tool-may-require);
 5. the input is validated against the tool's input schema (``invalid_input``);
 6. the tool runs in-process with the caller bound as the active ``CallerContext``;
 7. the result is checked against the fixed byte backstop (``result_too_large``, never cut; no row bound, Q21);
@@ -30,7 +32,7 @@ Any app, core or plugin, registers its own tools from its own ``AppConfig.ready(
 own ``ready()`` marks the registry ready is queued and applied then, through the same checks, so
 the order of apps in ``INSTALLED_APPS`` does not matter.
 
-TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/53f498527612 (derivation) —
+TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/42a42d13814f (derivation) —
     the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
 """
 
@@ -51,7 +53,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import InterfaceError, OperationalError
 
 from tap_ai import audit, bounds
-from tap_ai.errors import ErrorCode, ReadOnlyViolation, ToolDeclarationError, ToolError
+from tap_ai.errors import ErrorCode, ToolDeclarationError, ToolError
 from tap_auth import capabilities as caps
 from tap_auth import policy
 from tap_auth.errors import AuthzError, CapabilityDenied, InactiveActor, MissingActor, ScopeDenied
@@ -65,7 +67,8 @@ logger = logging.getLogger(__name__)
 
 
 class ToolClass(StrEnum):
-    """What a tool does to the grid. Phase 1 registers ``read`` only (req-tap-ai-read-only)."""
+    """What a tool does to the grid. Both classes register (req-tap-ai-write-tools); ``list`` and ``describe``
+    carry the class, so a caller can tell a write before making it."""
 
     READ = "read"
     WRITE = "write"
@@ -76,10 +79,15 @@ class ToolResult:
     """What a tool function returns: its output, and how many rows it carries (``None``: not a row result).
 
     ``rows`` is recorded in the call log; it is not checked against any bound (owner ruling 2026-12-07, Q21b).
+
+    ``batches`` is the ids of the batches a write tool landed, in the order they landed; empty for a read. The
+    registry puts them on the call's record and on any refusal it raises after the tool ran, and never reads
+    them out of ``output`` (req-tap-ai-write-tools rules 6 and 8).
     """
 
     output: dict[str, Any]
     rows: int | None = None
+    batches: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -92,16 +100,21 @@ class Tool:
         input_schema: JSON Schema for the input object; every property described.
         output_schema: JSON Schema for the output object; every property described.
         capability: The capability that admits the tool: the one its own service entry checks first.
-        tool_class: ``read`` in phase 1.
+        tool_class: ``read`` or ``write``.
         fn: The tool body. Takes the validated input, returns a :class:`ToolResult`. It calls the
             owning app's service functions and holds no data logic of its own.
         over_bound_remedy: What to do when a result is over the byte backstop, for a tool whose
             input is not a query (``None``: the query remedy, narrow it or add a LIMIT).
         app: The label of the app that registered the tool. A declaration leaves it ``None``;
             :func:`register` sets it from the registering app, so every registered tool has one.
-        also_requires: Every other capability a service call or batch the tool makes requires, so that
-            :attr:`capabilities`, the whole declared set, covers every check the call reaches
-            (req-tap-ai-tool-capabilities). Empty when the admitting capability is the only one.
+        also_requires: Every other capability every call of the tool requires. With the admitting
+            capability it is the *required set* (:attr:`required`): what listing, disclosure, the
+            once-per-call check and the step-up run over. Empty when the admitting capability is the only one.
+        may_require: Capabilities some inputs of the tool need and others do not (a GRIFT document needs
+            ``grid.delete`` only if it removes something). They are in the *declared set*
+            (:attr:`capabilities`), so they are in the scope vocabulary and ``describe`` shows them, and they
+            are not demanded of every caller: the tool asks its service what this input needs and authorizes
+            each before its first write (req-tap-ai-tool-may-require).
     """
 
     name: str
@@ -115,11 +128,17 @@ class Tool:
     app: str | None = None
     # Last, so a declaration that passes the earlier optional fields by position keeps working (#1847 review).
     also_requires: tuple[str, ...] = ()
+    may_require: tuple[str, ...] = ()
+
+    @property
+    def required(self) -> tuple[str, ...]:
+        """The required set: the admitting capability, then ``also_requires`` in declaration order."""
+        return (self.capability, *self.also_requires)
 
     @property
     def capabilities(self) -> tuple[str, ...]:
-        """The whole declared set: the admitting capability first, then the rest in declaration order."""
-        return (self.capability, *self.also_requires)
+        """The whole declared set: the required set, then ``may_require``, in declaration order."""
+        return (*self.required, *self.may_require)
 
     def describe(self) -> dict[str, Any]:
         """The tool as an adapter presents it: everything but the function, with the app that registered it."""
@@ -129,6 +148,8 @@ class Tool:
             "description": self.description,
             "capability": self.capability,
             "capabilities": list(self.capabilities),
+            "also_requires": list(self.also_requires),
+            "may_require": list(self.may_require),
             "class": self.tool_class.value,
             "input_schema": self.input_schema,
             "output_schema": self.output_schema,
@@ -179,7 +200,7 @@ def register(tool: Tool, *, app: AppConfig) -> Tool:
         The registered tool, carrying ``app``; or, while queued, the declaration as given.
 
     Raises:
-        ReadOnlyViolation, ToolDeclarationError: As :func:`_apply`, once the registry is ready.
+        ToolDeclarationError: As :func:`_apply`, once the registry is ready.
     """
     if not _ready:
         _PENDING.append((tool, app.label))
@@ -193,7 +214,7 @@ def mark_ready() -> None:
     Called once from ``TapAiConfig.ready()``. Idempotent: a second call finds nothing queued.
 
     Raises:
-        ReadOnlyViolation, ToolDeclarationError: A queued declaration is refused; start-up fails.
+        ToolDeclarationError: A queued declaration is refused; start-up fails.
     """
     global _ready
     _ready = True
@@ -203,31 +224,39 @@ def mark_ready() -> None:
 
 
 def _apply(tool: Tool, app_label: str) -> Tool:
-    """Add a tool to the registry, refusing a malformed or forbidden declaration.
+    """Add a tool to the registry, refusing a malformed declaration.
 
-    TAP-IMPLEMENTS: req-tap-ai-read-only@57c0c13ce54b/9e2f566dae2b (enforcement) —
-        every tool enters through here, so a write-class tool is refused at start-up in this one place.
+    A ``write``-class tool is admitted through the same checks as a ``read`` one. That its function is
+    specified (its function claims, by an implements tag, the requirement that names the tool) is checked by a
+    test over the registry, not here: a requirement id typed into a declaration could not be checked at start-up.
+
+    TAP-IMPLEMENTS: req-tap-ai-write-tools@2f642aba80d9/54a82e28ed6c (enforcement) —
+        every tool enters through here: both classes admitted, each declaration field checked.
+    TAP-IMPLEMENTS: req-tap-ai-tool-may-require@a64bfb10261a/54a82e28ed6c (enforcement) —
+        may_require is checked as the other fields are, and a capability sits in at most one of the three.
 
     Raises:
-        ReadOnlyViolation: The tool is ``write``-class (req-tap-ai-read-only-1).
-        ToolDeclarationError: Duplicate name, unknown capability, an input or output schema that is
-            not a valid object schema, or a property without a description (req-ai-machine-legible).
+        ToolDeclarationError: Duplicate name, a class that is not ``read`` or ``write``, an unknown
+            capability, a capability declared in two fields, an input or output schema that is not a valid
+            object schema, or a property without a description (req-ai-machine-legible).
     """
-    if tool.tool_class is not ToolClass.READ:
-        raise ReadOnlyViolation(
-            f"tool {tool.name!r} is {tool.tool_class.value!r}-class; phase 1 registers read tools only "
-            "while req-ai-readonly-v0 stands — adding a write tool is a spec change, not a code change"
-        )
+    if not isinstance(tool.tool_class, ToolClass):
+        raise ToolDeclarationError(f"tool {tool.name!r}: tool_class must be ToolClass.READ or ToolClass.WRITE")
     if tool.name in _REGISTRY:
         raise ToolDeclarationError(
             f"tool {tool.name!r} is already registered (by app {_REGISTRY[tool.name].app!r}); "
             f"app {app_label!r} cannot register it again"
         )
-    if isinstance(tool.also_requires, str) or not isinstance(tool.also_requires, tuple):
-        raise ToolDeclarationError(f"tool {tool.name!r}: also_requires must be a tuple of capability names")
-    if not all(isinstance(member, str) for member in tool.also_requires):
-        raise ToolDeclarationError(f"tool {tool.name!r}: every also_requires member must be a capability name (a string)")
-    if len(set(tool.also_requires)) != len(tool.also_requires) or tool.capability in tool.also_requires:
+    for field_name in ("also_requires", "may_require"):
+        members = getattr(tool, field_name)
+        if isinstance(members, str) or not isinstance(members, tuple):
+            raise ToolDeclarationError(f"tool {tool.name!r}: {field_name} must be a tuple of capability names")
+        if not all(isinstance(member, str) for member in members):
+            raise ToolDeclarationError(
+                f"tool {tool.name!r}: every {field_name} member must be a capability name (a string)"
+            )
+    # One place per capability: the admitting capability, also_requires or may_require, never two of them.
+    if len(set(tool.capabilities)) != len(tool.capabilities):
         raise ToolDeclarationError(f"tool {tool.name!r}: a capability is declared more than once")
     for capability in tool.capabilities:
         if not isinstance(capability, str) or caps.get_capability(capability) is None:
@@ -255,17 +284,20 @@ def all_tools() -> list[Tool]:
 
 
 def _required(tool: Tool) -> tuple[str, ...]:
-    """The capabilities a call of ``tool`` requires: its whole declared set (req-tap-ai-tool-capabilities).
+    """The capabilities every call of ``tool`` requires: its required set (req-tap-ai-tool-capabilities).
 
     Listing (:func:`_admits`), the step-up's missing scopes (:func:`_missing_scopes`) and the once-per-call
-    authorization in :func:`call` all run over this tuple, so a nested service call never needs a capability the
-    top check did not cover. ``tap_auth.idp_adapter.tool_scopes()`` offers the union of every read tool's set as
-    the scope vocabulary, so a secondary capability can be granted as a token scope (tap-auth, #1796 review).
+    authorization in :func:`call` all run over this tuple. For a tool with no ``may_require`` it is the whole
+    declared set, so a nested service call never needs a capability the top check did not cover. For a tool
+    that declares ``may_require`` the tool's own check of what its input needs covers the rest before any write
+    (req-tap-ai-tool-may-require rule 5). ``tap_auth.idp_adapter.tool_scopes()`` offers the union of every tool's
+    declared set as the scope vocabulary, so a secondary or input-dependent capability can be granted as a
+    token scope (tap-auth, #1796 review).
 
-    TAP-IMPLEMENTS: req-tap-ai-tool-capabilities@5d3564afd731/f17d78d62fef (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-tool-capabilities@5d3564afd731/c025c2e76824 (enforcement) —
         the whole declared set gates listing, the step-up and the top-of-call check.
     """
-    return tool.capabilities
+    return tool.required
 
 
 def _bound(listed: Collection[str] | None, caller: CallerContext) -> frozenset[str] | None:
@@ -427,8 +459,10 @@ def _resolve(name: Any, caller: CallerContext, bound: frozenset[str] | None) -> 
         if missing:
             raise ToolError(
                 ErrorCode.INSUFFICIENT_SCOPE,
+                # Names what is missing and nothing about how to get it: an OAuth client can re-authorize, an
+                # idp_jwt caller cannot, and the registry does not know which it is. `scopes` is the offer.
                 f"the token's scopes do not cover {', '.join(missing)}, which {tool.name!r} requires; "
-                "the person holds them, so a token granted them can call it",
+                "the person holds them and the token's scopes omit them",
                 scopes=missing,
             )
     known = [t.name for t in list_tools(caller, listed=bound)]
@@ -540,7 +574,7 @@ def call(
 ) -> dict[str, Any]:
     """Run one tool for ``caller`` and return its output, or raise :class:`ToolError`.
 
-    TAP-IMPLEMENTS: req-tap-ai-caller@8eb4ec03530e/c98e9ad1b0ef (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-caller@8eb4ec03530e/3f8c3dcea858 (enforcement) —
         every adapter's call path: no named actor is missing_actor before anything runs, and the caller
         is bound as the CallerContext the service layer authorizes against.
 
@@ -574,6 +608,7 @@ def call(
         duration_ms=0,
         outcome="error",
         error_code=None,
+        batches=[],
     )
     try:
         if user is None:
@@ -628,6 +663,18 @@ def call(
         except ToolError:
             raise
         except ScopeDenied as exc:
+            if exc.capability in tool.may_require:
+                # The input needs a capability the tool declares as input-dependent, the human holds it and
+                # the token's scopes omit it: the same answer as a missing required scope, naming it, so an
+                # OAuth client registered for it can step up (req-tap-ai-tool-may-require rules 4 and 6).
+                raise ToolError(
+                    ErrorCode.INSUFFICIENT_SCOPE,
+                    # No re-authorization is named (rule 4): only an OAuth client can do that, and the
+                    # registry does not know the credential kind. `scopes` carries the offer for an adapter.
+                    f"the token's scopes do not cover {exc.capability!r}, which this input to {tool.name!r} "
+                    "requires; the person holds it and the token's scopes omit it",
+                    scopes=[exc.capability],
+                ) from exc
             # A nested service call needed a capability the tool does not declare, and the token does not
             # grant it. That is a declaration defect (req-tap-ai-tool-capabilities), not something the client
             # should fix by asking for more access, so it is a server error and never a step-up: step-up is
@@ -644,18 +691,36 @@ def call(
         finally:
             set_caller_context(previous)
 
+        # What a write landed goes on the record before anything below can refuse the call, the encoding
+        # of its output included, and every refusal raised from here on carries it: the grid changed, and
+        # the caller is told which batches (req-tap-ai-write-tools rule 8).
+        landed = list(result.batches)
+        record.batches = landed
         try:
             output_bytes = encoded_size(result.output)
-        except ValueError:
-            # A non-finite float: strict JSON cannot carry it, so it is a server bug, never an output.
+        except (ValueError, TypeError) as exc:
+            # A non-finite float (ValueError), or an object whose keys cannot be ordered (TypeError):
+            # strict JSON cannot carry it, so it is a server bug, never an output. Both are typed, so a
+            # write's refusal names what landed whichever the encoder raised.
+            what = (
+                "a non-finite number (NaN or Infinity)"
+                if isinstance(exc, ValueError)
+                else "an object whose keys cannot be ordered"
+            )
             raise ToolError(
                 ErrorCode.OUTPUT_SCHEMA_VIOLATION,
-                f"{tool.name} produced a non-finite number (NaN or Infinity), which JSON cannot carry; this "
-                "is a server bug, and no result is returned",
+                f"{tool.name} produced {what}, which JSON cannot carry; this is a server bug, and no result "
+                "is returned",
+                **({"landed_batches": landed} if landed else {}),
             ) from None
         record.rows = result.rows
         record.output_bytes = output_bytes
-        _check_bounds(tool, output_bytes)
+        try:
+            _check_bounds(tool, output_bytes)
+        except ToolError as exc:
+            if landed:
+                exc.details["landed_batches"] = landed
+            raise
         try:
             jsonschema.Draft202012Validator(tool.output_schema).validate(result.output)
         except jsonschema.ValidationError as exc:
@@ -668,6 +733,18 @@ def call(
                 f"{tool.name} produced output its own schema rejects at {'/'.join(schema_path)}; this is a "
                 "server bug, and no result is returned",
                 schema_path=schema_path,
+                **({"landed_batches": landed} if landed else {}),
+            ) from None
+        except Exception:
+            # The validator itself failed (a schema reference that does not resolve, say). After a write
+            # that is still a typed refusal naming what landed, never a bare server error (rule 8).
+            if not landed:
+                raise
+            raise ToolError(
+                ErrorCode.OUTPUT_SCHEMA_VIOLATION,
+                f"{tool.name}'s output could not be checked against its schema; this is a server bug, and no "
+                "result is returned",
+                landed_batches=landed,
             ) from None
         record.outcome = "ok"
         return result.output

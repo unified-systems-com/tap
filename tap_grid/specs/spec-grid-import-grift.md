@@ -40,10 +40,10 @@ This separation is deliberate. The file format should stay stable and portable, 
 | req-grid-import-grift-setresolve | [Set-Based Resolution](#set-based-resolution) | Implemented | A batch's ref nodes, ref edges, key endpoints and existing targets are resolved with one query per entity type, under one authorization per capability, with the same ids, failures and records as the per-object lookups |
 | req-grid-import-grift-results | [Import Results](#import-results) | Implemented | Structured reporting expectations |
 | req-grid-import-grift-ordering | [Deterministic Ordering And Last-Write-Wins](#deterministic-ordering-and-last-write-wins) | Implemented | Three-level ordering contract; last-write-wins per entity; lint surface |
-| req-grid-import-grift-required-capabilities | [Capabilities A Document Requires](#capabilities-a-document-requires) | Proposed | One read-only function names the capabilities importing a given document will ask for, and agrees with what the importer authorizes |
-| req-grid-import-grift-preflight-only | [Preflight Without Import](#preflight-without-import) | Proposed | A public entry runs the full-file preflight and returns its issues, and writes nothing |
-| req-grid-import-grift-permission-denied | [A Refused Permission Has Its Own Code](#a-refused-permission-has-its-own-code) | Proposed | A capability refused inside a batch is reported as `permission_denied` naming the capability; the batch still rolls back |
-| req-grid-import-grift-agent-tools | [Agent Tools](#agent-tools) | Proposed | `grid.grift.submit` and `grid.grift.validate`, declared by `tap_grid` and registered with `tap_ai`, wrap the importer as the caller |
+| req-grid-import-grift-required-capabilities | [Capabilities A Document Requires](#capabilities-a-document-requires) | Implemented | One read-only function names the capabilities importing a given document will ask for, and agrees with what the importer authorizes |
+| req-grid-import-grift-preflight-only | [Preflight Without Import](#preflight-without-import) | Implemented | A public entry runs the full-file preflight and returns its issues, and writes nothing |
+| req-grid-import-grift-permission-denied | [A Refused Permission Has Its Own Code](#a-refused-permission-has-its-own-code) | Implemented | A capability refused inside a batch is reported as `permission_denied` naming the capability; the batch still rolls back |
+| req-grid-import-grift-agent-tools | [Agent Tools](#agent-tools) | Implemented | `grid.grift.submit` and `grid.grift.validate`, declared by `tap_grid` and registered with `tap_ai`, wrap the importer as the caller |
 | req-grid-import-grift-ordering-strict | [Strict-No-Overwrite Mode](#strict-no-overwrite-mode) | Backlog | Optional fail-on-pre-existing-entity mode for production/federation use |
 
 ## Importer Scope
@@ -1403,19 +1403,20 @@ v0 should define stable codes for common importer outcomes, including:
 ----
 RID: `req-grid-import-grift-required-capabilities`
 
-Status: `Proposed`
+Status: `Implemented`
 
 The importer asks for a capability only when a batch needs it. A caller that must answer "may this caller import this document" before anything is written, such as an agent tool, needs the same answer ahead of the import. One function gives it, so no caller keeps its own copy of the rule.
 
 #### Status Details
-Proposed; nothing is built. Owner rulings 2026-12-28: Q353 (agent submission of a GRIFT document), Q358 (removals ride the document and the service layer decides). The registry rule this serves is `req-tap-ai-tool-may-require` in `tap_ai/specs/spec-tap-ai-v0.md`, ruled 2026-12-28 (Q361).
+Built: `grift_required_capabilities` in `tap_grid/grift/importer.py`. Owner rulings 2026-12-28: Q353 (agent submission of a GRIFT document), Q358 (removals ride the document and the service layer decides). The registry rule this serves is `req-tap-ai-tool-may-require` in `tap_ai/specs/spec-tap-ai-v0.md`, ruled 2026-12-28 (Q361).
 
-Today (read, `tap_grid/grift/importer.py`) the importer authorizes, all in the import's scope:
+The importer asks for these, all in the import's scope. The table was corrected when the function was built (2026-12-29): the first version, written from reading the code, missed the two backstops and three of the `grid.read` cases. The `-2` test records what a real import is asked and is what keeps the table honest.
 
 | Capability | When |
 | --- | --- |
 | `grid.import_grift` | Always, at the top of `grift_import`. |
-| `grid.read` | A batch resolves a ref node (`req-grid-import-grift-identity-5`), a key endpoint (`req-grid-import-grift-edge-endpoints-9`) or an identity-addressed removal (`req-grid-import-grift-edge-removal-8`). |
+| `grid.read` | Always: the preflight reads the grid (whether a batch already exists), and the read backstop asks `grid.read` of every actor. `grid.import_grift` does not cover it. Also asked explicitly where a batch resolves a ref node (`req-grid-import-grift-identity-5`), a ref-addressed edge or an edge of a keyless type, a key endpoint (`req-grid-import-grift-edge-endpoints-9`), an identity-addressed removal (`req-grid-import-grift-edge-removal-8`) or an authority claim. |
+| `grid.write` | Always: every batch commits through the batch writer, whose backstop asks `grid.write` of every actor. `grid.import_grift` does not cover it. |
 | `grid.delete` | A batch has executable `deletes` targets, or carries `retirement` blocks (`req-grid-import-grift-retired-1`). |
 | `grid.purge` | A `purges` section executes: the service purge verbs' own gate, reached only where `DEBUG` is true. |
 
@@ -1430,20 +1431,20 @@ Today (read, `tap_grid/grift/importer.py`) the importer authorizes, all in the i
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grid-import-grift-required-capabilities-1 | Names What The Import Asks For | Proposed | For a document with only node and edge upserts by `entity_id` the function returns the empty set; with a ref node, a key endpoint or an identity-addressed removal it includes `grid.read`; with a `deletes` target or a `retirement` block it includes `grid.delete`; with a `purges` target it includes `grid.purge`. | |
-| req-grid-import-grift-required-capabilities-2 | Never Less Than The Importer | Proposed | For each document shape above, a test imports the document as an actor holding every capability and records each capability `tap_auth.policy` authorizes; every one is `grid.import_grift` or in the function's answer. | The same method as `req-tap-ai-tool-capabilities-2`. |
-| req-grid-import-grift-required-capabilities-3 | Reads No Row, Writes Nothing | Proposed | The function runs with no database query. | |
+| req-grid-import-grift-required-capabilities-1 | Names What The Import Asks For | Implemented | For every document the function returns `grid.read` and `grid.write`, and for a document with only node and edge upserts by `entity_id` exactly those; with a `deletes` target or a `retirement` block it includes `grid.delete`; with a `purges` target it includes `grid.purge`. | Corrected 2026-12-29 when built: the first wording said an upsert-only document needs nothing and that `grid.read` depends on content. Every import is asked for both (table above). |
+| req-grid-import-grift-required-capabilities-2 | Never Less Than The Importer | Implemented | For each document shape above, a test imports the document as an actor holding every capability and records each capability `tap_auth.policy` authorizes; every one is `grid.import_grift` or in the function's answer. | The same method as `req-tap-ai-tool-capabilities-2`. |
+| req-grid-import-grift-required-capabilities-3 | Reads No Row, Writes Nothing | Implemented | The function runs with no database query. | |
 
 ## Preflight Without Import
 ----
 RID: `req-grid-import-grift-preflight-only`
 
-Status: `Proposed`
+Status: `Implemented`
 
 A sender wants to know whether a document would be accepted before sending it for real. The importer already completes a full-file preflight before any mutation (`req-grid-import-grift-preflight`); this makes that pass callable on its own.
 
 #### Status Details
-Proposed; nothing is built. Owner ruling 2026-12-28, Q353. Today (read) `validate_grift_document` is public and checks the schema only; the full preflight (`_run_preflight`) is private to the import.
+Built 2026-12-29: `grift_preflight` in `tap_grid/grift/importer.py`. Owner ruling 2026-12-28, Q353. `validate_grift_document` is public and checks the schema only. The preflight reads the grid, so its actor needs `grid.read` as well as `grid.import_grift`, as an import's does (`req-grid-import-grift-required-capabilities`).
 
 #### Implementation
 1. `tap_grid.grift` exposes a public entry that runs the full-file preflight on a document, with the same `dangling_edge_mode` argument as the import and no default for it, and returns the preflight's issues in the import result's issue shape (`req-grid-import-grift-results`).
@@ -1455,20 +1456,20 @@ Proposed; nothing is built. Owner ruling 2026-12-28, Q353. Today (read) `validat
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grid-import-grift-preflight-only-1 | Same Issues As The Import's Preflight | Proposed | For a document that fails preflight, the entry returns the issues an import of the same document reports in phases `parse`, `schema`, `validation` and `preflight`. | |
-| req-grid-import-grift-preflight-only-2 | Writes Nothing | Proposed | After the entry runs on a valid document, the grid holds no batch, entity or event it did not hold before. | |
-| req-grid-import-grift-preflight-only-3 | Requires The Import Capability | Proposed | An actor without `grid.import_grift` is refused. | |
+| req-grid-import-grift-preflight-only-1 | Same Issues As The Import's Preflight | Implemented | For a document that fails preflight, the entry returns the issues an import of the same document reports in phases `parse`, `schema`, `validation` and `preflight`. | |
+| req-grid-import-grift-preflight-only-2 | Writes Nothing | Implemented | After the entry runs on a valid document, the grid holds no batch, entity or event it did not hold before. | |
+| req-grid-import-grift-preflight-only-3 | Requires The Import Capability | Implemented | An actor without `grid.import_grift` is refused. | |
 
 ## A Refused Permission Has Its Own Code
 ----
 RID: `req-grid-import-grift-permission-denied`
 
-Status: `Proposed`
+Status: `Implemented`
 
 A capability the importer asks for inside a batch, and the actor or its token lacks, fails that batch. Today the failure is reported as `execution_failed` with the capability named only in the message text (`tap_grid/tests/test_grift.py`, the delete-denied case). A caller cannot tell a refused permission from a broken write without reading prose.
 
 #### Status Details
-Proposed; nothing is built. Found 2026-12-28 while specifying `req-grid-import-grift-agent-tools`. The outcome does not change: the batch rolls back and nothing it described persists. Only the issue's code and fields change, and the test that pins today's code moves with the build.
+Built 2026-12-29. Found 2026-12-28 while specifying `req-grid-import-grift-agent-tools`. The outcome does not change: the batch rolls back and nothing it described persists. Only the issue's code and fields change, and the test that pins today's code moves with the build.
 
 #### Implementation
 1. A `tap_auth` authorization refusal raised inside a batch's transaction is reported as one issue with code `permission_denied`, phase `execution`, at the batch path, with the batch's id.
@@ -1480,20 +1481,20 @@ Proposed; nothing is built. Found 2026-12-28 while specifying `req-grid-import-g
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grid-import-grift-permission-denied-1 | Typed Refusal | Proposed | A batch with a `deletes` target, imported by an actor without `grid.delete`, reports one `permission_denied` issue whose capability field is `grid.delete`, and no `execution_failed` issue for it. | Replaces the `execution_failed` assertion of the delete-denied test. |
-| req-grid-import-grift-permission-denied-2 | Outcome Unchanged | Proposed | In that import the target is not tombstoned, the batch row does not exist, and `success` is false. | |
-| req-grid-import-grift-permission-denied-3 | The Kind Is Carried | Proposed | The same batch imported by an actor holding `grid.delete` under a bearer ceiling that omits it reports `permission_denied` with kind `scope`; imported by an actor without `grid.delete` it reports kind `capability`. | PR #2145 review round 1. |
+| req-grid-import-grift-permission-denied-1 | Typed Refusal | Implemented | A batch with a `deletes` target, imported by an actor without `grid.delete`, reports one `permission_denied` issue whose capability field is `grid.delete`, and no `execution_failed` issue for it. | Replaces the `execution_failed` assertion of the delete-denied test. |
+| req-grid-import-grift-permission-denied-2 | Outcome Unchanged | Implemented | In that import the target is not tombstoned, the batch row does not exist, and `success` is false. | |
+| req-grid-import-grift-permission-denied-3 | The Kind Is Carried | Implemented | The same batch imported by an actor holding `grid.delete` under a bearer ceiling that omits it reports `permission_denied` with kind `scope`; imported by an actor without `grid.delete` it reports kind `capability`. | PR #2145 review round 1. |
 
 ## Agent Tools
 ----
 RID: `req-grid-import-grift-agent-tools`
 
-Status: `Proposed`
+Status: `Implemented`
 
 Two agent tools let an agent submit a GRIFT document to the grid, and check one first. `tap_grid` declares them and registers them with the `tap_ai` registry from its own `ready()` (`req-tap-ai-plugin-tools`). They hold no data logic: each calls one `tap_grid.grift` function as the caller.
 
 #### Status Details
-Proposed; nothing is built. Owner rulings 2026-12-28: Q353 (one synchronous document per call, a validate twin, the existing request body limit), Q354 (the caller's own capabilities decide, a bearer token's scopes cap them, on every credential kind), Q358 (one tool carries the whole document, removals included). Both tools are admitted by `grid.import_grift`, so a token granted that scope reaches both (`req-tap-auth-oauth-scopes-14`). Depends on `req-tap-ai-write-tools`, and on `req-tap-ai-tool-may-require` (Q361, which also places `grid.purge` among the capabilities only some documents need).
+Built: `tap_grid/agent_tools.py`, registered from `tap_grid`'s `ready()`. Owner rulings 2026-12-28: Q353 (one synchronous document per call, a validate twin, the existing request body limit), Q354 (the caller's own capabilities decide, a bearer token's scopes cap them, on every credential kind), Q358 (one tool carries the whole document, removals included). Both tools are admitted by `grid.import_grift`, and that scope alone reaches neither: validate also requires `grid.read`, and submit also requires `grid.read` and `grid.write` (rule 4, `req-tap-auth-oauth-scopes-14`). Depends on `req-tap-ai-write-tools`, and on `req-tap-ai-tool-may-require` (Q361, which also places `grid.purge` among the capabilities only some documents need).
 
 | Tool | Class | Calls |
 | --- | --- | --- |
@@ -1504,8 +1505,8 @@ Proposed; nothing is built. Owner rulings 2026-12-28: Q353 (one synchronous docu
 1. **Input**, both tools: `document`, one GRIFT document as a JSON object, and `dangling_edge_mode`, `strict` or `permissive`, required. Nothing else. `force_batches`, `sweep_strict` and `purge` (`req-grid-import-grift-force-reimport`) are not inputs.
 2. **Output of `grid.grift.submit`** is the import result as `req-grid-import-grift-results` defines it: `success`, the modes, `reference_time`, `counts`, `imported_batches`, `skipped_batches`, `errors` and `warnings`. The tool derives nothing from it.
 3. **Output of `grid.grift.validate`** is the preflight's issues and a statement that in-transaction checks were not run (`req-grid-import-grift-preflight-only` rule 4).
-4. **Declared capabilities.** `grid.grift.submit` is admitted by `grid.import_grift` and declares `grid.read`, `grid.delete` and `grid.purge` as capabilities only some documents need (`req-tap-ai-tool-may-require`). The `-2` test of `req-tap-ai-tool-capabilities` fixes the final sets of both tools; a capability it finds every call authorizes is declared as required by every call instead.
-5. **The document is checked before anything is written.** `grid.grift.submit` asks `req-grid-import-grift-required-capabilities` what this document needs and authorizes each capability as the caller. A missing one refuses the whole call with the registry's typed refusal, and no batch runs.
+4. **Declared capabilities.** `grid.grift.submit` is admitted by `grid.import_grift`, requires `grid.read` and `grid.write` on every call, and declares `grid.delete` and `grid.purge` as capabilities only some documents need (`req-tap-ai-tool-may-require`). `grid.grift.validate` is admitted by `grid.import_grift` and requires `grid.read`. The `-2` test of `req-tap-ai-tool-capabilities` fixed these sets when the tools were built (2026-12-29): it found every import is asked for `grid.read` and `grid.write`, so they are required by every call and not left to the document. A token therefore needs three scopes to submit anything, and `grid.write` joins the scope vocabulary.
+5. **The document is checked before anything is written.** `grid.grift.submit` asks `req-grid-import-grift-required-capabilities` what this document needs and authorizes each capability as the caller. A missing one refuses the whole call with the registry's typed refusal, and no batch runs. When that requirement has no answer, because the document does not parse, upgrade or pass the schema, the call is refused `invalid_input` carrying those issues and the import is not started: no batch runs without this check.
 6. **A refusal the pre-check missed.** If a batch still reports `permission_denied` (`req-grid-import-grift-permission-denied`), what the tool answers depends on whether anything landed. With no batch landed, the tool raises the registry's typed refusal for the issue's kind, `capability_denied` or `insufficient_scope`, naming the capability, exactly as the pre-check would have. The `insufficient_scope` answer is given only for a capability the tool declares. A scope refusal of a capability outside the tool's declared set is a declaration defect and is answered `execution_failed`, as `req-tap-ai-tool-may-require` rule 6 says: the caller is never told to obtain a scope the tool does not declare. With a batch landed, the tool returns the import result, `success` false, with the landed batch ids and the `permission_denied` issue in it (`req-tap-ai-write-tools` rule 7): a result, never an error, so the record of the call names what was written. That issue is the importer's, returned unchanged (rule 2): it names the capability and the kind of refusal even when the capability is outside the tool's declared set. The two branches do not conflict. The rule that a caller is never told to obtain an undeclared scope governs the registry's refusal, which is what a client acts on to re-authorize; after a batch has landed the importer's permission issue is never turned into a registry refusal, so no step-up is offered and nothing tells the caller to obtain the scope. (The registry can still refuse such a call for another reason, a result over the size backstop, and that refusal carries the landed batch ids: `req-tap-ai-write-tools-7`.) The issue in the result reports what the importer refused. A capability outside the declared set appearing there is still a declaration defect, to be fixed in the declaration (rule 4).
 7. **A document is not one transaction.** Each batch commits alone (`req-grid-import-grift-batch`). The tool's description and output say so; a result with a failed batch has `success` false and still names the batches that landed.
 8. **The write is the caller's.** The import runs under the caller context the adapter bound, so the batch's actor is the human, a bearer token's scopes cap every check the import makes, and the batch carries the credential's provenance as any request's write does.
@@ -1521,13 +1522,13 @@ A retired entity is not restored by any service verb today, so a retirement an a
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grid-import-grift-agent-tools-1 | Submit Imports As The Caller | Proposed | `grid.grift.submit` called by a caller holding `grid.import_grift` with a valid document returns the import result; the batch exists on the grid and its actor is the caller's user. | |
-| req-grid-import-grift-agent-tools-2 | Refused Whole Before Any Write | Proposed | A two-batch document whose second batch has a `deletes` target, submitted by a caller without `grid.delete`, is refused `capability_denied` naming `grid.delete`; neither batch exists afterwards. | |
-| req-grid-import-grift-agent-tools-3 | A Token's Scopes Cap It | Proposed | The same document submitted with a bearer ceiling that omits `grid.delete`, by a human who holds it, is refused `insufficient_scope` naming `grid.delete`, and nothing is written; with a ceiling that omits `grid.import_grift` the tool is refused before it runs. | |
-| req-grid-import-grift-agent-tools-4 | Add-Only Needs No Delete | Proposed | A document with only upserts by `entity_id` is imported for a caller holding `grid.import_grift` and not `grid.delete`. | |
-| req-grid-import-grift-agent-tools-5 | Per-Batch Outcome Reported | Proposed | A two-batch document whose second batch fails in its transaction returns `success` false, the first batch in `imported_batches` and an error naming the second; the first batch is on the grid. | |
-| req-grid-import-grift-agent-tools-9 | A Late Refusal After A Landed Batch Is A Result | Proposed | With the pre-check bypassed in a test, a two-batch document whose first batch lands and whose second is refused `grid.delete` returns a result with `success` false, the first batch's id and a `permission_denied` issue; with a one-batch document the tool raises `capability_denied` and nothing is written. | PR #2145 review round 1. |
-| req-grid-import-grift-agent-tools-10 | An Undeclared Capability After A Landed Batch Is Reported, Not Offered | Proposed | With the pre-check bypassed and the tool's declaration narrowed in a test to omit `grid.delete`, a two-batch document whose first batch lands and whose second is refused `grid.delete` by the token's scopes returns a result with `success` false, the first batch's id and a `permission_denied` issue naming `grid.delete` with the scope kind; the tool raises no `insufficient_scope` and the answer carries no step-up. With a one-batch document under the same conditions the tool raises `execution_failed` and nothing is written. | PR #2145 review round 5. |
-| req-grid-import-grift-agent-tools-6 | Validate Writes Nothing | Proposed | `grid.grift.validate` on a valid document returns no error and the grid is unchanged; on an invalid one it returns the preflight's issues. | |
-| req-grid-import-grift-agent-tools-7 | Re-Import Knobs Absent | Proposed | An input carrying `force_batches`, `sweep_strict` or `purge` fails the tool's input schema. | |
-| req-grid-import-grift-agent-tools-8 | Purge Refused Outside DEBUG | Proposed | With `DEBUG` false, a document with a purge target submitted by a caller holding every capability returns `grift_purge_refused_production` and writes nothing. | |
+| req-grid-import-grift-agent-tools-1 | Submit Imports As The Caller | Implemented | `grid.grift.submit` called by a caller holding `grid.import_grift`, `grid.read` and `grid.write` with a valid document returns the import result; the batch exists on the grid and its actor is the caller's user. | |
+| req-grid-import-grift-agent-tools-2 | Refused Whole Before Any Write | Implemented | A two-batch document whose second batch has a `deletes` target, submitted by a caller without `grid.delete`, is refused `capability_denied` naming `grid.delete`; neither batch exists afterwards. | |
+| req-grid-import-grift-agent-tools-3 | A Token's Scopes Cap It | Implemented | The same document submitted with a bearer ceiling that omits `grid.delete`, by a human who holds it, is refused `insufficient_scope` naming `grid.delete`, and nothing is written; with a ceiling that omits `grid.import_grift` the tool is refused before it runs. | |
+| req-grid-import-grift-agent-tools-4 | Add-Only Needs No Delete | Implemented | A document with only upserts by `entity_id` is imported for a caller holding `grid.import_grift`, `grid.read` and `grid.write` and not `grid.delete`. | |
+| req-grid-import-grift-agent-tools-5 | Per-Batch Outcome Reported | Implemented | A two-batch document whose second batch fails in its transaction returns `success` false, the first batch in `imported_batches` and an error naming the second; the first batch is on the grid. | |
+| req-grid-import-grift-agent-tools-9 | A Late Refusal After A Landed Batch Is A Result | Implemented | With the pre-check bypassed in a test, a two-batch document whose first batch lands and whose second is refused `grid.delete` returns a result with `success` false, the first batch's id and a `permission_denied` issue; with a one-batch document the tool raises `capability_denied` and nothing is written. | PR #2145 review round 1. |
+| req-grid-import-grift-agent-tools-10 | An Undeclared Capability After A Landed Batch Is Reported, Not Offered | Implemented | With the pre-check bypassed and the tool's declaration narrowed in a test to omit `grid.delete`, a two-batch document whose first batch lands and whose second is refused `grid.delete` by the token's scopes returns a result with `success` false, the first batch's id and a `permission_denied` issue naming `grid.delete` with the scope kind; the tool raises no `insufficient_scope` and the answer carries no step-up. With a one-batch document under the same conditions the tool raises `execution_failed` and nothing is written. | PR #2145 review round 5. |
+| req-grid-import-grift-agent-tools-6 | Validate Writes Nothing | Implemented | `grid.grift.validate` on a valid document returns no error and the grid is unchanged; on an invalid one it returns the preflight's issues. | |
+| req-grid-import-grift-agent-tools-7 | Re-Import Knobs Absent | Implemented | An input carrying `force_batches`, `sweep_strict` or `purge` fails the tool's input schema. | |
+| req-grid-import-grift-agent-tools-8 | Purge Refused Outside DEBUG | Implemented | With `DEBUG` false, a document with a purge target submitted by a caller holding every capability returns `grift_purge_refused_production` and writes nothing. | |

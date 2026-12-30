@@ -1,7 +1,6 @@
 """The tool registry's contract: declaration checks, the call path, bounds and the call log.
 
-Covers req-tap-ai-registry, req-tap-ai-caller, req-tap-ai-bounds, req-tap-ai-audit and
-req-tap-ai-read-only through throwaway tools registered into a detached registry, so nothing here
+Covers req-tap-ai-registry, req-tap-ai-caller, req-tap-ai-bounds and req-tap-ai-audit through throwaway tools registered into a detached registry, so nothing here
 depends on what the phase 1 tools read.
 """
 
@@ -20,7 +19,7 @@ from django.contrib.auth.models import Group
 
 from tap.pytest_harness import make_admin_user
 from tap_ai import audit, bounds, registry
-from tap_ai.errors import ErrorCode, ReadOnlyViolation, ToolDeclarationError, ToolError
+from tap_ai.errors import ErrorCode, ToolDeclarationError, ToolError
 from tap_ai.registry import Tool, ToolClass, ToolResult
 from tap_grid.caller_context import CallerContext, get_caller_context
 
@@ -100,13 +99,16 @@ def admin() -> CallerContext:
 
 
 class TestDeclarations:
-    """req-tap-ai-registry-1, req-tap-ai-read-only-1."""
+    """req-tap-ai-registry-1, req-tap-ai-write-tools-1."""
 
-    @pytest.mark.spec("req-tap-ai-read-only-1")
-    def test_write_class_refused_citing_readonly_requirement(self, detached: None) -> None:
-        """req-tap-ai-read-only-1: a write-class tool fails registration, naming req-ai-readonly-v0."""
-        with pytest.raises(ReadOnlyViolation, match="req-ai-readonly-v0"):
-            _register(_echo_tool(tool_class=ToolClass.WRITE))
+    @pytest.mark.spec("req-tap-ai-write-tools-1")
+    def test_write_class_registers_through_the_same_checks(self, detached: None) -> None:
+        """req-tap-ai-write-tools-1: a write-class tool registers; a malformed one is refused like a read."""
+        assert _register(_echo_tool(tool_class=ToolClass.WRITE)).describe()["class"] == "write"
+        with pytest.raises(ToolDeclarationError, match="unknown capability"):
+            _register(_echo_tool(name="test.bad", tool_class=ToolClass.WRITE, capability="grid.nonsense"))
+        with pytest.raises(ToolDeclarationError, match="tool_class must be"):
+            _register(_echo_tool(name="test.classless", tool_class="write"))
 
     @pytest.mark.spec("req-tap-ai-registry-1")
     def test_undescribed_property_refused(self, detached: None) -> None:
@@ -125,8 +127,8 @@ class TestDeclarations:
             _register(_echo_tool())
 
     @pytest.mark.spec("req-tap-ai-registry-1")
-    def test_phase_one_tools_declared_once_and_read_only(self) -> None:
-        """req-tap-ai-registry-1: the shipped tools are each declared once, read-class, schemas described."""
+    def test_shipped_tools_declared_once_with_their_class(self) -> None:
+        """req-tap-ai-registry-1: the shipped tools are each declared once, schemas described; one is a write."""
         names = [t.name for t in registry.all_tools()]
         assert len(names) == len(set(names))
         assert {
@@ -139,8 +141,11 @@ class TestDeclarations:
             "plugins.list",
             "grid.history.timeline",
             "health.report",
+            "grid.grift.submit",
+            "grid.grift.validate",
         } <= set(names)
-        assert all(t.tool_class is ToolClass.READ for t in registry.all_tools())
+        writes = [t.name for t in registry.all_tools() if t.tool_class is ToolClass.WRITE]
+        assert writes == ["grid.grift.submit"]
 
 
 # --- app-declared tools --------------------------------------------------------------------------
@@ -212,12 +217,12 @@ class TestAppDeclaredTools:
 
     @pytest.mark.spec("req-tap-ai-plugin-tools-7")
     def test_a_queued_declaration_meets_the_same_checks(self, detached: None, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Queued while the registry is not ready, a write-class tool still fails start-up when it lands."""
+        """Queued while the registry is not ready, a refused declaration still fails start-up when it lands."""
         monkeypatch.setattr(registry, "_ready", False)
         monkeypatch.setattr(registry, "_PENDING", [])
-        _register(_echo_tool(tool_class=ToolClass.WRITE))
+        _register(_echo_tool(capability="grid.nonsense"))
         assert registry.all_tools() == []
-        with pytest.raises(ReadOnlyViolation, match="req-ai-readonly-v0"):
+        with pytest.raises(ToolDeclarationError, match="unknown capability"):
             registry.mark_ready()
 
 
