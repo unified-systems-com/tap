@@ -135,7 +135,7 @@ class EnvRegistryGuard(Guard):
     def check(self) -> None:
         """Fail on any reference to a name that looks like TAP's and is not registered.
 
-        TAP-IMPLEMENTS: req-tap-backup-env@d06f681e615e/652456fd80f6 (enforcement) — every variable TAP reads is
+        TAP-IMPLEMENTS: req-tap-backup-env@cbc3fc24fd25/652456fd80f6 (enforcement) — every variable TAP reads is
             registered with one class; a read of an unregistered name fails the guard suite, naming the file and line.
         """
         violations = unregistered_references()

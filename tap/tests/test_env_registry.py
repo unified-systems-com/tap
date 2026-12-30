@@ -26,7 +26,7 @@ def test_registered_and_not_environment_do_not_overlap() -> None:
         ("DATABASE_URL", "wiring"),
         ("SECRET_KEY", "secret"),
         ("TAP_SEARCH_READONLY_PASSWORD", "minted"),
-        ("TAP_BACKUP_PASSWORD", "runtime"),
+        ("TAP_BACKUP_PASSWORD", None),
         ("TAP_BACKUP_DIR", "runtime"),
         ("TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE", "setting"),
         ("TAP_NOT_A_REAL_VARIABLE", None),
