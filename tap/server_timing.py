@@ -2,8 +2,10 @@
 
 Every response to a signed-in user says how long the server spent on it and how much of that
 was SQL: ``total`` (milliseconds inside this middleware), ``sql`` (milliseconds inside database
-statements, every alias) and ``sql_count`` (statements run). It carries numbers only, never a
-statement, a parameter or any value the request touched. An anonymous response carries none.
+execute calls, every alias) and ``sql_count`` (database execute calls made; an ``executemany`` is one
+call). It carries numbers only, never a statement, a parameter or any value the request touched. An
+anonymous response carries none, and neither does one answered before authentication (a static file).
+Because the header depends on who is signed in, a response that carries it also varies on ``Cookie``.
 """
 
 from __future__ import annotations
@@ -15,10 +17,11 @@ from typing import Any
 
 from django.db import connections
 from django.http import HttpRequest, HttpResponse
+from django.utils.cache import patch_vary_headers
 
 
 class _StatementClock:
-    """A connection execute wrapper that counts statements and adds up their time."""
+    """A connection execute wrapper that counts execute calls and adds up their time."""
 
     def __init__(self) -> None:
         self.count = 0
@@ -57,4 +60,7 @@ class ServerTimingMiddleware:
             response["Server-Timing"] = (
                 f"total;dur={total_ms:.1f}, sql;dur={clock.seconds * 1000:.1f}, sql_count;dur={clock.count}"
             )
+            # The user may first be read here, after SessionMiddleware has decided on Vary, so a cache must
+            # still be told this response differs by session.
+            patch_vary_headers(response, ("Cookie",))
         return response

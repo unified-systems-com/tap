@@ -51,3 +51,19 @@ def test_values_are_well_formed(signed_in: Client) -> None:
 @pytest.mark.spec("req-tap-serving-server-timing-4")
 def test_on_in_every_serving_profile() -> None:
     assert "tap.server_timing.ServerTimingMiddleware" in settings.MIDDLEWARE
+
+
+@pytest.mark.spec("req-tap-serving-server-timing-5")
+def test_static_file_carries_no_header(signed_in: Client) -> None:
+    # WhiteNoise answers it before the session and authentication middleware run, so it has no user.
+    response = signed_in.get(f"{settings.STATIC_URL}tap_web/css/auth.css")
+    assert response.status_code == 200
+    assert "Server-Timing" not in response.headers
+
+
+@pytest.mark.spec("req-tap-serving-server-timing-6")
+def test_response_with_the_header_varies_on_cookie(signed_in: Client) -> None:
+    response = signed_in.get("/auth/no-access/")
+    assert "Server-Timing" in response.headers
+    vary = {v.strip().lower() for v in response.headers.get("Vary", "").split(",")}
+    assert "cookie" in vary
