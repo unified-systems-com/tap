@@ -45,7 +45,7 @@ ARG TAP_FIPS_ACTIVATION=system
 # The Wolfi base, pinned tag@digest, written ONCE here (req-cicd-base-image-labels): every
 # FROM below uses it, and the two OCI base-image labels in `base` are derived from it, so the
 # pin and the labels cannot disagree. Renovate's dockerfile manager reads this ARG's default.
-ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base:latest@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc
+ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base:latest@sha256:046a67617955321254c25dcffa15f1e0d237249e244286edebf0e3a4ea526a22
 
 # Base images are pinned tag@digest (req-cicd-base-image-lifecycle-1): wolfi-base:latest
 # rotates its digest DAILY, which invalidated every downstream layer (apk toolchain, the
@@ -189,12 +189,12 @@ RUN for i in 1 2 3; do \
     libldap-2.7=2.7.2-r2 \
     curl \
     tzdata \
-    openssl-4.0=4.0.5_git20261222-r0 \
-    openssl-4.0-libcrypto=4.0.5_git20261222-r0 \
-    openssl-4.0-libssl=4.0.5_git20261222-r0 \
+    openssl-4.0=4.0.5_git20261229-r0 \
+    openssl-4.0-libcrypto=4.0.5_git20261229-r0 \
+    openssl-4.0-libssl=4.0.5_git20261229-r0 \
     build-base \
     rust \
-    openssl-4.0-dev=4.0.5_git20261222-r0 \
+    openssl-4.0-dev=4.0.5_git20261229-r0 \
     pkgconf \
     python-3.14-dev=3.14.11_git20261223-r0 \
     postgresql-18-dev=18.7-r3 \

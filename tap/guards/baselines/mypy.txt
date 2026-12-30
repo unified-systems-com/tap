@@ -74,7 +74,6 @@ tap_grid/orm_compiler.py:misc:8
 tap_grid/search.py:unused-ignore:1
 tap_grid/services/__init__.py:attr-defined:4
 tap_grid/services/__init__.py:return-value:1
-tap_grid/services/_impl.py:arg-type:1
 tap_grid/services/_impl.py:attr-defined:4
 tap_grid/tests/test_batch.py:no-untyped-call:8
 tap_grid/tests/test_batch_integration.py:arg-type:1

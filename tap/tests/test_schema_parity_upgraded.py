@@ -16,6 +16,7 @@ import os
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -363,3 +364,46 @@ def test_a_corrupting_migration_fails_the_meaning_check(minted: Path, capsys: py
     meaning = out.split("::error::the populated fixture lost its meaning in the upgrade:\n", 1)[1]
     assert meaning.startswith("tap_entity.updated_at: changed in "), out
     assert "schema differs" not in out  # the schema is right; only the data is not
+
+
+# ---------------------------------------------------------------------------
+# The grid data floor (req-boot-schema-floor-8): a release whose data predates it is refused, not upgraded
+# ---------------------------------------------------------------------------
+
+
+def _manifest(tmp_path: Path, *, tap_version: str, migrations: list[str]) -> Path:
+    (tmp_path / schema_parity.MANIFEST).write_text(json.dumps({"tap_version": tap_version, "migrations": migrations}))
+    return tmp_path
+
+
+@pytest.mark.spec("req-boot-schema-floor-8")
+def test_a_fixture_without_the_marker_is_checked_for_the_refusal(tmp_path: Path) -> None:
+    old = _manifest(tmp_path, tap_version="0.9.2", migrations=["tap_grid.0001_baseline", "tap_grid.0004_batch_version_3"])
+    assert schema_parity._minted_below_grid_data_floor(old) == "0.9.2"
+
+
+@pytest.mark.spec("req-boot-schema-floor-9")
+def test_a_fixture_with_the_marker_runs_parity_whatever_its_version_string(tmp_path: Path) -> None:
+    """A development head records the marker while pyproject still names the last release."""
+    head = _manifest(tmp_path, tap_version="0.9.2", migrations=["tap_grid.0001_baseline", "tap_grid.0005_grid_data_floor"])
+    assert schema_parity._minted_below_grid_data_floor(head) is None
+    assert schema_parity._minted_below_grid_data_floor(None) is None
+
+
+@pytest.mark.spec("req-boot-schema-floor-8")
+def test_the_refusal_check_passes_only_on_exit_3_with_the_floor_and_the_note(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import types
+
+    def answer(code: int, text: str) -> Any:
+        return lambda *_a, **_k: types.SimpleNamespace(returncode=code, stdout="", stderr=text)
+
+    said = "This database holds grid data written by a TAP release older than 0.10.0 ... docs/upgrading-to-0.10.md"
+    monkeypatch.setattr(schema_parity, "_manage", answer(3, said))
+    assert schema_parity._refused_at_grid_data_floor("src", {}, "0.9.2") == 0
+    monkeypatch.setattr(schema_parity, "_manage", answer(0, "Schema floor: no TAP-owned migration history"))
+    assert schema_parity._refused_at_grid_data_floor("src", {}, "0.9.2") == 1
+    assert "did not refuse grid data from tap 0.9.2" in capsys.readouterr().out
+    monkeypatch.setattr(schema_parity, "_manage", answer(3, "predates TAP 0.6.0"))  # the other floor's refusal
+    assert schema_parity._refused_at_grid_data_floor("src", {}, "0.9.2") == 1

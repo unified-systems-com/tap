@@ -35,7 +35,7 @@ def _valid_projection_definition() -> dict[str, Any]:
                     {
                         "name": "overview-stage",
                         "description": "",
-                        "js_file": "tap_viz/js/projections/overview-stage.js",
+                        "js_file": "tap_viz/static/tap_viz/js/projections/overview-stage.js",
                     }
                 ],
                 "double_tap_targets": [
@@ -50,7 +50,7 @@ def _valid_projection_definition() -> dict[str, Any]:
                     {
                         "name": "detail",
                         "description": "",
-                        "js_file": "tap_viz/js/projections/detail-view.js",
+                        "js_file": "tap_viz/static/tap_viz/js/projections/detail-view.js",
                     }
                 ],
                 "double_tap_targets": [],

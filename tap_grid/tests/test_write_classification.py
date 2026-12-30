@@ -284,7 +284,12 @@ class TestReobservationIsNotAChange:
         assert after.dimensions != stored.dimensions
         assert after.version == stored.version + 1
         assert Panel.history.filter(entity_id=entity_id).count() == 2
-        assert Panel.objects.get(entity_id=entity_id).flip_map == flip_before
+        # No field's entry moves. The removed dimension key loses its own entry with it
+        # (req-grid-flip-nested rules 9 and 12): its writer's map left it out.
+        flip_after = dict(Panel.objects.get(entity_id=entity_id).flip_map)
+        assert flip_before.pop("spine_dimensions")
+        assert "spine_dimensions" not in flip_after
+        assert flip_after == flip_before
         assert _events(entity_id, batch) == [BatchEventType.UPDATE]
 
     @REOBS[5]
