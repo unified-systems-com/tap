@@ -85,7 +85,7 @@ def report_one_live_at_boot() -> dict[str, Any]:
 
     from tap_grid.models import Edge
 
-    duplicates: list[dict[str, object]] = []
+    duplicates: list[dict[str, Any]] = []
     true_types = true_one_live_types()
     if true_types:
         try:
@@ -99,9 +99,11 @@ def report_one_live_at_boot() -> dict[str, Any]:
                 .filter(**{"n__gt": 1})
             )
             for row in rows:
-                edge_ids = live_true.filter(
-                    edge_type=row["edge_type"], from_entity_id=row["from_entity_id"]
-                ).order_by().values_list("pk", flat=True)
+                edge_ids = (
+                    live_true.filter(**{"edge_type": row["edge_type"], "from_entity_id": row["from_entity_id"]})
+                    .order_by()
+                    .values_list("pk", flat=True)
+                )
                 duplicates.append(
                     {
                         "edge_type": row["edge_type"],
