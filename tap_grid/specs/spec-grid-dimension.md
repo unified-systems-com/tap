@@ -823,7 +823,7 @@ documentary**. A reserved-prefix convention is a rule that must be remembered; a
 is a fact that must be contended with. TAP gets the coordination point for free because the
 node *is* the registry entry.
 
-**Occupancy is necessary and NOT sufficient — name uniqueness is an unclosed gap.**
+**Occupancy is necessary and NOT sufficient. Until the 2026-12-29 ruling, name uniqueness was an unclosed gap; this paragraph and the two after it record that earlier position.**
 When this section was written, `Dimension.name` was a plain `CharField(max_length=255)` with no
 uniqueness constraint at the model or database layer. First-mover occupancy stops a plugin
 **overwriting** core's node; it does not stop a plugin **creating a second node with the same

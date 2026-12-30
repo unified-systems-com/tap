@@ -304,6 +304,21 @@ class TestOneLiveNodePerNameIsKeptByTheDatabase:
         assert result.success, _errors(result)
         assert str(dimension_names.resolve("tap.test.reused")) == second
 
+    def test_an_import_that_passed_the_model_check_is_refused_by_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from tap_grid.grift import grift_import
+
+        taken = str(uuid.uuid7())
+        assert grift_import(_document(_dimension("tap.test.raced", taken))).success
+        # Two writers at once both pass the model's check; the database is what refuses the second.
+        monkeypatch.setattr(Dimension, "validate", lambda self: None)
+        result = grift_import(_document(_dimension("tap.test.raced")))
+        assert not result.success
+        messages = [message for _c, _p, message in _errors(result)]
+        # The wording is the database refusal's (`Dimension.save`), not the model check's.
+        assert any("DuplicateDimensionName" in m and "carried by a live Dimension node;" in m for m in messages), messages
+        carriers = Dimension.objects.filter(name="tap.test.raced").values_list("entity_id", flat=True)
+        assert list(carriers) == [uuid.UUID(taken)]
+
     def test_the_refusal_leaves_the_callers_transaction_usable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         Dimension.objects.create(name="tap.test.usable")
         monkeypatch.setattr(Dimension, "validate", lambda self: None)
