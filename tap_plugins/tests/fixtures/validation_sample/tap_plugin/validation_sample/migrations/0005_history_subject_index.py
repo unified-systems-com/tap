@@ -9,7 +9,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ('tap_grid', '0008_history_subject_index'),
-        ('validation_sample', '0003_sample_reception'),
+        ('validation_sample', '0004_run_minted'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
