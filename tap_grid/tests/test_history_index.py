@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from django.apps import apps
 
@@ -9,7 +11,7 @@ from tap_grid.history import TapHistoricalRecords, is_history_enabled
 from tap_grid.models import BaseModel
 
 
-def _history_models() -> list[type]:
+def _history_models() -> list[Any]:
     return [
         model.history.model
         for model in apps.get_models()
