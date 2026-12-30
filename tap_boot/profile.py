@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@16f73031a630/54c542630ffd (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@16f73031a630/f3ca24dcb77a (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@17659fc980df/54c542630ffd (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@17659fc980df/f3ca24dcb77a (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a
@@ -156,6 +156,9 @@ class ProfileConfiguration:
     description: str = ""
     secret: str = ""  # TAP-SECRET-FLOW: a scope:key reference, never a value
     note: str = ""
+    # A collector entry states both; any other entry states neither (req-tap-cares-runconfig-reconcile).
+    reconcile_authority: bool | None = None
+    reconcile_budget: int | None = None
 
     @property
     def label(self) -> str:
@@ -304,6 +307,39 @@ def _component_key(profile_id: str, entry: dict[str, Any]) -> str:
     return named[0]
 
 
+_RECONCILE_FIELDS = ("reconcile_authority", "reconcile_budget")
+
+
+def _reconcile_fields(profile_id: str, entry: dict[str, Any]) -> dict[str, Any]:
+    """A configurations entry's `reconcile_authority` and `reconcile_budget`, or the refusal.
+
+    A collector entry states both, and nothing fills either in; an emitter, action or receiver entry
+    states neither (req-tap-cares-runconfig-reconcile-2, -8). Refused here, at load, so no boot
+    writes anything from a profile that gets it wrong. An entry that is not enabled is held to the
+    same rule: it is the same statement, and it must not start failing on the day it is enabled.
+    """
+    kind = _component_key(profile_id, entry)
+    stated = [name for name in _RECONCILE_FIELDS if name in entry]
+    if kind == "collector":
+        missing = [name for name in _RECONCILE_FIELDS if name not in entry]
+        if missing:
+            raise BootProfileError(
+                f"Boot profile '{profile_id}': configurations entry {entry.get('entity_id')!r} (collector "
+                f"{entry[kind]}) does not state {' or '.join(missing)}. A collector configuration states both "
+                "reconcile_authority (true or false) and reconcile_budget (an integer of at least 0), and nothing "
+                "fills either in (req-tap-cares-runconfig-reconcile-2)."
+            )
+        return {name: entry[name] for name in _RECONCILE_FIELDS}
+    if stated:
+        article = "an" if kind[0] in "aeiou" else "a"
+        raise BootProfileError(
+            f"Boot profile '{profile_id}': configurations entry {entry.get('entity_id')!r} ({kind} {entry[kind]}): "
+            + "; ".join(f"{name} is not valid on {article} {kind} configuration" for name in stated)
+            + ". Only a collector's run reconciles; remove the field(s) (req-tap-cares-runconfig-reconcile-8)."
+        )
+    return {}
+
+
 def _parse(profile_id: str, data: dict[str, Any]) -> BootProfile:
     population = data.get("population") or {}
     steps: list[PopulationStep] = []
@@ -360,6 +396,7 @@ def _parse(profile_id: str, data: dict[str, Any]) -> BootProfile:
                 description=e.get("description", ""),
                 secret=e.get("secret", ""),
                 note=e.get("note", ""),
+                **_reconcile_fields(profile_id, e),
             )
             for e in data.get("configurations", [])
         ),

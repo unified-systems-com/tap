@@ -27,10 +27,14 @@ def _plugin(tmp_path: Path, *, nodes: list[dict[str, Any]], edges: list[dict[str
     return SimpleNamespace(manifest=manifest)
 
 
-def _config(config_id: str, configurability: str = "not_configurable") -> dict[str, Any]:
+def _config(
+    config_id: str, configurability: str = "not_configurable", *, reconcile: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """A seeded configuration node. It states the two reconcile fields a collector's must, unless told otherwise."""
+    stated = {"reconcile_authority": False, "reconcile_budget": 0} if reconcile is None else reconcile
     return {
         "entity": {"entity_id": config_id, "entity_type": "run_configuration"},
-        "node": {"configurability": configurability},
+        "node": {"configurability": configurability, **stated},
     }
 
 
@@ -124,7 +128,9 @@ def test_a_bundle_schedule_on_an_emitter_configuration_fails(tmp_path):
     emitter_key = f"{SLUG}:sender"
     cid = str(uuid.uuid7())
     endpoint = {"to_key": {"entity_type": "emitter", "key": {"emitter_registry": emitter_key}}}
-    plugin = _plugin(tmp_path, nodes=[_config(cid)], edges=[_configures(cid, **endpoint), _schedule(cid)])
+    plugin = _plugin(
+        tmp_path, nodes=[_config(cid, reconcile={})], edges=[_configures(cid, **endpoint), _schedule(cid)]
+    )
     problems = seed_problems([plugin], registered=[emitter_key])
     assert any("emitter's run configuration" in p and cid in p for p in problems)
 
@@ -155,3 +161,49 @@ def test_a_route_is_judged_for_its_own_plugin_when_its_label_is_not_the_slug(
     monkeypatch.setattr(nodes, "switched_mounts", lambda: [SimpleNamespace(label=label, app_config=plugin)])
     problems = seed_problems([plugin])
     assert any(label in p and "is configurable" in p for p in problems), problems
+
+
+class TestReconcileFields:
+    """req-tap-cares-runconfig-reconcile-6, -8: a seed states both on a collector's configuration, and neither elsewhere."""
+
+    @pytest.mark.spec("req-tap-cares-runconfig-reconcile-6")
+    @pytest.mark.parametrize("missing", ["reconcile_authority", "reconcile_budget"])
+    def test_a_collectors_seed_without_either_field_is_refused(self, fixed, tmp_path, missing):
+        cid = str(uuid.uuid7())
+        stated = {"reconcile_authority": False, "reconcile_budget": 0}
+        del stated[missing]
+        plugin = _plugin(tmp_path, nodes=[_config(cid, reconcile=stated)], edges=[_configures(cid)])
+        [problem] = seed_problems([plugin])
+        assert f"does not state {missing}" in problem and KEY in problem and "seed $.batches[0].nodes[0]" in problem
+
+    def test_a_collectors_seed_with_neither_names_both(self, fixed, tmp_path):
+        cid = str(uuid.uuid7())
+        plugin = _plugin(tmp_path, nodes=[_config(cid, reconcile={})], edges=[_configures(cid)])
+        problems = seed_problems([plugin])
+        assert len(problems) == 2
+        assert any("reconcile_authority" in p for p in problems) and any("reconcile_budget" in p for p in problems)
+
+    def test_a_null_is_not_a_statement(self, fixed, tmp_path):
+        cid = str(uuid.uuid7())
+        stated = {"reconcile_authority": None, "reconcile_budget": 0}
+        plugin = _plugin(tmp_path, nodes=[_config(cid, reconcile=stated)], edges=[_configures(cid)])
+        [problem] = seed_problems([plugin])
+        assert "does not state reconcile_authority" in problem
+
+    @pytest.mark.spec("req-tap-cares-runconfig-reconcile-8")
+    @pytest.mark.parametrize(
+        ("kind", "field", "article"), [("emitter", "emitter_registry", "an"), ("action", "action_registry", "an")]
+    )
+    def test_a_seed_of_another_kind_that_states_one_is_refused_naming_the_kind(
+        self, fixed, tmp_path, kind, field, article
+    ):
+        cid = str(uuid.uuid7())
+        endpoint = {"to_key": {"entity_type": kind, "key": {field: f"{SLUG}:other"}}}
+        plugin = _plugin(
+            tmp_path,
+            nodes=[_config(cid, reconcile={"reconcile_budget": 0})],
+            edges=[_configures(cid, **endpoint)],
+        )
+        problems = seed_problems([plugin])
+        assert any(f"reconcile_budget is not valid on {article} {kind} configuration" in p for p in problems)
+        assert not any("reconcile_authority" in p for p in problems), "only the field that was stated is named"

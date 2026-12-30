@@ -571,6 +571,21 @@ def _record_candidates(
     pointers["candidates"] = "recorded" if recorded else "not_recorded"
 
 
+def _reconcile_stamp(scoped_batch_id: str | None) -> dict[str, Any] | None:
+    """The run's reconcile configuration as the verb reads it, for the collector context's view.
+
+    Read through the verb's own reader (``run_config_of``), so the context and the verb cannot
+    disagree, and it fails closed the same way. None when the run has no lifecycle batch.
+    """
+    from tap_grid.models import Batch
+    from tap_grid.reconcile import run_config_of
+
+    if not scoped_batch_id:
+        return None
+    batch = Batch.objects.filter(entity_id=scoped_batch_id).first()
+    return run_config_of(batch) if batch is not None else None
+
+
 def _reconcile(scoped_batch_id: str | None, ctx: CollectionContext) -> None:
     """The run's final phase (req-grid-reconcile-verb): the one reconcile verb, called once, and only
     for a run whose report sealed valid with `status = complete` and `conclusion = complete`
@@ -1056,6 +1071,8 @@ def _run_collection_job(
         run=run,
         # Core's own reading of the configuration, not part of what the plugin is handed.
         import_workers=snapshot.import_workers if snapshot is not None else None,
+        # The run's authority and budget as the verb will read them: the lifecycle batch's stamp.
+        reconcile=_reconcile_stamp(scoped_batch_id),
         on_declare=_persist_declaration(collection_job_entity_id),
         on_progress=run_progress.publisher(collection_job_entity_id),
     )

@@ -108,6 +108,71 @@ class TestProfileParsing:
 
 
 @pytest.mark.spec("req-tap-cares-runconfig-boot-1")
+class TestReconcileFields:
+    """req-tap-cares-runconfig-reconcile-2, -8: a collector entry states both; no other entry states either.
+
+    Refused when the profile is loaded, so a boot writes nothing from a profile that gets it wrong.
+    """
+
+    COLLECTOR = "profile_config_tests:gather"
+
+    def _data(self, entry: dict[str, Any]) -> dict[str, Any]:
+        return {"version": 1, "identity": _DEV_IDENTITY, "configurations": [entry], "required_secrets": []}
+
+    def _entry(self, kind: str, component: str, **fields: Any) -> dict[str, Any]:
+        return {"entity_id": str(uuid.uuid7()), kind: component, "name": "n", "settings": {}, "enabled": True, **fields}
+
+    def test_a_collector_entry_carries_both(self):
+        raw = self._entry("collector", self.COLLECTOR, reconcile_authority=True, reconcile_budget=25)
+        [entry] = _parse("p", self._data(raw)).configurations
+        assert (entry.reconcile_authority, entry.reconcile_budget) == (True, 25)
+
+    def test_off_and_zero_are_statements(self):
+        raw = self._entry("collector", self.COLLECTOR, reconcile_authority=False, reconcile_budget=0)
+        [entry] = _parse("p", self._data(raw)).configurations
+        assert (entry.reconcile_authority, entry.reconcile_budget) == (False, 0)
+
+    @pytest.mark.spec("req-tap-cares-runconfig-reconcile-2")
+    @pytest.mark.parametrize("missing", ["reconcile_authority", "reconcile_budget"])
+    def test_a_collector_entry_without_either_is_refused_at_load(self, missing: str):
+        stated: dict[str, Any] = {"reconcile_authority": False, "reconcile_budget": 0}
+        del stated[missing]
+        with pytest.raises(BootProfileError, match=f"does not state {missing}"):
+            _parse("p", self._data(self._entry("collector", self.COLLECTOR, **stated)))
+
+    def test_a_disabled_collector_entry_is_held_to_the_same_rule(self):
+        raw = self._entry("collector", self.COLLECTOR) | {"enabled": False}
+        with pytest.raises(BootProfileError, match="does not state reconcile_authority or reconcile_budget"):
+            _parse("p", self._data(raw))
+
+    @pytest.mark.spec("req-tap-cares-runconfig-reconcile-8")
+    @pytest.mark.parametrize(
+        ("kind", "wording"),
+        [
+            ("emitter", "an emitter configuration"),
+            ("action", "an action configuration"),
+            ("receiver", "a receiver configuration"),
+        ],
+    )
+    @pytest.mark.parametrize(("field", "value"), [("reconcile_authority", False), ("reconcile_budget", 0)])
+    def test_any_other_entry_that_states_one_is_refused_naming_the_kind(
+        self, kind: str, wording: str, field: str, value: Any
+    ):
+        with pytest.raises(BootProfileError, match=f"{field} is not valid on {wording}"):
+            _parse("p", self._data(self._entry(kind, CONF, **{field: value})))
+
+    def test_the_record_schema_knows_both_fields(self):
+        import json
+        from pathlib import Path
+
+        import tap_boot
+
+        schema = json.loads((Path(tap_boot.__file__).parent / "schemas" / "boot.schema.json").read_text())
+        properties = schema["properties"]["configurations"]["items"]["properties"]
+        assert properties["reconcile_authority"]["type"] == "boolean"
+        assert properties["reconcile_budget"] == properties["reconcile_budget"] | {"type": "integer", "minimum": 0}
+
+
 class TestOfflinePreflight:
     def test_a_valid_entry_has_no_problems(self, emitters):
         assert _configuration_problems(_profile(_entry())) == []

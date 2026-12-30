@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/b2f0aef25c06 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/20e25de9a5c8 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/b2f0aef25c06 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/20e25de9a5c8 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -1553,6 +1553,12 @@ def _apply_profile_configurations(profile: BootProfile, say: Echo, rec: NullBoot
             "secret_ref": entry.secret,
             "seeded_by": seeded_by,
         }
+        # A collector entry states both, and the profile loader refused one that did not; any other
+        # entry states neither, and nothing is passed for it (req-tap-cares-runconfig-reconcile).
+        if entry.reconcile_authority is not None:
+            wanted["reconcile_authority"] = entry.reconcile_authority
+        if entry.reconcile_budget is not None:
+            wanted["reconcile_budget"] = entry.reconcile_budget
         record: dict[str, Any] = {"type": "configuration", "entity_id": entry.entity_id, "component": entry.component}
         try:
             existing = cast("RunConfiguration | None", RunConfiguration.objects.filter(entity_id=entity_id).first())

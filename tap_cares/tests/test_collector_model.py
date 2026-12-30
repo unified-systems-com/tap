@@ -54,9 +54,9 @@ class TestCreateRequired:
         assert set(Collector.CREATE_REQUIRED) == {"name", "collector_registry"}
 
     def test_v0_field_set_is_minimal(self):
-        # req-tap-cares-collector-model-8 — name/description/collector_registry, plus the two
-        # reconcile run-configuration fields the reconcile verb reads (req-grid-reconcile-verb-2/-3,
-        # Issue# 652 - tap): authority (off by default) and budget (null = the class default).
+        # req-tap-cares-collector-model-8 — name/description/collector_registry, plus the collector's
+        # reconcile switch (req-grid-reconcile-verb-2, Issue# 652 - tap), off by default. The budget
+        # is the run configuration's and the collector holds none (req-tap-cares-runconfig-reconcile-4).
         declared = {f.name for f in Collector._meta.get_fields() if hasattr(f, "attname")}
         # entity, id, flip_map and the spine copies come from BaseModel; the rest are the model's own.
         own = declared - {
@@ -67,7 +67,7 @@ class TestCreateRequired:
             "spine_deleted_at",
             "spine_dimensions",
         }
-        assert own == {"name", "description", "collector_registry", "reconcile_authority", "reconcile_budget"}
+        assert own == {"name", "description", "collector_registry", "reconcile_authority"}
 
 
 @pytest.mark.django_db

@@ -50,6 +50,8 @@ _REGISTRY_FIELD = {
     # A receiver is a switched tap_api route, named by its app label (ruling l1, tap#1766).
     "receiver": "api_label",
 }
+# A collector's configuration states both; no other kind's states either (req-tap-cares-runconfig-reconcile).
+RECONCILE_FIELDS = ("reconcile_authority", "reconcile_budget")
 
 
 @dataclass
@@ -60,6 +62,8 @@ class SeedPicture:
     armed: list[tuple[str, list[str], str]] = field(default_factory=list)  # (config id, arming fields, where)
     configures: list[tuple[str, Any, str]] = field(default_factory=list)  # (config id, endpoint, where)
     schedule_targets: list[tuple[str, str]] = field(default_factory=list)  # (target id, where)
+    #: config id -> (the reconcile fields its seed states with a value, where)
+    reconcile: dict[str, tuple[tuple[str, ...], str]] = field(default_factory=dict)
 
 
 def configuration_bundles(config: Any) -> list[str]:
@@ -111,6 +115,9 @@ def read_bundles(plugins: Iterable[Any], bundles: Mapping[str, Collection[str] |
                         arming = sorted(set(node.get("node", {})) & set(ARMING_FIELDS))
                         if arming:
                             picture.armed.append((str(entity.get("entity_id")), arming, where))
+                        body = node.get("node", {})
+                        stated = tuple(name for name in RECONCILE_FIELDS if body.get(name) is not None)
+                        picture.reconcile[str(entity.get("entity_id"))] = (stated, where)
                 for e, edge in enumerate(batch.get("edges", [])):
                     body = edge.get("edge", {})
                     where = f"{manifest.slug}/{bundle.name} $.batches[{b}].edges[{e}]"
@@ -122,6 +129,37 @@ def read_bundles(plugins: Iterable[Any], bundles: Mapping[str, Collection[str] |
                     elif body.get("edge_type") == SCHEDULED_TARGET:
                         picture.schedule_targets.append((str(body.get("to_entity_id")), where))
     return picture
+
+
+def _reconcile_problems(config_id: str, kind: str, key: str, picture: SeedPicture) -> list[str]:
+    """A seeded configuration's reconcile fields, judged by the kind its `CONFIGURES` edge names.
+
+    An earlier refusal of the rule `req-tap-cares-runconfig-reconcile` states, not a second authority
+    for it: the pre-commit consistency check (`tap_cares.run_configuration_consistency`) is the one
+    enforcement every write passes, and this reports the same failure at seed load, before any write.
+
+    A collector's configuration states both `reconcile_authority` and `reconcile_budget`
+    (req-tap-cares-runconfig-reconcile-6): a seed without either is refused before it reaches the
+    grid, on the same terms as an operator's. An emitter's, action's or receiver's states neither
+    (-8). The kind comes from the edge, so the rule needs no class to be loaded.
+    """
+    stated, where = picture.reconcile.get(config_id, ((), ""))
+    if not where:
+        return []  # the edge's configuration is not a node of these bundles; nothing to judge here
+    if kind == "collector":
+        return [
+            f"{where}: seeded configuration {config_id} of collector {key!r} does not state {name}; a collector "
+            "configuration states both reconcile_authority and reconcile_budget, and nothing fills either in "
+            "(req-tap-cares-runconfig-reconcile-6)"
+            for name in RECONCILE_FIELDS
+            if name not in stated
+        ]
+    article = "an" if kind[:1] in "aeiou" else "a"
+    return [
+        f"{where}: {name} is not valid on {article} {kind} configuration; seeded configuration {config_id} "
+        f"configures {kind} {key!r}, and only a collector's run reconciles (req-tap-cares-runconfig-reconcile-8)"
+        for name in stated
+    ]
 
 
 def seed_problems(
@@ -204,6 +242,7 @@ def seed_problems(
                 "(req-tap-cares-runconfig-seed-guard-5, req-tap-cares-action-node-3)"
             )
             continue
+        problems.extend(_reconcile_problems(config_id, str(kind), key, picture))
         if key not in kind_keys[str(kind)]:
             other = sorted(k for k, held in kind_keys.items() if k != kind and key in held)
             also = f"; it is registered as {' and '.join(other)}" if other else ""
