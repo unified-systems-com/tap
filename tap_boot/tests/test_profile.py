@@ -19,7 +19,9 @@ _DEV_IDENTITY = {"grid_id": "environment", "secret_key": "environment"}
 
 
 def _write(boot_dir, profile_id: str, data: dict[str, object]) -> None:
-    (boot_dir / f"{profile_id}.boot.json").write_text(json.dumps({"identity": _DEV_IDENTITY, **data}))
+    # Every record declares install.offline (req-boot-offline-declared); a test that is not about it gets false.
+    record = {"identity": _DEV_IDENTITY, "install": {"offline": False}, **data}
+    (boot_dir / f"{profile_id}.boot.json").write_text(json.dumps(record))
 
 
 @pytest.fixture
@@ -333,6 +335,7 @@ def test_auth_and_install_credentials_count_as_consumers(boot_dir, caplog):
         ],
         "auth": {"description": "test", "providers": [_OKTA]},
         "install": {
+            "offline": False,
             "plugins": [
                 {
                     "slug": "acme",
