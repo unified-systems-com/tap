@@ -23,6 +23,10 @@ from tap_cares.tests import test_run_configuration_model as model_tests
 from tap_cares.tests.test_run_configuration_model import SCOPE, _create_ops, _errors, _write
 from tap_grid.service_types import WriteOperation
 
+# A migration module's name starts with a digit, so it is loaded by its literal name.
+ADDED = importlib.import_module("tap_cares.migrations.0031_reconcile_on_the_run_configuration")
+DROPPED = importlib.import_module("tap_cares.migrations.0033_collector_reconcile_budget_dropped")
+
 collectors = model_tests.collectors  # the shared fixture: three registered test collectors
 CONF = f"{SCOPE}:conf"
 FIELDS = ("reconcile_authority", "reconcile_budget")
@@ -311,12 +315,9 @@ class TestTheStamp:
 class TestTheMigrations:
     """req-tap-cares-runconfig-reconcile-5: no migration sets either field on any row."""
 
-    def _operations(self, name: str) -> list[Any]:
-        return list(importlib.import_module(f"tap_cares.migrations.{name}").Migration.operations)
-
     def test_the_schema_migrations_hold_no_data_step(self) -> None:
-        added = self._operations("0031_reconcile_on_the_run_configuration")
-        dropped = self._operations("0033_collector_reconcile_budget_dropped")
+        added = list(ADDED.Migration.operations)
+        dropped = list(DROPPED.Migration.operations)
         assert all(isinstance(op, migrations.AddField) for op in added)
         assert all(isinstance(op, migrations.RemoveField) for op in dropped)
         for op in added:

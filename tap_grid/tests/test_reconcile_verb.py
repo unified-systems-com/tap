@@ -174,6 +174,43 @@ class TestAuthorityOff:
         run, _ = _run_with_candidates(graph, graph.c[0], graph.c[1])
         assert run_config_of(run) == {"authority": False, "authority_off": None, "budget": 0, "collector": None}
 
+    @pytest.mark.spec("req-grid-reconcile-verb-2")
+    @pytest.mark.parametrize(
+        "stamp",
+        [
+            {"authority": True, "authority_off": "none", "collector": "c"},
+            {"authority": True, "authority_off": "none", "budget": "5", "collector": "c"},
+            {"authority": False, "authority_off": "none", "budget": 5, "collector": "c"},
+        ],
+        ids=["no budget", "a budget that is not an integer", "authority false beside no switch off"],
+    )
+    def test_a_malformed_stamp_has_no_authority_and_retires_nothing(self, graph: Graph, stamp: dict[str, Any]) -> None:
+        """A stamp the opener would never write: it reads as authority off, names no switch, and the
+        verb records not judged without raising. The budget does not bound edge retirement, so a
+        stamp without a usable one must not carry authority at all."""
+        from tap_grid.models import Batch
+        from tap_grid.reconcile import RUN_CONFIG_KEY
+
+        run, _ = _run_with_candidates(graph, graph.c[0], graph.c[1])
+        source = _source_for(graph, graph.c[2])
+        source.dropped(graph.c[2].pk)
+        register_falsifier(TARGET, FakeSourceFalsifier(source))
+        Batch.objects.filter(pk=run.pk).update(**{"metadata": {**(run.metadata or {}), RUN_CONFIG_KEY: stamp}})
+        run.refresh_from_db()
+        before = _snapshot()
+
+        config = run_config_of(run)
+        assert config["authority"] is False and config["authority_off"] is None
+
+        record = reconcile(run.entity_id)
+
+        assert record["authority"] == "off" and record["authority_off"] is None
+        [entry] = record["entries"]
+        assert entry["outcome"] == NOT_JUDGED and "names no switch as on" in entry["note"]
+        assert record["applied"]["applied"] == 0
+        assert source.calls == 0, "no probe ran"
+        assert _snapshot() == before
+
     @pytest.mark.spec("req-tap-cares-runconfig-reconcile-1")
     @pytest.mark.parametrize(
         ("named", "says"),

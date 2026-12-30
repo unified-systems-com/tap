@@ -134,8 +134,9 @@ def read_bundles(plugins: Iterable[Any], bundles: Mapping[str, Collection[str] |
 def _reconcile_problems(config_id: str, kind: str, key: str, picture: SeedPicture) -> list[str]:
     """A seeded configuration's reconcile fields, judged by the kind its `CONFIGURES` edge names.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-reconcile@f5c3a7e1b9e3/3ed380298044 (enforcement) — a plugin seed states both fields
-        on a collector's configuration and neither on any other kind's, or it is refused at load.
+    An earlier refusal of the rule `req-tap-cares-runconfig-reconcile` states, not a second authority
+    for it: the pre-commit consistency check (`tap_cares.run_configuration_consistency`) is the one
+    enforcement every write passes, and this reports the same failure at seed load, before any write.
 
     A collector's configuration states both `reconcile_authority` and `reconcile_budget`
     (req-tap-cares-runconfig-reconcile-6): a seed without either is refused before it reaches the

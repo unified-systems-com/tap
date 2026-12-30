@@ -281,7 +281,7 @@ def _reconcile_field_failures(
 ) -> list[ConsistencyFailure]:
     """`reconcile_authority` and `reconcile_budget`: required on a collector's configuration, refused elsewhere.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-reconcile@f5c3a7e1b9e3/aa925694de7d (enforcement) — both fields are stated on every
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-reconcile@eff48e867547/aa925694de7d (enforcement) — both fields are stated on every
         collector's configuration and on no other kind's, on every write path, with nothing filled in.
 
     Judged here because this is where the component kind is known and every write path passes

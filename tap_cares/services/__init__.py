@@ -363,7 +363,7 @@ def _ambient_context() -> CallerContext | None:
 def _reconcile_config(collector: Any, configuration: Any) -> dict[str, Any]:
     """The run's reconcile configuration: the two switches, and the configuration's budget.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-reconcile@f5c3a7e1b9e3/fc12483d9bb5 (derivation) — a run retires only when the
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-reconcile@eff48e867547/fc12483d9bb5 (derivation) — a run retires only when the
         collector's switch and its configuration's are both on, and its budget is the
         configuration's alone.
 

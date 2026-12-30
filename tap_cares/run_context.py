@@ -327,7 +327,7 @@ class CollectionContext(RunContext):
     def reconcile_authority(self) -> bool:
         """Whether this run may retire: the collector's switch and its configuration's are both on.
 
-        TAP-IMPLEMENTS: req-tap-cares-runconfig-reconcile@f5c3a7e1b9e3/db705247d8c2 (surface) — the collector context shows
+        TAP-IMPLEMENTS: req-tap-cares-runconfig-reconcile@eff48e867547/db705247d8c2 (surface) — the collector context shows
             the run's effective authority and its budget, read-only, from the stamp the verb reads.
 
         The same value the reconcile verb reads for this run, from the run's lifecycle batch. A

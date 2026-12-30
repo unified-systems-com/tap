@@ -136,9 +136,11 @@ def run_config(*, authority_off: str, budget: int, collector: str) -> dict[str, 
 
 def run_config_of(batch: Any) -> dict[str, Any]:
     """The run's configuration as the verb reads it. Fail closed on every axis: absent or
-    malformed → authority OFF; authority is on only when it is literally ``true`` and the stamp
-    names no switch as off; a budget that is not a non-negative integer, a missing one included,
-    probes NOTHING (0). ``authority_off`` is None where the stamp does not say."""
+    malformed → authority OFF; authority is on only when it is literally ``true``, the stamp
+    names no switch as off, and its budget is a non-negative integer; a budget that is not one, a
+    missing one included, probes NOTHING (0) and carries NO authority, because the budget does not
+    bound edge retirement. ``authority_off`` is None where the stamp does not say which switch was
+    off, a stamp whose two authority fields disagree included."""
     config = (batch.metadata or {}).get(RUN_CONFIG_KEY)
     if not isinstance(config, Mapping):
         return {"authority": False, "authority_off": None, "budget": 0, "collector": None}
@@ -155,6 +157,9 @@ def run_config_of(batch: Any) -> dict[str, Any]:
             raw,
         )
         budget = 0
+        authority = False
+    if not authority and off == AUTHORITY_OFF_NONE:
+        off = None  # the stamp's two fields disagree, or its budget is unusable: it names no switch
     return {"authority": authority, "authority_off": off, "budget": budget, "collector": config.get("collector")}
 
 

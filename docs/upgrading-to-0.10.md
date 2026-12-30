@@ -124,6 +124,9 @@ configuration's `reconcile_budget`. Core supplies no value for either.
 - **`manage.py arm_reconcile` takes no `--budget`.** It sets the collector's switch only. A
   collector armed with it retires nothing until its configuration's `reconcile_authority` is also
   `true`, so arming is now two steps: arm the collector, and switch the configuration on.
+- **A queued run keeps what it was opened with.** Authority and budget are read when the run is
+  started from the page, the schedule or the command, not when a worker picks it up. Switching a
+  configuration off, or lowering its budget, while a run waits affects the next run.
 - **A configuration that holds no value refuses its run.** This can only be a row written outside
   the supported write paths. The run is refused when it is started, naming the field.
 
