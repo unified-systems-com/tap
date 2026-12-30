@@ -5,7 +5,7 @@
 
 {% block extrahead %}
   {{ block.super }}
-  <script>
+  <script nonce="{{ csp_nonce }}">
     setInterval(function () {
       fetch(window.location.href)
         .then(function (r) { return r.text(); })

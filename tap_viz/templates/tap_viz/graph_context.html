@@ -9,6 +9,7 @@
 <div id="tap-graph-container-{{ graph_context_id }}"
      class="relative w-full border border-slate-200 rounded-lg"
      style="height: 280px;"
+     data-tap-graph="{{ graph_context_id }}"
      data-placement="{{ graph_placement }}">
     <div id="tap-graph-{{ graph_context_id }}" class="w-full h-full overflow-hidden rounded-lg"></div>
 </div>
@@ -16,15 +17,6 @@
 {{ graph_nodes|json_script:graph_nodes_script_id }}
 {{ graph_edges|json_script:graph_edges_script_id }}
 
-<script>
-(function () {
-    var contextId = "{{ graph_context_id }}";
-    if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", function () { initGraph(contextId); });
-    } else {
-        initGraph(contextId);
-    }
-})();
-</script>
+{# No inline script: panel-graph.js starts every [data-tap-graph] container itself (req-tap-serving-csp-4). #}
 
 {% endif %}

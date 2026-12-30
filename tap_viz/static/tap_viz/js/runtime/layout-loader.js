@@ -13,7 +13,9 @@
 
 const moduleCache = new Map();
 
-const layoutModuleSegment = /^[A-Za-z0-9._-]+$/;
+// Any character a segment may not hold. Written as "one outsider anywhere" so the check does not
+// rest on where an anchor matches.
+const outsideLayoutModuleSegment = /[^A-Za-z0-9._-]/;
 
 /**
  * Whether `value` is a layout module path in the one accepted form: one or more segments (none of
@@ -30,7 +32,9 @@ export function isLayoutModulePath(value) {
     const segments = value.split("/");
     const firstStatic = segments.indexOf("static");
     if (firstStatic < 1 || firstStatic === segments.length - 1) return false;
-    if (!segments.every((segment) => layoutModuleSegment.test(segment) && segment !== "." && segment !== "..")) return false;
+    for (const segment of segments) {
+        if (segment === "" || segment === "." || segment === ".." || outsideLayoutModuleSegment.test(segment)) return false;
+    }
     return segments[segments.length - 1].length > ".js".length;
 }
 

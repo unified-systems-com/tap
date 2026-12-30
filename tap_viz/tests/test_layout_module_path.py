@@ -158,14 +158,17 @@ _BROWSER_CHECK = [
     'const segments = value.split("/");',
     'const firstStatic = segments.indexOf("static");',
     "if (firstStatic < 1 || firstStatic === segments.length - 1) return false;",
-    'if (!segments.every((segment) => layoutModuleSegment.test(segment) && segment !== "." && segment !== "..")) return false;',
+    "for (const segment of segments) {",
+    'if (segment === "" || segment === "." || segment === ".." || outsideLayoutModuleSegment.test(segment)) return false;',
+    "}",
     'return segments[segments.length - 1].length > ".js".length;',
 ]
 
 
 @pytest.mark.spec("req-viz-layout-dual-mode-6")
 def test_the_browser_check_is_the_server_check() -> None:
-    assert "const layoutModuleSegment = /^[A-Za-z0-9._-]+$/;" in LOADER_JS
+    # One outsider anywhere refuses the segment: no anchor, so nothing rests on where "$" matches.
+    assert "const outsideLayoutModuleSegment = /[^A-Za-z0-9._-]/;" in LOADER_JS
     start = LOADER_JS.index("export function isLayoutModulePath(value) {")
     body = LOADER_JS[start : LOADER_JS.index("\n}\n", start)].splitlines()[1:]
     assert [line.strip() for line in body] == _BROWSER_CHECK

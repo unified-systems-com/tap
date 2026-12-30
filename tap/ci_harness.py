@@ -4,7 +4,10 @@
 bound of the plugin's ``requires_tap`` range, because a harness above the floor does not prove
 the floor. A plugin that wants a newer core narrows its claim by raising the floor. The harness
 is therefore a *released* core (tag ``v<floor>``), resolved to a commit SHA so the run is
-reproducible and the summary can say which core it was. ``--override`` is the one other road —
+reproducible and the summary can say which core it was. The tag is ``v`` plus the floor **as the
+manifest writes it**: a release candidate is tagged ``vX.Y.Z-rc.N`` (tap#2202), so a plugin that
+floors on one writes ``requires_tap = ">=X.Y.Z-rc.N"``. The PEP 440 spelling of the same version
+(``X.Y.ZrcN``) names no tag and is refused as not released. ``--override`` is the one other road —
 the nightly's ``main`` (a compatibility forecast, a different question) and debugging — never a
 PR default.
 
@@ -39,8 +42,9 @@ from pathlib import Path
 from tap.compat_floor import COMPAT_FLOOR, FloorError, is_below_floor, lower_bound
 from tap.git_invocation import run_git
 
-# A release tag as an override names a core release, which the floor holds to the same minimum.
-_RELEASE_TAG_RE = re.compile(r"^v(\d+\.\d+\.\d+)$")
+# A release tag as an override names a core release, which the floor holds to the same minimum. A
+# release candidate's tag (``vX.Y.Z-rc.N``, tap#2202) names one too and is held the same way.
+_RELEASE_TAG_RE = re.compile(r"^v(\d+\.\d+\.\d+(?:-rc\.[1-9]\d*)?)$")
 # A git ref we are willing to hand to `git ls-remote`: tag / branch / SHA characters only,
 # never leading `-` (an option) and never `..` / control characters. Anything else is an
 # injection attempt or a typo; both are refused with the value printed.
@@ -173,7 +177,8 @@ def resolve(
     if sha is None:
         raise HarnessResolutionError(
             f"requires_tap floor {floor} (from {requires_tap!r}) is not a released core: no tag {tag} on {repo_url}. "
-            f"A floor must name a release; raise or lower it to one that exists"
+            f"A floor must name a release; raise or lower it to one that exists. A release candidate is tagged "
+            f"vX.Y.Z-rc.N, and the floor is written the way its tag is"
         )
     return {"ref": sha, "source": "floor", "floor": floor}
 
