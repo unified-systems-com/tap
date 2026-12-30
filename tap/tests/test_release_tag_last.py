@@ -482,7 +482,7 @@ case "$*" in
   *"/labels --jq"*) printf '%s\n' "${STUB_LABELS-autorelease: pending}"; exit 0 ;;
   *"-X POST repos/"*"/git/refs"*) [ "${STUB_REF_RC:-0}" = 0 ] && exit 0; echo "gh: Reference already exists (HTTP ${STUB_REF_HTTP:-422})" >&2; exit 1 ;;
   *"-X POST repos/"*"/releases -f"*) exit "${STUB_CREATE_RC:-0}" ;;
-  *"/releases/tags/"*) [ "$STUB_RELEASE" = yes ] && { echo "$STUB_TAG"; exit 0; }; echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  *"/releases/tags/"*) [ "$STUB_RELEASE" = yes ] && { printf '%s\t%s\t%s\n' "$STUB_TAG" "${STUB_DRAFT:-false}" "${STUB_PRERELEASE:-false}"; exit 0; }; echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   *"-X POST repos/"*"/labels"*) exit 0 ;;
   *"-X DELETE"*) [ "$STUB_PENDING" = yes ] && exit 0; echo "gh: Label does not exist (HTTP 404)" >&2; exit 1 ;;
 esac
@@ -586,6 +586,47 @@ def test_a_rerun_with_tag_and_release_in_place_creates_nothing(tmp_path: Path) -
     assert "already exists" in done.stdout
     assert "/releases -f" not in calls
     assert "/git/refs" not in calls, "a tag already naming the commit is not made again"
+
+
+@pytest.mark.spec("req-boot-release-tagged-last-6")
+def test_a_rerun_with_a_candidate_prerelease_in_place_creates_nothing(tmp_path: Path) -> None:
+    done, calls = _publish(
+        tmp_path,
+        TAG="v0.7.0-rc.1",
+        KIND="candidate",
+        STUB_TAG="v0.7.0-rc.1",
+        STUB_TAG_1=_COMMIT,
+        STUB_RELEASE="yes",
+        STUB_PRERELEASE="true",
+        STUB_PENDING="no",
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "already exists" in done.stdout and "/releases -f" not in calls
+    assert "labels[]=autorelease: tagged" in calls
+
+
+@pytest.mark.spec("req-boot-release-tagged-last-6")
+@pytest.mark.parametrize(
+    ("tag", "kind", "found", "says"),
+    [
+        # A candidate already published as an ordinary release could be GitHub's latest.
+        ("v0.7.0-rc.1", "candidate", {"STUB_PRERELEASE": "false"}, "already exists with prerelease=false"),
+        ("v0.7.0", "release", {"STUB_PRERELEASE": "true"}, "already exists with prerelease=true"),
+        ("v0.7.0-rc.1", "candidate", {"STUB_PRERELEASE": "true", "STUB_DRAFT": "true"}, "already exists as a draft"),
+        ("v0.7.0", "release", {"STUB_DRAFT": "true"}, "already exists as a draft"),
+        ("v0.7.0", "release", {"STUB_TAG": "v0.6.9"}, "is on the tag 'v0.6.9'"),
+    ],
+)
+def test_an_existing_release_that_is_not_what_this_job_publishes_marks_nothing_tagged(
+    tmp_path: Path, tag: str, kind: str, found: dict[str, str], says: str
+) -> None:
+    """PR# 2210 - tap review: the re-run path read only the tag name, so a release already on a
+    candidate's tag with the wrong flags was left in place and the release PR marked tagged."""
+    env = {"TAG": tag, "KIND": kind, "STUB_TAG": tag, "STUB_TAG_1": _COMMIT, "STUB_RELEASE": "yes", **found}
+    done, calls = _publish(tmp_path, **env)
+    assert done.returncode == 1 and says in done.stdout, done.stdout + done.stderr
+    assert "labels" not in calls.replace("/labels --jq", ""), "the release PR's labels are not touched"
+    assert "/releases -f" not in calls and "-X DELETE" not in calls
 
 
 @pytest.mark.parametrize("labels", ["", "bug"])

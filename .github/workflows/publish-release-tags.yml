@@ -645,8 +645,18 @@ jobs:
           made="$(tag_commit)" || die "could not read ${TAG} back from the forge"
           [ "$made" = "$COMMIT" ] || die "${TAG} names '${made}', not the gated ${COMMIT}; nothing published"
           # The release, on the verified tag.
-          if out="$(gh api "repos/${REPO}/releases/tags/${TAG}" --jq .tag_name 2>&1)"; then
-            echo "::notice::the release ${TAG} already exists (a re-run); left as it is"
+          if out="$(gh api "repos/${REPO}/releases/tags/${TAG}" --jq '[.tag_name, (.draft | tostring), (.prerelease | tostring)] | @tsv' 2>&1)"; then
+            # A release already on the tag (a re-run) is left as it is only when it IS what this
+            # job would have published: on this tag, not a draft, and a prerelease exactly when the
+            # commit is a candidate. GitHub never names a prerelease its latest release, so the
+            # prerelease flag is what keeps a candidate from being the supported release. Anything
+            # else fails here, before the release PR is marked tagged (PR# 2210 - tap review).
+            IFS=$'\t' read -r have_tag have_draft have_prerelease <<< "$out"
+            [ "$have_tag" = "$TAG" ] || die "the release found for ${TAG} is on the tag '${have_tag}'"
+            [ "$have_draft" = false ] || die "the release ${TAG} already exists as a draft (draft=${have_draft}); nothing marked tagged"
+            [ "$have_prerelease" = "$prerelease" ] \
+              || die "the release ${TAG} already exists with prerelease=${have_prerelease}, but a ${KIND} is published with prerelease=${prerelease}; nothing marked tagged"
+            echo "::notice::the ${KIND} ${TAG} already exists (a re-run) as this job publishes it; left as it is"
           elif printf '%s' "$out" | grep -q 'HTTP 404'; then
             notes="${RUNNER_TEMP:?}/release-notes.md"
             printf '%s\n' "$NOTES" > "$notes"
