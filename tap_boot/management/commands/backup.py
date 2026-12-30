@@ -2,7 +2,7 @@
 
 A thin wrapper (`req-tap-backup-command-2`): it hands its arguments to ``tap.backup.main`` unchanged
 and exits with its status, adding no behaviour. ``tap.backup`` is settings-free and also runs as
-``python -m tap.backup``; ``tap_boot`` owns this wrapper because restore and clone are boot sources.
+``python -m tap.backup``; ``tap_boot`` owns this wrapper because restore loads an installation (owner ruling Q415).
 Spec: ``specs/spec-tap-backup.md``.
 """
 
@@ -14,7 +14,7 @@ from tap import backup
 
 
 class Command(BaseCommand):
-    help = "TAP full backup: create or verify an archive (python -m tap.backup --help)."
+    help = "TAP full backup: create, verify or restore an archive (python -m tap.backup --help)."
 
     requires_system_checks: list[str] = []
 

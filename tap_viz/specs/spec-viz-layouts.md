@@ -119,6 +119,8 @@ The v1 Layout `definition` shape:
 Top-level keys:
 
 - `js_file` — string, optional. Path to a layout_module under the TAP or plugin JavaScript tree. When present, the runtime imports the module and runs its `execute(context)` entrypoint per [Module Contract](#module-contract).
+
+  A module path takes one form, because the browser imports and runs the file it names. It is a relative path to a static file, written as the file sits in its package: one or more segments (none of them `static`), a `static` segment, then one or more segments ending in `.js`. A segment is one or more of the characters `A-Z a-z 0-9 . _ -` and is never `.` or `..`. For example `tap_plugin/aws_core/static/aws_core/js/projections/aws-estate.js` or `tap_viz/static/tap_viz/js/projections/overview.js`. Any other value is refused where the Layout is written, and nothing is rewritten into the form: no scheme, no leading `/`, no `\`, no query or fragment, no percent-encoding, no whitespace, and no path without a `static` segment. The runtime applies the same pattern before it imports. It drops everything through the first `/static/`, builds the `/static/…` URL itself and passes no value through as given. The pattern is `LAYOUT_MODULE_PATH_PATTERN` in `tap_viz/layout_module_path.py` and in `tap_viz/static/tap_viz/js/runtime/layout-loader.js`; a test holds the two identical. `layout` is at model version 2 for this rule, and its version link refuses an older record whose path is in another form.
 - `arrangements` — array of UUIDs, optional. Ordered list of Arrangement entities applied via the `executeArrangements()` runtime helper. Validated by the existing `USES_ARRANGEMENT` hotlink on the Layout model.
 
 Both `js_file` and `arrangements` are optional. Allowed combinations:
@@ -165,7 +167,7 @@ The hotlink validates exact match between `definition.arrangements` (when presen
 
 Existing v0 projections (genericom EC2, LOTR) carry inline `tap_layouts[]` arrays inside their projection definition. Migration:
 
-1. For each inline tap_layout, author a Layout entity with `definition.js_file` populated from the v0 entry's `js_file`.
+1. For each inline tap_layout, author a Layout entity with `definition.js_file` populated from the v0 entry's `js_file`. The value must be in the one accepted form ([Dual-Mode Layout Definition](#dual-mode-layout-definition-v1)); a v0 value in another form, such as one with no `static` segment, is rewritten by its author to the file's path in its package before the Layout is written. Nothing converts it.
 2. For layouts whose positioning would benefit from declarative refinement (genericom EC2 internal does; LOTR saga-stage does not at this time), author the corresponding Arrangement entities and reference them via `definition.arrangements`.
 3. The Elevation entity's `USES_LAYOUT` hotlink replaces the inline `tap_layouts[]` array (see [spec-viz-elevation.md](spec-viz-elevation.md)).
 
@@ -177,6 +179,8 @@ Existing v0 projections (genericom EC2, LOTR) carry inline `tap_layouts[]` array
 | req-viz-layout-dual-mode-2 | Module runs before arrangements | Implemented | Runtime invokes `js_file`'s `execute()` first, then `executeArrangements()`. | |
 | req-viz-layout-dual-mode-3 | Arrangements hotlink validates | Implemented | `USES_ARRANGEMENT` hotlink remains exact-match against `definition.arrangements`. | Existing behavior, restated for v1. |
 | req-viz-layout-dual-mode-4 | Empty layout warns | Implemented | Layout with neither `js_file` nor `arrangements` produces an `empty_layout` warning at execution. | Not an error — the layout is legal but probably a misconfiguration. |
+| req-viz-layout-dual-mode-5 | Module path form, server | Implemented | `definition.js_file` is accepted only as `<segments>/static/<segments>.js`, no segment before the first `static` being `static`, each segment one or more of `A-Z a-z 0-9 . _ -` and never `.` or `..`. A write with any other value fails validation on `definition` and stores nothing. The version link to `layout` version 2 refuses such a record. Every `js_file` value core ships or shows in a spec or skill is in the form. | The character set defines a path segment; it is not a size limit. |
+| req-viz-layout-dual-mode-6 | Module path form, browser | Implemented | `resolveLayoutUrl` throws, naming the value, for any `js_file` outside the same form, and otherwise returns `/static/` plus what follows the first `/static/`. `loadLayoutModule` resolves before it imports. No value is passed through as given. | The loader's check is the server's segment check written in JavaScript. A test holds its text line for line, and a node test, where node is installed, runs it over the shared case table. |
 
 
 ### Arrangement Control

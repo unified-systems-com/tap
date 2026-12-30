@@ -364,6 +364,8 @@ TAP_SECRETS_ROOT = os.environ.get("TAP_SECRETS_ROOT", "/run/tap-secrets")
 # boot aborts. A default path would make "not configured" and "configured but broken" look the
 # same. Every consumer reads this setting; nothing else reads the variable (guard-pinned by
 # plugin-data-root-resolution). The repository's compose files set it to the named volume's mount.
+# TAP-KNOWN-DUPE(plugin-data-root): the settings-free partner lookup is tap_plugins/data_root.py, for
+# callers that run without settings (python -m tap.backup). Editing this line means putting eyes on it.
 TAP_PLUGIN_DATA_ROOT = os.environ.get("TAP_PLUGIN_DATA_ROOT") or ""
 
 # File store root (specs/spec-tap-file-store.md, req-tap-files-root). NO default, for the same reason
