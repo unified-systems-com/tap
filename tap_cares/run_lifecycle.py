@@ -1419,9 +1419,10 @@ def _own_copy(document: Any) -> Any:
 
 
 #: The batch sections whose node records a run stamps. `nodes` is a list; the others are the write
-#: sections of `req-grift-write-sections`, each an object holding a `nodes` list. A record in `updates`
-#: names fields of a row that already exists, so an empty stamp there is left empty; everywhere else it
-#: is filled. Sections the importer does not read yet (`inserts`, `replaces`) are walked all the same,
+#: sections of `req-grift-write-sections`, each an object holding a `nodes` list. An empty stamp is
+#: filled in every one of them, `updates` included: a run that updates its own result restates its
+#: own id, and one that addresses another run's result is then refused by write once
+#: (req-tap-cares-run-id-10). Sections the importer does not read yet (`inserts`, `replaces`) are walked all the same,
 #: so the day it reads them they are stamped.
 _STAMPED_SECTIONS = ("nodes", "inserts", "updates", "replaces")
 
@@ -1449,11 +1450,11 @@ def stamp_run_minted(document: dict[str, Any], run_id: uuid.UUID | str) -> list[
     equivalent spelling of the run's id passes. A node of any other type is not read at all,
     whatever fields it has (req-tap-cares-run-id-3, -6).
 
-    Every write section is walked (`_STAMPED_SECTIONS`); an empty stamp on an `updates` record is
-    left empty, since the record names fields of a row that already exists. A document that is
+    Every write section is walked (`_STAMPED_SECTIONS`) and an empty stamp is filled in each,
+    `updates` included, so no record of a run reaches the grid without the run's id. A document that is
     not shaped like one is not read: the importer's preflight refuses it with its own issue.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-id@44699d9be8c3/06df4474b9a4 (derivation) — the stamp and its refusal, decided by the
+    TAP-IMPLEMENTS: req-tap-cares-run-id@b96a127e4315/b0e573799d60 (derivation) — the stamp and its refusal, decided by the
         marker and over the whole document, on the upgraded payload.
     """
     from tap_cares.runs import RUN_STAMP_REFUSED, TAP_RUN_ID, mints
@@ -1482,8 +1483,7 @@ def stamp_run_minted(document: dict[str, Any], run_id: uuid.UUID | str) -> list[
                     continue  # any other type is written unchanged (req-tap-cares-run-id-3)
                 named = body.get(TAP_RUN_ID)
                 if named is None:
-                    if section != "updates":
-                        body[TAP_RUN_ID] = str(mine)
+                    body[TAP_RUN_ID] = str(mine)
                     continue
                 try:
                     same = isinstance(named, (str, uuid.UUID)) and uuid.UUID(str(named)) == mine
