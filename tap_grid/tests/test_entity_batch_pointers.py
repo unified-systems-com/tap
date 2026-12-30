@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import copy
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -52,6 +52,12 @@ def _create(payload: dict[str, Any]) -> tuple[PgNode, uuid.UUID]:
 
 def _row(entity_id: Any) -> Entity:
     return Entity.objects.get(pk=entity_id)
+
+
+def _observed_at(row: Entity) -> datetime:
+    """The row's observed time, which every row written through a batch carries."""
+    assert row.last_observed_at is not None
+    return row.last_observed_at
 
 
 def _panel(
@@ -125,7 +131,7 @@ class TestObservationAndChange:
         after = _row(entity_id)
         assert after.last_changed_batch_id == first
         assert after.last_observed_batch_id == second
-        assert after.last_observed_at > before.last_observed_at
+        assert _observed_at(after) > _observed_at(before)
         assert (after.version, after.updated_at) == (before.version, before.updated_at)
         assert getattr(Panel, "history").filter(entity_id=entity_id).count() == 1  # noqa: B009
 
@@ -138,7 +144,7 @@ class TestObservationAndChange:
         assert result.success and result.state == WRITE_UNCHANGED
         after = _row(node.entity_id)
         assert (after.last_changed_batch_id, after.last_observed_batch_id) == (first, _bid(ctx))
-        assert after.last_observed_at > before.last_observed_at
+        assert _observed_at(after) > _observed_at(before)
         assert (after.version, after.updated_at) == (before.version, before.updated_at)
 
     @AC[3]
@@ -362,7 +368,7 @@ class TestSpineSurface:
         surface = build_spine_surface(_row(node.entity_id))
         assert surface["last_changed_batch_id"] == str(batch)
         assert surface["last_observed_batch_id"] == str(batch)
-        assert surface["last_observed_at"] == _row(node.entity_id).last_observed_at.isoformat()
+        assert surface["last_observed_at"] == _observed_at(_row(node.entity_id)).isoformat()
 
 
 @pytest.mark.django_db(transaction=True, databases=["default", "search_readonly"])
@@ -381,7 +387,7 @@ class TestGryphonReadsThem:
         assert [(str(row["id"]), str(row["seen_by"])) for row in rows] == [(str(kept.entity_id), str(batch))]
 
         # "Not seen since": the other node is re-observed, the first is not.
-        cutoff = _row(other.entity_id).last_observed_at + timedelta(microseconds=1)
+        cutoff = _observed_at(_row(other.entity_id)) + timedelta(microseconds=1)
         assert patch_node(other.entity_id, {"name": "other"}, caller_context=_ctx()).state == WRITE_UNCHANGED
         stale = execute_gryphon_raw(
             "MATCH (n:grid_fixtures__node) WHERE n.last_observed_at < $cutoff RETURN n.entity_id AS id",
