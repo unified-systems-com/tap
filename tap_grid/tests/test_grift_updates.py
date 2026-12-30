@@ -639,3 +639,58 @@ class TestReviewRoundOne:
             )
         assert result.success, result.errors
         assert result.imported_batches[0].section_counts["updates"]["skipped"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Review of PR# 2217 - tap, round 2
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+class TestReviewRoundTwo:
+    def test_an_update_target_is_looked_up_only_under_grid_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # req-grift-write-sections rule 10, which has no ACID of its own.
+        from tap_auth import policy
+        from tap_auth.capabilities import READ_CAPABILITY
+
+        nid, _ = _seed(kind="k")
+        real_authorize = policy.authorize
+        asked: list[str] = []
+
+        def refuse_read(ctx: Any, capability: str, *args: Any, **kwargs: Any) -> Any:
+            if capability == READ_CAPABILITY and kwargs.get("operation") == "grift_import_update_targets":
+                asked.append(capability)
+                raise PermissionError("grid.read refused for this test")
+            return real_authorize(ctx, capability, *args, **kwargs)
+
+        monkeypatch.setattr(policy, "authorize", refuse_read)
+        monkeypatch.setattr(
+            grift_importer,
+            "existing_entity_ids",
+            lambda *args, **kwargs: pytest.fail("the target lookup ran before grid.read was authorised"),
+        )
+        result = _run("a", _doc(str(uuid.uuid4()), updates=_section([_update(nid, {"kind": "k2"})])))
+        assert asked == [READ_CAPABILITY]
+        assert not result.success
+        assert _row(nid).kind == "k"
+
+    @PU[2]
+    def test_a_created_update_record_is_held_to_the_removal_rules(
+        self,
+        dims: dict[str, str],  # noqa: F811 - the fixture imported above
+    ) -> None:
+        for carried, path in (
+            ({}, ["entity", "dimensions", str(uuid.uuid4())]),  # names no live dimension
+            ({}, ["entity", "dimensions", "tap.time"]),  # kept by the grid
+            ({"flipnest.owner": "ops"}, ["entity", "dimensions", dims["flipnest.owner"]]),  # also carried
+        ):
+            nid = str(uuid.uuid4())
+            record = _update(nid, {"name": "made"}, carried, remove=[path])
+            result = _refused("a", updates=_section([record], on_missing="create"))
+            assert _codes(result) == {"remove_path_refused"}, path
+            assert not Entity.objects.filter(pk=uuid.UUID(nid)).exists()
+        # A live dimension the new row does not carry is simply not there: the create lands.
+        nid = str(uuid.uuid4())
+        record = _update(nid, {"name": "made"}, remove=[["entity", "dimensions", "flipnest.region"]])
+        _ok("a", updates=_section([record], on_missing="create"))
+        assert dims["flipnest.region"] not in _stored_dims(nid)

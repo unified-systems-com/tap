@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/572682475d09 (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/77453cf8d77e (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -3383,7 +3383,7 @@ def _execute_grift_batch(
     transaction each ref node is resolved through ``resolve_identity`` and a found row's
     id replaces the provisional one everywhere the batch names it (gate slice 2).
 
-    TAP-IMPLEMENTS: req-grid-import-grift-batch@320946903a46/c781546c203d (derivation) — each
+    TAP-IMPLEMENTS: req-grid-import-grift-batch@320946903a46/b4386ab8381f (derivation) — each
         batch executes as its own import unit here.
     """
     from tap_grid.models import Batch
@@ -3622,8 +3622,51 @@ def _execute_grift_batch(
             retire_nodes: list[tuple[str, str, str, dict[str, Any]]] = []
             retire_edges: list[tuple[str, str, str, dict[str, Any]]] = []
 
+            def _refuse_create_removals(
+                path: str, entity_id: str, entity_type: str, record: dict[str, Any], envelope_dims: Any
+            ) -> None:
+                """A record `on_missing: create` makes is held to rule 9 as an update is: its dimension paths
+                are judged against an empty stored map, so one naming no live dimension, a key the envelope
+                also carries or a key the grid keeps fails the batch (req-grift-partial-update rule 9).
+                """
+                from tap_grid.exceptions import CodedServiceValidationError
+                from tap_grid.write_classification import refuse_dimension_removals
+
+                remove_dims = _removal_dimensions(record.get("remove"))
+                if not remove_dims:
+                    return
+                try:
+                    refuse_dimension_removals(
+                        {
+                            "entity_id": entity_id,
+                            "partial": True,
+                            "remove_dims": remove_dims,
+                            "envelope_dims": envelope_dims,
+                            "batch_id": batch_entity_id,
+                        }
+                    )
+                except CodedServiceValidationError as exc:
+                    issues.append(
+                        _issue(
+                            "remove_path_refused",
+                            str(exc),
+                            "execution",
+                            path,
+                            entity_id=entity_id,
+                            batch_entity_id=batch_entity_id,
+                            entity_type=entity_type,
+                        )
+                    )
+                    raise _BatchFailed() from exc
+
             def _update_target_stands(
-                section: dict[str, Any], path: str, entity_id: str, entity_type: str, exists: bool
+                section: dict[str, Any],
+                path: str,
+                entity_id: str,
+                entity_type: str,
+                exists: bool,
+                record: dict[str, Any],
+                envelope_dims: Any,
             ) -> bool:
                 """Whether an `updates` record writes: its target is live, or `on_missing: create` makes it.
 
@@ -3648,7 +3691,10 @@ def _execute_grift_batch(
                     )
                     raise _BatchFailed()
                 on_missing = section["on_missing"]
-                if exists or on_missing == "create":
+                if exists:
+                    return True
+                if on_missing == "create":
+                    _refuse_create_removals(path, entity_id, entity_type, record, envelope_dims)
                     return True
                 if on_missing == "error":
                     issues.append(
@@ -3698,6 +3744,19 @@ def _execute_grift_batch(
                     )
                 )
                 return True
+
+            # Whether an `updates` target exists is a read of the grid, so a batch carrying one authorises
+            # grid.read in the import's scope before the lookup, as a `ref` does (req-grift-write-sections
+            # rule 10).
+            if any(
+                _section_of(record) is not None
+                for kind in ("nodes", "edges")
+                for record in batch_container.get(kind, [])
+            ):
+                from tap_auth import policy
+                from tap_auth.capabilities import READ_CAPABILITY
+
+                policy.authorize(ctx, READ_CAPABILITY, operation="grift_import_update_targets")
 
             # Which explicitly addressed objects already have a row, live or tombstoned, for the whole
             # batch in one query: the create-or-replace decision below (req-grid-import-grift-setresolve).
@@ -3778,7 +3837,7 @@ def _execute_grift_batch(
                 # `on_missing: create` (req-grift-partial-update rule 4).
                 node_section = _section_of(node_obj)
                 if node_section is not None and not _update_target_stands(
-                    node_section, node_path, node_entity_id, entity_type, entity_exists
+                    node_section, node_path, node_entity_id, entity_type, entity_exists, node_obj, envelope_dims
                 ):
                     continue
 
@@ -3916,7 +3975,7 @@ def _execute_grift_batch(
 
                 # An `updates` edge writes only to a live target, or creates one under `on_missing: create`.
                 if edge_section is not None and not _update_target_stands(
-                    edge_section, edge_path, edge_entity_id, "edge", edge_exists
+                    edge_section, edge_path, edge_entity_id, "edge", edge_exists, edge_obj, envelope_dims
                 ):
                     continue
 
