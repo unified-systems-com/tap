@@ -232,6 +232,17 @@ def test_a_mixin_that_extends_a_mixin_owns_only_its_own_fields(supplied: Any) ->
 
 
 @SPEC_SHARED
+def test_a_field_a_child_mixin_declares_again_differently_is_the_childs_own(clean: None) -> None:
+    parent = _mixin("PrefixRedeclaredParent", {"freshness": models.IntegerField(null=True)})
+    child = _mixin("PrefixRedeclaringChild", {"freshness": models.CharField(max_length=8, default="")}, parent=parent)
+    model = _node_type("PrefixCarriesRedeclared", {}, child)
+    assert {f.name for f in reserved_prefix.own_fields(child)} == {"freshness"}
+    rows = reserved_prefix.read_inventory() | {f"{__name__}.PrefixRedeclaredParent:freshness"}
+    [problem] = reserved_prefix.problems([model], inventory=rows)
+    assert (problem.owner, problem.field) == (f"{__name__}.PrefixRedeclaringChild", "freshness")
+
+
+@SPEC_SHARED
 def test_a_plugins_own_abstract_base_is_not_a_shared_contribution(clean: None) -> None:
     base = _mixin("PrefixPluginBase", {"vendor_id": models.IntegerField(null=True)}, module="tap_plugin.example.models")
     model = _node_type("PrefixOnPluginBase", {}, base)

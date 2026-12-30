@@ -61,16 +61,18 @@ def inventory_rows() -> set[str]:
 
 
 class UnprefixedSharedFieldsGuard(Guard):
-    """The inventory of unprefixed shared core fields may only shrink."""
+    """The inventory of unprefixed shared core fields matches the copy frozen here."""
 
     slug = "unprefixed-shared-fields"
-    map_row = "Unprefixed shared core fields (the inventory only shrinks)"
+    map_row = "Unprefixed shared core fields (the inventory matches its frozen copy)"
     rid = "req-grid-node-reserved-prefix"
     description = (
         "The boot check allows an unprefixed field on a core mixin only if the inventory lists it. Without "
         "this guard a change could add such a field and its inventory row together and pass, putting a new "
         "core name on every plugin model with no `tap_` prefix to warn of the clash. The rows are frozen "
-        "here, so adding one fails."
+        "here, so adding one to the inventory alone fails; a change that grows the list must also edit "
+        "the frozen copy, where a reviewer sees it. The guard reads one change and does not compare "
+        "with an earlier revision."
     )
 
     def check(self) -> None:
@@ -78,7 +80,7 @@ class UnprefixedSharedFieldsGuard(Guard):
         added = sorted(rows - FROZEN)
         assert not added, (  # nosec B101
             f"{len(added)} row(s) added to tap_grid/data/unprefixed_shared_fields.txt: {', '.join(added)}. "
-            "The inventory only shrinks. A new field core contributes to grid models is named `tap_<name>` "
+            "The inventory is meant only to shrink. A new field core contributes to grid models is named `tap_<name>` "
             "and declared with tap_grid.reserved_prefix.declare_supplied_field "
             "(req-grid-node-reserved-prefix-8, -12)."
         )

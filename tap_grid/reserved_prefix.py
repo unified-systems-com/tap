@@ -127,14 +127,19 @@ def shared_bases(models: Iterable[Any]) -> list[type]:
 def own_fields(base: type) -> list[Any]:
     """The fields an abstract class defines itself. Django copies an abstract parent's fields into
     the child's ``local_fields``, so a mixin that extends another mixin lists the parent's fields
-    too; those belong to the parent, which is checked in its own right."""
-    inherited: set[str] = set()
-    for parent in base.__mro__[1:]:
+    too; those belong to the parent, which is checked in its own right. A field the child declares
+    again under the parent's name with another definition is the child's own."""
+    inherited: dict[str, Any] = {}
+    for parent in reversed(base.__mro__[1:]):
         meta: Any = getattr(parent, "_meta", None)
         if meta is not None and meta.abstract:
-            inherited.update(field.name for field in meta.local_fields)
+            inherited.update({field.name: field for field in meta.local_fields})
     own: Any = getattr(base, "_meta", None)
-    return [field for field in own.local_fields if field.name not in inherited]
+    return [
+        field
+        for field in own.local_fields
+        if field.name not in inherited or not _same_field(field, inherited[field.name])
+    ]
 
 
 def unprefixed_shared_fields(models: Iterable[Any]) -> set[str]:
