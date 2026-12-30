@@ -64,6 +64,14 @@ class ServiceValidationError(Exception):
     pass
 
 
+class CodedServiceValidationError(ServiceValidationError):
+    """A validation refusal with its own code, reported under that code rather than `validation_error`."""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(f"{code}: {message}")
+
+
 class ServiceConstraintError(Exception):
     """Raised internally by the service layer when a graph constraint is violated."""
 

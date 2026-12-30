@@ -163,10 +163,27 @@ class TestTheTrustHatchHasOneCaller:
     PRIVATE_ALLOWED = {
         "_DERIVATION_TRUSTED": {"tap_grid/dimension_map.py", "tap_grid/grift/importer.py"},
         "_SEAL": {"tap_grid/dimension_map.py"},
-        # The scope in which a batch is recorded as a collector's, and its flag (req-grift-yield
-        # rule 1, ACID -13): the module that owns them and the collector runner (its run and its import), no one else.
-        "collector_write_scope": {"tap_grid/write_identity.py", "tap_cares/run_context.py", "tap_cares/tasks.py"},
-        "_COLLECTOR_RUN": {"tap_grid/write_identity.py"},
+        # The scope in which a batch is recorded as a CARES run's, and its flag (req-grift-yield
+        # rule 1, ACID -13): the module that owns them and the CARES runner (a collector's run and import, an action's
+        # kickoff and run, a reception's import), no one else.
+        "run_write_scope": {
+            "tap_grid/write_identity.py",
+            "tap_cares/run_context.py",
+            "tap_cares/tasks.py",
+            "tap_cares/services/action.py",
+            "tap_cares/action_run.py",
+            "tap_cares/receivers/reception.py",
+        },
+        # Its counterpart, which steps out of a run's scope so the run's record is written under its
+        # lifecycle batch's identity (the run-record rule, tap#1173 step 2): the owner and the three
+        # places core keeps a collector's or a reception's record, no one else (review round 2).
+        "outside_run_scope": {
+            "tap_grid/write_identity.py",
+            "tap_cares/tasks.py",
+            "tap_cares/run_context.py",
+            "tap_cares/receivers/reception.py",
+        },
+        "_RUN": {"tap_grid/write_identity.py"},
     }
 
     def test_only_the_owners_name_the_flag_and_the_seal(self) -> None:

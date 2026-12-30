@@ -65,15 +65,19 @@ class _ReceptionHandle(RunHandle):
 
     def count_landing(self, batch_entity_id: str, rows: int) -> None:
         from tap_auth.actors import acting_as
+        from tap_grid.write_identity import outside_run_scope
 
-        with acting_as(self.actor, batch_id=self.lifecycle_batch_id):
+        # Called from inside the reception's write scope (its batches are the reception's), but the
+        # count is core's record of the run, written under the identity its lifecycle batch was
+        # opened with: the receiver actor.
+        with acting_as(self.actor, batch_id=self.lifecycle_batch_id), outside_run_scope():
             count_rows_written(self.run_type, self.run_id, rows)
 
 
 class Reception:
     """One request's reception: the route's only grid-write path while it is open.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-record@ec89d56b0ad7/7e5979529d5d (enforcement) — a reception that writes gets one
+    TAP-IMPLEMENTS: req-tap-cares-receiver-record@ec89d56b0ad7/f2991af33891 (enforcement) — a reception that writes gets one
         ReceptionJob, opened by its first submission and locked through each batch's commit.
     """
 
@@ -115,8 +119,10 @@ class Reception:
         from tap_auth.capabilities import IMPORT_GRIFT_CAPABILITY
         from tap_auth.enforcement import authorized
         from tap_cares.exceptions import GriftRejectedError
+        from tap_cares.receivers.nodes import route_configuration_id
         from tap_cares.run_record import stamp_document
         from tap_grid.caller_context import CallerContext, get_caller_context
+        from tap_grid.write_identity import RUN_RECEIVER, run_write_scope
 
         if on_rejection not in ("abort", "return"):
             # Recorded like any other refused submission, so a route that catches its own bad argument after
@@ -147,7 +153,15 @@ class Reception:
                 stamped = stamp_document(
                     document, {RECEPTION_KEY: {"job_id": str(handle.run_id), "api_label": self.api_label}}
                 )
-                result = handle.submit_grift(stamped, dangling_edge_mode=dangling_edge_mode, on_rejection="return")
+                # The batches this import opens are the reception's: its route, the route's configuration
+                # and its caller (req-grift-yield rule 1, owner ruling Q372, "caller plus config").
+                with run_write_scope(
+                    RUN_RECEIVER,
+                    f"{self.api_label}:{self.api_label}",
+                    route_configuration_id(self.api_label),
+                    caller=getattr(self.request.user, "pk", None),
+                ):
+                    result = handle.submit_grift(stamped, dangling_edge_mode=dangling_edge_mode, on_rejection="return")
         except BaseException as exc:
             self._submit_error = exc
             raise
