@@ -28,7 +28,7 @@ from tap import serving
 from tap_cares.exceptions import GriftRejectedError, ParallelImportRefused
 from tap_cares.parallel_import import GriftBatchOutcomes
 from tap_cares.run_context import CollectionContext
-from tap_cares.tests.fakes import fake_config
+from tap_cares.tests.fakes import RECONCILE_OFF, fake_config
 from tap_cares.tests.test_submit_grift_batches import _doc, _in_grid, _panel, _Parallel, _rejected_doc
 from tap_grid.models import Batch
 from tap_grid.write_matrix.loader import Scenario, load_corpus
@@ -190,7 +190,7 @@ def _refused_at_admission(scenario: Scenario, request: pytest.FixtureRequest, mo
     seed_test_configurations()
     collector = Collector.objects.get(collector_registry=f"{SCOPE}:matrix")
     wanted = scenario.raw["call"]["workers"]
-    create_run_configuration(component=f"{SCOPE}:matrix", name="matrix", settings={}, import_workers=wanted)
+    create_run_configuration(**RECONCILE_OFF, component=f"{SCOPE}:matrix", name="matrix", settings={}, import_workers=wanted)
     # Room for fewer than the run declares.
     monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, str(wanted - 1))
     Workers.ran.clear()

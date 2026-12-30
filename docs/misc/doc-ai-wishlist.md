@@ -93,7 +93,9 @@ Recorded 2026-12-11, owner's words, in his order.
 - **Authorization:** `grid.import_grift` (`tap_auth/capabilities.py`), held by the delegated human and
   covered by the token's scopes. The batch's actor is the human, with the agent client on the
   `tap_ai.tool_call` record. Deletes and retirements stay out unless granted separately: the importer's cover
-  deliberately does not satisfy the delete capability.
+  deliberately does not satisfy the delete capability. A person who is not an administrator holds the three
+  through the `tap_grid_writer` role, and holds `tap_agent_reader` as well to write through an agent
+  (`req-tap-auth-oauth-writer-role`).
 
 ### W4. "checking which CARES components are firing, scheduled"
 

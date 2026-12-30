@@ -872,6 +872,10 @@ def _migrate_at_start(
                         "seeded_by": config.seeded_by,
                         "max_concurrent_runs": config.max_concurrent_runs,
                         "import_workers": config.import_workers,
+                        # A replace restates every field: a collector's switch and budget are carried
+                        # as they are (null on any other kind's configuration, which states neither).
+                        "reconcile_authority": config.reconcile_authority,
+                        "reconcile_budget": config.reconcile_budget,
                     },
                     entity_expected_version=expected_version,
                 )

@@ -31,6 +31,16 @@
       ],
       "description": "Whether the reconcile verb acted on these verdicts. off: nothing read this record to retire (the default; a collector whose reconcile_authority is off, or a dispatch outside the verb). on: the verb applied each judged entry's write behind the fence; see `applied` on the record and on each entry."
     },
+    "authority_off": {
+      "enum": [
+        "none",
+        "collector",
+        "configuration",
+        "both",
+        null
+      ],
+      "description": "Which of the run's two reconcile switches was off, as the run's lifecycle batch was stamped when the run opened (req-tap-cares-runconfig-reconcile-1). none: the collector's switch and its run configuration's were both on, the only value under which the verb retires. collector: only the collector's was off. configuration: only the run configuration's was off. both: both were off. Null where the stamp does not say, which the verb reads as no authority. Written by the reconcile verb; absent on a record written by a dispatch outside it."
+    },
     "candidates": {
       "type": "integer",
       "minimum": 0,

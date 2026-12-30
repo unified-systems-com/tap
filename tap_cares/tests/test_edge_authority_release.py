@@ -159,7 +159,7 @@ class TestSupersessionRace:
             source="t:newer-run",
             name="newer run",
             description="a later read of the same scope",
-            metadata={RUN_CONFIG_KEY: run_config(authority=False, budget=None, collector="test")},
+            metadata={RUN_CONFIG_KEY: run_config(authority_off="collector", budget=0, collector="test")},
         )
 
         def newer_claim() -> Any:

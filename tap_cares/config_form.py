@@ -898,12 +898,19 @@ def _declaration_of(registry_key: str) -> Declaration:
     raise LookupError(f"no collector, emitter or action is registered as {registry_key!r} in this process")
 
 
+def _is_collector(registry_key: str) -> bool:
+    """Whether `registry_key` is registered as a collector: the one kind whose run reconciles."""
+    from tap_cares.registry import collector_registry
+
+    return collector_registry.get_optional(registry_key) is not None
+
+
 def form_class_for(
     registry_key: str, declaration: Declaration, *, stored_settings: Any = None
 ) -> type[RunConfigurationForm]:
     """The form for a configuration of the component `registry_key`: typed, or raw JSON naming why.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@4d974e73b570/6eebb794ff60 (surface) — the one generic form drawn from any form-drawable
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@4d974e73b570/3ff1089aa9ba (surface) — the one generic form drawn from any form-drawable
         CONFIG_SCHEMA, with the loud raw-JSON fallback.
 
     `stored_settings` are the settings an edit opens with (migrated in memory); when they hold a field
@@ -971,6 +978,31 @@ def form_class_for(
                 "and a run that imports a phase in parallel is then refused."
             ),
         )
+    if _is_collector(registry_key):
+        # A collector's configuration states both, and nothing is filled in: the switch has no
+        # initial choice and the budget no initial number (req-tap-cares-runconfig-reconcile-2).
+        fields["reconcile_authority"] = forms.TypedChoiceField(
+            required=True,
+            choices=[("", "— choose —"), ("true", "On"), ("false", "Off")],
+            coerce=lambda value: value == "true",
+            empty_value=None,
+            label="Reconcile authority",
+            help_text=(
+                "Whether a run of this configuration may retire what it no longer observes. A run retires "
+                "only when this is On and the collector's own switch is on too (manage.py arm_reconcile). "
+                "Off: every run of this configuration is additive only."
+            ),
+        )
+        fields["reconcile_budget"] = forms.IntegerField(
+            required=True,
+            min_value=0,
+            label="Reconcile budget",
+            help_text=(
+                "The most candidates one run hands to falsifiers, and the most probes a collector that "
+                "probes on its own makes in one run; each is counted separately. Candidates beyond it are "
+                "recorded as undetermined for budget. 0 probes nothing. There is no default."
+            ),
+        )
     attrs = {
         **fields,
         "declaration": declaration,
@@ -991,6 +1023,10 @@ def initial_for(form_class: type[RunConfigurationForm], config: RunConfiguration
         initial["max_concurrent_runs"] = config.max_concurrent_runs
     if "import_workers" in form_class.base_fields:
         initial["import_workers"] = config.import_workers
+    if "reconcile_authority" in form_class.base_fields and config.reconcile_authority is not None:
+        initial["reconcile_authority"] = "true" if config.reconcile_authority else "false"
+    if "reconcile_budget" in form_class.base_fields:
+        initial["reconcile_budget"] = config.reconcile_budget
     if form_class.settings_plan is None:
         initial[SETTINGS_JSON] = json.dumps(settings, indent=2, sort_keys=True)
     else:
@@ -1052,7 +1088,16 @@ class RunConfigurationEditorDescriptor(EditorDescriptor):
 
         data = form.cleaned_data
         changes: dict[str, Any] = {}
-        for key in ("name", "description", "settings", "secret_ref", "max_concurrent_runs", "import_workers"):
+        for key in (
+            "name",
+            "description",
+            "settings",
+            "secret_ref",
+            "max_concurrent_runs",
+            "import_workers",
+            "reconcile_authority",
+            "reconcile_budget",
+        ):
             if key in data and data[key] != getattr(obj, key):
                 changes[key] = data[key]
         if not changes:
@@ -1082,6 +1127,8 @@ class RunConfigurationEditorDescriptor(EditorDescriptor):
                 secret_ref=data.get("secret_ref") or "",
                 max_concurrent_runs=data.get("max_concurrent_runs"),
                 import_workers=data.get("import_workers"),
+                reconcile_authority=data.get("reconcile_authority"),
+                reconcile_budget=data.get("reconcile_budget"),
             )
         except RunConfigurationRefused as exc:
             put_refusals(form, exc.errors)

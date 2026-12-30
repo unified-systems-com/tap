@@ -49,8 +49,17 @@ class _UnregisteredCollector(NotConfigurable, CollectorBase):
         ctx.report.declare_no_scopes()
 
 
-def seed_test_configurations() -> list[uuid.UUID]:
+#: The two fields every collector configuration states (req-tap-cares-runconfig-reconcile-2), for a
+#: test that is about something else: the switch off and no budget, so its runs stay additive only.
+RECONCILE_OFF: dict[str, Any] = {"reconcile_authority": False, "reconcile_budget": 0}
+
+
+def seed_test_configurations(*, reconcile_authority: bool = True, reconcile_budget: int = 100) -> list[uuid.UUID]:
     """Give every registered not-configurable collector without one its seeded configuration.
+
+    Each states the two reconcile fields a collector's configuration must
+    (req-tap-cares-runconfig-reconcile-2). The configuration's switch is on unless a test says
+    otherwise, so the collector's own switch (`arm_reconcile`) alone decides whether a run retires.
 
     Written as its plugin's own seed would be (`tap_grid.seed_scope`, the registry scope as the
     plugin), so the same rules apply as in production. Call it after `reconcile_collector_nodes()`.
@@ -82,7 +91,13 @@ def seed_test_configurations() -> list[uuid.UUID]:
                 verb="create_node",
                 type_slug="run_configuration",
                 entity_id=config_id,
-                payload={"name": key, "configurability": "not_configurable", "settings": {}},
+                payload={
+                    "name": key,
+                    "configurability": "not_configurable",
+                    "settings": {},
+                    "reconcile_authority": reconcile_authority,
+                    "reconcile_budget": reconcile_budget,
+                },
             ),
             WriteOperation(
                 verb="create_edge", from_target=config_id, to_target=collector.entity_id, edge_type="CONFIGURES"

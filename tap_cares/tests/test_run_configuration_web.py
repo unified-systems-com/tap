@@ -36,7 +36,7 @@ from tap_cares.services import (
     update_run_configuration,
 )
 from tap_cares.services.run_configuration import RunConfigurationRefused
-from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
+from tap_cares.tests.fakes import RECONCILE_OFF, NotConfigurable, seed_test_configurations
 
 SCOPE = "tap_cares.tests.runconfigweb"
 
@@ -150,6 +150,7 @@ def components(isolate_collector_registry) -> dict[str, Collector]:
 
 def _config(key: str = "shaped", **kw: Any) -> RunConfiguration:
     return create_run_configuration(
+        **RECONCILE_OFF,
         component=f"{SCOPE}:{key}", name=kw.pop("name", "cfg"), settings=kw.pop("settings", VALID), **kw
     )
 
@@ -523,7 +524,9 @@ class TestEditorDescriptor:
     @pytest.mark.spec("req-tap-cares-runconfig-web-2")
     def test_create_and_edit_through_the_service(self, components):
         descriptor = RunConfigurationEditorDescriptor()
-        form = descriptor.create_form_class(f"{SCOPE}:shaped")(data={"name": "new", "description": "", **_TYPED})
+        form = descriptor.create_form_class(f"{SCOPE}:shaped")(
+            data={"name": "new", "description": "", "reconcile_authority": "false", "reconcile_budget": "0", **_TYPED}
+        )
         assert form.is_valid(), form.errors
         created = descriptor.handle_create(form, f"{SCOPE}:shaped", None)
         assert created.settings == VALID and created.schema_version == 2

@@ -91,7 +91,8 @@ class TestProfileParsing:
         assert entry.label == f"configuration:{raw['entity_id']} (action {CONF})"
 
     def test_the_schema_still_accepts_a_collector_and_an_emitter_entry(self, tmp_path: Path):
-        data = _load(tmp_path, _raw(collector="a:b"), _raw(emitter="c:d"))
+        stated = {"reconcile_authority": False, "reconcile_budget": 0}
+        data = _load(tmp_path, {**_raw(collector="a:b"), **stated}, _raw(emitter="c:d"))
         kinds = [(e.component_type, e.component) for e in _parse("actiontest", data).configurations]
         assert kinds == [("collector", "a:b"), ("emitter", "c:d")]
 
