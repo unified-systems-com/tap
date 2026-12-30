@@ -32,6 +32,7 @@ from tap_cares.runs import ClosedBy, RunStatus
 from tap_grid.batch import create_batch
 from tap_grid.caller_context import CallerContext
 from tap_grid.services import _create_edge_internal, _create_node_internal, _patch_node_internal
+from tap_grid.write_identity import RUN_ACTION, run_write_scope
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +105,7 @@ def run_action(
     `self_test_only=True` runs only the action's self-test: it takes no slot, and it is refused for
     an action that declares `SELF_TEST = NO_SELF_TEST`, which has nothing to run.
 
-    TAP-IMPLEMENTS: req-tap-cares-action-entry@90c504e4ad09/9d8f1a3aad88 (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-action-entry@90c504e4ad09/064e9094bd98 (derivation) —
         the one start of every action run: the capability gate, the requester, the configuration,
         admission, and the job, its edge and its task written in one transaction.
     """
@@ -156,13 +157,21 @@ def run_action(
         + f", at {now.isoformat()}."
     )
     try:
-        with transaction.atomic(), acting_as(actor):
+        # The lifecycle batch is the run's: a direct grid write of the action's code lands on it, so it
+        # carries the run's identity, its configuration's (req-grift-yield rule 1, Q371a). A run's record
+        # is written under the identity its lifecycle batch was opened with, so every write below into
+        # that batch (the job, its edge, its refusal seal, its task id) is made inside the same scope.
+        with (
+            transaction.atomic(),
+            acting_as(actor),
+            run_write_scope(RUN_ACTION, action.action_registry, configuration.entity_id),
+        ):
             with authorized(ctx, WRITE_CAPABILITY, operation="tap_cares.action.open_lifecycle_batch"):
                 batch = create_batch(
                     name=f"Action lifecycle: {label} @ {now.isoformat()}",
                     description=(
-                        f"One action run's own bookkeeping for {label!r}: the ActionJob, its HAS_ACTION_JOB edge, "
-                        "its close, and any grid write the action made outside a batch of its own."
+                        f"One action run's own bookkeeping for {label!r}: the ActionJob, its HAS_ACTION_JOB "
+                        "edge, its close, and any grid write the action made outside a batch of its own."
                     ),
                     source=LIFECYCLE_BATCH_SOURCE,
                     actor=actor,

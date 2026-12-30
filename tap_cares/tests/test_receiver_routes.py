@@ -401,3 +401,68 @@ def test_a_stored_configuration_loses_only_the_activation_fields() -> None:
     step = _step("run_configuration", 5)
     old = {"name": "c", "settings": {}, "desired_state": "active", "receiver_limits": {}, "activated_version": 3}
     assert step.upgrade(old) == {"name": "c", "settings": {}}
+
+
+# --- the configuration a reception writes under (Q372, Q375) ----------------------------------------
+
+
+def _configure_around_the_service(label: str, settings: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second live configuration of `label`, written with the route-configuration check set aside.
+
+    The service and the grid's own pre-commit check both refuse it (req-tap-api-route-switch-5), so no
+    supported write makes one; the reception's refusal (Q375) is the backstop for one that exists anyway.
+    """
+    from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor
+    from tap_cares.models import Receiver
+    from tap_grid import batch_consistency
+    from tap_grid.service_types import WriteOperation
+    from tap_grid.services import write_batch
+
+    config_id = uuid.uuid7()
+    receiver = Receiver.objects.get(api_label=label)
+    payload = {"name": f"{label} second", "configurability": "configurable", "settings": settings}
+    checks = {name: check for name, check in batch_consistency._CHECKS.items() if name != "tap_cares.run_configuration"}
+    with monkeypatch.context() as patched:
+        patched.setattr(batch_consistency, "_CHECKS", checks)
+        with acting_as(get_builtin_actor(BOOTLOADER)):
+            result = write_batch(
+                [
+                    WriteOperation(
+                        verb="create_node", type_slug="run_configuration", entity_id=config_id, payload=payload
+                    ),
+                    WriteOperation(
+                        verb="create_edge", from_target=config_id, to_target=receiver.entity_id, edge_type="CONFIGURES"
+                    ),
+                ],
+                batch_name="second route configuration",
+                batch_description="a second configuration of one route, written around the configuration service",
+            )
+    assert result.success, result.errors
+
+
+@pytest.mark.django_db
+def test_a_routes_write_configuration_is_its_one_configuration_and_two_are_refused(
+    routes: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reception names its route's one live configuration, or none; with two it names neither and is refused.
+
+    Owner rulings Q372 ("caller plus config") and Q375 ("375 refuse"): a reception's write identity carries the
+    route's configuration, so a route with more than one live configuration has no one configuration to carry,
+    and the write is refused by name rather than recorded as having none.
+    """
+    from tap_cares.receivers.nodes import RouteConfigurationAmbiguous, route_configuration_id
+
+    _reconcile()
+    assert route_configuration_id(WITH_SETTINGS) is None  # no configuration yet
+    assert route_configuration_id(NO_SETTINGS) is None
+    assert route_configuration_id("no-such-route") is None  # no node
+
+    first = _configure(WITH_SETTINGS, {"allowed_origins": ["https://a.example"]})
+    assert route_configuration_id(WITH_SETTINGS) == first.entity_id
+
+    # The configuration service refuses a second configuration of a route (req-tap-api-route-switch-5), so
+    # a second one reaches the grid only by a write that goes around it; the reception still refuses it.
+    _configure_around_the_service(WITH_SETTINGS, {"allowed_origins": ["https://b.example"]}, monkeypatch)
+    with pytest.raises(RouteConfigurationAmbiguous, match="more than one live run configuration") as refused:
+        route_configuration_id(WITH_SETTINGS)
+    assert refused.value.code == "route_configuration_ambiguous"
