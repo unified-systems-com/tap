@@ -483,7 +483,7 @@ class EntityQuerySet(_GuardedWriteQuerySet["Entity"]):
 EntityManager = models.Manager.from_queryset(EntityQuerySet)
 
 
-class _ObservedAtField(models.DateTimeField):  # type: ignore[type-arg]
+class _ObservedAtField(models.DateTimeField):
     """``Entity.last_observed_at``: on insert, the row's own ``updated_at``.
 
     A create is a change and an observation at once, and the time of the observation must not be

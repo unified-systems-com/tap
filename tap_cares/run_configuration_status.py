@@ -182,8 +182,10 @@ def _status_for_kind(kind: str, config_ids: list[uuid.UUID]) -> dict[uuid.UUID, 
     after_success = Q(enqueued_at__gt=OuterRef("success_enqueued")) | Q(
         enqueued_at=OuterRef("success_enqueued"), entity_id__gt=OuterRef("success_id")
     )
+    # django-stubs 6.1.4 resolves a `values()` name against the model's fields only, not an annotation: the
+    # two ignores below are that friction, not a type hole.
     rows = (
-        RunConfiguration.all_objects.filter(entity_id__in=config_ids)
+        RunConfiguration.all_objects.filter(entity_id__in=config_ids)  # type: ignore[misc]
         .annotate(
             success_id=latest(successes, "entity_id", by_start),
             success_enqueued=latest(successes, "enqueued_at", by_start),
@@ -196,7 +198,7 @@ def _status_for_kind(kind: str, config_ids: list[uuid.UUID]) -> dict[uuid.UUID, 
         .values("entity_id", "success_id", "success_at", "streak_after", "streak_all")
     )
     last = (
-        RunConfiguration.all_objects.filter(entity_id__in=config_ids)
+        RunConfiguration.all_objects.filter(entity_id__in=config_ids)  # type: ignore[misc]
         .annotate(
             run_id=latest(runs, "entity_id", by_start),
             run_status=latest(runs, "status", by_start),

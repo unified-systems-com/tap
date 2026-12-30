@@ -273,7 +273,8 @@ def find_by_spine_key(
     if equals is not None:
         return rows.filter(natural_key=equals)
     wanted = str(prefix)
-    return rows.alias(_nk_head=Left("natural_key", PREFIX_INDEX_CHARS)).filter(
+    # django-stubs 6.1.4 resolves a filter keyword against the model's fields only, not an alias.
+    return rows.alias(_nk_head=Left("natural_key", PREFIX_INDEX_CHARS)).filter(  # type: ignore[misc]
         _nk_head__startswith=wanted[:PREFIX_INDEX_CHARS], natural_key__startswith=wanted
     )
 
