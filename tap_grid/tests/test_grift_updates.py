@@ -465,3 +465,57 @@ class TestPerKeyDefaults:
         _ok("a", edges=[copy.deepcopy(edge)])
         _ok("a", edges=[copy.deepcopy(edge)])
         assert Entity.objects.get(pk=uuid.UUID(eid)).version == version
+
+
+# ---------------------------------------------------------------------------
+# The first consumer's shape: identifying fields only, found by key, missing rows skipped
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+class TestIdentifyingFieldsOnly:
+    """A collector that learns of rows another source made sends only what finds them (Issue# 1173 - tap).
+
+    Each record is addressed by its natural key and carries nothing else, under `on_missing: ignore`:
+    a row that is there is observed and nothing it holds is touched; a row that is not is skipped and
+    reported, and the batch lands.
+    """
+
+    @staticmethod
+    def _record(slug: str) -> dict[str, Any]:
+        return {
+            "entity": {"ref": slug, "entity_type": "panel", "dimensions": {}},
+            "node": {"slug": slug},
+        }
+
+    def test_a_found_row_is_observed_and_a_missing_one_skipped(self) -> None:
+        present = f"updates-present-{uuid.uuid4().hex[:8]}"
+        absent = f"updates-absent-{uuid.uuid4().hex[:8]}"
+        made = {
+            "entity": {"ref": "it", "entity_type": "panel", "name": "Kept", "dimensions": {"tap.graph": "web"}},
+            "node": {
+                "name": "Kept",
+                "slug": present,
+                "description": "theirs",
+                "view": "tap_web/panel_error.html",
+                "config": {},
+            },
+        }
+        assert _run("a", _doc(str(uuid.uuid4()), nodes=[made])).success
+        before = Panel.objects.get(slug=present)
+        result = _run(
+            "b",
+            _doc(
+                str(uuid.uuid4()), updates=_section([self._record(present), self._record(absent)], on_missing="ignore")
+            ),
+        )
+        assert result.success, result.errors
+        assert result.imported_batches[0].section_counts == {
+            "updates": {"created": 0, "written": 0, "unchanged": 1, "skipped": 1}
+        }
+        assert [(w.code, absent in w.message or w.path.endswith("nodes[1]")) for w in result.warnings] == [
+            ("update_target_skipped", True)
+        ]
+        after = Panel.objects.get(slug=present)
+        assert (after.name, after.description, after.flip_map) == (before.name, before.description, before.flip_map)
+        assert not Panel.objects.filter(slug=absent).exists()
