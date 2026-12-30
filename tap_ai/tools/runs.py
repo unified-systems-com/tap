@@ -9,7 +9,7 @@ lifecycle fields, among them the configuration revision the run pinned (maintain
 The output has no field for created, re-observed or retired persistent entities: that history is
 not stored per run, so the tool does not claim it (req-tap-ai-run-inspect-4).
 
-TAP-IMPLEMENTS: req-tap-ai-run-inspect@a02ef6af1af8/205801009913 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-run-inspect@a02ef6af1af8/4a4d51aec890 (surface) —
     cares.run.inspect's declaration: selectors, the output schema with no persistent-history field, its remedy.
 """
 
@@ -192,7 +192,7 @@ RUN_INSPECT = Tool(
         "configuration by run_configuration_id with count (its most recent runs, newest first). Returns "
         "each run's status, conclusion and reason, the configuration revision it pinned, its sealed report "
         "as stored, and the nodes the run "
-        "minted (found by run_id). It does not report which persistent entities a run created, "
+        "minted (found by tap_run_id). It does not report which persistent entities a run created, "
         "re-observed or retired: that history is not stored per run. A result over the 16 MiB size "
         "backstop is refused with result_too_large; ask for fewer runs or the lite layer."
     ),
@@ -252,7 +252,7 @@ RUN_INSPECT = Tool(
     fn=_inspect,
     over_bound_remedy=(
         "Ask for fewer runs (a smaller count, or one run_id instead of a job_id) or the lite layer; "
-        "for one run whose minted nodes alone are too large, read them with grid.query on n.data.run_id, "
+        "for one run whose minted nodes alone are too large, read them with grid.query on n.data.tap_run_id, "
         "narrowed by a WHERE or a LIMIT."
     ),
 )
