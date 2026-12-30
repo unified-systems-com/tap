@@ -1,10 +1,13 @@
 """Concurrent first writes from one source serialise (req-grid-edge-one-live-per-source-3).
 
 Two transactions each create the first live pointer of a declared-true type from one source, to
-different targets. Each batch's count runs after its claim of ``one-live:<type>:<source>``
-(``tap_grid.one_live``), so the second writer blocks on the first until it commits, then counts
-the committed edge and is refused. The writers run on two real connections; the block is observed
-by backend pid (``pg_blocking_pids``), never by a sleep.
+different targets. The second writer blocks on the first's row lock on the source entity
+(``SELECT ... FOR NO KEY UPDATE`` in the write pipeline), held until the first commits; it then
+counts the committed edge and is refused. This pins the outcome: one commits, one is refused with
+the one-live violation, one live edge remains. The claim-level proof of serialisation on
+``one-live:<type>:<source>`` (``tap_grid.one_live``) is in ``tap_grid/tests/test_identity_lock.py``.
+The writers run on two real connections; the block is observed by backend pid
+(``pg_blocking_pids``), never by a sleep.
 
 Spec: ``tap_grid/specs/spec-grid-edge.md`` → ``req-grid-edge-one-live-per-source-3``.
 """
@@ -39,8 +42,10 @@ def declared_true() -> Any:
 @pytest.mark.django_db(transaction=True)
 def test_two_first_writes_from_one_source_serialise(declared_true: Any) -> None:
     """The holder's batch passes its count, then keeps its transaction open. The contender blocks
-    on the holder's claim. Released, the holder commits; the contender counts the committed edge
-    and is refused, so exactly one live edge remains."""
+    on the holder's lock of the source entity row, which the pipeline takes before the claim.
+    Released, the holder commits; the contender counts the committed edge and is refused, so
+    exactly one live edge remains. This pins the outcome; the claim's own serialisation is proven
+    by test_identity_lock."""
     source, first, second = _node("s"), _node("a"), _node("b")
     held, go = threading.Event(), threading.Event()
 
@@ -62,7 +67,7 @@ def test_two_first_writes_from_one_source_serialise(declared_true: Any) -> None:
         wait_until_blocked_by(contender_thread[1], holder_thread[1])
     finally:
         go.set()
-    finish(holder_thread, contender_thread)
+        finish(holder_thread, contender_thread)
 
     holder_result = holder_thread[1].value
     contender_result = contender_thread[1].value
