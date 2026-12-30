@@ -1418,9 +1418,17 @@ def _own_copy(document: Any) -> Any:
     return copy.deepcopy(document) if isinstance(document, dict) else document
 
 
+#: The batch sections whose node records a run stamps. `nodes` is a list; the others are the write
+#: sections of `req-grift-write-sections`, each an object holding a `nodes` list. A record in `updates`
+#: names fields of a row that already exists, so an empty stamp there is left empty; everywhere else it
+#: is filled. Sections the importer does not read yet (`inserts`, `replaces`) are walked all the same,
+#: so the day it reads them they are stamped.
+_STAMPED_SECTIONS = ("nodes", "inserts", "updates", "replaces")
+
+
 def _section_nodes(value: Any, section: str) -> list[Any]:
-    """The node records of a batch's `nodes` list or of its `updates` section; [] for any other shape."""
-    if section == "updates":
+    """The node records of a batch's `nodes` list or of one of its write sections; [] for any other shape."""
+    if section != "nodes":
         value = value.get("nodes") if isinstance(value, dict) else None
     return value if isinstance(value, list) else []
 
@@ -1441,7 +1449,11 @@ def stamp_run_minted(document: dict[str, Any], run_id: uuid.UUID | str) -> list[
     equivalent spelling of the run's id passes. A node of any other type is not read at all,
     whatever fields it has (req-tap-cares-run-id-3, -6).
 
-    TAP-IMPLEMENTS: req-tap-cares-run-id@f39a26d4cc74/a226c50b84c1 (derivation) — the stamp and its refusal, decided by the
+    Every write section is walked (`_STAMPED_SECTIONS`); an empty stamp on an `updates` record is
+    left empty, since the record names fields of a row that already exists. A document that is
+    not shaped like one is not read: the importer's preflight refuses it with its own issue.
+
+    TAP-IMPLEMENTS: req-tap-cares-run-id@44699d9be8c3/06df4474b9a4 (derivation) — the stamp and its refusal, decided by the
         marker and over the whole document, on the upgraded payload.
     """
     from tap_cares.runs import RUN_STAMP_REFUSED, TAP_RUN_ID, mints
@@ -1450,12 +1462,14 @@ def stamp_run_minted(document: dict[str, Any], run_id: uuid.UUID | str) -> list[
     mine = uuid.UUID(str(run_id))
     refused: list[Any] = []
     minted: dict[str, bool] = {}
-    for b, batch in enumerate(document.get("batches") or []):
+    batches = document.get("batches")
+    # A document of any other shape is left for the importer's preflight to refuse, as it would.
+    for b, batch in enumerate(batches if isinstance(batches, list) else []):
         if not isinstance(batch, dict):
             continue
-        batch_node = batch.get("batch_node")
-        batch_id = batch_node.get("entity_id") if isinstance(batch_node, dict) else None
-        for section in ("nodes", "updates"):
+        batch_entity = batch.get("batch_entity")
+        batch_id = batch_entity.get("entity_id") if isinstance(batch_entity, dict) else None
+        for section in _STAMPED_SECTIONS:
             for n, node in enumerate(_section_nodes(batch.get(section), section)):
                 entity = node.get("entity") if isinstance(node, dict) else None
                 body = node.get("node") if isinstance(node, dict) else None
@@ -1468,7 +1482,7 @@ def stamp_run_minted(document: dict[str, Any], run_id: uuid.UUID | str) -> list[
                     continue  # any other type is written unchanged (req-tap-cares-run-id-3)
                 named = body.get(TAP_RUN_ID)
                 if named is None:
-                    if section == "nodes":
+                    if section != "updates":
                         body[TAP_RUN_ID] = str(mine)
                     continue
                 try:
@@ -1487,7 +1501,7 @@ def stamp_run_minted(document: dict[str, Any], run_id: uuid.UUID | str) -> list[
                             "(req-tap-cares-run-id)"
                         ),
                         phase="preflight",
-                        path=f"$.batches[{b}].{'updates.nodes' if section == 'updates' else section}[{n}].node.{TAP_RUN_ID}",
+                        path=f"$.batches[{b}].{section if section == 'nodes' else section + '.nodes'}[{n}].node.{TAP_RUN_ID}",
                         entity_id=str(entity_id) if entity_id is not None else None,
                         batch_entity_id=str(batch_id) if batch_id is not None else None,
                         entity_type=entity_type,

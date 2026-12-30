@@ -47,8 +47,6 @@ from tap_grid.registry import _entity_model_registry
 from tap_grid.services import create_node
 from tap_grid.tests.test_grift import _batch_container, _batch_entity_id, _minimal_doc
 
-RID = {n: pytest.mark.spec(f"req-tap-cares-run-id-{n}") for n in range(1, 19)}
-
 RESULT = "tap_grid__run_minted_result"
 BESIDE = "tap_grid__run_minted_beside"
 PROBE = "tap_grid__run_minted_probe"
@@ -201,7 +199,7 @@ def _codes(result: Any) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-@RID[4]
+@pytest.mark.spec("req-tap-cares-run-id-4")
 @pytest.mark.spec("req-grid-node-reserved-prefix-10")
 def test_the_mixin_supplies_a_non_null_indexed_uuid_declared_through_the_registry(kinds: dict[str, Any]) -> None:
     assert RunMinted._meta.abstract
@@ -215,8 +213,8 @@ def test_the_mixin_supplies_a_non_null_indexed_uuid_declared_through_the_registr
     assert reserved_prefix.problems([kinds[RESULT], kinds[BESIDE]]) == []
 
 
-@RID[1]
-@RID[5]
+@pytest.mark.spec("req-tap-cares-run-id-1")
+@pytest.mark.spec("req-tap-cares-run-id-5")
 def test_a_keyed_inheritor_is_accepted(kinds: dict[str, Any]) -> None:
     assert "tap_run_id" in kinds[RESULT].NATURAL_KEY
     assert run_minted_problems(kinds[RESULT]) == [] and run_minted_problems(kinds[BESIDE]) == []
@@ -239,14 +237,14 @@ def _unregistered(class_name: str, key: Any, fields: dict[str, Any], *bases: Any
         forget_models(class_name)
 
 
-@RID[5]
+@pytest.mark.spec("req-tap-cares-run-id-5")
 def test_boot_refuses_a_type_that_does_not_key_on_the_stamp() -> None:
     model = _unregistered("RunMintedUnkeyed", ("name",), {"name": models.TextField()}, RunMinted, models.Model)
     [problem] = run_minted_problems(model)
     assert "RunMintedUnkeyed" in problem and "does not list tap_run_id in its NATURAL_KEY" in problem
 
 
-@RID[5]
+@pytest.mark.spec("req-tap-cares-run-id-5")
 def test_boot_refuses_a_removed_stamp_which_the_reserved_prefix_check_cannot_see() -> None:
     model = _unregistered(
         "RunMintedRemoved",
@@ -260,7 +258,7 @@ def test_boot_refuses_a_removed_stamp_which_the_reserved_prefix_check_cannot_see
     assert "RunMintedRemoved" in problem and "removed its tap_run_id field" in problem
 
 
-@RID[5]
+@pytest.mark.spec("req-tap-cares-run-id-5")
 @pytest.mark.spec("req-grid-node-reserved-prefix-2")
 def test_an_overridden_stamp_is_refused_by_the_reserved_prefix_check() -> None:
     model = _unregistered(
@@ -275,7 +273,7 @@ def test_an_overridden_stamp_is_refused_by_the_reserved_prefix_check() -> None:
     assert run_minted_problems(model) == [], "the override is that check's refusal, reported once"
 
 
-@RID[5]
+@pytest.mark.spec("req-tap-cares-run-id-5")
 def test_boot_refuses_an_edge_and_a_run_node_that_inherit_the_mixin() -> None:
     edge = _unregistered("RunMintedEdge", ("tap_run_id",), {}, RunMinted, Edge)
     assert any("is an edge type" in problem for problem in run_minted_problems(edge))
@@ -283,7 +281,7 @@ def test_boot_refuses_an_edge_and_a_run_node_that_inherit_the_mixin() -> None:
     assert any("inherits both RunMinted and RunMixin" in problem for problem in run_minted_problems(both))
 
 
-@RID[5]
+@pytest.mark.spec("req-tap-cares-run-id-5")
 def test_the_django_check_that_boot_runs_reports_the_problem(monkeypatch: pytest.MonkeyPatch) -> None:
     from django.apps import apps
 
@@ -296,7 +294,7 @@ def test_the_django_check_that_boot_runs_reports_the_problem(monkeypatch: pytest
     assert error.id == "tap_cares.E003" and "RunMintedAtBoot" in error.msg
 
 
-@RID[5]
+@pytest.mark.spec("req-tap-cares-run-id-5")
 def test_the_validator_reports_what_the_boot_check_reports(monkeypatch: pytest.MonkeyPatch) -> None:
     from types import SimpleNamespace
 
@@ -322,7 +320,7 @@ def test_the_validator_reports_what_the_boot_check_reports(monkeypatch: pytest.M
 # ---------------------------------------------------------------------------
 
 
-@RID[16]
+@pytest.mark.spec("req-tap-cares-run-id-16")
 def test_the_stamp_joins_the_effective_declarations_of_each_inheritor_only(kinds: dict[str, Any]) -> None:
     result, beside = kinds[RESULT], kinds[BESIDE]
     for model in (result, beside):
@@ -343,7 +341,7 @@ def test_the_stamp_joins_the_effective_declarations_of_each_inheritor_only(kinds
     assert "tap_run_id" not in kinds[ARTIFACT].FIELD_CRUD_SCHEMA
 
 
-@RID[16]
+@pytest.mark.spec("req-tap-cares-run-id-16")
 def test_a_declared_replace_list_gains_the_stamp_and_the_plugins_lists_are_not_mutated() -> None:
     schema = {"name": {"type": "string"}}
     create, replace = ["name"], ["name"]
@@ -374,7 +372,7 @@ def test_a_declared_replace_list_gains_the_stamp_and_the_plugins_lists_are_not_m
 
 
 @TRANSACTIONAL
-@RID[16]
+@pytest.mark.spec("req-tap-cares-run-id-16")
 def test_every_reader_sees_the_stamp_beside_the_plugins_own_field(kinds: dict[str, Any]) -> None:
     from tap_grid import model_definition
     from tap_grid.gryphon.executor import execute_gryphon_raw
@@ -416,7 +414,7 @@ def test_every_reader_sees_the_stamp_beside_the_plugins_own_field(kinds: dict[st
 
 
 @TRANSACTIONAL
-@RID[7]
+@pytest.mark.spec("req-tap-cares-run-id-7")
 @pytest.mark.spec("req-tap-cares-run-helper-3")
 def test_an_omitted_and_a_null_stamp_are_both_filled_with_the_runs_id(kinds: dict[str, Any]) -> None:
     result, probe = kinds[RESULT], kinds[PROBE]
@@ -433,8 +431,8 @@ def test_an_omitted_and_a_null_stamp_are_both_filled_with_the_runs_id(kinds: dic
 
 
 @TRANSACTIONAL
-@RID[7]
-@RID[13]
+@pytest.mark.spec("req-tap-cares-run-id-7")
+@pytest.mark.spec("req-tap-cares-run-id-13")
 @pytest.mark.parametrize("named", ["", "not-a-uuid", 17, "FOREIGN"])
 def test_any_other_value_refuses_the_whole_document(kinds: dict[str, Any], named: Any) -> None:
     result, probe = kinds[RESULT], kinds[PROBE]
@@ -449,6 +447,7 @@ def test_any_other_value_refuses_the_whole_document(kinds: dict[str, Any], named
         assert not returned.success and _codes(returned) == [RUN_STAMP_REFUSED]
         assert returned.errors[0].path == "$.batches[1].nodes[0].node.tap_run_id"
         assert returned.errors[0].entity_type == RESULT and returned.imported_batches == []
+        assert returned.errors[0].batch_entity_id == ids[1]
         with pytest.raises(ForeignRunIdRefused) as raised:
             run.submit_grift(document)
         assert isinstance(raised.value, GriftRejectedError), "a rejection, as every other refused import is"
@@ -457,8 +456,8 @@ def test_any_other_value_refuses_the_whole_document(kinds: dict[str, Any], named
 
 
 @TRANSACTIONAL
-@RID[1]
-@RID[7]
+@pytest.mark.spec("req-tap-cares-run-id-1")
+@pytest.mark.spec("req-tap-cares-run-id-7")
 def test_one_run_finds_its_own_row_again_and_another_run_makes_a_second(kinds: dict[str, Any]) -> None:
     result, probe = kinds[RESULT], kinds[PROBE]
     owner = _job()
@@ -476,9 +475,9 @@ def test_one_run_finds_its_own_row_again_and_another_run_makes_a_second(kinds: d
 
 
 @TRANSACTIONAL
-@RID[3]
-@RID[6]
-@RID[14]
+@pytest.mark.spec("req-tap-cares-run-id-3")
+@pytest.mark.spec("req-tap-cares-run-id-6")
+@pytest.mark.spec("req-tap-cares-run-id-14")
 @pytest.mark.spec("req-grid-node-reserved-prefix-10")
 def test_a_plugins_own_run_id_is_neither_stamped_refused_nor_inspected(kinds: dict[str, Any]) -> None:
     probe = kinds[PROBE]
@@ -507,8 +506,8 @@ def test_a_plugins_own_run_id_is_neither_stamped_refused_nor_inspected(kinds: di
 
 
 @TRANSACTIONAL
-@RID[2]
-@RID[8]
+@pytest.mark.spec("req-tap-cares-run-id-2")
+@pytest.mark.spec("req-tap-cares-run-id-8")
 @pytest.mark.spec("req-tap-ai-run-inspect-2")
 def test_inspect_returns_the_nodes_whose_stamp_is_the_runs_id(kinds: dict[str, Any]) -> None:
     probe = kinds[PROBE]
@@ -530,14 +529,76 @@ def test_inspect_returns_the_nodes_whose_stamp_is_the_runs_id(kinds: dict[str, A
     assert not edges.filter(to_entity_id__in=[first.run_id, second.run_id]).exclude(from_entity_id=owner).exists()
 
 
+@pytest.mark.spec("req-tap-cares-run-id-7")
+def test_the_stamp_walks_every_write_section_and_fills_all_but_updates() -> None:
+    """`inserts` and `replaces` are not read by the importer yet; the stamp does not wait for them."""
+    from tap_cares.run_lifecycle import stamp_run_minted
+
+    class _Minted(RunMinted):
+        class Meta:
+            abstract = True
+
+    run_id, foreign = uuid.uuid4(), str(uuid.uuid4())
+    saved = _entity_model_registry.all()
+    try:
+        _entity_model_registry._reset_for_testing({**saved, "x__minted": _Minted})
+
+        def record(**fields: Any) -> dict[str, Any]:
+            return {"entity": {"entity_id": str(uuid.uuid4()), "entity_type": "x__minted"}, "node": dict(fields)}
+
+        def section(*records: dict[str, Any]) -> dict[str, Any]:
+            return {"nodes": list(records), "edges": []}
+
+        batch: dict[str, Any] = {
+            "batch_entity": {"entity_id": "b-1"},
+            "nodes": [record()],
+            "inserts": section(record()),
+            "replaces": section(record(tap_run_id=None)),
+            "updates": section(record()),
+        }
+        assert stamp_run_minted({"batches": [batch]}, run_id) == []
+        for name in ("inserts", "replaces"):
+            assert batch[name]["nodes"][0]["node"] == {"tap_run_id": str(run_id)}, name
+        assert batch["nodes"][0]["node"] == {"tap_run_id": str(run_id)}
+        assert batch["updates"]["nodes"][0]["node"] == {}, "an update names fields of an existing row"
+
+        named: dict[str, Any] = {
+            "batch_entity": {"entity_id": "b-2"},
+            "nodes": [],
+            **{name: section(record(tap_run_id=foreign)) for name in ("inserts", "updates", "replaces")},
+        }
+        refused = stamp_run_minted({"batches": [named]}, run_id)
+        assert [issue.path for issue in refused] == [
+            f"$.batches[0].{name}.nodes[0].node.tap_run_id" for name in ("inserts", "updates", "replaces")
+        ]
+        assert {issue.batch_entity_id for issue in refused} == {"b-2"}
+    finally:
+        _entity_model_registry._reset_for_testing(saved)
+
+
+@TRANSACTIONAL
+@pytest.mark.spec("req-tap-cares-run-id-7")
+@pytest.mark.parametrize("batches", [5, "text", {"a": 1}, [7, None], [{"nodes": 3, "updates": []}]])
+def test_a_malformed_document_is_the_importers_structured_refusal(kinds: dict[str, Any], batches: Any) -> None:
+    from tap_cares.run_lifecycle import stamp_run_minted
+
+    assert stamp_run_minted({"batches": batches}, uuid.uuid4()) == []
+    document = _doc()
+    document["batches"] = batches
+    job = _job()
+    with _actor():
+        refused = _context(job).submit_grift(document, on_rejection="return")
+    assert not refused.success and refused.errors and RUN_STAMP_REFUSED not in _codes(refused)
+
+
 # ---------------------------------------------------------------------------
 # The collector context: both import paths stamp
 # ---------------------------------------------------------------------------
 
 
 @TRANSACTIONAL
-@RID[11]
-@RID[15]
+@pytest.mark.spec("req-tap-cares-run-id-11")
+@pytest.mark.spec("req-tap-cares-run-id-15")
 def test_a_collector_submission_lands_carrying_the_jobs_id(kinds: dict[str, Any]) -> None:
     result, beside = kinds[RESULT], kinds[BESIDE]
     job = _job()
@@ -554,8 +615,8 @@ def test_a_collector_submission_lands_carrying_the_jobs_id(kinds: dict[str, Any]
 
 
 @TRANSACTIONAL
-@RID[11]
-@RID[13]
+@pytest.mark.spec("req-tap-cares-run-id-11")
+@pytest.mark.spec("req-tap-cares-run-id-13")
 def test_a_collector_submission_naming_another_run_is_refused_whole(kinds: dict[str, Any]) -> None:
     result = kinds[RESULT]
     job = _job()
@@ -571,8 +632,8 @@ def test_a_collector_submission_naming_another_run_is_refused_whole(kinds: dict[
 
 
 @TRANSACTIONAL
-@RID[11]
-@RID[13]
+@pytest.mark.spec("req-tap-cares-run-id-11")
+@pytest.mark.spec("req-tap-cares-run-id-13")
 def test_in_a_phase_only_the_offending_document_is_refused(kinds: dict[str, Any]) -> None:
     result = kinds[RESULT]
     job = _job()
@@ -603,7 +664,7 @@ def test_in_a_phase_only_the_offending_document_is_refused(kinds: dict[str, Any]
 
 
 @TRANSACTIONAL
-@RID[15]
+@pytest.mark.spec("req-tap-cares-run-id-15")
 def test_a_vendor_run_id_beside_the_stamp_on_the_run_handle(kinds: dict[str, Any]) -> None:
     """The handle is what a receiver's reception imports through (`tap_cares.receivers.reception`)."""
     beside, probe = kinds[BESIDE], kinds[PROBE]
@@ -628,7 +689,7 @@ def test_a_vendor_run_id_beside_the_stamp_on_the_run_handle(kinds: dict[str, Any
 
 
 @TRANSACTIONAL
-@RID[12]
+@pytest.mark.spec("req-tap-cares-run-id-12")
 def test_the_stamp_is_filled_on_the_upgraded_record(kinds: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     from tap_grid import model_version as mv
     from tap_grid import version_links
@@ -671,7 +732,7 @@ def test_the_stamp_is_filled_on_the_upgraded_record(kinds: dict[str, Any], monke
 
 
 @pytest.mark.django_db
-@RID[12]
+@pytest.mark.spec("req-tap-cares-run-id-12")
 def test_after_upgrade_is_called_once_on_the_upgraded_document_and_its_issues_refuse_it() -> None:
     from tap_grid.grift import GriftIssue
 
@@ -708,7 +769,7 @@ def test_after_upgrade_is_called_once_on_the_upgraded_document_and_its_issues_re
 
 
 @TRANSACTIONAL
-@RID[17]
+@pytest.mark.spec("req-tap-cares-run-id-17")
 def test_outside_a_run_the_writers_well_formed_stamp_is_stored_and_inspected(kinds: dict[str, Any]) -> None:
     result = kinds[RESULT]
     job = _job()
@@ -726,7 +787,7 @@ def test_outside_a_run_the_writers_well_formed_stamp_is_stored_and_inspected(kin
 
 
 @TRANSACTIONAL
-@RID[17]
+@pytest.mark.spec("req-tap-cares-run-id-17")
 def test_outside_a_run_nothing_fills_the_stamp(kinds: dict[str, Any]) -> None:
     result = kinds[RESULT]
     with _actor():

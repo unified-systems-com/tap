@@ -391,7 +391,7 @@ class RunMinted(models.Model):
     `FIELD_CRUD_SCHEMA`, `CREATE_REQUIRED` and `REPLACE_REQUIRED` when the class is created, before
     anything reads them (req-tap-cares-run-id-16).
 
-    TAP-IMPLEMENTS: req-tap-cares-run-id@f39a26d4cc74/dae1bf0bfc33 (surface) — the marker every core question about a
+    TAP-IMPLEMENTS: req-tap-cares-run-id@44699d9be8c3/dae1bf0bfc33 (surface) — the marker every core question about a
         run-minted type reads, the field it supplies, and the effective declarations composed from it.
     """
 

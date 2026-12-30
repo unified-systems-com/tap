@@ -715,7 +715,9 @@ def stamp_document(document: Any, stamp: dict[str, Any]) -> Any:
     if not isinstance(document, dict):
         return document
     stamped = copy.deepcopy(document)
-    for i, batch in enumerate(stamped.get("batches") or []):
+    batches = stamped.get("batches")
+    # Any other shape is left for the importer's preflight to refuse, as it would.
+    for i, batch in enumerate(batches if isinstance(batches, list) else []):
         if not isinstance(batch, dict):
             continue
         node = batch.setdefault("batch_node", {})
