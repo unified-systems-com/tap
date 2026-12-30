@@ -1269,7 +1269,14 @@ def _pointer_batch(entity_type: str, active_batch_id: str | uuid.UUID | None) ->
 #: The one history declaration every BaseModel subclass inherits. A module name of its own, so core
 #: can write a history row itself where no save happens: the final row a retirement writes
 #: (req-grid-entity-spine-copies rule 13, tap_grid.spine_copies).
-BASE_HISTORY = TapHistoricalRecords(get_user=_get_history_user, inherit=True, bases=[HistoricalBatchRecord])
+BASE_HISTORY = TapHistoricalRecords(
+    get_user=_get_history_user,
+    inherit=True,
+    bases=[HistoricalBatchRecord],
+    # The subject column needs no index of its own: the history builder's (entity, history_id)
+    # index leads with it (Issue# 2195 - tap).
+    no_db_index=["entity"],
+)
 
 
 class BaseModel(models.Model):
