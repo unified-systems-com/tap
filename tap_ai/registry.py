@@ -32,7 +32,7 @@ Any app, core or plugin, registers its own tools from its own ``AppConfig.ready(
 own ``ready()`` marks the registry ready is queued and applied then, through the same checks, so
 the order of apps in ``INSTALLED_APPS`` does not matter.
 
-TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/42a42d13814f (derivation) —
+TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/9b47e1fce796 (derivation) —
     the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
 """
 
@@ -230,7 +230,7 @@ def _apply(tool: Tool, app_label: str) -> Tool:
     specified (its function claims, by an implements tag, the requirement that names the tool) is checked by a
     test over the registry, not here: a requirement id typed into a declaration could not be checked at start-up.
 
-    TAP-IMPLEMENTS: req-tap-ai-write-tools@2f642aba80d9/54a82e28ed6c (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-write-tools@8886e6ccee72/54a82e28ed6c (enforcement) —
         every tool enters through here: both classes admitted, each declaration field checked.
     TAP-IMPLEMENTS: req-tap-ai-tool-may-require@a64bfb10261a/54a82e28ed6c (enforcement) —
         may_require is checked as the other fields are, and a capability sits in at most one of the three.
@@ -574,7 +574,7 @@ def call(
 ) -> dict[str, Any]:
     """Run one tool for ``caller`` and return its output, or raise :class:`ToolError`.
 
-    TAP-IMPLEMENTS: req-tap-ai-caller@8eb4ec03530e/3f8c3dcea858 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-caller@8eb4ec03530e/bc0abaa6f770 (enforcement) —
         every adapter's call path: no named actor is missing_actor before anything runs, and the caller
         is bound as the CallerContext the service layer authorizes against.
 
@@ -712,6 +712,16 @@ def call(
                 f"{tool.name} produced {what}, which JSON cannot carry; this is a server bug, and no result "
                 "is returned",
                 **({"landed_batches": landed} if landed else {}),
+            ) from None
+        except Exception:
+            # Anything else the encoder raises (a structure too deep to walk, say). After a write that is
+            # still a typed refusal naming what landed, never a bare server error (rule 8).
+            if not landed:
+                raise
+            raise ToolError(
+                ErrorCode.OUTPUT_SCHEMA_VIOLATION,
+                f"{tool.name}'s output could not be encoded; this is a server bug, and no result is returned",
+                landed_batches=landed,
             ) from None
         record.rows = result.rows
         record.output_bytes = output_bytes

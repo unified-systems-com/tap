@@ -103,6 +103,9 @@ def _document() -> dict[str, Any]:
     return {"document": _minimal_doc([_adds()]), "dangling_edge_mode": "strict"}
 
 
+OIDC_STANDARD_SCOPES = {"openid", "profile", "email"}
+
+
 @pytest.mark.spec("req-tap-auth-oauth-scopes-11")
 def test_the_vocabulary_is_every_registered_tools_declared_set(server: dict[str, bool]) -> None:
     declared = {capability for tool in registry.all_tools() for capability in tool.capabilities}
@@ -111,10 +114,13 @@ def test_the_vocabulary_is_every_registered_tools_declared_set(server: dict[str,
     for path in ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
         document = Client().get(path)
         assert document.status_code == 200, path
-        assert set(document.json()["scopes_supported"]) >= declared, path
+        advertised = set(document.json()["scopes_supported"])
+        assert advertised >= declared, path
+        # Nothing beyond the vocabulary but the standard OIDC scopes: a capability no tool declares is not there.
+        assert advertised - declared <= OIDC_STANDARD_SCOPES, (path, sorted(advertised - declared))
     resource = Client().get("/.well-known/oauth-protected-resource" + flow.MOUNT)
     assert resource.status_code == 200
-    assert set(resource.json()["scopes_supported"]) >= declared, "the protected-resource document names them too"
+    assert set(resource.json()["scopes_supported"]) == declared, "the protected-resource document names exactly them"
     assert "grid.admin" not in declared, "a capability no registered tool declares is not a scope"
 
 
