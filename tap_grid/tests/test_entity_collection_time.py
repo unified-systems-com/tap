@@ -261,13 +261,15 @@ class TestUnchangedObservation:
     def test_a_later_pass_that_states_none_empties_the_pair(self) -> None:
         entity_id = _create("steady", W1)
         seen = Entity.objects.get(pk=entity_id).last_observed_at
+        assert seen is not None
 
         result, batch = _reobserve(entity_id, "steady", None)
 
         assert result.state == WRITE_UNCHANGED and result.warnings == []
         row = Entity.objects.get(pk=entity_id)
         assert (row.collected_start, row.collected_end) == (None, None)
-        assert row.last_observed_at > seen and row.last_observed_batch_id == batch
+        assert row.last_observed_at is not None and row.last_observed_at > seen
+        assert row.last_observed_batch_id == batch
         event = _event(entity_id, batch)
         assert (event.event_type, event.collected_start, event.collected_end) == ("observe", None, None)
 
@@ -353,12 +355,14 @@ class TestLateOlderRead:
     def test_an_earlier_window_arriving_second_moves_the_pair_and_warns(self) -> None:
         entity_id = _create("steady", W2)
         seen = Entity.objects.get(pk=entity_id).last_observed_at
+        assert seen is not None
 
         result, batch = _reobserve(entity_id, "steady", EARLIER)
 
         row = Entity.objects.get(pk=entity_id)
         assert (row.collected_start, row.collected_end) == (EARLIER.start, EARLIER.end)
-        assert row.last_observed_at > seen and row.last_observed_batch_id == batch
+        assert row.last_observed_at is not None and row.last_observed_at > seen
+        assert row.last_observed_batch_id == batch
         event = _event(entity_id, batch)
         assert (event.collected_start, event.collected_end) == (EARLIER.start, EARLIER.end)
         reported = _warned(result, OLDER_READ)

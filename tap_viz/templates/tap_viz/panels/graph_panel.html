@@ -22,6 +22,7 @@
 <div id="tap-graph-container-{{ panel.entity_id }}"
      class="{{ graph_background_class }} relative w-full border border-slate-200 rounded-lg {% if graph_height == '100%' %}flex-1 min-h-0{% endif %}"
      style="height: {{ graph_height }};"
+     data-tap-graph="{{ panel.entity_id }}"
      data-placement="{{ graph_placement }}"
      data-nesting="{{ graph_nesting_enabled|yesno:'true,false' }}"{% if graph_zoom_settle %}
      data-zoom-settle="{{ graph_zoom_settle }}"{% endif %}>
@@ -33,16 +34,7 @@
 {{ graph_projection|json_script:graph_projection_script_id }}
 {{ graph_inputs|json_script:graph_inputs_script_id }}
 
-<script>
-(function () {
-    const panelId = "{{ panel.entity_id }}";
-    if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", function () { initGraph(panelId); });
-    } else {
-        initGraph(panelId);
-    }
-})();
-</script>
+{# No inline script: panel-graph.js starts every [data-tap-graph] container itself (req-tap-serving-csp-4). #}
 
 {% endif %}
 </div>{# .tap-panel--graph #}

@@ -469,7 +469,8 @@ _ACTION_DIR = Path(__file__).resolve().parents[2] / ".github" / "actions" / "ci-
 def _release(tmp_path: Path, frm: str, tag: str, refs: str) -> subprocess.CompletedProcess[str]:
     stubs = {
         "gh": f"#!/bin/sh\nprintf '%s\\n' '{tag}'\n",
-        "git": f"#!/bin/sh\ncase \"$1\" in describe) printf '%s\\n' '{tag}' ;; ls-remote) printf '{refs}' ;; esac\n",
+        # previous-release lists the tags behind HEAD^ (`git tag --merged`); this history has one.
+        "git": f"#!/bin/sh\ncase \"$1\" in tag) printf '%s\\n' '{tag}' ;; ls-remote) printf '{refs}' ;; esac\n",
     }
     (tmp_path / "out").write_text("")
     (tmp_path / "summary").write_text("")
@@ -1279,6 +1280,46 @@ def test_previous_release_with_no_listed_tag_nearby_is_the_nearest_tag(tmp_path:
     assert done.returncode == 0, done.stdout + done.stderr
     assert (tmp_path / "out").read_text() == f"tag=v0.6.4\ncommit={_PEELED}\n"
     assert "stepped over" not in done.stdout
+
+
+@pytest.mark.spec("req-boot-release-tagged-last-6")
+@pytest.mark.parametrize(
+    ("tags", "gating"),
+    [
+        # The gate of rc.2: rc.1 is the nearest tag by ancestry, and it is not a release.
+        (["v0.6.3", "v0.6.4", "v0.7.0-rc.1"], "0.7.0-rc.2"),
+        # The gate of the release itself, after two candidates of it.
+        (["v0.6.3", "v0.6.4", "v0.7.0-rc.1", "v0.7.0-rc.2"], "0.7.0"),
+        # A candidate cut before a later patch of the line before it changes nothing either.
+        (["v0.6.3", "v0.7.0-rc.1", "v0.6.4"], "0.7.0-rc.2"),
+    ],
+)
+def test_previous_release_steps_over_release_candidate_tags(tmp_path: Path, tags: list[str], gating: str) -> None:
+    """A candidate's tag (tap#2202) is in the history of the next candidate and of the release, and it
+    is never the supported release: the gate of each still starts from the release before them. Until
+    tap#2202 the lookup was `git describe --match 'v[0-9]*.[0-9]*.[0-9]*'`, whose glob matches
+    `v0.7.0-rc.1`; the whole-string check then refused it and the gate failed."""
+    repo = _tagged_history(tmp_path, tags)
+    _git(repo, "checkout", "-q", "-b", "release-please--branches--main--components--tap")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", f"chore(main): release {gating}")
+    _git(repo, "checkout", "-q", "-")
+    _git(repo, "merge", "-q", "--no-ff", "-m", f"Merge pull request #1 (chore(main): release {gating})", "-")
+    nearest = _git(repo, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*.[0-9]*.[0-9]*", "HEAD^")
+    action_dir = _listing(tmp_path, "v0.6.0 x/y#1\n")
+    env = _skip_env(tmp_path, "previous-release", action_dir)
+    done = _run(_body("ci-release-images"), repo, {"git": _real_git_but_ls_remote()}, env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "out").read_text() == f"tag=v0.6.4\ncommit={_PEELED}\n"
+    assert nearest != "v0.6.4" or tags[-1] == "v0.6.4", "the old lookup's answer, kept here to show what changed"
+
+
+@pytest.mark.spec("req-boot-release-tagged-last-6")
+def test_previous_release_with_only_candidate_tags_behind_it_names_no_release(tmp_path: Path) -> None:
+    repo = _tagged_history(tmp_path, ["v0.7.0-rc.1", "v0.7.0-rc.2"])
+    env = _skip_env(tmp_path, "previous-release", _listing(tmp_path, "v0.6.0 x/y#1\n"))
+    done = _run(_body("ci-release-images"), repo, {"git": _real_git_but_ls_remote()}, env)
+    assert done.returncode == 1 and "no vX.Y.Z tag behind HEAD" in done.stdout
+    assert (tmp_path / "out").read_text() == ""
 
 
 @pytest.mark.spec("req-boot-release-tagged-last-4")
