@@ -1381,6 +1381,9 @@ def _execute_write_pipeline(
             except DjangoValidationError as exc:
                 errors = _django_errors_to_service_errors(exc)
                 return WriteResult(success=False, batch_id=batch_id, operation=op.verb, errors=errors)
+            if write_once:
+                # Model cleaning can assign fields too; nothing touches the row between here and its save.
+                refuse_if_changed(instance, write_once, existing=not is_create, after="the type's validation")
 
         # Changed, or re-observed unchanged: classified once, after validation has cleaned the
         # values to their stored types. FLIP, the save, the version and the batch's record all

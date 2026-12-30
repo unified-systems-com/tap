@@ -575,7 +575,7 @@ def test_inspect_returns_the_nodes_whose_stamp_is_the_runs_id(kinds: dict[str, A
 
 
 @pytest.mark.spec("req-tap-cares-run-id-7")
-def test_the_stamp_walks_every_write_section_and_fills_all_but_updates() -> None:
+def test_the_stamp_walks_and_fills_every_write_section() -> None:
     """`inserts` and `replaces` are not read by the importer yet; the stamp does not wait for them."""
     from tap_cares.run_lifecycle import stamp_run_minted
 
@@ -602,10 +602,9 @@ def test_the_stamp_walks_every_write_section_and_fills_all_but_updates() -> None
             "updates": section(record()),
         }
         assert stamp_run_minted({"batches": [batch]}, run_id) == []
-        for name in ("inserts", "replaces"):
+        for name in ("inserts", "replaces", "updates"):
             assert batch[name]["nodes"][0]["node"] == {"tap_run_id": str(run_id)}, name
         assert batch["nodes"][0]["node"] == {"tap_run_id": str(run_id)}
-        assert batch["updates"]["nodes"][0]["node"] == {}, "an update names fields of an existing row"
 
         named: dict[str, Any] = {
             "batch_entity": {"entity_id": "b-2"},
@@ -1015,20 +1014,66 @@ def test_a_patch_that_omits_the_stamp_is_held_to_the_stored_value(kinds: dict[st
 
 
 @pytest.mark.spec("req-tap-cares-run-id-18")
-def test_a_hook_that_cannot_run_on_the_record_alone_is_left_to_the_persist_check() -> None:
+def test_each_hook_is_judged_on_its_own_when_another_cannot_run_on_the_record() -> None:
     from tap_grid.write_once import _hooked, write_once_fields
+
+    swapped = uuid.uuid4()
 
     class _Needs(RunMinted):
         NATURAL_KEY = ("tap_run_id",)
 
         class Meta:
             abstract = True
+            app_label = "tap_grid"
 
-        def __init__(self) -> None:
+        @classmethod
+        def normalize_natural_key(cls, values: dict[str, object]) -> dict[str, object]:
+            return {"tap_run_id": swapped}
+
+        def prepare_for_write(self) -> None:
             raise RuntimeError("needs the write pipeline")
 
     assert write_once_fields(_Needs) == ("tap_run_id",) and write_once_fields(BaseModel) == ()
-    assert _hooked(_Needs, {"tap_run_id": str(uuid.uuid4())}, {}) is None
+
+    class _Row:
+        """Stands in for a stored row: `_hooked` copies it and applies the record over the copy."""
+
+        tap_run_id = uuid.uuid4()
+        prepare_for_write = _Needs.prepare_for_write
+
+    # The key hook's answer survives the other hook's failure.
+    assert _hooked(_Needs, _Row(), {}, {}) == {"tap_run_id": swapped}
+
+
+@TRANSACTIONAL
+@pytest.mark.spec("req-tap-cares-run-id-13")
+@pytest.mark.spec("req-tap-cares-run-id-18")
+@pytest.mark.parametrize("slug", HOOKED)
+def test_an_update_that_omits_the_stamp_is_judged_in_the_document_check(kinds: dict[str, Any], slug: str) -> None:
+    """A later batch whose update names no stamp, under a hook that changes it, refuses the whole document.
+
+    Only an `updates` record can omit the stamp: a `nodes` record without it fails the type's schema.
+    """
+    model = kinds[slug]
+    named = uuid.uuid4()
+    with _actor():
+        assert create_node(slug, {"name": "row", "tap_run_id": str(named)}).success
+        entity_id = str(model.objects.get(name="row").entity_id)
+        record = {"entity": {"entity_id": entity_id, "entity_type": slug, "dimensions": {}}, "node": {"name": "row-2"}}
+        second = _batch_container(_batch_entity_id(), nodes=[])
+        second["updates"] = {"on_missing": "error", "on_other_source": "overwrite", "nodes": [record], "edges": []}
+        first = _batch_container(_batch_entity_id(), nodes=[_node(RESULT, "valid", tap_run_id=str(named))])
+        model.SWAP = uuid.uuid4()
+        try:
+            refused = grift_import(_minimal_doc([first, second]))
+        finally:
+            model.SWAP = None
+        assert _codes(refused) == [WRITE_ONCE_REFUSED], refused.errors
+        assert refused.errors[0].phase == "preflight" and refused.imported_batches == []
+        written = grift_import(_minimal_doc([first, second]))
+        assert written.success, written.errors
+    assert kinds[RESULT].objects.count() == 1
+    assert list(model.objects.values_list("name", "tap_run_id")) == [("row-2", named)]
 
 
 @TRANSACTIONAL
@@ -1110,3 +1155,49 @@ def test_a_writer_that_claims_the_id_after_the_check_refuses_only_the_batch_that
     assert sorted(result.objects.values_list("name", "tap_run_id")) == sorted(
         [("first", run.run_id), ("theirs", theirs)]
     ), "the batch that already committed stands, and the contested row keeps its stamp"
+
+
+@TRANSACTIONAL
+@pytest.mark.spec("req-tap-cares-run-id-18")
+def test_a_model_clean_that_changes_the_stamp_is_refused_too(
+    kinds: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = kinds[RESULT]
+    named = uuid.uuid4()
+
+    def clean(self: Any) -> None:
+        self.tap_run_id = uuid.uuid4()
+
+    monkeypatch.setattr(result, "clean", clean)
+    with _actor():
+        created = create_node(RESULT, {"name": "cleaned", "tap_run_id": str(named)})
+    assert not created.success and WRITE_ONCE_REFUSED in _service_codes(created)
+    assert result.objects.count() == 0
+
+
+@TRANSACTIONAL
+@pytest.mark.spec("req-tap-cares-run-id-7")
+@pytest.mark.spec("req-tap-cares-run-id-10")
+def test_a_runs_update_is_stamped_so_it_reaches_its_own_result_and_no_other_runs(kinds: dict[str, Any]) -> None:
+    result, probe = kinds[RESULT], kinds[PROBE]
+    owner = _job()
+
+    def update(entity_id: str, name: str) -> dict[str, Any]:
+        record = {"entity": {"entity_id": entity_id, "entity_type": RESULT, "dimensions": {}}, "node": {"name": name}}
+        batch = _batch_container(_batch_entity_id(), nodes=[])
+        batch["updates"] = {"on_missing": "error", "on_other_source": "overwrite", "nodes": [record], "edges": []}
+        return _minimal_doc([batch])
+
+    with _actor():
+        with open_run(probe, owner_job_id=owner, name="first") as first:
+            first.report.declare_no_scopes()
+            assert first.submit_grift(_doc(_node(RESULT, "mine", ref="r"))).success
+            target = str(result.objects.get(name="mine").entity_id)
+            own = first.submit_grift(update(target, "mine-2"), on_rejection="return")
+            assert own.success, own.errors
+        with open_run(probe, owner_job_id=owner, name="second") as second:
+            second.report.declare_no_scopes()
+            other = second.submit_grift(update(target, "taken"), on_rejection="return")
+            assert _codes(other) == [WRITE_ONCE_REFUSED] and other.errors[0].phase == "preflight"
+    row = result.objects.get(entity_id=target)
+    assert (row.name, row.tap_run_id) == ("mine-2", first.run_id)

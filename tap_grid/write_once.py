@@ -72,7 +72,7 @@ def refuse_if_changed(instance: Any, held: Mapping[str, object], *, existing: bo
     ``after`` names what just ran ("the submitted values" or "the type's write hooks"), so the
     message says whether the writer or the model changed the value.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-id@299db4f56c76/de0f0e221aba (enforcement) — the one refusal
+    TAP-IMPLEMENTS: req-tap-cares-run-id@2be5b312f8fa/de0f0e221aba (enforcement) — the one refusal
         every service write and every GRIFT row meets as it persists: a stored stamp does not
         change, and a hook does not replace the one submitted (-run-id-10, -17, -18).
     """
@@ -101,89 +101,115 @@ class DocumentRefusal:
     record: Mapping[str, Any]
 
 
-def _hooked(model: Any, fields: Mapping[str, object], dimensions: object) -> dict[str, object] | None:
-    """The write-once values the type's hooks leave on a row submitted with ``fields``.
+def _hooked(model: Any, row: Any, fields: Mapping[str, object], dimensions: object) -> dict[str, object]:
+    """The write-once values the type's hooks leave on a row written with ``fields``.
 
-    ``None`` when a hook could not run on the record alone. That record is not judged here: the
-    same hooks run again when its row persists, with everything the write pipeline gives them,
-    and the check there refuses its batch.
+    ``row`` is the stored row the record addresses, or ``None`` for a new one; the record's
+    fields are applied over a copy of it, as the write will apply them. Each hook is judged on
+    its own: one that could not run on the record alone contributes nothing, and what another
+    hook returned still counts. A hook left out here runs again when the row persists, with
+    everything the write pipeline gives it, and the check there refuses its batch.
     """
+    from copy import copy
+
     from tap_grid.natural_key import normalized_key_values
 
     names = write_once_fields(model)
+    columns = {field.name for field in model._meta.concrete_fields}
+    found: dict[str, object] = {}
     try:
-        declared = getattr(model, "NATURAL_KEY", None)
-        keyed: dict[str, object] = {}
-        if isinstance(declared, tuple) and set(declared) <= set(fields):
-            normalized = normalized_key_values(model, {name: fields[name] for name in declared})
-            keyed = {name: normalized[name] for name in names if name in normalized}
-        columns = {field.name for field in model._meta.concrete_fields}
-        instance = model()
+        instance = copy(row) if row is not None else model()
         for name, value in fields.items():
             if name in columns:
                 setattr(instance, name, value)
-        if isinstance(dimensions, Mapping):
+        if row is None and isinstance(dimensions, Mapping):
             instance._initial_dimensions = dict(dimensions)
+    except Exception:  # noqa: BLE001 — a row that cannot be built here is judged at persist time
+        return found
+    try:
+        declared = getattr(model, "NATURAL_KEY", None)
+        if isinstance(declared, tuple) and all(name in columns for name in declared):
+            before = {name: getattr(instance, name, None) for name in declared}
+            normalized = normalized_key_values(model, before)
+            found.update(
+                {name: normalized[name] for name in names if name in before and normalized[name] != before[name]}
+            )
+    except Exception:  # noqa: BLE001 — see the docstring
+        pass
+    try:
+        held = {name: getattr(instance, name, None) for name in names}
         instance.prepare_for_write()
-        prepared = {name: getattr(instance, name, None) for name in names}
-    except Exception:  # noqa: BLE001 — a hook that needs the pipeline is judged at persist time
-        return None
-    # Key normalisation is reported first when it is the hook that changed the value.
-    return {
-        name: keyed[name] if name in keyed and not same_value(keyed[name], fields.get(name)) else prepared[name]
-        for name in names
-    }
+        for name in names:
+            if name not in found and getattr(instance, name, None) != held[name]:
+                found[name] = getattr(instance, name, None)
+    except Exception:  # noqa: BLE001 — see the docstring
+        pass
+    return found
 
 
 def document_refusals(records: Iterable[tuple[Any, Mapping[str, Any]]]) -> list[DocumentRefusal]:
     """Judge every node record of a document before any of it is written.
 
     ``records`` yields ``(model, record)`` for each node record whose entity id is final, in
-    document order. A record is refused when the value it names differs from the stored row's,
-    or from an earlier record of the same document for the same entity, or when the type's hooks
-    return a different value from the one submitted. A record that names no value for a field
-    changes nothing and is not judged for it.
+    document order, whatever write section it came from. Each record is held to a baseline: the
+    stored row's value, else the value an earlier record of the same document gave that entity,
+    else the value the record itself names. A record is refused when it names a different value
+    from its baseline, or when the type's hooks, run on the row as the record would write it,
+    return a different one. That covers a record that names no value for the field: it is held
+    to the stored value, as the write is.
     """
-    pending: list[tuple[Any, str, Mapping[str, Any], dict[str, object]]] = []
+    from tap_grid.read_guard import unguarded_read
+
+    pending: list[tuple[Any, str, Mapping[str, Any]]] = []
     for model, record in records:
-        names = write_once_fields(model)
         entity = record.get("entity")
-        fields = record.get("node")
-        if not names or not isinstance(entity, Mapping) or not isinstance(fields, Mapping):
-            continue
-        named = {name: fields[name] for name in names if fields.get(name) is not None}
-        if named and entity.get("entity_id") is not None:
-            pending.append((model, str(entity["entity_id"]), record, named))
+        if (
+            write_once_fields(model)
+            and isinstance(entity, Mapping)
+            and isinstance(record.get("node"), Mapping)
+            and entity.get("entity_id") is not None
+        ):
+            pending.append((model, _canonical(str(entity["entity_id"])), record))
     if not pending:
         return []
 
-    stored: dict[tuple[Any, str], dict[str, object]] = {}
     by_model: dict[Any, set[str]] = {}
-    for model, entity_id, _record, _named in pending:
-        by_model.setdefault(model, set()).add(entity_id)
-    for model, ids in by_model.items():
-        wanted = [candidate for candidate in ids if _is_uuid(candidate)]
-        for row in model.objects.filter(entity_id__in=wanted).values("entity_id", *write_once_fields(model)):
-            stored[(model, str(row.pop("entity_id")))] = row
+    for model, entity_id, _record in pending:
+        if _is_uuid(entity_id):
+            by_model.setdefault(model, set()).add(entity_id)
+    rows: dict[tuple[Any, str], Any] = {}
+    # Unguarded, like the importer's other "is this row already here" reads: a row the read guard
+    # hid would look new, and its stamp would not be held.
+    with unguarded_read():
+        for model, ids in by_model.items():
+            for row in model.objects.filter(entity_id__in=ids):
+                rows[(model, str(row.entity_id))] = row
 
+    earlier: dict[tuple[Any, str, str], object] = {}
     refusals: list[DocumentRefusal] = []
-    for model, entity_id, record, named in pending:
+    for model, entity_id, record in pending:
         slug = str(record["entity"].get("entity_type", ""))
-        held = stored.setdefault((model, _canonical(entity_id)), {})
-        hooked = _hooked(model, record["node"], record["entity"].get("dimensions"))
-        for name, value in named.items():
+        row = rows.get((model, entity_id))
+        fields = record["node"]
+        hooked = _hooked(model, row, fields, record["entity"].get("dimensions"))
+        for name in write_once_fields(model):
+            named = fields.get(name)
+            stored = getattr(row, name, None) if row is not None else earlier.get((model, entity_id, name))
+            expected = stored if stored is not None else named
+            if expected is None:
+                continue  # a new row that names no value: the type's schema refuses it
             message = None
-            if held.get(name) is not None and not same_value(held[name], value):
-                message = f"{name} is written once: this entity already holds {held[name]} and the record names {value}"
-            elif hooked is not None and not same_value(hooked.get(name), value):
+            if named is not None and not same_value(named, expected):
+                message = f"{name} is written once: this entity already holds {expected} and the record names {named}"
+            elif name in hooked and not same_value(hooked[name], expected):
                 message = (
-                    f"{name} was submitted as {value} and the type's write hooks return {hooked.get(name)}; "
+                    f"{name} is held at {expected} and the type's write hooks return {hooked[name]}; "
                     "a write-once field is stored as submitted"
                 )
             if message is not None:
                 refusals.append(DocumentRefusal(entity_id, slug, name, message, record))
-            elif held.get(name) is None:
-                held[name] = value
+            else:
+                earlier.setdefault((model, entity_id, name), expected)
     return refusals
 
 
