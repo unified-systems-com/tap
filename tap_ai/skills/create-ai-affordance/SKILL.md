@@ -79,7 +79,7 @@ Two worked examples now exist, and both teach:
 | 0 TAP is the control surface | Step 3: the tool calls the owning service; the registry authorizes; no transport holds logic |
 | 1 Preserve truth | Step 5: unknown stays unknown, partial stays partial, no failure mislabelled; Step 6: refuse over a bound, never cut |
 | 2 Stay within authority | Step 4: one required capability, read class, side effects stated in the description |
-| 3 Prefer proposals to actions | Step 4: phase 1 registers read tools only; a write is a spec change (`req-tap-ai-read-only`) |
+| 3 Prefer proposals to actions | Step 4: build a read tool unless a requirement names the write; a write tool's function claims the requirement that names it (`req-tap-ai-write-tools`) |
 | 4 Structure before prose | Step 5: described schemas, enumerated values, stable codes an agent branches on |
 | 5 Respect projection boundaries | Step 5: decide what this caller tier may see, prove it with a projection test |
 | 6 Leave a trail | Step 7: one audit record per call, sizes and identities only |

@@ -65,6 +65,16 @@ class TapCoreConfig(AppConfig):
 
         register_core_edges()
 
+        # The GRIFT agent tools, declared in this app and registered by it
+        # (req-grid-import-grift-agent-tools; app-declared tools, req-tap-ai-plugin-tools).
+        # tap_grid is ordered before tap_ai, so the registration is queued until tap_ai's
+        # registry is ready; either order lands the same tools. No DB access.
+        from tap_ai import registry as agent_tool_registry
+        from tap_grid.agent_tools import TOOLS as GRIFT_AGENT_TOOLS
+
+        for tool in GRIFT_AGENT_TOOLS:
+            agent_tool_registry.register(tool, app=self)
+
         # Generate the natural-key search index for every registered model from its
         # NATURAL_KEY declaration (req-grid-entity-natural-key-12). Pure _meta writes,
         # no DB. ready() is the first moment every model has its fields, and every

@@ -47,7 +47,7 @@ ARG TAP_FIPS_ACTIVATION=system
 # below uses it, and the two OCI base-image labels in `base` are derived from it, so the pin and
 # the labels cannot disagree. It must equal the root Dockerfile's pin (req-tap-aws-tls-edge-5,
 # enforced by tap/tests/test_tap_nginx_image.py); bump all three Dockerfiles in one commit.
-ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base:latest@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc
+ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base:latest@sha256:046a67617955321254c25dcffa15f1e0d237249e244286edebf0e3a4ea526a22
 
 # ============================================================================
 # ossl-builder — compile the pinned OpenSSL FIPS provider (fips.so)

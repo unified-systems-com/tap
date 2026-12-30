@@ -5,7 +5,7 @@ and identities, never content: no query literal, no returned value, and no hash 
 Gryphon parameters can hold low-entropy values an unkeyed hash would let anyone holding the log
 confirm by guessing (req-tap-ai-audit-2).
 
-TAP-IMPLEMENTS: req-tap-ai-audit@e31f67ef38c1/d0a28caa9c77 (enforcement) —
+TAP-IMPLEMENTS: req-tap-ai-audit@e31f67ef38c1/8b87ab2dfea2 (enforcement) —
     the one writer of tool-call records: registry.call logs every call it sees, and
     log_refused_before_call logs a call an adapter refused before it, so each call writes exactly one.
 """
@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +47,9 @@ class CallRecord:
     duration_ms: int
     outcome: str
     error_code: str | None
+    batches: list[str] = field(default_factory=list)
+    """The ids of the batches a write tool landed in this call, in order; empty for a read, and for a write
+    that landed nothing (req-tap-ai-write-tools rule 6). Ids only: the record never carries the input document."""
 
 
 def log_call(record: CallRecord) -> None:

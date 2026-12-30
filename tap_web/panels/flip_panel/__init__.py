@@ -80,14 +80,17 @@ def get_flip_context_for_entity(entity_id: str) -> dict[str, Any]:
         }
 
     flip_subject = instance.entity
-    flip_map: dict[str, str] = instance.flip_map or {}
+    flip_map: dict[str, Any] = instance.flip_map or {}
     if not flip_map:
         return {"flip_subject": flip_subject, "flip_rows": [], "flip_error": None}
 
     # Batch-load Batch records to avoid N+1 queries.
     from tap_grid.batch import get_batch
+    from tap_grid.flip_keys import flat_entries
 
-    unique_batch_ids = set(flip_map.values())
+    # A field tracked per key has one entry per key (req-grid-flip-nested rule 3): one row each.
+    entries = flat_entries(flip_map)
+    unique_batch_ids = {batch_id for _, _, batch_id, _ in entries if batch_id}
     batches: dict[str, Any] = {}
     for bid in unique_batch_ids:
         b = get_batch(bid)
@@ -95,11 +98,13 @@ def get_flip_context_for_entity(entity_id: str) -> dict[str, Any]:
             batches[bid] = b
 
     rows = []
-    for field, batch_id in sorted(flip_map.items()):
-        batch = batches.get(batch_id)
+    for field, key, batch_id, yielded in entries:
+        batch = batches.get(batch_id) if batch_id else None
         rows.append(
             {
                 "field": field,
+                "key": key,
+                "yielded": yielded,
                 "batch_id": batch_id,
                 "source": batch.source if batch else "",
                 "actor": str(batch.actor) if batch and batch.actor else "—",

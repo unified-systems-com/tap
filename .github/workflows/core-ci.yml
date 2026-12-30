@@ -772,6 +772,10 @@ jobs:
           timeout-minutes: "15"
           interval-seconds: "3"
           failure-log-lines: "150"
+      # While the release's fixture predates the grid data floor (tap.compat_floor.GRID_DATA_FLOOR, 0.10.0:
+      # it records no tap_grid.0005_grid_data_floor), schema_parity checks that head refuses its data at
+      # boot (exit 3) instead of upgrade parity, and says so in this step's log. From the first release
+      # that records the marker (0.10.0), parity runs again with no change here (req-boot-schema-floor-8; owner ruling 2026-12-29).
       - name: Upgrade parity — the release's populated database upgraded to head
         env:
           RELEASE: ${{ steps.release.outputs.tag }}

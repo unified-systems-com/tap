@@ -502,8 +502,12 @@ def check_idp_jwt(section: dict[str, Any], *, echo: Echo) -> None:
 
     The schema already requires every field. This adds what a schema cannot say: ids and issuers are
     unique, an id is not also an ``auth.providers`` id (both key ``ExternalIdentity`` rows), and every
-    scope is a read capability some registered read tool declares (the OAuth read vocabulary,
-    ``tap_auth.idp_adapter.tool_scopes``), so a token from an upstream issuer can never carry a write.
+    scope is a capability some registered tool declares, read or write (the scope vocabulary,
+    ``tap_auth.idp_adapter.tool_scopes``; req-tap-auth-idp-jwt-12). An issuer may be given a write tool's
+    capability; a capability no registered tool declares is refused. That bounds the vocabulary, not the
+    reach: a scope is a capability, so it applies on every route that accepts this credential, not only to
+    the tool that declares it. There is no consent screen on this path: the scopes written here apply to every
+    user linked to the issuer, capped by that user's own capabilities and ``ai.delegate``.
     """
     from tap_auth.idp_adapter import tool_scopes
 
@@ -511,7 +515,7 @@ def check_idp_jwt(section: dict[str, Any], *, echo: Echo) -> None:
     if not entries:
         return
     provider_ids = {p.get("id") for p in section.get("providers") or [] if isinstance(p, dict)}
-    read_scopes = set(tool_scopes())
+    vocabulary = set(tool_scopes())
     seen_ids: set[str] = set()
     seen_issuers: set[str] = set()
     for entry in entries:
@@ -522,11 +526,11 @@ def check_idp_jwt(section: dict[str, Any], *, echo: Echo) -> None:
             raise AuthBootError(f"auth.idp_jwt: issuer {issuer!r} is declared twice")
         seen_ids.add(ident)
         seen_issuers.add(issuer)
-        outside = sorted(set(entry["scopes"]) - read_scopes)
+        outside = sorted(set(entry["scopes"]) - vocabulary)
         if outside:
             raise AuthBootError(
-                f"auth.idp_jwt {ident!r}: scopes {outside} are not read capabilities a registered read tool "
-                f"declares; allowed: {sorted(read_scopes)}"
+                f"auth.idp_jwt {ident!r}: scopes {outside} are not capabilities a registered agent tool "
+                f"declares; allowed: {sorted(vocabulary)}"
             )
         echo(f"  [auth] idp_jwt issuer {ident}: trusted for {entry['audience']!r}, scopes {sorted(entry['scopes'])}")
 
