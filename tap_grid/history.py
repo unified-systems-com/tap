@@ -219,6 +219,20 @@ class TapHistoricalRecords(HistoricalRecords):
             return
         super().finalize(sender, **kwargs)
 
+    def get_meta_options(self, model: Any) -> dict[str, Any]:
+        """The stock options, plus one index on the subject and the history key (Issue# 2195 - tap).
+
+        ``(entity, history_id)`` makes "this subject's latest row at or before an instant" an index
+        seek, where the key index alone is walked backwards across every subject's rows. Declared
+        here, the one place a history model's options are built, so every core and plugin history
+        table carries it; Django names it from the table and the columns. It also serves every
+        lookup by subject alone, which is why the builder is told to leave the subject column's
+        own index off (``no_db_index`` on ``BASE_HISTORY``).
+        """
+        options: dict[str, Any] = super().get_meta_options(model)
+        options["indexes"] = (*options.get("indexes", ()), models.Index(fields=("entity", "history_id")))
+        return options
+
     def create_history_model(self, model: Any, inherited: bool) -> Any:
         """Build the history model and record on it which builder built it (req-grid-history-fields-1).
 
@@ -1276,7 +1290,7 @@ def _read_as_of(
 ) -> list[dict[str, Any]]:
     """Rule 4: every candidate subject's last history row recorded at or before ``as_of``, in ONE statement.
 
-    TAP-IMPLEMENTS: req-grid-history-as-of@9b5b837ee70b/f16b24efd302 (derivation) — the one reader both as-of
+    TAP-IMPLEMENTS: req-grid-history-as-of@584c9b29900c/f16b24efd302 (derivation) — the one reader both as-of
         listings and the endpoint flags are answered from.
 
     The statement is driven from the entity rows of the candidates, so a subject with no
@@ -1291,8 +1305,8 @@ def _read_as_of(
     are its values. ``history_filter`` is the same selection stated over the history alias
     ``h``, so the cut sorts only the candidates' rows; without it the whole table's rows
     recorded by ``as_of`` are cut. The cut is one sorted pass (``DISTINCT ON``), not a lookup
-    per subject: a per-subject "last row" lookup walks the history table's key index backwards
-    and, for a subject with no row recorded by ``as_of``, reads all of it. Each returned row also says whether the read scope admits the subject
+    per subject. With the (entity, history_id) index both forms were measured and neither is
+    faster in every shape (spec, Development; Issue# 2218 - tap). Each returned row also says whether the read scope admits the subject
     (rule 6) and whether it is retired now.
     """
     from django.db import connections
