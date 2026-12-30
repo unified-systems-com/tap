@@ -51,6 +51,8 @@ from tap_grid.exceptions import (
     ServiceVersionConflictError,
 )
 from tap_grid.flip_keys import tracked_fields, unasserted_dimensions
+from tap_grid.write_once import baseline as write_once_baseline
+from tap_grid.write_once import refuse_if_changed
 from tap_grid.models import Edge, Entity
 from tap_grid.null_semantics import prepare_null_payload, schema_permits_null
 from tap_grid.service_types import (
@@ -1319,6 +1321,12 @@ def _execute_write_pipeline(
             else snapshot(instance, frozenset(payload) | reset_to_default | removed_fields)
         )
 
+        # What each write-once field must still hold when the row persists: the stored value, or
+        # for a new row the value submitted (tap_grid.write_once).
+        write_once = (
+            {} if is_delete else write_once_baseline(instance, existing=not is_create, payload=payload)
+        )
+
         # Apply field changes to the instance.
         if op.verb in ("create_node",):
             for field_name, value in payload.items():
@@ -1352,7 +1360,11 @@ def _execute_write_pipeline(
                 # RunConfiguration finds the CONFIGURES edge the same batch writes for it). The
                 # spine row is created after validation, below.
                 instance._pending_entity_id = str(_coerce_uuid(op.entity_id))
+            if write_once:
+                refuse_if_changed(instance, write_once, existing=not is_create, after="the submitted values")
             instance._prepare_for_write_checked()
+            if write_once:
+                refuse_if_changed(instance, write_once, existing=not is_create, after="the type's write hooks")
             try:
                 instance.full_validate()
             except DjangoValidationError as exc:

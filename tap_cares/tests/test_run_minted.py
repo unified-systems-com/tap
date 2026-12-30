@@ -44,12 +44,19 @@ from tap_grid.grift import grift_import
 from tap_grid.models import BaseModel, Batch, Edge
 from tap_grid.natural_key import KEYLESS, Keyless
 from tap_grid.registry import _entity_model_registry
-from tap_grid.services import create_node
+from tap_grid.services import create_node, patch_node, replace_node
 from tap_grid.tests.test_grift import _batch_container, _batch_entity_id, _minimal_doc
+from tap_grid.write_once import WRITE_ONCE_REFUSED
 
 RESULT = "tap_grid__run_minted_result"
 BESIDE = "tap_grid__run_minted_beside"
 PROBE = "tap_grid__run_minted_probe"
+# Two run-minted types whose model hooks can swap another UUID into the stamp (-run-id-18), and one
+# carrying a plugin-owned UUID beside it (-run-id-16).
+HOOKED_KEY = "tap_grid__run_minted_hooked_key"
+HOOKED_PREP = "tap_grid__run_minted_hooked_prep"
+PAIR = "tap_grid__run_minted_pair"
+HOOKED = (HOOKED_KEY, HOOKED_PREP)
 #: Plugin types that carry their own `run_id`, in each surveyed shape, and inherit no mixin.
 VENDOR_SHAPES: dict[str, Any] = {
     "bigint": lambda: models.BigIntegerField(),
@@ -71,6 +78,19 @@ TRANSACTIONAL = pytest.mark.django_db(transaction=True, databases=["default", "s
 
 def _vendor(shape: str) -> str:
     return f"tap_grid__run_minted_vendor_{shape}"
+
+
+def _swapping_key(cls: Any, values: dict[str, object]) -> dict[str, object]:
+    """A `normalize_natural_key` that lowercases `name`, and returns `cls.SWAP` for the stamp when one is set."""
+    ordinary = {**values, "name": str(values["name"]).lower()}  # a plugin-owned key field, normalised
+    return {**ordinary, "tap_run_id": cls.SWAP} if cls.SWAP is not None else ordinary
+
+
+def _swapping_prepare(self: Any) -> None:
+    """A `prepare_for_write` that writes `SWAP` over the stamp when one is set."""
+    BaseModel.prepare_for_write(self)
+    if type(self).SWAP is not None:
+        self.tap_run_id = type(self).SWAP
 
 
 def _node_type(
@@ -121,6 +141,31 @@ def kinds(transactional_db: Any) -> Iterator[dict[str, Any]]:
                 {"run_id": {"type": ["integer", "null"]}},
             ),
             PROBE: _node_type("RunMintedProbe", PROBE, KEYLESS, {}, dict(RUN_FIELD_CRUD_SCHEMA), RunMixin),
+            HOOKED_KEY: _node_type(
+                "RunMintedHookedKey",
+                HOOKED_KEY,
+                ("tap_run_id", "name"),
+                {"SWAP": None, "normalize_natural_key": classmethod(_swapping_key)},
+                {},
+                RunMinted,
+            ),
+            HOOKED_PREP: _node_type(
+                "RunMintedHookedPrep",
+                HOOKED_PREP,
+                ("tap_run_id", "name"),
+                {"SWAP": None, "prepare_for_write": _swapping_prepare},
+                {},
+                RunMinted,
+            ),
+            # A plugin-owned UUID beside the stamp (-run-id-16).
+            PAIR: _node_type(
+                "RunMintedPair",
+                PAIR,
+                ("tap_run_id", "name"),
+                {"source_id": models.UUIDField()},
+                {"source_id": {"type": "string", "format": "uuid"}},
+                RunMinted,
+            ),
         }
         for shape, field in VENDOR_SHAPES.items():
             # Each lists `run_id` in its NATURAL_KEY, as the old inspector selected by (-run-id-6).
@@ -798,3 +843,270 @@ def test_outside_a_run_nothing_fills_the_stamp(kinds: dict[str, Any]) -> None:
     assert result.objects.count() == 0
     with pytest.raises(ValidationError):
         result(name="x").full_clean()
+
+
+# ---------------------------------------------------------------------------
+# Written once, and stored as submitted whatever a model hook returns
+# ---------------------------------------------------------------------------
+
+
+def _service_codes(result: Any) -> list[str]:
+    return [error.code for error in result.errors]
+
+
+@TRANSACTIONAL
+@pytest.mark.spec("req-tap-cares-run-id-10")
+def test_no_service_write_or_upsert_changes_a_stored_stamp(kinds: dict[str, Any]) -> None:
+    result = kinds[RESULT]
+    first, other = uuid.uuid4(), uuid.uuid4()
+    with _actor():
+        created = create_node(RESULT, {"name": "kept", "tap_run_id": str(first)})
+        assert created.success, created.errors
+        entity_id = str(result.objects.get(name="kept").entity_id)
+
+        patched = patch_node(entity_id, {"tap_run_id": str(other)})
+        assert not patched.success and WRITE_ONCE_REFUSED in _service_codes(patched)
+        replaced = replace_node(entity_id, {"name": "kept", "tap_run_id": str(other)})
+        assert not replaced.success and WRITE_ONCE_REFUSED in _service_codes(replaced)
+        upserted = grift_import(_doc(_node(RESULT, "renamed", entity_id=entity_id, tap_run_id=str(other))))
+        assert not upserted.success and _codes(upserted) == [WRITE_ONCE_REFUSED]
+        assert upserted.errors[0].phase == "preflight" and upserted.imported_batches == []
+        assert upserted.errors[0].path == "$.batches[0].nodes[0].node.tap_run_id"
+
+        row = result.objects.get(entity_id=entity_id)
+        assert (row.tap_run_id, row.name) == (first, "kept")
+
+        # Outside any run, restating the stored value (in another spelling) and changing other fields is a write.
+        restated = patch_node(entity_id, {"name": "renamed", "tap_run_id": str(first).upper()})
+        assert restated.success, restated.errors
+        again = grift_import(_doc(_node(RESULT, "renamed-again", entity_id=entity_id, tap_run_id=first.hex)))
+        assert again.success, again.errors
+    row = result.objects.get(entity_id=entity_id)
+    assert (row.tap_run_id, row.name) == (first, "renamed-again")
+
+
+@TRANSACTIONAL
+@pytest.mark.spec("req-tap-cares-run-id-10")
+@pytest.mark.spec("req-tap-cares-run-id-11")
+@pytest.mark.spec("req-tap-cares-run-id-15")
+@pytest.mark.parametrize("names", ["own", "theirs", "omitted"])
+def test_another_runs_result_addressed_by_entity_id_is_refused_on_every_run_path(
+    kinds: dict[str, Any], names: str
+) -> None:
+    result, probe = kinds[RESULT], kinds[PROBE]
+    owner = _job()
+    with _actor():
+        with open_run(probe, owner_job_id=owner, name="first") as first:
+            first.report.declare_no_scopes()
+            assert first.submit_grift(_doc(_node(RESULT, "theirs", ref="r"))).success
+        target = str(result.objects.get(name="theirs").entity_id)
+
+        def aimed(run_id: uuid.UUID) -> dict[str, Any]:
+            stamp = {"own": {"tap_run_id": str(run_id)}, "theirs": {"tap_run_id": str(first.run_id)}, "omitted": {}}
+            return _doc(_node(RESULT, "taken", entity_id=target, **stamp[names]))
+
+        expected = RUN_STAMP_REFUSED if names == "theirs" else WRITE_ONCE_REFUSED
+        with open_run(probe, owner_job_id=owner, name="second") as second:
+            second.report.declare_no_scopes()
+            refused = second.submit_grift(aimed(second.run_id), on_rejection="return")
+            assert not refused.success and _codes(refused) == [expected] and refused.imported_batches == []
+        job = _job()
+        collected = _context(job).import_grift(aimed(job), dangling_edge_mode="strict")
+        assert not collected.success and _codes(collected) == [expected]
+    row = result.objects.get(entity_id=target)
+    assert (row.tap_run_id, row.name) == (first.run_id, "theirs")
+
+
+@TRANSACTIONAL
+@pytest.mark.spec("req-tap-cares-run-id-13")
+@pytest.mark.parametrize("on_rejection", ["abort", "return"])
+def test_a_later_batch_that_would_re_attribute_refuses_the_whole_document(
+    kinds: dict[str, Any], on_rejection: str
+) -> None:
+    result, probe = kinds[RESULT], kinds[PROBE]
+    owner = _job()
+    with _actor():
+        with open_run(probe, owner_job_id=owner, name="first") as first:
+            first.report.declare_no_scopes()
+            assert first.submit_grift(_doc(_node(RESULT, "theirs", ref="r"))).success
+        target = str(result.objects.get(name="theirs").entity_id)
+        batches = Batch.objects.count()
+        document = _two_batches([_node(RESULT, "valid", ref="v")], [_node(RESULT, "taken", entity_id=target)])
+        with open_run(probe, owner_job_id=owner, name="second") as second:
+            second.report.declare_no_scopes()
+            opened = Batch.objects.count()
+            if on_rejection == "abort":
+                with pytest.raises(GriftRejectedError):
+                    second.submit_grift(document)
+            else:
+                returned = second.submit_grift(document, on_rejection="return")
+                assert _codes(returned) == [WRITE_ONCE_REFUSED] and returned.imported_batches == []
+                assert returned.errors[0].path == "$.batches[1].nodes[0].node.tap_run_id"
+            assert Batch.objects.count() == opened, "no batch of the refused document was imported"
+            assert probe.objects.get(entity_id=second.run_id).results_written == 0
+    assert batches < opened
+    assert sorted(result.objects.values_list("name", flat=True)) == ["theirs"]
+
+
+@TRANSACTIONAL
+@pytest.mark.spec("req-tap-cares-run-id-17")
+@pytest.mark.spec("req-tap-cares-run-id-18")
+@pytest.mark.parametrize("slug", HOOKED)
+def test_a_hook_that_swaps_the_stamp_refuses_a_create_on_every_path(kinds: dict[str, Any], slug: str) -> None:
+    model, probe = kinds[slug], kinds[PROBE]
+    named = uuid.uuid4()
+    owner = _job()
+    with _actor():
+        # The hook as a plugin would write it, leaving the stamp alone: every path writes.
+        assert create_node(slug, {"name": "kept", "tap_run_id": str(named)}).success
+        assert grift_import(_doc(_node(slug, "kept-too", tap_run_id=str(named).upper()))).success
+
+        model.SWAP = uuid.uuid4()
+        try:
+            created = create_node(slug, {"name": "by-service", "tap_run_id": str(named)})
+            assert not created.success and WRITE_ONCE_REFUSED in _service_codes(created)
+
+            standalone = grift_import(
+                _two_batches([_node(RESULT, "valid", tap_run_id=str(named))], [_node(slug, "x", tap_run_id=str(named))])
+            )
+            assert _codes(standalone) == [WRITE_ONCE_REFUSED] and standalone.errors[0].phase == "preflight"
+            assert standalone.imported_batches == [], "the document preflight ran the hook before any batch"
+
+            with open_run(probe, owner_job_id=owner, name="probe") as run:
+                run.report.declare_no_scopes()
+                stamped = run.submit_grift(
+                    _two_batches([_node(RESULT, "valid", ref="v")], [_node(slug, "by-ref", ref="r")]),
+                    on_rejection="return",
+                )
+                assert _codes(stamped) == [WRITE_ONCE_REFUSED] and stamped.imported_batches == []
+                assert probe.objects.get(entity_id=run.run_id).results_written == 0
+        finally:
+            model.SWAP = None
+    assert sorted(model.objects.values_list("name", flat=True)) == ["kept", "kept-too"]
+    assert kinds[RESULT].objects.count() == 0
+
+
+@TRANSACTIONAL
+@pytest.mark.spec("req-tap-cares-run-id-18")
+@pytest.mark.parametrize("slug", HOOKED)
+def test_a_patch_that_omits_the_stamp_is_held_to_the_stored_value(kinds: dict[str, Any], slug: str) -> None:
+    """The update baseline is the stored stamp: a preserving hook writes, a changing hook is refused."""
+    model = kinds[slug]
+    named = uuid.uuid4()
+    with _actor():
+        assert create_node(slug, {"name": "row", "tap_run_id": str(named)}).success
+        entity_id = str(model.objects.get(name="row").entity_id)
+        if slug == HOOKED_PREP:
+            preserved = patch_node(entity_id, {"name": "row-2"})
+            assert preserved.success, preserved.errors
+        before = model.objects.filter(entity_id=entity_id).values().get()
+
+        model.SWAP = uuid.uuid4()
+        try:
+            patched = patch_node(entity_id, {"name": "row-3"})
+            replaced = replace_node(entity_id, {"name": "row-3", "tap_run_id": str(named)})
+            by_id = grift_import(_doc(_node(slug, "row-3", entity_id=entity_id, tap_run_id=str(named))))
+        finally:
+            model.SWAP = None
+        assert not patched.success and WRITE_ONCE_REFUSED in _service_codes(patched)
+        assert not replaced.success and WRITE_ONCE_REFUSED in _service_codes(replaced)
+        assert not by_id.success and _codes(by_id) == [WRITE_ONCE_REFUSED]
+    assert model.objects.filter(entity_id=entity_id).values().get() == before
+
+
+@pytest.mark.spec("req-tap-cares-run-id-18")
+def test_a_hook_that_cannot_run_on_the_record_alone_is_left_to_the_persist_check() -> None:
+    from tap_grid.write_once import _hooked, write_once_fields
+
+    class _Needs(RunMinted):
+        NATURAL_KEY = ("tap_run_id",)
+
+        class Meta:
+            abstract = True
+
+        def __init__(self) -> None:
+            raise RuntimeError("needs the write pipeline")
+
+    assert write_once_fields(_Needs) == ("tap_run_id",) and write_once_fields(BaseModel) == ()
+    assert _hooked(_Needs, {"tap_run_id": str(uuid.uuid4())}, {}) is None
+
+
+@TRANSACTIONAL
+@pytest.mark.spec("req-tap-cares-run-id-16")
+def test_a_plugin_owned_uuid_beside_the_stamp_keeps_its_schema_and_its_value(kinds: dict[str, Any]) -> None:
+    from tap_grid import model_definition
+    from tap_grid.type_catalog import describe_type
+    from tap_plugins.validate.service import _generate_payload
+
+    pair = kinds[PAIR]
+    run_id, source = uuid.uuid4(), uuid.uuid4()
+    assert pair.FIELD_CRUD_SCHEMA["source_id"] == {"type": "string", "format": "uuid"}
+    assert pair.FIELD_CRUD_SCHEMA["tap_run_id"] == TAP_RUN_ID_CRUD_SCHEMA
+    with _actor():
+        created = create_node(PAIR, {"name": "one", "source_id": str(source), "tap_run_id": str(run_id)})
+        assert created.success, created.errors
+        moved = patch_node(str(pair.objects.get().entity_id), {"source_id": str(run_id)})
+        assert moved.success, "the plugin's own UUID is not written once"
+    row = pair.objects.get()
+    assert (row.tap_run_id, row.source_id) == (run_id, run_id)
+    assert uuid.UUID(_generate_payload(pair)["tap_run_id"])
+    assert {"tap_run_id", "source_id"} <= {field["name"] for field in describe_type(PAIR)["fields"]}
+    assert {"tap_run_id", "source_id"} <= set(model_definition.node_definition(pair)["service_schema"]["fields"])
+
+
+@TRANSACTIONAL
+@pytest.mark.spec("req-tap-cares-run-id-18")
+def test_ordinary_key_normalisation_still_writes_and_an_update_by_reference_is_held_too(kinds: dict[str, Any]) -> None:
+    model, probe = kinds[HOOKED_KEY], kinds[PROBE]
+    owner = _job()
+    with _actor():
+        with open_run(probe, owner_job_id=owner, name="probe") as run:
+            run.report.declare_no_scopes()
+            # A first insert and an update by reference: the hook lowercases the name, both spellings are one row.
+            assert run.submit_grift(_doc(_node(HOOKED_KEY, "MiXed", ref="r"))).success
+            assert run.submit_grift(_doc(_node(HOOKED_KEY, "mixed", ref="r"))).success
+            assert list(model.objects.values_list("name", "tap_run_id")) == [("mixed", run.run_id)]
+
+            model.SWAP = uuid.uuid4()
+            try:
+                swapped = run.submit_grift(_doc(_node(HOOKED_KEY, "MIXED", ref="r")), on_rejection="return")
+            finally:
+                model.SWAP = None
+            assert _codes(swapped) == [WRITE_ONCE_REFUSED] and swapped.errors[0].phase == "preflight"
+    assert list(model.objects.values_list("name", "tap_run_id")) == [("mixed", run.run_id)]
+
+
+@TRANSACTIONAL
+@pytest.mark.spec("req-tap-cares-run-id-13")
+def test_a_writer_that_claims_the_id_after_the_check_refuses_only_the_batch_that_meets_it(
+    kinds: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other writer commits between the document check and the second batch, at that exact point."""
+    from tap_grid.grift import importer
+
+    result, probe = kinds[RESULT], kinds[PROBE]
+    owner = _job()
+    contested, theirs = str(uuid.uuid4()), uuid.uuid4()
+    execute = importer._execute_grift_batch
+
+    def interleaved(batch: dict[str, Any], *, batch_idx: int, **rest: Any) -> Any:
+        if batch_idx == 1:
+            claimed = grift_import(
+                _doc(_node(RESULT, "theirs", entity_id=contested, tap_run_id=str(theirs)))
+            )  # its own batch index is 0, so it passes straight through
+            assert claimed.success, claimed.errors
+        return execute(batch, batch_idx=batch_idx, **rest)
+
+    monkeypatch.setattr(importer, "_execute_grift_batch", interleaved)
+    document = _two_batches([_node(RESULT, "first", ref="f")], [_node(RESULT, "mine", entity_id=contested)])
+    second_batch = document["batches"][1]["batch_entity"]["entity_id"]
+    with _actor():
+        with open_run(probe, owner_job_id=owner, name="probe") as run:
+            run.report.declare_no_scopes()
+            outcome = run.submit_grift(document, on_rejection="return")
+    assert not outcome.success and WRITE_ONCE_REFUSED in _codes(outcome)
+    assert {issue.batch_entity_id for issue in outcome.errors} == {second_batch}, "the refusal names the batch"
+    assert [issue.phase for issue in outcome.errors] == ["execution"]
+    assert sorted(result.objects.values_list("name", "tap_run_id")) == sorted(
+        [("first", run.run_id), ("theirs", theirs)]
+    ), "the batch that already committed stands, and the contested row keeps its stamp"

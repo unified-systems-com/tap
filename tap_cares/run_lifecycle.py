@@ -1453,7 +1453,7 @@ def stamp_run_minted(document: dict[str, Any], run_id: uuid.UUID | str) -> list[
     left empty, since the record names fields of a row that already exists. A document that is
     not shaped like one is not read: the importer's preflight refuses it with its own issue.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-id@44699d9be8c3/06df4474b9a4 (derivation) — the stamp and its refusal, decided by the
+    TAP-IMPLEMENTS: req-tap-cares-run-id@299db4f56c76/06df4474b9a4 (derivation) — the stamp and its refusal, decided by the
         marker and over the whole document, on the upgraded payload.
     """
     from tap_cares.runs import RUN_STAMP_REFUSED, TAP_RUN_ID, mints

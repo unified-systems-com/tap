@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/0d9ebfbc6d35 (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/0a11f1674501 (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -16,7 +16,7 @@ import json
 import logging
 import math
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import datetime
@@ -554,6 +554,7 @@ _PASSTHROUGH_WRITE_CODES = frozenset(
         "required_field_null_refused",
         "remove_path_refused",
         "edge_identity_change_refused",
+        "write_once_refused",
     }
 )
 
@@ -640,6 +641,8 @@ _ERROR_CODES = frozenset(
         "required_field_null_refused",
         "remove_path_refused",
         "edge_identity_change_refused",
+        # A write-once field would change, or a type's hook changed it (tap_grid.write_once).
+        "write_once_refused",
         "update_target_missing",
         "entity_tombstoned",
         "duplicate_entity_id",
@@ -6506,6 +6509,43 @@ def _grift_import_impl(
         )
 
 
+def _write_once_issues(batches: Iterable[tuple[int, dict[str, Any]]]) -> list[GriftIssue]:
+    """The document's records that would change a write-once field, or whose type's hooks do."""
+    from tap_grid.registry import get_model_class
+    from tap_grid.write_once import WRITE_ONCE_REFUSED, document_refusals, write_once_fields
+
+    located: dict[int, tuple[str, str | None]] = {}
+
+    def records() -> Iterator[tuple[Any, dict[str, Any]]]:
+        for batch_idx, batch in batches:
+            batch_entity = batch.get("batch_entity")
+            batch_id = batch_entity.get("entity_id") if isinstance(batch_entity, dict) else None
+            for index, record in enumerate(batch.get("nodes") or []):
+                entity = record.get("entity") if isinstance(record, dict) else None
+                if not isinstance(entity, dict):
+                    continue
+                try:
+                    model = get_model_class(str(entity.get("entity_type", "")))
+                except KeyError:
+                    continue
+                if write_once_fields(model):
+                    located[id(record)] = (_record_path(record, f"$.batches[{batch_idx}].nodes[{index}]"), batch_id)
+                    yield model, record
+
+    return [
+        _issue(
+            WRITE_ONCE_REFUSED,
+            refusal.message,
+            "preflight",
+            f"{located[id(refusal.record)][0]}.node.{refusal.field}",
+            entity_id=refusal.entity_id,
+            entity_type=refusal.entity_type,
+            batch_entity_id=located[id(refusal.record)][1],
+        )
+        for refusal in document_refusals(records())
+    ]
+
+
 def _already_imported(document: Any, force_batches: set[str]) -> set[str]:
     """The document's batch ids already on the grid (and not forced), which an import skips."""
     if not isinstance(document, dict):
@@ -6656,6 +6696,13 @@ def _grift_import_parsed(
             )
         )
         preflight.ok = False
+
+    # A write-once field is judged over the whole document before any batch runs, so a refusal
+    # leaves nothing of the document written (tap_grid.write_once; req-tap-cares-run-id-13, -18).
+    if preflight.ok:
+        for refusal_issue in _write_once_issues(preflight.batches_to_import):
+            preflight.issues.append(refusal_issue)
+            preflight.ok = False
 
     # If any named force_batches didn't resolve to an existing batch in the
     # file, surface that explicitly — silent no-op would be confusing.

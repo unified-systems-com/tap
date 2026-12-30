@@ -15,6 +15,7 @@ from django.db import models
 
 from tap_cares.exceptions import GriftRejectedError
 from tap_grid.reserved_prefix import declare_supplied_field
+from tap_grid.write_once import declare_write_once_field
 
 if TYPE_CHECKING:
     from tap_cares.run_lifecycle import RunHandle
@@ -391,7 +392,7 @@ class RunMinted(models.Model):
     `FIELD_CRUD_SCHEMA`, `CREATE_REQUIRED` and `REPLACE_REQUIRED` when the class is created, before
     anything reads them (req-tap-cares-run-id-16).
 
-    TAP-IMPLEMENTS: req-tap-cares-run-id@44699d9be8c3/dae1bf0bfc33 (surface) — the marker every core question about a
+    TAP-IMPLEMENTS: req-tap-cares-run-id@299db4f56c76/dae1bf0bfc33 (surface) — the marker every core question about a
         run-minted type reads, the field it supplies, and the effective declarations composed from it.
     """
 
@@ -418,6 +419,8 @@ class RunMinted(models.Model):
 # with this, `tap_grid.E008` accepts `tap_run_id` on a type that inherits the mixin and refuses it
 # anywhere else, or redefined.
 declare_supplied_field(RunMinted, TAP_RUN_ID)
+# Written once, and stored as submitted whatever a model hook returns (req-tap-cares-run-id-10, -18).
+declare_write_once_field(RunMinted, TAP_RUN_ID)
 
 
 def is_run_minted(model: Any) -> bool:
