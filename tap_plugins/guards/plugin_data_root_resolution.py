@@ -23,7 +23,9 @@ _ENV_READ_NEEDLES = (
 #: names it is deriving the location instead of reading the setting.
 _MOUNT_LITERAL = "/var/lib/tap/" + "plugin-data"
 
-_ALLOWED: dict[str, tuple[str, ...]] = {"tap/settings.py": _ENV_READ_NEEDLES}
+#: The settings-free partner (tap_plugins/data_root.py) reads the variable through its ENV_VAR constant,
+#: so it matches no needle; it is named here so the exception is visible where the rule is.
+_ALLOWED: dict[str, tuple[str, ...]] = {"tap/settings.py": _ENV_READ_NEEDLES, "tap_plugins/data_root.py": ()}
 _OWN_PATH = "tap_plugins/guards/plugin_data_root_resolution.py"
 
 
@@ -46,7 +48,7 @@ class PluginDataRootResolutionGuard(Guard):
     rid = "req-tap-plugin-datadir-root"
     description = (
         "Where plugin data lives must not be re-derived per entry point: TAP_PLUGIN_DATA_ROOT is read in "
-        "tap/settings.py only, with no default, and no Python code names the compose mount path. A plugin "
+        "tap/settings.py and, outside Django, in its settings-free partner tap_plugins/data_root.py only, with no default, and no Python code names the compose mount path. A plugin "
         "asks tap_plugins.data_dir() for its directory, so the mount gate's verdict covers every path handed out."
     )
 

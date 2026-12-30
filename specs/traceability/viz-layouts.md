@@ -29,6 +29,6 @@ Reasons verbatim from each `Trace:` line; ⚠ marks zero-ACID exempt.
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
 | `req-viz-layout-artifact` | Implemented | Implemented | `Layout` | — |
-| `req-viz-layout-dual-mode` | Implemented | Implemented | `Layout` | — |
+| `req-viz-layout-dual-mode` | Implemented | Verified | `Layout` | `req-viz-layout-dual-mode-5`, `req-viz-layout-dual-mode-6` |
 | `req-viz-layout-node-fields` | Implemented | Tested | — | `req-viz-layout-node-fields-1`, `req-viz-layout-node-fields-2`, `req-viz-layout-node-fields-3` |
 | `req-viz-layout-scope-box` | Implemented | Tested | — | `req-viz-layout-scope-box-1`, `req-viz-layout-scope-box-2`, `req-viz-layout-scope-box-3`, `req-viz-layout-scope-box-4` |
