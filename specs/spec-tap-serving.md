@@ -75,6 +75,7 @@ reachable before release.
 | req-tap-serving-error-pages | [Graceful Error Pages](#graceful-error-pages) | Backlog | No `404.html`/`500.html` exist today; `DEBUG=false` falls back to Django's bare unstyled response |
 | req-tap-serving-error-reference | [Error Reference For User Reports](#error-reference-for-user-reports) | Backlog | A `handler500` reference id routed through the existing `tap/flaws.py` signal, not a new one |
 | req-tap-serving-request-id | [Request Correlation Id](#request-correlation-id) | Backlog | No request/response carries a correlation id today; the general case of the error-reference id |
+| req-tap-serving-server-timing | [Server Time Is Visible To Signed-In Users](#server-time-is-visible-to-signed-in-users) | Implemented | A `Server-Timing` header (total, SQL time, database execute calls) on every response to a signed-in user, in both profiles; numbers only; tap#2232 |
 | req-tap-serving-delta | [The Dev/Prod Delta Is Enumerated](#the-devprod-delta-is-enumerated) | Implemented | The delta is a table in this spec; adding to it is a spec change |
 | req-tap-serving-fail-closed | [Unsafe Configuration Has No Default](#unsafe-configuration-has-no-default) | Implemented | `DEBUG` off by default; `SECRET_KEY` + DB credentials refuse to default; the container-level refusal is NOT OBSERVED |
 | req-tap-serving-readiness | [Readiness Is Server-Independent](#readiness-is-server-independent) | Proposed | What "ready" means, and the relationship to the steady_queue supervisor |
@@ -1348,6 +1349,37 @@ reports) is an open design question for whoever picks this up, not decided here.
 | --- | --- | :---: | --- | --- |
 | req-tap-serving-request-id-1 | Every Request Carries An Id | Backlog | Middleware assigns a correlation id to every request, present in the response and in logged context for that request. | |
 | req-tap-serving-request-id-2 | Relationship To The Error Reference Is Decided | Backlog | Whether this id and `req-tap-serving-error-reference`'s reference id are the same value or two is explicitly decided, not left ambiguous. | |
+
+### Server Time Is Visible To Signed-In Users
+----
+RID: `req-tap-serving-server-timing`
+
+Status: `Implemented`
+
+Every response to a signed-in user carries a standard `Server-Timing` header saying how long the
+server spent on it and how much of that was SQL: `total` (milliseconds from the middleware near the top
+of the stack to the response), `sql` (milliseconds inside database execute calls, on every alias) and
+`sql_count` (database execute calls made; an `executemany` counts once). A browser's developer tools show it on every page, panel and API call,
+so a slow panel in the field names its own cost without a profiler or a log. It exists so that caching
+decisions (tap#2232) rest on numbers from real grids.
+
+It is on in both serving profiles; it is not a row of the delta table. It carries numbers only, never a
+statement, a parameter or any value the request read, and an anonymous response carries none, so the
+login wall and the sign-in pages say nothing about the server's work. A response answered before
+authentication runs, such as a static file WhiteNoise serves, has no user and carries none either.
+Because the header depends on who is signed in, a response that carries it varies on `Cookie`, so a
+cache never hands one user's timing to another request.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-serving-server-timing-1 | Signed-In Responses Carry It | Implemented | A response to a signed-in user carries a `Server-Timing` header. | |
+| req-tap-serving-server-timing-2 | Anonymous Responses Do Not | Implemented | A response to an anonymous request carries no `Server-Timing` header. | |
+| req-tap-serving-server-timing-3 | Numbers Only | Implemented | The header is exactly `total;dur=<ms>, sql;dur=<ms>, sql_count;dur=<n>`, with `sql` no greater than `total`; it never carries SQL text, parameters or data. | |
+| req-tap-serving-server-timing-4 | Both Profiles | Implemented | `tap.server_timing.ServerTimingMiddleware` is in `MIDDLEWARE` whatever `TAP_SERVE_PROFILE` says. | |
+| req-tap-serving-server-timing-5 | Nothing Before Authentication | Implemented | A response answered before authentication runs, such as a static file, carries no `Server-Timing` header. | Exception to `-1`: such a response has no user |
+| req-tap-serving-server-timing-6 | Varies On Cookie | Implemented | A response that carries the header has `Cookie` in its `Vary` header. | The user may first be read after `SessionMiddleware` has set `Vary` |
 
 ### The Dev/Prod Delta Is Enumerated
 ----
