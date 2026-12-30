@@ -25,7 +25,7 @@ from tap_cares.collectors import CollectorBase
 from tap_cares.models import CollectionJob, Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
 from tap_cares.run_report import core_report
-from tap_cares.runs import RunMixin
+from tap_cares.runs import RunMinted, RunMixin
 from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
 from tap_grid.models import BaseModel
 from tap_grid.natural_key import KEYLESS, Keyless
@@ -47,7 +47,7 @@ def forget_models(*model_names: str) -> None:
 
 @pytest.fixture
 def minted_types(transactional_db: Any) -> Iterator[tuple[type[Any], type[Any]]]:
-    """A run-minted node type (``run_id`` in its natural key) and a plugin-style run type.
+    """A run-minted node type (it inherits ``RunMinted``) and a plugin-style run type.
 
     Their tables are created committed (Gryphon's connection must see them) and dropped on the way
     out, before the transactional flush runs.
@@ -56,19 +56,17 @@ def minted_types(transactional_db: Any) -> Iterator[tuple[type[Any], type[Any]]]
     created: list[type[Any]] = []
     try:
 
-        class RunInspectFinding(BaseModel):
+        class RunInspectFinding(RunMinted, BaseModel):
             ENTITY_TYPE: ClassVar[str] = MINTED_TYPE
             ENTITY_NAME: ClassVar[str] = "Run Inspect Finding"
-            NATURAL_KEY: ClassVar[tuple[str, ...]] = ("run_id", "name")
+            NATURAL_KEY: ClassVar[tuple[str, ...]] = ("tap_run_id", "name")
             TRACK_HISTORY: ClassVar[bool] = False
             FIELD_CRUD_SCHEMA: ClassVar[dict[str, Any]] = {
                 "name": {"type": "string", "minLength": 1},
-                "run_id": {"type": "string", "format": "uuid"},
             }
-            CREATE_REQUIRED: ClassVar[list[str]] = ["name", "run_id"]
+            CREATE_REQUIRED: ClassVar[list[str]] = ["name"]
 
             name = models.CharField(max_length=255, blank=True, default="")
-            run_id = models.UUIDField(db_index=True)
 
             class Meta(BaseModel.Meta):
                 app_label = "tap_grid"
@@ -160,9 +158,9 @@ def closed_job(minute: int, *, configuration: uuid.UUID | None = None, **fields:
 
 
 def mint(run_id: uuid.UUID, name: str) -> str:
-    """Create one run-minted node carrying `run_id`; returns its entity id."""
+    """Create one run-minted node carrying `run_id` as its `tap_run_id`; returns its entity id."""
     from tap_grid.services import create_node
 
-    created = create_node(MINTED_TYPE, {"name": name, "run_id": str(run_id)})
+    created = create_node(MINTED_TYPE, {"name": name, "tap_run_id": str(run_id)})
     assert created.success, created.errors
     return str(created.entity_id)

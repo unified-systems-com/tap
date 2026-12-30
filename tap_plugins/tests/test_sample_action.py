@@ -74,7 +74,7 @@ def _run(sample: Any, config: Any) -> Any:
 def _greetings(job: Any) -> list[Any]:
     from tap_plugin.validation_sample.models import SampleGreeting
 
-    return list(SampleGreeting.objects.filter(run_id=job.entity_id))
+    return list(SampleGreeting.objects.filter(tap_run_id=job.entity_id))
 
 
 def _standing(config: Any) -> Any:
@@ -145,10 +145,10 @@ def test_the_two_types_are_a_run_minted_result_and_a_persistent_node_marked_with
 
     from tap_cares.services.run_inspect import _run_minted_types
 
-    assert SampleGreeting.NATURAL_KEY == ("run_id",)
+    assert SampleGreeting.NATURAL_KEY == ("tap_run_id",)
     assert SampleStandingGreeting.NATURAL_KEY == ("run_configuration_id",)
     assert GREETING_TYPE in _run_minted_types() and STANDING_TYPE not in _run_minted_types()
-    assert not hasattr(SampleStandingGreeting, "run_id")
+    assert not hasattr(SampleStandingGreeting, "tap_run_id")
     marked: Any = SampleStandingGreeting._meta.get_field("run_configuration_id")
     assert marked.db_index is True
 
@@ -301,14 +301,14 @@ def test_a_schedule_an_operator_creates_for_the_profiles_configuration_runs_it_a
     assert (second.status, second.conclusion) == ("complete", "complete"), second.failure
     [said_again] = _greetings(second)
     assert said_again.previous_run_id == first.entity_id
-    assert said_again.run_id == second.entity_id and len(_greetings(first)) == 1
+    assert said_again.tap_run_id == second.entity_id and len(_greetings(first)) == 1
     assert second.results_written == 1
 
     # Read back as an operator would: each run minted exactly its one result, stamped with its own id.
     for job in (first, second):
         [run] = inspect_runs(run_id=job.entity_id)
         assert run.minted_by_type == {GREETING_TYPE: 1}
-        assert [n["data"]["run_id"] for n in run.minted] == [str(job.entity_id)]
+        assert [n["data"]["tap_run_id"] for n in run.minted] == [str(job.entity_id)]
         assert run.run_configuration_version == config.entity.version
 
 

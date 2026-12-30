@@ -715,7 +715,9 @@ def stamp_document(document: Any, stamp: dict[str, Any]) -> Any:
     if not isinstance(document, dict):
         return document
     stamped = copy.deepcopy(document)
-    for i, batch in enumerate(stamped.get("batches") or []):
+    batches = stamped.get("batches")
+    # Any other shape is left for the importer's preflight to refuse, as it would.
+    for i, batch in enumerate(batches if isinstance(batches, list) else []):
         if not isinstance(batch, dict):
             continue
         node = batch.setdefault("batch_node", {})
@@ -994,7 +996,7 @@ def previous_action_job(job_entity_id: Any) -> Any:
     series with `status = complete` and `conclusion = complete`, other than this run. A
     `self_test_only` run is never one (-series-2). A run that has pinned no revision has no series.
 
-    TAP-IMPLEMENTS: req-tap-cares-action-series@5ffd2612fc7b/ff9d31c4e636 (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-action-series@aa989f0c0ac5/ff9d31c4e636 (derivation) —
         the one lookup behind `ctx.previous_run()`: the series read from the configuration's
         history as of the run's pinned revision.
     """

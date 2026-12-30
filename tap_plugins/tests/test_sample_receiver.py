@@ -175,7 +175,7 @@ def test_a_signed_post_mints_one_node_through_a_reception_job_only_while_on(
     job = ReceptionJob.objects.get(entity_id=answer["reception_job"])
     node = SampleReception.objects.get(entity_id=answer["node"])
     assert node.message == "hello from outside"
-    assert str(node.run_id) == str(job.entity_id)
+    assert str(node.tap_run_id) == str(job.entity_id)
     assert (job.status, job.conclusion, job.handler_outcome) == ("complete", "complete", "ok")
     assert (job.api_label, job.credential_kind, job.caller) == (API_LABEL, "signed_request", "tap_cares.receiver")
     assert job.correlation_id

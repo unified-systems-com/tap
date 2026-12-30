@@ -135,7 +135,7 @@ def act(self, ctx):
 | Member | Use |
 | --- | --- |
 | `ctx.report` | scopes, diagnostics, counts, summary |
-| `ctx.submit_grift(document)` | import one GRIFT batch; stamps `run_id` on nodes of run-minted types; aborts on a rejected batch by default (`-context-2`) |
+| `ctx.submit_grift(document)` | import one GRIFT batch; stamps `tap_run_id` on nodes of `RunMinted` types; aborts on a rejected batch by default (`-context-2`) |
 | `ctx.files.create` / `.update` / `.hold` | the file store's gateway bound to this run; only `hold` writes a grid batch (`-context-6`) |
 | `ctx.record_effect(kind, reference="")` | announce a mutation made by any other means, before making it |
 | `ctx.previous_run()` | the previous complete `ActionJob` of this configuration and credential, or `None` (`req-tap-cares-action-series`) |
@@ -151,8 +151,8 @@ def act(self, ctx):
 **What an action writes** (`req-tap-cares-action-writes`):
 
 - **An entity's name is a bounded column; a setting usually is not.** Never copy a setting or any other unbounded value into a node's name as it is: a value longer than `Entity.name` holds is refused by the database and the whole batch with it, so a configuration that validated would fail on every run. Keep the whole value in a field of its own and derive the name from it, cut to the column with `clamp_to_fields`, in `get_name()`; send that same derived name in the GRIFT envelope, which the import checks against it. The sample does this (`display_name`).
-- **A run's own result** (a report, a decision, an evaluation) is a node of a type that declares `run_id` in its `NATURAL_KEY`. Leave `run_id` out; `ctx.submit_grift` stamps the job's id. A node naming another run is refused with its whole batch (`-writes-1`). Results are found by `run_id`; there are no edges from the job to them.
-- **A persistent node or edge** outlives the run and never carries `run_id`. Its natural key makes a repeated write an update (`-writes-2`). Mark what your action maintains with its configuration's entity id, a plain indexed field on your own types, and remove only rows carrying your own: two configurations are two series (`req-tap-cares-action-sample-5`).
+- **A run's own result** (a report, a decision, an evaluation) is a node of a type that inherits `tap_cares.runs.RunMinted` and lists `tap_run_id` in its `NATURAL_KEY` (`req-tap-cares-run-id`). The mixin supplies the field and its schema entry, so the type declares no run field of its own. Leave `tap_run_id` out of the node; `ctx.submit_grift` stamps the job's id. A node naming anything else is refused with its whole document (`-writes-1`). Results are found by `tap_run_id`; there are no edges from the job to them.
+- **A persistent node or edge** outlives the run and never carries `tap_run_id`. Its natural key makes a repeated write an update (`-writes-2`). Mark what your action maintains with its configuration's entity id, a plain indexed field on your own types, and remove only rows carrying your own: two configurations are two series (`req-tap-cares-action-sample-5`).
 - **Removals** are named: a GRIFT `deletes` section or a delete verb. Core retires nothing because a run did not mention it (`-writes-3`).
 - **A decision made from what was read carries the version read.** An update or removal that depends on what you read carries `entity_expected_version` for that row; a conflict rejects the batch whole (`-writes-5`). Then read again and decide again, or let the run fail: the next run repairs it.
 - **A first write cannot be made conditional on the row being absent.** `entity_expected_version` names the version of a row that exists; GRIFT has no "must not exist". A node named by a natural-key `ref` is found or created: if another writer created it since you read, your import updates that row. Overlap rules keep two runs of your own configuration apart, not another writer. Where overwriting would be wrong, read the row back after the write and decide again. The sample has this limitation and says so (`req-tap-cares-action-sample`, "As built").
@@ -274,7 +274,7 @@ from written user questions.
 - [ ] Registered with `register_action` in `ready()`, under a key no other component holds.
 - [ ] `act` declares its scopes (or declares none) and completes them.
 - [ ] Every mutation goes through `ctx.submit_grift`, `ctx.files` or follows a `ctx.record_effect`; none is inside a transaction the action opened.
-- [ ] Run-minted types key on `run_id`; persistent types do not carry it and are marked with the configuration's id.
+- [ ] Run-minted types inherit `RunMinted` and key on `tap_run_id`; persistent types do not carry it and are marked with the configuration's id.
 - [ ] A write decided from read state carries `entity_expected_version`.
 - [ ] A second run over an unchanged grid changes no persistent node.
 - [ ] If it names a secret: `manage-secret` was run; nothing of the envelope is written by the action's own documents, files or requests.
