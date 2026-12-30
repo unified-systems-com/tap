@@ -178,8 +178,8 @@ WORKDIR /app
 # TAP never runs pip, the package only arrives as python-3.14-base's dependency.
 RUN for i in 1 2 3; do \
       if apk add --no-cache \
-    python-3.14=3.14.11_git20261223-r0 \
-    python-3.14-base=3.14.11_git20261223-r0 \
+    python-3.14=3.14.11_git20261230-r0 \
+    python-3.14-base=3.14.11_git20261230-r0 \
     py3-pip-wheel=26.3.1-r0 \
     git \
     bash \
@@ -196,7 +196,7 @@ RUN for i in 1 2 3; do \
     rust \
     openssl-4.0-dev=4.0.5_git20261229-r0 \
     pkgconf \
-    python-3.14-dev=3.14.11_git20261223-r0 \
+    python-3.14-dev=3.14.11_git20261230-r0 \
     postgresql-18-dev=18.7-r3 \
     xmlsec=1.3.13-r1 \
     xmlsec-openssl=1.3.13-r1 \
