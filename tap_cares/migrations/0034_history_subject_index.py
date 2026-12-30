@@ -8,7 +8,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('tap_cares', '0030_workflow_entity_reverse_name'),
+        ('tap_cares', '0033_collector_reconcile_budget_dropped'),
         ('tap_grid', '0008_history_subject_index'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
