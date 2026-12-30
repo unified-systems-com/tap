@@ -198,8 +198,8 @@ A route records nothing of its own by default: failed authentication is `tap_aut
 (`tap_auth.auth_failed`), and every batch a credentialed request commits is to carry that credential's
 provenance (`tap_auth.credential`), which is `tap_auth`'s follow-up to contract #2 and **not built yet**;
 until it lands, a write's batch carries its actor only, plus the job's id when a reception opened one. A
-route whose write mints run-keyed nodes (a type whose natural key is
-`run_id`) needs a run to key them by, and opens one with `tap_cares.receivers.reception.reception(request,
+route whose write mints run-keyed nodes (a type that inherits `RunMinted`, whose natural key holds
+`tap_run_id`) needs a run to key them by, and opens one with `tap_cares.receivers.reception.reception(request,
 api_label=...)`:
 
 - the block's first `submit_grift` opens a `ReceptionJob` through `open_run`, as its own owner, as the
@@ -265,7 +265,7 @@ It installs off. An operator provisions the envelope and runs `manage.py api_rou
 over 1024 bytes `413`; an envelope with no key `500`), so the view runs only for a verified request. The
 view accepts exactly `{"message": "<non-empty text>"}` and refuses with `400`, writing nothing, a body
 that is not JSON, names a member twice, is not that one-member object, or whose message holds a NUL or a
-lone surrogate. An accepted request mints one `validation_sample__sample_reception` (natural key `run_id`)
+lone surrogate. An accepted request mints one `validation_sample__sample_reception` (natural key `tap_run_id`)
 through the opt-in reception job and answers `201` naming the job and the node.
 
 #### Acceptance Criteria

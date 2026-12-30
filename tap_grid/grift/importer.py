@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/3c7b14469f28 (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/0d9ebfbc6d35 (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -16,7 +16,7 @@ import json
 import logging
 import math
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import datetime
@@ -6104,6 +6104,7 @@ def grift_import(
     sweep_strict: bool = False,
     purge: bool = False,
     on_landing: Callable[[str, int], None] | None = None,
+    after_upgrade: Callable[[dict[str, Any]], Sequence[GriftIssue]] | None = None,
 ) -> GriftImportResult:
     """Authorize, then import a GRIFT v0 document (req-tap-auth-service-boundary).
 
@@ -6115,6 +6116,13 @@ def grift_import(
     last act inside that batch's transaction, so whatever it writes commits with the batch or not
     at all; if it raises, the batch rolls back and fails. A run counts its ``results_written``
     through it (spec-tap-cares-run.md, owner ruling 2026-12-05 Q78a).
+
+    ``after_upgrade(document)``, when given, is called once with the whole document after every
+    record and key has been brought to the installed version and before anything is validated,
+    resolved or written. It may fill fields on the document it is given, so the caller passes a
+    document it owns. The issues it returns refuse the whole document, like a refusal of the
+    upgrade itself: no batch runs. A run fills and checks its stamp there
+    (spec-tap-cares-run.md, "Order Of Upgrade, Stamp And Identity").
 
     GRIFT import requires `grid.import_grift`; a force-reimport `purge`
     additionally requires `grid.purge` (and DEBUG, enforced downstream). `actor`
@@ -6143,6 +6151,7 @@ def grift_import(
             purge=purge,
             read_boundary=_producing_run_opened(_active),
             on_landing=on_landing,
+            after_upgrade=after_upgrade,
         )
 
 
@@ -6351,6 +6360,7 @@ def _grift_import_impl(
     read_boundary: datetime | None = None,
     on_landing: Callable[[str, int], None] | None = None,
     preflight_only: bool = False,
+    after_upgrade: Callable[[dict[str, Any]], Sequence[GriftIssue]] | None = None,
 ) -> GriftImportResult:
     """Import a GRIFT v0 document into the local TAP grid.
 
@@ -6492,6 +6502,7 @@ def _grift_import_impl(
             read_boundary=read_boundary,
             on_landing=on_landing,
             preflight_only=preflight_only,
+            after_upgrade=after_upgrade,
         )
 
 
@@ -6534,6 +6545,7 @@ def _grift_import_parsed(
     read_boundary: datetime | None,
     on_landing: Callable[[str, int], None] | None,
     preflight_only: bool = False,
+    after_upgrade: Callable[[dict[str, Any]], Sequence[GriftIssue]] | None = None,
 ) -> GriftImportResult:
     """The import proper, on a parsed document (see :func:`_grift_import_impl`).
 
@@ -6577,6 +6589,25 @@ def _grift_import_parsed(
             warnings=[],
         )
     document = upgrade.document
+
+    # The caller's step on the upgraded document, before anything is validated or resolved (a run
+    # fills and checks its stamp here, spec-tap-cares-run.md). What it refuses, refuses the whole
+    # document, as a refusal of the upgrade does.
+    if after_upgrade is not None and isinstance(document, dict):
+        refused = list(after_upgrade(document))
+        if refused:
+            return GriftImportResult(
+                success=False,
+                grift_version=grift_version,
+                import_mode=IMPORT_MODE,
+                dangling_edge_mode=dangling_edge_mode,
+                reference_time=reference_time.isoformat(),
+                counts=GriftCounts(errors=len(refused)),
+                imported_batches=[],
+                skipped_batches=[],
+                errors=refused,
+                warnings=[],
+            )
 
     # Preflight reads an `updates` target's stored type, so a document carrying one authorises grid.read
     # first: whether a target exists, and what it is, is a read of the grid (req-grift-write-sections

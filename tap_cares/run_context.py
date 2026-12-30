@@ -422,6 +422,9 @@ class CollectionContext(RunContext):
                 # Each landed batch raises the job's `results_written` by its rows in the batch's own
                 # transaction, so the count commits with it (Q78a); a test's bare context has no job.
                 on_landing=self._count_landing if self._run is not None else None,
+                # A `RunMinted` node is stamped with the job's id, and one naming any other is refused
+                # with its whole document (req-tap-cares-run-id-11); a test's bare context has no job.
+                after_upgrade=self._run.stamp if self._run is not None else None,
             )
 
         # Only a batch that landed is claimed: a batch the import executed and rolled back keeps an

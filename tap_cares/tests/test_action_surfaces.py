@@ -172,8 +172,8 @@ class TestInspection:
         job, other = world.run(config), world.run(config)
         assert (job.status, job.conclusion) == ("complete", "complete"), job.failure
         [run] = inspect_runs(run_id=job.entity_id)
-        assert run.minted_by_type == {kit.RESULT_TYPE: 2}  # the persistent note carries no run_id
-        mine = {str(r.entity_id) for r in result_type.objects.filter(run_id=job.entity_id)}
+        assert run.minted_by_type == {kit.RESULT_TYPE: 2}  # the persistent note carries no tap_run_id
+        mine = {str(r.entity_id) for r in result_type.objects.filter(tap_run_id=job.entity_id)}
         assert len(mine) == 2 and {n["entity_id"] for n in run.minted} == mine
         assert inspect_runs(run_id=other.entity_id)[0].minted_by_type == {kit.RESULT_TYPE: 2}
 

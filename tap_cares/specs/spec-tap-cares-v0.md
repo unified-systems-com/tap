@@ -475,7 +475,7 @@ tap-cares should record durable on-grid run records for every collector, receive
 
 Run records should make failures visible. They should store execution state, timing, triggering actor, capability key, input summary, source cursor, output summary, warnings, errors, and links to any GRIFT batch, action, or emission records produced by the run.
 
-The shared shape of a run node, its states, the `run_id` stamp on what it mints, and the mop-up of runs left open are specified in `spec-tap-cares-run.md`.
+The shared shape of a run node, its states, the `tap_run_id` stamp on what it mints, and the mop-up of runs left open are specified in `spec-tap-cares-run.md`.
 
 Run records are TAP graph domain entities by default. The execution of collectors is an on-grid operation tracked with grid capabilities, nodes, edges, and service-layer provenance rather than a separate off-grid subsystem.
 

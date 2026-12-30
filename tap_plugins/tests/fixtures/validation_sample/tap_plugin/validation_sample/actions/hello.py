@@ -53,7 +53,7 @@ CONFIG_SCHEMA: dict[str, Any] = {
 class HelloAction(ActionBase):
     """Say the configured greeting once per run, and keep the configuration's standing greeting current.
 
-    TAP-IMPLEMENTS: req-tap-cares-action-sample@e2621d458abe/95997192a490 (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-action-sample@fa6148d78b80/95997192a490 (derivation) —
         the sample action itself: one setting, no secret, no self-test, one run-minted node, one
         persistent node marked with its configuration, one scope declared and completed.
     """
@@ -90,7 +90,7 @@ class HelloAction(ActionBase):
         previous = ctx.previous_run()
         previous_run_id = str(previous.entity_id) if previous is not None else None
 
-        # 1. The run's own result. `run_id` is left out: ctx.submit_grift stamps it with the job's id.
+        # 1. The run's own result. `tap_run_id` is left out: ctx.submit_grift stamps it with the job's id.
         ctx.submit_grift(
             _document(
                 "greeting",

@@ -79,22 +79,23 @@ only). Rules with a candidate are the backlog for guard rails.
 - **Key identity on stable columns and record null for unobserved.** AGENTS.md items 4 and 5. Guard: the
   `NATURAL_KEY`-or-`KEYLESS` requirement. Audit: catalogue entries 10 and 11.
 - **Name fields by the naming table, and leave `tap_` to core.** How each kind of name on a grid model is formed is in `tap_grid/specs/spec-grid-node.md`, *Naming Conventions For Grid Models* (`req-grid-node-naming`). A plugin never declares a field starting `tap_`: boot refuses it. Guard: `tap_grid.E008` and `validate_plugin`'s `reserved-prefix` check (`req-grid-node-reserved-prefix`).
-- **Runs: a run node, plus a `run_id` field on what the run mints.** A run (a scanner pass, an evaluation run)
+- **Runs: a run node, plus `tap_run_id` on what the run mints.** A run (a scanner pass, an evaluation run)
   is its own node holding the run's information, with no edges to its results. Every node the run *mints*
-  carries `run_id`: the run node's entity id, a plain indexed UUID field, written once and part of the
-  `NATURAL_KEY`. It is not a foreign key, because there are none between typed node tables
+  carries `tap_run_id`: the run node's entity id, a plain indexed UUID field, written once and part of the
+  `NATURAL_KEY`. A type declares it by inheriting `tap_cares.runs.RunMinted`, which supplies the field; core
+  never decides it from a field's name, so a vendor's own `run_id` stays the plugin's. It is not a foreign key, because there are none between typed node tables
   (`tap_grid/specs/spec-grid-service-delete.md`, "Cascade First"), and like core's batch pointers it is a plain id
   (`spec-grid-entity.md`, `req-grid-history-reobservation`). It is not a dimension either: dimensions gather
   diverse types from different plugins into one bucket, and a run's output sits in one or a few house tables.
   Nor is it an edge per result, because thousands of edges to one run node make a super-node. A persistent node
-  that many runs re-observe never carries `run_id`. Re-stamping it would hide earlier runs in history or write
+  that many runs re-observe never carries `tap_run_id`. Re-stamping it would hide earlier runs in history or write
   a history row every run, so core's `last_observed_batch_id` answers which run last saw it. "Every run that
   saw X" comes from the per-run nodes keyed on (X, run). A one-value-per-row classifier within one table, such
   as an algorithm, is a key field too, not a dimension. The convention is canon in
   `tap_cares/specs/spec-tap-cares-run.md`. Plugins open their run nodes with the tap_cares run helper
   (`tap_cares.runs.open_run` on a type carrying `RunMixin`, and its handle's `submit_grift`, which stamps
-  `run_id`) rather than building run nodes by hand. *owner ruling 2026-11-25 (regscale session, Q39).* Candidate: flag an edge type
-  whose source is a run node and whose targets are minted per run, and a `run_id` written to a node that a later
+  `tap_run_id`) rather than building run nodes by hand. *owner ruling 2026-11-25 (regscale session, Q39).* Candidate: flag an edge type
+  whose source is a run node and whose targets are minted per run, and a `tap_run_id` written to a node that a later
   batch re-observes.
 
 ### Dimensions and tags

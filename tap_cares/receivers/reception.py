@@ -8,7 +8,7 @@ them by. It opens one with :func:`reception`::
 
 The first ``submit_grift`` opens the request's ``ReceptionJob``, as the shared receiver actor on a
 lifecycle batch of its own, with a ``HAS_RECEPTION_JOB`` edge from the label's ``Receiver`` node. Each
-import stamps ``run_id`` on the run-minted nodes, runs as ``request.user`` (the user ``tap_auth`` resolved
+import stamps ``tap_run_id`` on the ``RunMinted`` nodes, runs as ``request.user`` (the user ``tap_auth`` resolved
 the request's credential to), and is authorized once at its top for ``grid.import_grift``. The job is
 closed when the block exits: ``complete`` when every batch landed and the block returned, ``failed``
 otherwise. A block that writes nothing opens no job.
@@ -77,7 +77,7 @@ class _ReceptionHandle(RunHandle):
 class Reception:
     """One request's reception: the route's only grid-write path while it is open.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-record@ec89d56b0ad7/f2991af33891 (enforcement) — a reception that writes gets one
+    TAP-IMPLEMENTS: req-tap-cares-receiver-record@e02c82ebdb0f/f2991af33891 (enforcement) — a reception that writes gets one
         ReceptionJob, opened by its first submission and locked through each batch's commit.
     """
 

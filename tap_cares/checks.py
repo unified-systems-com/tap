@@ -93,3 +93,23 @@ def check_owner_jobs_declare_no_overlap(app_configs: Any, **kwargs: Any) -> list
         for model in apps.get_models()
         if (problem := owner_job_overlap_problem(model))
     ]
+
+
+@register()
+def check_run_minted_types(app_configs: Any, **kwargs: Any) -> list[Any]:
+    """A type that inherits `RunMinted` and cannot be a run's result as declared (req-tap-cares-run-id-5).
+
+    Refused, naming the model: one that does not list `tap_run_id` in its `NATURAL_KEY`, one that
+    removed the field (`tap_run_id = None`, which the reserved-prefix check cannot see), an edge
+    type, and a type that is also a run node (`RunMixin`). A `tap_run_id` overridden with a
+    different field is `tap_grid.E008`'s refusal. Reads class attributes only.
+    """
+    from django.apps import apps
+
+    from tap_cares.runs import run_minted_problems
+
+    return [
+        Error(problem, id="tap_cares.E003")
+        for model in apps.get_models()
+        for problem in run_minted_problems(model)
+    ]

@@ -33,6 +33,7 @@ from tap_cares.runs import (
     RUN_FIELD_CRUD_SCHEMA,
     SELF,
     ForeignRunIdRefused,
+    RunMinted,
     RunMixin,
     RunNotRunning,
     RunOpenRefused,
@@ -60,19 +61,17 @@ def types(transactional_db: Any) -> Iterator[tuple[type[Any], type[Any]]]:
     created: list[type[Any]] = []
     try:
 
-        class OpenRunFinding(BaseModel):
+        class OpenRunFinding(RunMinted, BaseModel):
             ENTITY_TYPE: ClassVar[str] = FINDING_TYPE
             ENTITY_NAME: ClassVar[str] = "Open Run Finding"
-            NATURAL_KEY: ClassVar[tuple[str, ...]] = ("run_id", "name")
+            NATURAL_KEY: ClassVar[tuple[str, ...]] = ("tap_run_id", "name")
             TRACK_HISTORY: ClassVar[bool] = False
             FIELD_CRUD_SCHEMA: ClassVar[dict[str, Any]] = {
                 "name": {"type": "string", "minLength": 1},
-                "run_id": {"type": "string", "format": "uuid"},
             }
-            CREATE_REQUIRED: ClassVar[list[str]] = ["name", "run_id"]
+            CREATE_REQUIRED: ClassVar[list[str]] = ["name"]
 
             name = models.CharField(max_length=255, blank=True, default="")
-            run_id = models.UUIDField(db_index=True)
 
             class Meta(BaseModel.Meta):
                 app_label = "tap_grid"
@@ -128,7 +127,7 @@ def _owner() -> uuid.UUID:
 def _finding(name: str, run_id: str | None = None) -> dict[str, Any]:
     node: dict[str, Any] = {"name": name}
     if run_id is not None:
-        node["run_id"] = run_id
+        node["tap_run_id"] = run_id
     return {
         "entity": {"entity_id": str(uuid.uuid4()), "entity_type": FINDING_TYPE, "name": name, "dimensions": {}},
         "node": node,
@@ -163,7 +162,7 @@ def test_two_batches_close_complete_counted_and_stamped(types: Any) -> None:
     row = probe.objects.get(entity_id=run.run_id)
     assert (row.status, row.conclusion, row.closed_by, row.owner_job_id) == ("complete", "complete", "run", owner)
     assert row.results_written == 3 == finding.objects.count()
-    assert set(finding.objects.values_list("run_id", flat=True)) == {run.run_id}
+    assert set(finding.objects.values_list("tap_run_id", flat=True)) == {run.run_id}
     assert row.started_at is not None and row.finished_at is not None
     assert row.entity_id.version == 7  # minted UUIDv7 at open (req-tap-cares-run-lifecycle-1)
     # A sealed report, under the same schema as every run's (req-tap-cares-run-report-8).
@@ -366,7 +365,7 @@ def test_its_own_run_id_is_accepted(types: Any) -> None:
     with _collector_actor(), open_run(probe, owner_job_id=owner, name="probe") as run:
         run.report.declare_no_scopes()
         run.submit_grift(_doc(_finding("named", run_id=str(run.run_id))))
-    assert finding.objects.get().run_id == run.run_id
+    assert finding.objects.get().tap_run_id == run.run_id
 
 
 # ---------------------------------------------------------------------------
@@ -649,7 +648,7 @@ def _which_order(finding: Any, probe: Any, run: Any, outcome: dict[str, Any], ba
         return "abandon first"
     # The batch committed first: its effect is on the row the abandon read, so clean-up is pending.
     assert getattr(outcome["submit"], "success", False), outcome["submit"]
-    assert finding.objects.filter(run_id=run.run_id).count() == 1
+    assert finding.objects.filter(tap_run_id=run.run_id).count() == 1
     assert (row.results_written, row.cleanup_status) == (1, "pending")
     return "batch first"
 

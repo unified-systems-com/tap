@@ -1,7 +1,7 @@
 """``cares.run.inspect``: how a run went, and what it produced (req-tap-ai-run-inspect).
 
 Answered from two stored things only (owner ruling 2026-12-01, Q119d): the run's sealed report and
-the nodes the run minted (by their ``run_id``). Beside the report it returns the run's stored
+the nodes the run minted (by their ``tap_run_id``). Beside the report it returns the run's stored
 lifecycle fields, among them the configuration revision the run pinned (maintainer ruling
 2026-12-05). The source is ``tap_cares.services.run_inspect``
 (gated on ``grid.read``); the tool projects its answer and derives nothing from the report.
@@ -9,7 +9,7 @@ lifecycle fields, among them the configuration revision the run pinned (maintain
 The output has no field for created, re-observed or retired persistent entities: that history is
 not stored per run, so the tool does not claim it (req-tap-ai-run-inspect-4).
 
-TAP-IMPLEMENTS: req-tap-ai-run-inspect@24be88302665/0c58e1328a69 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-run-inspect@a02ef6af1af8/205801009913 (surface) —
     cares.run.inspect's declaration: selectors, the output schema with no persistent-history field, its remedy.
 """
 
@@ -107,7 +107,7 @@ _RUN_SCHEMA: dict[str, Any] = {
     "properties": {
         "run_id": {
             "type": "string",
-            "description": "The run node's entity id: the value its minted nodes carry as run_id.",
+            "description": "The run node's entity id: the value its minted nodes carry as tap_run_id.",
         },
         "run_type": {
             "type": "string",
@@ -161,8 +161,8 @@ _RUN_SCHEMA: dict[str, Any] = {
         "minted": {
             "type": "object",
             "description": (
-                "The nodes this run created that carry its run_id. Persistent entities the run re-observed "
-                "never carry a run_id and are not here."
+                "The nodes of run-minted types whose tap_run_id is this run. Persistent entities the run re-observed "
+                "never carry a tap_run_id and are not here."
             ),
             "additionalProperties": False,
             "required": ["nodes", "by_type", "count"],
