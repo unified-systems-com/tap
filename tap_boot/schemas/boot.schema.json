@@ -695,6 +695,15 @@
             "type": "string",
             "pattern": "^[a-z][a-z0-9_]*:[a-z][a-z0-9_]*$"
           },
+          "reconcile_authority": {
+            "description": "A collector entry only, and required there: whether a run of this configuration may retire what it no longer observes. A run retires only when this is true and the collector's own switch is on too (manage.py arm_reconcile). Nothing defaults it. An emitter, action or receiver entry that states it is refused (req-tap-cares-runconfig-reconcile).",
+            "type": "boolean"
+          },
+          "reconcile_budget": {
+            "description": "A collector entry only, and required there: the most candidates one run of this configuration hands to falsifiers, and the most probes a collector that probes on its own makes in one run. 0 probes nothing. Nothing defaults it. An emitter, action or receiver entry that states it is refused (req-tap-cares-runconfig-reconcile).",
+            "type": "integer",
+            "minimum": 0
+          },
           "enabled": {
             "description": "false skips the entry without removing it.",
             "type": "boolean"

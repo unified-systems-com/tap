@@ -120,6 +120,7 @@ class TestSyncGroupsAndActors:
             "tap_admin",
             "tap_viewer",
             "tap_agent_reader",
+            "tap_grid_writer",
             "tap_bootloader",
             "tap_cares.scheduler",
             "tap_cares.collector",
@@ -186,9 +187,9 @@ class TestSyncGroupsAndActors:
         sync.sync_auth()
         sync.sync_auth()
         assert User.objects.filter(tap_builtin_key="tap_bootloader").count() == 1
-        # 9 protected groups: tap_admin, tap_viewer, tap_agent_reader (human-membership) + the six
-        # program-actor groups (bootloader, scheduler, collector, emitter, action, receiver).
-        assert ProtectedGroup.objects.count() == 10
+        # 11 protected groups: tap_admin, tap_viewer, tap_agent_reader, tap_grid_writer (human-membership) + the
+        # seven program-actor groups (bootloader, scheduler, collector, emitter, action, receiver, workflow).
+        assert ProtectedGroup.objects.count() == 11
 
     def test_actor_membership_is_authoritative(self):
         """Re-sync removes a stray privileged group from a built-in actor and

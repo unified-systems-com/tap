@@ -141,10 +141,17 @@ def _reception_job_2(record: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _collector_3(record: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in record.items() if k != "reconcile_budget"}
+
+
 LINKS: dict[str, TypeLinks] = {
     # 2: keyed on collector_registry, and the inbound CONFIGURES edge (req-tap-cares-collector-model-13,
     # req-tap-cares-runconfig-edge).
-    "collector": TypeLinks({}, oldest=2),
+    # 3: `reconcile_budget` is dropped; a run's budget is its configuration's
+    # (req-tap-cares-runconfig-reconcile-4). Nothing is carried over: a collector's old budget is
+    # not a statement about any one configuration.
+    "collector": TypeLinks({3: Step(_collector_3, drops=("reconcile_budget",))}, oldest=2),
     # 3: the run record's columns (req-tap-cares-collector-version-9); 2 was its event-time declaration.
     # 4: the run convention (req-tap-cares-run-collection-job): RunMixin's states and fields.
     "collection_job": TypeLinks(
@@ -211,12 +218,17 @@ LINKS: dict[str, TypeLinks] = {
     # leaves a configuration inactive with no limits, as a receiver installs.
     # 5: receivers became tap_api routes (ruling l1, tap#1766): `receiver_limits`, `desired_state` and
     # the activation binding are dropped; nothing else of a configuration changes.
+    # 6: `reconcile_authority` and `reconcile_budget` (req-tap-cares-runconfig-reconcile). A record
+    # stated below 6 says nothing about either, and nothing is derived for it: both stay unsent, and
+    # the write is then judged as any other is, so a collector's configuration that states neither
+    # is refused on the field.
     "run_configuration": TypeLinks(
         {
             2: Step(_unchanged),
             3: Step(_unchanged),
             4: Step(_unchanged),
             5: Step(_run_configuration_5, drops=_RUN_CONFIGURATION_5_DROPS),
+            6: Step(_unchanged),
         },
         oldest=1,
     ),

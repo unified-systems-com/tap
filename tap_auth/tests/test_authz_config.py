@@ -59,6 +59,7 @@ def test_expected_roles_present():
         "tap_admin",
         "tap_viewer",
         "tap_agent_reader",
+        "tap_grid_writer",
         "tap_bootloader",
         "tap_cares.collector",
         "tap_cares.action",

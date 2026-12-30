@@ -15,7 +15,7 @@ from tap_cares import NOT_CONFIGURABLE
 from tap_cares.collectors import CollectorBase
 from tap_cares.models import Collector, RunConfiguration
 from tap_cares.registry import reconcile_collector_nodes, register_collector
-from tap_cares.tests.fakes import HappyCollector
+from tap_cares.tests.fakes import RECONCILE_OFF, HappyCollector
 from tap_grid.caller_context import CallerContext
 from tap_grid.models import Edge
 from tap_grid.service_types import WriteOperation
@@ -67,7 +67,7 @@ def _write(ops: list[WriteOperation]):
 
 def _create(component: Collector, **fields: Any) -> tuple[uuid.UUID, Any]:
     config_id = uuid.uuid7()
-    payload = {"name": "cfg", "configurability": "configurable", "settings": {"regions": ["us-east-1"]}, **fields}
+    payload = {"name": "cfg", "configurability": "configurable", **RECONCILE_OFF, "settings": {"regions": ["us-east-1"]}, **fields}
     result = _write(
         [
             WriteOperation(verb="create_node", type_slug="run_configuration", entity_id=config_id, payload=payload),
@@ -151,7 +151,7 @@ class TestBatchCloseRules:
                     verb="create_node",
                     type_slug="run_configuration",
                     entity_id=uuid.uuid7(),
-                    payload={"name": "orphan", "configurability": "configurable", "settings": {"regions": ["a"]}},
+                    payload={"name": "orphan", "configurability": "configurable", **RECONCILE_OFF, "settings": {"regions": ["a"]}},
                 )
             ]
         )
@@ -166,7 +166,7 @@ class TestBatchCloseRules:
                     verb="create_node",
                     type_slug="run_configuration",
                     entity_id=config_id,
-                    payload={"name": "two", "configurability": "configurable", "settings": {"regions": ["a"]}},
+                    payload={"name": "two", "configurability": "configurable", **RECONCILE_OFF, "settings": {"regions": ["a"]}},
                 ),
                 WriteOperation(
                     verb="create_edge",
@@ -255,7 +255,7 @@ def _write_as(user, ops: list[WriteOperation]):
 
 
 def _create_ops(config_id: uuid.UUID, component: Collector, **fields: Any) -> list[WriteOperation]:
-    payload = {"name": "cfg", "configurability": "configurable", "settings": {"regions": ["us-east-1"]}, **fields}
+    payload = {"name": "cfg", "configurability": "configurable", **RECONCILE_OFF, "settings": {"regions": ["us-east-1"]}, **fields}
     return [
         WriteOperation(verb="create_node", type_slug="run_configuration", entity_id=config_id, payload=payload),
         WriteOperation(

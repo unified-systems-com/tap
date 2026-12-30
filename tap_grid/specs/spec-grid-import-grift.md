@@ -1466,7 +1466,7 @@ RID: `req-grid-import-grift-permission-denied`
 
 Status: `Implemented`
 
-A capability the importer asks for inside a batch, and the actor or its token lacks, fails that batch. Today the failure is reported as `execution_failed` with the capability named only in the message text (`tap_grid/tests/test_grift.py`, the delete-denied case). A caller cannot tell a refused permission from a broken write without reading prose.
+A capability the importer asks for inside a batch, and the actor or its token lacks, fails that batch. Before this was built, the failure was reported as `execution_failed` with the capability named only in the message text, and a caller could not tell a refused permission from a broken write without reading prose.
 
 #### Status Details
 Built 2026-12-29. Found 2026-12-28 while specifying `req-grid-import-grift-agent-tools`. The outcome does not change: the batch rolls back and nothing it described persists. Only the issue's code and fields change, and the test that pins today's code moves with the build.

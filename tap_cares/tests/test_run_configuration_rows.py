@@ -493,6 +493,8 @@ class TestThroughTheEditor:
                 "settings__groups": "1",
                 "settings__groups__0__group_type": "fleet",
                 "settings__groups__0__stable_id": "a-1",
+                "reconcile_authority": "false",
+                "reconcile_budget": "0",
             }
         )
         assert form.is_valid(), form.errors

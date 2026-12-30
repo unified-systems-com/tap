@@ -118,7 +118,8 @@
                 "enum": [
                   "tap_admin",
                   "tap_viewer",
-                  "tap_agent_reader"
+                  "tap_agent_reader",
+                  "tap_grid_writer"
                 ]
               }
             }
@@ -477,7 +478,8 @@
           "enum": [
             "tap_admin",
             "tap_viewer",
-            "tap_agent_reader"
+            "tap_agent_reader",
+            "tap_grid_writer"
           ]
         }
       }

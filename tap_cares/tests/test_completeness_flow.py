@@ -181,14 +181,21 @@ class TestSurfaceStatementsReachTheRun:
         from tap_grid.falsifiers import verdicts_of
 
         collector = _register("surface-authority-off", SurfaceCollector)
-        assert collector.reconcile_authority is False and collector.reconcile_budget is None
+        assert collector.reconcile_authority is False
         job = run_collection(collector)
         job.refresh_from_db()
         assert job.status == RunStatus.COMPLETE.value
         lifecycle = _lifecycle_batch(job)
         from tap_grid.reconcile import run_config_of
 
-        assert run_config_of(lifecycle) == {"authority": False, "budget": 100, "collector": str(collector.entity_id)}
+        # The seeded configuration's switch is on and its budget 100 (`seed_test_configurations`); the
+        # collector's own switch is off, and the stamp names it.
+        assert run_config_of(lifecycle) == {
+            "authority": False,
+            "authority_off": "collector",
+            "budget": 100,
+            "collector": str(collector.entity_id),
+        }
         assert candidates_of(lifecycle) is not None
         record = verdicts_of(lifecycle)
         assert record is not None and record["authority"] == "off"
