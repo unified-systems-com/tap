@@ -131,7 +131,8 @@ whether the operator enabled a volume and by what the plugin declared
   `TAP_PLUGIN_DATA_ROOT` in `tap/settings.py`. It has **no default**. Unset or empty means the plugin
   data volume is not enabled on this instance. Set means the operator has said "this is my volume",
   and from then on it must be usable. Every consumer reads the setting; none reads the environment
-  variable. This follows the rule the secrets root arrived at (`req-tap-cares-secrets-root-resolution`),
+  variable. The one exception is the backup tool, which runs without settings: it reads the variable
+  through `tap_plugins/data_root.py`, the setting's declared partner (`TAP-KNOWN-DUPE(plugin-data-root)`). This follows the rule the secrets root arrived at (`req-tap-cares-secrets-root-resolution`),
   and its absence of a default follows the injection-first stores that spec surveyed: no setting, no
   store.
 - **Why no default.** A built-in default path makes "the operator did not configure a volume" and
