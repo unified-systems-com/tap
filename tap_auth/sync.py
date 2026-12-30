@@ -43,6 +43,8 @@ GROUP_ADMIN = roles.ADMIN_ROLE
 GROUP_VIEWER = "tap_viewer"
 # The human role an agent's delegator holds (req-tap-auth-oauth-agent-role).
 GROUP_AGENT_READER = "tap_agent_reader"
+# The human role that writes to the grid without administering it (req-tap-auth-oauth-writer-role).
+GROUP_GRID_WRITER = "tap_grid_writer"
 GROUP_BOOTLOADER = "tap_bootloader"
 GROUP_SCHEDULER = "tap_cares.scheduler"
 GROUP_COLLECTOR = "tap_cares.collector"
@@ -117,6 +119,7 @@ _GROUP_BUNDLES: dict[str, tuple[str, ...]] = {
         GROUP_ADMIN,
         GROUP_VIEWER,
         GROUP_AGENT_READER,
+        GROUP_GRID_WRITER,
         GROUP_BOOTLOADER,
         GROUP_SCHEDULER,
         GROUP_COLLECTOR,

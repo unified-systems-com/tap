@@ -47,6 +47,21 @@ applied.
 
 Introduced by PR# 2166 - tap.
 
+### 2. Optional: grant `tap_grid_writer` to a person who writes to the grid without administering it
+
+**Nothing to do unless you want it.** A new human role, `tap_grid_writer`, holds `grid.read`,
+`grid.write` and `grid.import_grift`: enough to submit an add-only GRIFT document, and nothing else.
+It holds no `grid.delete`, so a writer's document cannot carry deletes. Nobody holds the role until
+an administrator grants it, and no existing role changes. It is a value of `auth.initial_grants` and
+of an identity provider's `group_roles` in the boot record, beside `tap_viewer` and
+`tap_agent_reader`.
+
+To write through an agent over `/api/mcp/`, a person holds `tap_agent_reader` as well: every bearer
+caller needs `ai.delegate`, and the writer role does not carry it.
+
+**How to check.** After the first boot on this release, the group `tap_grid_writer` is in the
+admin's group list.
+
 ## v0.9.0
 
 This release is v0.9.0, not v0.8.1, because entry 2 is a breaking change: the boot record field

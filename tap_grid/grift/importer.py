@@ -559,7 +559,7 @@ def _permission_denied_issue(
     holds the capability and the bearer token's scopes omit it, ``capability`` otherwise. A refusal
     that names no capability (a missing or inactive actor) leaves the capability ``None``.
 
-    TAP-IMPLEMENTS: req-grid-import-grift-permission-denied@08419233145a/eb91ebf3cc28 (derivation) —
+    TAP-IMPLEMENTS: req-grid-import-grift-permission-denied@bb607e304815/eb91ebf3cc28 (derivation) —
         the typed issue: code, phase, batch path and id, the capability and the kind as fields.
     """
     return _issue(
