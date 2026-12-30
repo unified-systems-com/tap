@@ -40,10 +40,10 @@ def _forget() -> None:
     apps.clear_cache()
 
 
-def _mixin(class_name: str, fields: dict[str, Any], *, module: str = __name__) -> Any:
-    """An abstract mixin; ``module`` says whether core or a plugin defines it."""
+def _mixin(class_name: str, fields: dict[str, Any], *, module: str = __name__, parent: Any = models.Model) -> Any:
+    """An abstract mixin; ``module`` says whether core or a plugin defines it, ``parent`` what it extends."""
     attrs = {"__module__": module, "Meta": type("Meta", (), {"abstract": True, "app_label": "tap_grid"}), **fields}
-    return type(class_name, (models.Model,), attrs)
+    return type(class_name, (parent,), attrs)
 
 
 def _node_type(class_name: str, extra: dict[str, Any], *bases: Any) -> Any:
@@ -217,6 +217,21 @@ def test_a_tap_field_on_a_core_mixin_must_be_declared(clean: None) -> None:
 
 
 @SPEC_SHARED
+def test_a_mixin_that_extends_a_mixin_owns_only_its_own_fields(supplied: Any) -> None:
+    """Django copies an abstract parent's fields into the child; they stay the parent's."""
+    parent = _mixin("PrefixParentShared", {"freshness": models.IntegerField(null=True)}, parent=supplied)
+    child = _mixin("PrefixChildShared", {"tap_later": _stamp()}, parent=parent)
+    reserved_prefix.declare_supplied_field(child, "tap_later")
+    model = _node_type("PrefixCarriesComposed", {}, child)
+    rows = reserved_prefix.read_inventory() | {f"{__name__}.PrefixParentShared:freshness"}
+    assert reserved_prefix.problems([model], inventory=rows) == []
+    assert {f.name for f in reserved_prefix.own_fields(child)} == {"tap_later"}
+    assert f"{__name__}.PrefixChildShared:freshness" not in reserved_prefix.unprefixed_shared_fields([model])
+    with pytest.raises(ImproperlyConfigured, match="does not define a field named 'tap_stamp' itself"):
+        reserved_prefix.declare_supplied_field(child, "tap_stamp")
+
+
+@SPEC_SHARED
 def test_a_plugins_own_abstract_base_is_not_a_shared_contribution(clean: None) -> None:
     base = _mixin("PrefixPluginBase", {"vendor_id": models.IntegerField(null=True)}, module="tap_plugin.example.models")
     model = _node_type("PrefixOnPluginBase", {}, base)
@@ -232,7 +247,7 @@ def test_every_inventory_row_names_a_field_its_class_defines() -> None:
         path, field = row.split(":")
         owner = import_string(path)
         assert owner._meta.abstract, row
-        assert field in {f.name for f in owner._meta.local_fields}, row
+        assert field in {f.name for f in reserved_prefix.own_fields(owner)}, row
         assert not reserved_prefix.is_reserved(field), row
 
 

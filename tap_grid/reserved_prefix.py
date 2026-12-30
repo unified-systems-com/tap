@@ -89,8 +89,8 @@ def declare_supplied_field(mixin: type, name: str) -> None:
     meta: Any = getattr(mixin, "_meta", None)
     if meta is None or not meta.abstract:
         raise ImproperlyConfigured(f"{label} is not an abstract model, so it cannot supply {name!r}.")
-    if not any(field.name == name for field in meta.local_fields):
-        raise ImproperlyConfigured(f"{label} does not define a field named {name!r}.")
+    if not any(field.name == name for field in own_fields(mixin)):
+        raise ImproperlyConfigured(f"{label} does not define a field named {name!r} itself.")
     holder = _supplied.get(name)
     if holder is not None and holder is not mixin:
         raise ImproperlyConfigured(f"{name!r} is already supplied by {_label(holder)}; {label} cannot supply it too.")
@@ -124,12 +124,25 @@ def shared_bases(models: Iterable[Any]) -> list[type]:
     return [found[label] for label in sorted(found)]
 
 
+def own_fields(base: type) -> list[Any]:
+    """The fields an abstract class defines itself. Django copies an abstract parent's fields into
+    the child's ``local_fields``, so a mixin that extends another mixin lists the parent's fields
+    too; those belong to the parent, which is checked in its own right."""
+    inherited = {
+        field.name
+        for parent in base.__mro__[1:]
+        if getattr(getattr(parent, "_meta", None), "abstract", False)
+        for field in parent._meta.local_fields
+    }
+    return [field for field in base._meta.local_fields if field.name not in inherited]  # type: ignore[attr-defined]
+
+
 def unprefixed_shared_fields(models: Iterable[Any]) -> set[str]:
     """The unprefixed fields core's shared bases contribute today, as inventory rows."""
     return {
         f"{_label(base)}:{field.name}"
         for base in shared_bases(models)
-        for field in base._meta.local_fields  # type: ignore[attr-defined]
+        for field in own_fields(base)
         if not is_reserved(field.name, field.attname, field.column)
     }
 
@@ -181,7 +194,7 @@ def _base_problems(base: type, inventory: set[str]) -> list[ReservedPrefixProble
     """Direction two: a field a core base or mixin contributes is prefixed and declared, or inventoried."""
     problems: list[ReservedPrefixProblem] = []
     label = _label(base)
-    for field in base._meta.local_fields:  # type: ignore[attr-defined]
+    for field in own_fields(base):
         if is_reserved(field.name, field.attname, field.column):
             if _supplied.get(field.name) is not base:
                 problems.append(
