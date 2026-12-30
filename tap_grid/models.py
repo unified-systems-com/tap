@@ -2290,6 +2290,8 @@ class Dimension(BaseModel):
     """
 
     ENTITY_TYPE: ClassVar[str] = "dimension"
+    # 2: one live node per name, kept by a database constraint (req-grid-dimension-reference-10).
+    MODEL_VERSION: ClassVar[int] = 2
     # Keyless (req-grid-entity-natural-key):
     # authored, not observed: a dimension is vocabulary TAP declares, and its identity arrives in the GRIFT document that declares it.
     NATURAL_KEY: ClassVar[Keyless] = KEYLESS

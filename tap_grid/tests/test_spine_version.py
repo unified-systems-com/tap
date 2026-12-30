@@ -192,5 +192,9 @@ class TestTheSpineDefinition:
         spine = next(state for state in states if state.kind == definition.SPINE)
         for state in states:
             if state.kind != definition.SPINE:
-                assert "spine" not in str(state.definition).lower(), state.slug
+                # A type's own constraint may read the database-kept spine copies on its table: the
+                # live-name constraint on dimension does (req-grid-dimension-reference-10). That is a
+                # use of two inherited columns, not a statement of the spine's version or fields.
+                own = {key: value for key, value in state.definition.items() if key != "constraints"}
+                assert "spine" not in str(own).lower(), state.slug
         assert set(spine.definition) == {"entity", "base_model", "edge"}
