@@ -208,6 +208,8 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
                 )
             )
 
+    failures.extend(_reconcile_field_failures(written & live_ids, edges_by_config))
+
     # One configuration per not-configurable component (req-tap-cares-runconfig-not-configurable-3),
     # and a configuration's configurability agrees with its component (-model-6), counted over the
     # component's live configurations. Judged only for the configurations this batch wrote: a batch
@@ -269,6 +271,71 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
                         )
                     )
     return failures
+
+
+RECONCILE_FIELDS = ("reconcile_authority", "reconcile_budget")
+
+
+def _reconcile_field_failures(
+    written_live: set[uuid.UUID], edges_by_config: dict[uuid.UUID, list[tuple[uuid.UUID, bool]]]
+) -> list[ConsistencyFailure]:
+    """`reconcile_authority` and `reconcile_budget`: required on a collector's configuration, refused elsewhere.
+
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-reconcile@f5c3a7e1b9e3/aa925694de7d (enforcement) — both fields are stated on every
+        collector's configuration and on no other kind's, on every write path, with nothing filled in.
+
+    Judged here because this is where the component kind is known and every write path passes
+    (the CRUD API, the editor, the service, boot and a plugin's seed): a collector's configuration
+    that states either field as null is refused on that field (-2, -6), and an action's, an
+    emitter's or a receiver's that states either at all is refused on it, naming the kind (-8).
+    The kind is the type of the node the one live `CONFIGURES` edge points at, so the rule holds
+    whether or not the component's plugin is loaded in this process. A configuration without
+    exactly one live edge is already refused above, and is not judged twice.
+    """
+    from tap_cares.models import RunConfiguration
+
+    failures: list[ConsistencyFailure] = []
+    stated = {
+        row["entity_id"]: row
+        for row in RunConfiguration.objects.filter(entity_id__in=written_live).values("entity_id", *RECONCILE_FIELDS)
+    }
+    for config_id in sorted(written_live):
+        live_targets = [to for to, live in edges_by_config.get(config_id, []) if live]
+        row = stated.get(config_id)
+        if len(live_targets) != 1 or row is None:
+            continue
+        component = _component_for_entity(live_targets[0])
+        if component is None:
+            continue  # not a component at all: reported by the checks around this one
+        for name in RECONCILE_FIELDS:
+            if component.entity_type == "collector" and row[name] is None:
+                failures.append(
+                    ConsistencyFailure(
+                        config_id,
+                        CODE,
+                        f"{name} is required on a collector configuration: run configuration {config_id} of "
+                        f"{component.registry_key} does not state it, and nothing fills it in "
+                        "(req-tap-cares-runconfig-reconcile-2)",
+                        field=name,
+                    )
+                )
+            elif component.entity_type != "collector" and row[name] is not None:
+                kind = component.entity_type
+                failures.append(
+                    ConsistencyFailure(
+                        config_id,
+                        CODE,
+                        f"{name} is not valid on {_a(kind)} {kind} configuration: run configuration {config_id} "
+                        f"configures {component.registry_key}, and only a collector's run reconciles "
+                        "(req-tap-cares-runconfig-reconcile-8)",
+                        field=name,
+                    )
+                )
+    return failures
+
+
+def _a(noun: str) -> str:
+    return "an" if noun[:1] in "aeiou" else "a"
 
 
 def _written_configs(touched: TouchedEntities, config_ids: set[uuid.UUID]) -> set[uuid.UUID]:

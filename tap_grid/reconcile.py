@@ -86,30 +86,67 @@ class ReconcileError(ValueError):
 
 RUN_CONFIG_KEY = "reconcile_config"
 
+#: Which of the run's two switches was off (``req-tap-cares-runconfig-reconcile-1``): ``none`` when the
+#: collector's and its configuration's are both on, the only value under which a run retires.
+AUTHORITY_OFF_NONE = "none"
+AUTHORITY_OFF_COLLECTOR = "collector"
+AUTHORITY_OFF_CONFIGURATION = "configuration"
+AUTHORITY_OFF_BOTH = "both"
+AUTHORITY_OFF_VALUES: tuple[str, ...] = (
+    AUTHORITY_OFF_NONE,
+    AUTHORITY_OFF_COLLECTOR,
+    AUTHORITY_OFF_CONFIGURATION,
+    AUTHORITY_OFF_BOTH,
+)
 
-def run_config(*, authority: bool, budget: int | None, collector: str) -> dict[str, Any]:
+
+def authority_off(*, collector: bool, configuration: bool) -> str:
+    """Name the switch that is off, from the two switches. Each must be literally a bool."""
+    for name, value in (("collector", collector), ("configuration", configuration)):
+        if value is not True and value is not False:
+            raise ReconcileError("invalid_config", f"the {name}'s reconcile authority must be a bool, got {value!r}")
+    if collector and configuration:
+        return AUTHORITY_OFF_NONE
+    if collector:
+        return AUTHORITY_OFF_CONFIGURATION
+    return AUTHORITY_OFF_COLLECTOR if configuration else AUTHORITY_OFF_BOTH
+
+
+def run_config(*, authority_off: str, budget: int, collector: str) -> dict[str, Any]:
     """The run's reconcile configuration as the lifecycle batch carries it. Built once by the run
-    opener (passed to ``create_batch`` as metadata, so no row is written outside the service);
-    refused when the budget is not a non-negative integer — a bad budget never widens a pass."""
-    if authority is not True and authority is not False:
-        raise ReconcileError("invalid_config", f"authority must be a bool, got {authority!r}")
-    if budget is not None and (isinstance(budget, bool) or not isinstance(budget, int) or budget < 0):
-        raise ReconcileError("invalid_config", f"budget must be a non-negative integer or None, got {budget!r}")
-    return {"authority": authority, "budget": budget, "collector": str(collector)}
+    opener (passed to ``create_batch`` as metadata, so no row is written outside the service).
+
+    ``authority_off`` names the switch that is off (``AUTHORITY_OFF_VALUES``); the run has authority
+    only under ``none``. ``budget`` is a non-negative integer and is required: there is no "no
+    bound" (``req-tap-cares-runconfig-reconcile-2``, ``-3``). Anything else is refused, so a bad
+    value never widens a pass."""
+    if authority_off not in AUTHORITY_OFF_VALUES:
+        raise ReconcileError(
+            "invalid_config", f"authority_off must be one of {', '.join(AUTHORITY_OFF_VALUES)}, got {authority_off!r}"
+        )
+    if isinstance(budget, bool) or not isinstance(budget, int) or budget < 0:
+        raise ReconcileError("invalid_config", f"budget must be a non-negative integer, got {budget!r}")
+    return {
+        "authority": authority_off == AUTHORITY_OFF_NONE,
+        "authority_off": authority_off,
+        "budget": budget,
+        "collector": str(collector),
+    }
 
 
 def run_config_of(batch: Any) -> dict[str, Any]:
     """The run's configuration as the verb reads it. Fail closed on every axis: absent or
-    malformed → authority OFF; authority is on only when it is literally ``true``; a budget that
-    is not a non-negative integer probes NOTHING (0), never everything (None)."""
+    malformed → authority OFF; authority is on only when it is literally ``true`` and the stamp
+    names no switch as off; a budget that is not a non-negative integer, a missing one included,
+    probes NOTHING (0). ``authority_off`` is None where the stamp does not say."""
     config = (batch.metadata or {}).get(RUN_CONFIG_KEY)
     if not isinstance(config, Mapping):
-        return {"authority": False, "budget": None, "collector": None}
-    authority = config.get("authority") is True
+        return {"authority": False, "authority_off": None, "budget": 0, "collector": None}
+    named = config.get("authority_off")
+    off = named if isinstance(named, str) and named in AUTHORITY_OFF_VALUES else None
+    authority = config.get("authority") is True and off == AUTHORITY_OFF_NONE
     raw = config.get("budget")
-    if raw is None:
-        budget: int | None = None
-    elif isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
         budget = raw
     else:
         logger.warning(
@@ -118,7 +155,16 @@ def run_config_of(batch: Any) -> dict[str, Any]:
             raw,
         )
         budget = 0
-    return {"authority": authority, "budget": budget, "collector": config.get("collector")}
+    return {"authority": authority, "authority_off": off, "budget": budget, "collector": config.get("collector")}
+
+
+#: What a not-judged record says, by the switch that was off.
+_NOT_JUDGED_REASONS: dict[str | None, str] = {
+    AUTHORITY_OFF_COLLECTOR: "the collector's reconcile authority is off",
+    AUTHORITY_OFF_CONFIGURATION: "the run configuration's reconcile authority is off",
+    AUTHORITY_OFF_BOTH: "the collector's and the run configuration's reconcile authority are both off",
+    None: "the run's reconcile authority is off: its lifecycle batch names no switch as on",
+}
 
 
 def reconcile_run(batch: Any, *, extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -144,7 +190,8 @@ def reconcile_run(batch: Any, *, extra: Mapping[str, Any] | None = None) -> dict
     produced = {str(b) for b in candidate_record.get("observed_batches", [])}
     produced.add(str(batch.entity_id))
     if not config["authority"]:
-        record = record_not_judged(batch, reason="collector reconcile authority is off")
+        record = record_not_judged(batch, reason=_NOT_JUDGED_REASONS[config["authority_off"]])
+        record["authority_off"] = config["authority_off"]
         record[EDGE_AUTHORITY_KEY] = _edge_authority_off(produced)
         _store(batch, record)
         logger.info(
@@ -157,6 +204,7 @@ def reconcile_run(batch: Any, *, extra: Mapping[str, Any] | None = None) -> dict
         record = falsify_candidates(batch, extra=extra, budget=config["budget"], authority="on")
         summary = _apply(batch, record, produced_batches=produced)
         record["applied"] = summary
+        record["authority_off"] = config["authority_off"]
         # Edge authority after the node verdicts: an edge a tombstone already ended is then `gone`.
         record[EDGE_AUTHORITY_KEY] = _apply_edge_authority(batch, produced_batches=produced)
         _store(batch, record)

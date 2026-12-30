@@ -101,6 +101,36 @@ Only once the copy is complete and checked, and you have decided what you need f
 History from before 0.10 is not carried over. A backup taken before 0.10 is refused on restore into
 0.10, which reads only its own backups.
 
+## What changes in what you write
+
+### Reconcile authority and budget are set per run configuration
+
+A collector's run retires what it no longer observes only when two switches are both on: the
+collector's own, set by an operator with `manage.py arm_reconcile`, and its run configuration's
+`reconcile_authority`. The budget, the most candidates one run hands to falsifiers, is the run
+configuration's `reconcile_budget`. Core supplies no value for either.
+
+- **Every collector configuration states both.** `reconcile_authority` is `true` or `false`, and
+  `reconcile_budget` is an integer of at least 0. Nothing fills either in: a configuration without
+  one is refused on that field, in the editor, through the API, in a boot profile and in a plugin's
+  seed. A collector entry of a boot profile's `configurations` section that omits either stops the
+  boot when the profile is loaded, before anything is written.
+- **No other configuration states either.** An action's, an emitter's or a receiver's configuration
+  that carries one of the fields is refused, with a message such as "reconcile_authority is not
+  valid on an action configuration". Remove the field.
+- **There is no unlimited budget.** A budget of 0 probes nothing. Before 0.10 a collector with no
+  budget set used its class's default, and core used 100 behind that. Both are gone, and so is the
+  collector's own `reconcile_budget` field.
+- **`manage.py arm_reconcile` takes no `--budget`.** It sets the collector's switch only. A
+  collector armed with it retires nothing until its configuration's `reconcile_authority` is also
+  `true`, so arming is now two steps: arm the collector, and switch the configuration on.
+- **A configuration that holds no value refuses its run.** This can only be a row written outside
+  the supported write paths. The run is refused when it is started, naming the field.
+
+A plugin whose collector is not configurable ships that collector's one configuration in its seed,
+so the plugin's seed is where its two values are stated. Every plugin released for 0.10 declares
+them.
+
 ## After the upgrade
 
 From 0.10 on, back up with `tap-backup`.

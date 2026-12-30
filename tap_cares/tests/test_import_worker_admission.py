@@ -19,7 +19,7 @@ from tap_cares.collectors import CollectorBase
 from tap_cares.models import CollectionJob, Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
 from tap_cares.services import create_run_configuration, run_collection
-from tap_cares.tests.fakes import report_summary, seed_test_configurations
+from tap_cares.tests.fakes import RECONCILE_OFF, report_summary, seed_test_configurations
 
 SCOPE = "tap_cares.tests.importworkers"
 
@@ -54,7 +54,7 @@ def collector(isolate_collector_registry: Any) -> Collector:
 
 
 def _configuration(name: str, workers: int | None) -> Any:
-    return create_run_configuration(component=f"{SCOPE}:workers", name=name, settings={}, import_workers=workers)
+    return create_run_configuration(**RECONCILE_OFF, component=f"{SCOPE}:workers", name=name, settings={}, import_workers=workers)
 
 
 def _live_run(config_id: uuid.UUID) -> uuid.UUID:

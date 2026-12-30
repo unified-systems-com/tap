@@ -141,15 +141,26 @@ def run_four_cases(
     return by_case
 
 
-def arm_run_for_tests(batch: Any, *, authority: bool, budget: int | None, collector: str = "test") -> dict[str, Any]:
+def arm_run_for_tests(
+    batch: Any, *, authority: bool, budget: int, collector: str = "test", authority_off: str | None = None
+) -> dict[str, Any]:
     """TEST HARNESS ONLY: write a reconcile configuration onto an already-created batch, below
     the service layer, so a verb test can arm a run it built with the slice-2 helpers. The
     production path has no such writer — the run opener passes ``run_config`` into
     ``create_batch`` and nothing writes the configuration afterwards (``Batch`` is
-    ``INTERNAL_ONLY``). The collectors-never-retire walk forbids this name in collector code."""
-    from tap_grid.reconcile import RUN_CONFIG_KEY, run_config
+    ``INTERNAL_ONLY``). The collectors-never-retire walk forbids this name in collector code.
 
-    config = run_config(authority=authority, budget=budget, collector=collector)
+    ``authority`` on stamps ``authority_off: none``. Off stamps the switch ``authority_off`` names,
+    the collector's when it names none."""
+    from tap_grid.reconcile import AUTHORITY_OFF_COLLECTOR, AUTHORITY_OFF_NONE, RUN_CONFIG_KEY, run_config
+
+    if authority:
+        off = AUTHORITY_OFF_NONE
+    else:
+        off = AUTHORITY_OFF_COLLECTOR if authority_off is None else authority_off
+    if authority != (off == AUTHORITY_OFF_NONE):
+        raise AssertionError(f"authority={authority!r} contradicts authority_off={authority_off!r}")
+    config = run_config(authority_off=off, budget=budget, collector=collector)
     metadata = dict(batch.metadata or {})
     if RUN_CONFIG_KEY in metadata:
         raise AssertionError(f"batch {batch.entity_id} already carries a reconcile configuration")

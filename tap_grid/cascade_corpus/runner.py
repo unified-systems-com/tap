@@ -179,7 +179,10 @@ def _run_reconcile(scenario: Scenario, built: Built) -> list[str]:
     with override_settings(TAP_CASCADE_MAX_CLOSURE=scenario.cap):  # derivation reads the cap too
         record_candidates(run_batch, produced_batches=[str(write.entity_id)])
     run_batch.refresh_from_db()
-    arm_run_for_tests(run_batch, authority=True, budget=scenario.budget, collector="corpus")
+    # A run's budget is required (req-tap-cares-runconfig-reconcile-2). A scenario judges one
+    # candidate, so one that states no budget is given exactly enough for it.
+    budget = scenario.budget if scenario.budget is not None else 1
+    arm_run_for_tests(run_batch, authority=True, budget=budget, collector="corpus")
 
     candidate = scenario.oracle.candidate
     if candidate is None:  # the oracle refuses a scenario without one; a runner reaching here is a defect

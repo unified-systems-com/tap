@@ -6,7 +6,7 @@
       "CONFIGURES": 1,
       "batch": 2,
       "collector": 2,
-      "run_configuration": 1
+      "run_configuration": 6
     }
   },
   "_reserved": {},
@@ -38,6 +38,8 @@
             "description": "The sample collector's only configuration; it has nothing to configure.",
             "configurability": "not_configurable",
             "settings": {},
+            "reconcile_authority": false,
+            "reconcile_budget": 0,
             "seeded_by": "plugin:validation_sample"
           }
         }

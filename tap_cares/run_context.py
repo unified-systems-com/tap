@@ -11,7 +11,7 @@ collector the batches it produced, its completeness surfaces and the account it 
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from tap_cares.exceptions import GriftRejectedError, ParallelImportRefused
@@ -164,6 +164,7 @@ class CollectionContext(RunContext):
         registry_key: str,
         run: RunHandle | None,
         import_workers: int | None = None,
+        reconcile: Mapping[str, Any] | None = None,
         on_declare: Callable[[list[dict[str, str]]], None] | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
@@ -181,6 +182,11 @@ class CollectionContext(RunContext):
         # The run configuration's declared import workers, read by core at run start. It is not on
         # `config`: that is what the plugin's code is handed, and its shape is the plugin's contract.
         self._import_workers = import_workers
+        # The run's reconcile configuration as core read it from the run's lifecycle batch (the
+        # stamp the reconcile verb reads). Held privately and shown through two read-only
+        # properties: a collector learns the run's authority and budget and can set neither.
+        self._reconcile_authority = bool(reconcile.get("authority") is True) if reconcile is not None else False
+        self._reconcile_budget = int(reconcile.get("budget") or 0) if reconcile is not None else 0
         self._collector_class = collector_class
         self._registry_key = registry_key
         # One (batch_entity_id, disposition) pair per batch this run produced (req-tap-cares-collector-grift-import-5).
@@ -316,6 +322,31 @@ class CollectionContext(RunContext):
         if result.errors and on_rejection == "abort":
             self.reject_grift(result)
         return result
+
+    @property
+    def reconcile_authority(self) -> bool:
+        """Whether this run may retire: the collector's switch and its configuration's are both on.
+
+        TAP-IMPLEMENTS: req-tap-cares-runconfig-reconcile@f5c3a7e1b9e3/db705247d8c2 (surface) — the collector context shows
+            the run's effective authority and its budget, read-only, from the stamp the verb reads.
+
+        The same value the reconcile verb reads for this run, from the run's lifecycle batch. A
+        collector that withdraws or probes on its own evidence gates that work on this and never
+        reads either switch from a node. Read-only: assigning to it raises, and nothing a
+        collector does changes what the verb reads. False for a context with no run behind it.
+        """
+        return self._reconcile_authority
+
+    @property
+    def reconcile_budget(self) -> int:
+        """This run's reconcile budget: its configuration's ``reconcile_budget``.
+
+        The budget bounds each spender separately: the verb hands at most this many candidates
+        to falsifiers, and a collector that probes on its own spends at most this many probes.
+        Core keeps no shared count between the two. 0 probes nothing. Read-only, as
+        ``reconcile_authority`` is; 0 for a context with no run behind it.
+        """
+        return self._reconcile_budget
 
     def declared_import_workers(self) -> int:
         """The workers this run's configuration declares (req-tap-cares-collector-parallel rule 11).

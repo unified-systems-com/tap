@@ -105,7 +105,7 @@ def _run_with_candidates(graph: Graph, *observed: Entity) -> tuple[Batch, set[st
     return run, {str(write.entity_id)}
 
 
-def _reconcile_armed(run: Batch, *, budget: int | None = None) -> dict[str, Any]:
+def _reconcile_armed(run: Batch, *, budget: int = 100) -> dict[str, Any]:
     """Arm the run the way run_collection does — a stamp on its lifecycle batch — then call the
     verb, which takes no policy from its caller."""
     run.refresh_from_db()
@@ -159,11 +159,11 @@ class TestAuthorityOff:
         verb takes no authority argument at all, and a second stamp is refused."""
         run, _ = _run_with_candidates(graph, graph.c[0], graph.c[1])
         arm_run_for_tests(run, authority=False, budget=3, collector="c")
-        assert run_config_of(run) == {"authority": False, "budget": 3, "collector": "c"}
+        assert run_config_of(run) == {"authority": False, "authority_off": "collector", "budget": 3, "collector": "c"}
         with pytest.raises(TypeError):
             reconcile(run.entity_id, authority=True)  # type: ignore[call-arg]
         with pytest.raises(AssertionError, match="already carries"):
-            arm_run_for_tests(run, authority=True, budget=None, collector="c")
+            arm_run_for_tests(run, authority=True, budget=3, collector="c")
         from tap_grid import reconcile as reconcile_module
 
         assert not hasattr(reconcile_module, "stamp_run_config"), "no production writer of the configuration exists"
@@ -172,7 +172,50 @@ class TestAuthorityOff:
 
     def test_an_unstamped_run_reads_as_authority_off(self, graph: Graph) -> None:
         run, _ = _run_with_candidates(graph, graph.c[0], graph.c[1])
-        assert run_config_of(run) == {"authority": False, "budget": None, "collector": None}
+        assert run_config_of(run) == {"authority": False, "authority_off": None, "budget": 0, "collector": None}
+
+    @pytest.mark.spec("req-tap-cares-runconfig-reconcile-1")
+    @pytest.mark.parametrize(
+        ("named", "says"),
+        [
+            ("collector", "the collector's reconcile authority is off"),
+            ("configuration", "the run configuration's reconcile authority is off"),
+            ("both", "both off"),
+        ],
+    )
+    def test_each_switch_that_is_off_is_named_and_nothing_retires(self, graph: Graph, named: str, says: str) -> None:
+        run, _ = _run_with_candidates(graph, graph.c[0], graph.c[1])
+        source = _source_for(graph, graph.c[2])
+        source.dropped(graph.c[2].pk)
+        register_falsifier(TARGET, FakeSourceFalsifier(source))
+        before = _snapshot()
+        arm_run_for_tests(run, authority=False, authority_off=named, budget=50, collector="c")
+
+        record = reconcile(run.entity_id)
+
+        assert record["authority"] == "off" and record["authority_off"] == named
+        [entry] = record["entries"]
+        assert entry["outcome"] == NOT_JUDGED and says in entry["note"]
+        assert source.calls == 0 and _snapshot() == before, "no probe ran and nothing retired"
+
+    @pytest.mark.spec("req-tap-cares-runconfig-reconcile-1")
+    def test_both_switches_on_is_recorded_as_none_off(self, graph: Graph) -> None:
+        run, _ = _run_with_candidates(graph, graph.c[0], graph.c[1])
+        source = _source_for(graph, graph.c[2])
+        source.dropped(graph.c[2].pk)
+        register_falsifier(TARGET, FakeSourceFalsifier(source))
+        record = _reconcile_armed(run)
+        assert record["authority"] == "on" and record["authority_off"] == "none"
+
+    def test_a_stamp_that_names_no_switch_has_no_authority(self, graph: Graph) -> None:
+        """A stamp written before the two switches, or by hand: `authority: true` alone arms nothing."""
+        from tap_grid.reconcile import RUN_CONFIG_KEY
+
+        run, _ = _run_with_candidates(graph, graph.c[0], graph.c[1])
+        run.metadata = {**run.metadata, RUN_CONFIG_KEY: {"authority": True, "budget": 5, "collector": "c"}}
+        run.save(update_fields=["metadata"])
+        record = reconcile(run.entity_id)
+        assert record["authority"] == "off" and record["authority_off"] is None
 
     def test_the_config_parse_fails_closed_on_every_axis(self, graph: Graph, caplog: pytest.LogCaptureFixture) -> None:
         """A malformed stamp never widens a pass: authority is on only when literally true, and a
@@ -180,17 +223,22 @@ class TestAuthorityOff:
         from tap_grid.reconcile import RUN_CONFIG_KEY, run_config
 
         with pytest.raises(ReconcileError, match="non-negative integer"):
-            run_config(authority=True, budget=-1, collector="c")
-        with pytest.raises(ReconcileError, match="must be a bool"):
-            run_config(authority="true", budget=1, collector="c")  # type: ignore[arg-type]
+            run_config(authority_off="none", budget=-1, collector="c")
+        with pytest.raises(ReconcileError, match="non-negative integer"):
+            run_config(authority_off="none", budget=None, collector="c")  # type: ignore[arg-type]
+        with pytest.raises(ReconcileError, match="authority_off must be one of"):
+            run_config(authority_off="on", budget=1, collector="c")
         run, _ = _run_with_candidates(graph, graph.c[0], graph.c[1])
         run.metadata = {**run.metadata, RUN_CONFIG_KEY: {"authority": "true", "budget": -1, "collector": "c"}}
         run.save(update_fields=["metadata"])  # below the service layer, on purpose: a hand-written stamp
         with caplog.at_level("WARNING"):
             config = run_config_of(run)
-        assert config == {"authority": False, "budget": 0, "collector": "c"}
+        assert config == {"authority": False, "authority_off": None, "budget": 0, "collector": "c"}
         assert any("probing nothing" in r.message for r in caplog.records)
-        run.metadata = {**run.metadata, RUN_CONFIG_KEY: {"authority": True, "budget": 2**40, "collector": "c"}}
+        run.metadata = {
+            **run.metadata,
+            RUN_CONFIG_KEY: {"authority": True, "authority_off": "none", "budget": 2**40, "collector": "c"},
+        }
         run.save(update_fields=["metadata"])
         assert run_config_of(run)["budget"] == 2**40
 

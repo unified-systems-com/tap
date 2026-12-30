@@ -64,7 +64,7 @@ def _link(*edges: dict[str, Any]) -> list[str]:
 @contextmanager
 def _run(*, stamped: bool = True) -> Iterator[Any]:
     """Bind a run's batch as the caller's, the way a collection run binds its lifecycle batch."""
-    config = {RUN_CONFIG_KEY: run_config(authority=False, budget=None, collector="test")} if stamped else None
+    config = {RUN_CONFIG_KEY: run_config(authority_off="collector", budget=0, collector="test")} if stamped else None
     run = create_batch(source="t:run", name="run", description="a test run", metadata=config)
     prior = get_caller_context()
     set_caller_context(CallerContext(user=prior.user if prior else None, batch_id=str(run.entity_id)))
@@ -341,7 +341,7 @@ class TestTheFence:
         """The run stamp on the claiming batch's own metadata names no run: only the caller's binding does."""
         doc = _doc(edge_cases={"authority": [_claim({"entity_id": star["hub"]})]})
         doc["batches"][0]["batch_node"]["metadata"] = {
-            RUN_CONFIG_KEY: run_config(authority=True, budget=None, collector="forged")
+            RUN_CONFIG_KEY: run_config(authority_off="none", budget=0, collector="forged")
         }
         result = grift_import(doc)
         (claim,) = result.imported_batches[0].authority

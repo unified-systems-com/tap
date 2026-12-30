@@ -16,6 +16,7 @@ from tap_cares.models import RunConfiguration, arming_write
 from tap_cares.services import create_run_configuration, delete_run_configuration, update_run_configuration
 from tap_cares.services.run_configuration import RunConfigurationRefused
 from tap_cares.tests import test_run_configuration_model as model_tests
+from tap_cares.tests.fakes import RECONCILE_OFF
 from tap_cares.tests.test_run_configuration_model import SCOPE, _errors, _operator, _seeded_fixed, _write
 from tap_grid.caller_context import CallerContext
 from tap_grid.service_types import WriteOperation
@@ -25,7 +26,7 @@ CONF = f"{SCOPE}:conf"
 
 
 def _make(**kw: Any) -> RunConfiguration:
-    return create_run_configuration(component=CONF, name=kw.pop("name", "cfg"), settings={"regions": ["a"]}, **kw)
+    return create_run_configuration(**RECONCILE_OFF, component=CONF, name=kw.pop("name", "cfg"), settings={"regions": ["a"]}, **kw)
 
 
 @pytest.mark.django_db
@@ -46,17 +47,17 @@ class TestService:
     def test_invalid_settings_refused_by_field_and_nothing_written(self, collectors):
         before = RunConfiguration.objects.count()
         with pytest.raises(RunConfigurationRefused) as refused:
-            create_run_configuration(component=CONF, name="bad", settings={"regions": []})
+            create_run_configuration(**RECONCILE_OFF, component=CONF, name="bad", settings={"regions": []})
         assert any(field == "settings.regions" for field, _ in refused.value.errors)
         assert RunConfiguration.objects.count() == before
 
     def test_unknown_component_refused(self, collectors):
         with pytest.raises(RunConfigurationRefused, match="registry key"):
-            create_run_configuration(component="nobody:nothing", name="x", settings={})
+            create_run_configuration(**RECONCILE_OFF, component="nobody:nothing", name="x", settings={})
 
     def test_not_configurable_component_refused(self, collectors):
         with pytest.raises(RunConfigurationRefused):
-            create_run_configuration(component=f"{SCOPE}:fixed", name="x", settings={})
+            create_run_configuration(**RECONCILE_OFF, component=f"{SCOPE}:fixed", name="x", settings={})
 
     def test_update_changes_only_named_fields(self, collectors):
         cfg = _make(description="keep")
@@ -78,6 +79,7 @@ class TestService:
         user = _operator("grid.read", "grid.write")
         with pytest.raises(CapabilityDenied):
             create_run_configuration(
+                **RECONCILE_OFF,
                 component=CONF, name="x", settings={"regions": ["a"]}, caller_context=CallerContext(user=user)
             )
 

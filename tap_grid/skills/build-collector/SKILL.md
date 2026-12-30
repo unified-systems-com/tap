@@ -112,6 +112,16 @@ a deleted repository is gone; an Actions run that has aged out of retention is *
 tombstoning it would destroy history; a relation whose matching rule changed was *re-derived*, not
 ended. Declare it per type or do not reconcile — never reconcile by default.
 
+**Whether a run may retire is the run's, not yours to decide.** A run retires only when two
+switches are both on: the collector's, which an operator sets with `manage.py arm_reconcile`, and
+its run configuration's `reconcile_authority`. Its budget is the configuration's `reconcile_budget`.
+Every collector configuration states both, and core supplies no value for either, so a plugin whose
+collector is not configurable states them in the configuration its seed ships
+(`req-tap-cares-runconfig-reconcile`). A collector that withdraws or probes on its own evidence
+reads them from its context, `ctx.reconcile_authority` and `ctx.reconcile_budget`, gates that work
+on the first and spends at most the second on its own probes. Both are read-only. Never read
+either switch from a node, and never set a class default for the budget: there is none.
+
 If your source is version-controlled (a git host), you get something better than absence:
 a commit that **removes** a file is positive proof of deletion. Prefer it wherever it exists.
 

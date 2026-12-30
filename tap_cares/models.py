@@ -71,7 +71,9 @@ class Collector(BaseModel):
     EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
     # Version 2: the natural key above (was KEYLESS) and the inbound CONFIGURES edge from a run
     # configuration (req-tap-cares-runconfig-edge). No stored value changes (model_links).
-    MODEL_VERSION: ClassVar[int] = 2
+    # 3: `reconcile_budget` is dropped; the budget is the run configuration's
+    # (req-tap-cares-runconfig-reconcile-4). The switch, `reconcile_authority`, stays.
+    MODEL_VERSION: ClassVar[int] = 3
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "collector"}
     INTERNAL_ONLY: ClassVar[bool] = True
 
@@ -87,7 +89,6 @@ class Collector(BaseModel):
         "description": {"type": "string"},
         "collector_registry": {"type": "string", "minLength": 1},
         "reconcile_authority": {"type": "boolean"},
-        "reconcile_budget": {"type": ["integer", "null"], "minimum": 0},
     }
     CREATE_REQUIRED: ClassVar[list[str]] = ["name", "collector_registry"]
 
@@ -111,12 +112,11 @@ class Collector(BaseModel):
     name = models.CharField(max_length=255)
     description = models.TextField(blank=True, default="")
     collector_registry = models.CharField(max_length=512, unique=True)
-    # Reconcile authority and budget — the collector's run configuration for the reconcile
-    # verb (req-grid-reconcile-verb): OFF by default, so a run stays additive-only until an
-    # operator turns it on for THIS collector; the budget bounds falsifier calls per run and
-    # falls back to the collector class's RECONCILE_BUDGET_DEFAULT when null.
+    # The collector's reconcile switch (req-grid-reconcile-verb): OFF by default, so no run of
+    # THIS collector retires anything until an operator turns it on. It is one of two switches: a
+    # run retires only when this and its run configuration's `reconcile_authority` are both on,
+    # and the budget is the configuration's alone (req-tap-cares-runconfig-reconcile).
     reconcile_authority = models.BooleanField(default=False)
-    reconcile_budget = models.PositiveIntegerField(null=True, blank=True)
 
     class Meta(BaseModel.Meta):
         db_table = "tap_cares_collector"
@@ -1403,7 +1403,7 @@ class RunConfigurationConfigurability(models.TextChoices):
 class RunConfiguration(BaseModel):
     """What a collector, an emitter or an action is to do on a run: one generic, history-tracked node.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@40a3626605bd/846599562434 (derivation) — the one generic configuration
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@40a3626605bd/a95826835a0a (derivation) — the one generic configuration
         node every collector and emitter runs through.
 
     User-creatable on the `Schedule` precedent: every write path (the CRUD API, the editor, boot,
@@ -1430,7 +1430,10 @@ class RunConfiguration(BaseModel):
     # 5: receivers became tap_api routes (ruling l1, tap#1766): the receiver limits, the desired state
     # and the activation binding are gone. A receiver's configuration is its route's settings and
     # nothing else (req-tap-api-route-switch-5).
-    MODEL_VERSION: ClassVar[int] = 5
+    # 6: `reconcile_authority` and `reconcile_budget` (req-tap-cares-runconfig-reconcile): required on
+    # a collector's configuration and refused on any other kind's. No stored value changes; the step
+    # is the identity (model_links), and no migration sets either field.
+    MODEL_VERSION: ClassVar[int] = 6
     NATURAL_KEY: ClassVar[Keyless] = KEYLESS
     NATURAL_KEY_REASON: ClassVar[str] = (
         "authored, not observed: a configuration is declared, and the declaration carries its id"
@@ -1458,6 +1461,11 @@ class RunConfiguration(BaseModel):
         "seeded_by": {"type": "string"},
         "max_concurrent_runs": {"type": ["integer", "null"], "minimum": 1},
         "import_workers": {"type": ["integer", "null"], "minimum": 1},
+        # The reconcile switch and budget of a collector's configuration. Null is "not stated":
+        # the batch-close check refuses it on a collector's configuration and refuses a value on
+        # any other kind's, where the kind is known (req-tap-cares-runconfig-reconcile-2, -8).
+        "reconcile_authority": {"type": ["boolean", "null"]},
+        "reconcile_budget": {"type": ["integer", "null"], "minimum": 0},
         # The arming fields: in the schema so arm_emitter's patch is well-formed; validate() refuses
         # any change to them outside arming_write() (req-tap-cares-runconfig-emitter-arming-3).
         "send_authority": {"type": "boolean"},
@@ -1482,6 +1490,8 @@ class RunConfiguration(BaseModel):
         "seeded_by": {"validation": "jsonschema", "schema": {"type": "string"}},
         "max_concurrent_runs": {"validation": "jsonschema", "schema": {"type": ["integer", "null"], "minimum": 1}},
         "import_workers": {"validation": "jsonschema", "schema": {"type": ["integer", "null"], "minimum": 1}},
+        "reconcile_authority": {"validation": "jsonschema", "schema": {"type": ["boolean", "null"]}},
+        "reconcile_budget": {"validation": "jsonschema", "schema": {"type": ["integer", "null"], "minimum": 0}},
     }
 
     name = models.CharField(max_length=255)
@@ -1499,6 +1509,13 @@ class RunConfiguration(BaseModel):
     # until a configuration says (req-tap-cares-collector-parallel rule 11). Each worker costs
     # about 300 MB resident and one database connection.
     import_workers = models.PositiveIntegerField(null=True, blank=True)
+    # Reconcile (req-tap-cares-runconfig-reconcile). The configuration's switch, and the most
+    # candidates one run hands to falsifiers. Both columns are nullable and carry no default,
+    # because the fields exist only on a collector's configuration: there both are required, and
+    # on an action's, an emitter's or a receiver's either is refused (the batch-close check, where
+    # the component kind is known). Nothing fills either in.
+    reconcile_authority = models.BooleanField(null=True, blank=True)
+    reconcile_budget = models.PositiveIntegerField(null=True, blank=True)
 
     # Emitter arming (req-tap-cares-runconfig-emitter-arming): written only by arm_emitter.
     send_authority = models.BooleanField(default=False)
@@ -1560,6 +1577,8 @@ class RunConfiguration(BaseModel):
         "seeded_by",
         "max_concurrent_runs",
         "import_workers",
+        "reconcile_authority",
+        "reconcile_budget",
     )
 
     def prepare_for_write(self) -> None:
