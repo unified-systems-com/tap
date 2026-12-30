@@ -104,6 +104,12 @@ Before any mutation begins, the importer must complete a full-file preflight pas
 9. Determine which batches already exist locally.
 10. Produce one preflight result that drives the execution phase.
 
+### The Caller's Step After The Upgrade
+
+`grift_import` takes one optional argument for a caller that must act on the document between the upgrade and validation: `after_upgrade(document)`. The importer calls it once, with the whole document, after the upgrade of step 2 has brought every record and key to the installed version and before anything is validated, resolved or written. The step may fill fields on the document it is given, so the caller passes a document it owns. It returns a list of issues. An empty list lets the import continue. Any issue refuses the whole document the way a refused upgrade does: the result is not a success, its errors are the returned issues, and no batch runs. The importer adds no rule of its own here and reads no field for it.
+
+Core's one use is the run stamp (`req-tap-cares-run-id-12` in `tap_cares/specs/spec-tap-cares-run.md`): a run's import paths fill and check `tap_run_id` there, and report a refusal as `run_stamp_refused`. `grift_preflight` and `grift_required_capabilities` take no such step.
+
 ### Preflight Rule
 
 No batch transaction may begin until the full file has passed preflight, except for dangling-edge handling in permissive mode, where the importer may proceed with a precomputed skip list.
@@ -1187,6 +1193,7 @@ v0 should define stable codes for common importer outcomes, including:
 - `non_finite_number` — `NaN`, `Infinity`, `-Infinity` or a literal overflowing to infinity
 - `unsupported_grift_version` — `metadata.grift_version` is not a format this importer reads (`req-grid-import-grift-preflight-4`)
 - `version_unstated`, `version_newer`, `version_too_old`, `version_break`, `version_no_link`, `record_refused_by_upgrade`, `upgrade_step_failed` — what a document's stated versions refuse, before validation (`req-grid-entity-model-version` rules 20, 23 and 24 in `spec-grid-entity.md`). `field_dropped_by_upgrade` is the warning for a field a step dropped (rule 25)
+- `run_stamp_refused` — returned by a run's `after_upgrade` step, not raised by the importer itself: a node of a `RunMinted` type names a `tap_run_id` that is not the submitting run's id, and the whole document is refused before validation (`req-tap-cares-run-id-7` in `tap_cares/specs/spec-tap-cares-run.md`)
 - `model_version_pending` — the document carries a type whose class declares a greater version than this grid's rows are at; nothing is imported until migrations are applied (`req-grid-entity-model-version` rule 4)
 - `schema_validation_failed`
 - `duplicate_entity_id`

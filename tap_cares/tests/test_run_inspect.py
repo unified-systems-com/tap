@@ -35,7 +35,7 @@ pytestmark = pytest.mark.django_db(databases=["default", "search_readonly"])
 
 
 @TRANSACTIONAL
-def test_minted_types_are_those_keyed_on_run_id(minted_types: Any) -> None:
+def test_minted_types_are_those_that_inherit_run_minted(minted_types: Any) -> None:
     assert MINTED_TYPE in _run_minted_types()
     assert PROBE_RUN_TYPE not in _run_minted_types()
     assert "collection_job" not in _run_minted_types()

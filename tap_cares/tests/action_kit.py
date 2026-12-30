@@ -7,7 +7,7 @@ an action declares no scopes and returns, and a self-test passes.
 
 `action_world()` registers the kit's actions, materializes their `Action` nodes and loads two
 envelopes, and returns a handle with helpers to configure, run and hold them. `kit_types()` builds
-three test-local node types, since no installed plugin ships one yet: a run-minted result (`run_id`
+three test-local node types, since no installed plugin ships one yet: a run-minted result (`tap_run_id`
 in its natural key), a persistent note keyed on its name, and a plugin-style run type an action
 opens inside `act`. The fixtures over both are in `conftest.py` (`world`, `action_types`).
 """
@@ -28,7 +28,7 @@ from django.db import connection, models
 from tap_cares import NOT_CONFIGURABLE
 from tap_cares.actions import ActionBase
 from tap_cares.actions.base import NO_SECRETS, NO_SELF_TEST
-from tap_cares.runs import RUN_FIELD_CRUD_SCHEMA, RunMixin
+from tap_cares.runs import RUN_FIELD_CRUD_SCHEMA, RunMinted, RunMixin
 from tap_cares.tests.fakes import ACTION_CONFIG_SCHEMA, FAKE_EMITTER_ENVELOPE_KIND, FAKE_EMITTER_ENVELOPE_SCHEMA
 from tap_grid.models import BaseModel
 from tap_grid.natural_key import KEYLESS, Keyless
@@ -347,19 +347,17 @@ def kit_types() -> Iterator[tuple[type[Any], type[Any], type[Any]]]:
     created: list[type[Any]] = []
     try:
 
-        class ActionKitResult(BaseModel):
+        class ActionKitResult(RunMinted, BaseModel):
             ENTITY_TYPE: ClassVar[str] = RESULT_TYPE
             ENTITY_NAME: ClassVar[str] = "Action Kit Result"
-            NATURAL_KEY: ClassVar[tuple[str, ...]] = ("run_id", "name")
+            NATURAL_KEY: ClassVar[tuple[str, ...]] = ("tap_run_id", "name")
             TRACK_HISTORY: ClassVar[bool] = False
             FIELD_CRUD_SCHEMA: ClassVar[dict[str, Any]] = {
                 "name": {"type": "string", "minLength": 1},
-                "run_id": {"type": "string", "format": "uuid"},
             }
-            CREATE_REQUIRED: ClassVar[list[str]] = ["name", "run_id"]
+            CREATE_REQUIRED: ClassVar[list[str]] = ["name"]
 
             name = models.CharField(max_length=255, blank=True, default="")
-            run_id = models.UUIDField(db_index=True)
 
             class Meta(BaseModel.Meta):
                 app_label = "tap_grid"
@@ -473,7 +471,7 @@ def committed(job_id: Any, column: str) -> Any:
 def result_node(name: str, run_id: str | None = None) -> dict[str, Any]:
     node: dict[str, Any] = {"name": name}
     if run_id is not None:
-        node["run_id"] = run_id
+        node["tap_run_id"] = run_id
     return {
         "entity": {"entity_id": str(uuid.uuid4()), "entity_type": RESULT_TYPE, "name": name, "dimensions": {}},
         "node": node,

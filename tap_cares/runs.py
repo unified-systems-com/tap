@@ -13,6 +13,9 @@ from typing import TYPE_CHECKING, Any, ClassVar, TypeGuard
 
 from django.db import models
 
+from tap_cares.exceptions import GriftRejectedError
+from tap_grid.reserved_prefix import declare_supplied_field
+
 if TYPE_CHECKING:
     from tap_cares.run_lifecycle import RunHandle
 
@@ -120,7 +123,7 @@ RUN_FIELD_CRUD_SCHEMA: dict[str, dict[str, Any]] = {
 
 # The parent link a workflow step carries (spec-tap-cares-workflow, "Parent Link"): the run that started
 # this one, and the name the parent gave it in `ctx.start_run`. Null and empty for a top-level run. Plain
-# UUID, no foreign key, the same convention as `run_id` on run-minted nodes.
+# UUID, no foreign key, the same convention as `tap_run_id` on run-minted nodes.
 PARENT_LINK_CRUD_SCHEMA: dict[str, dict[str, Any]] = {
     "parent_run_id": {"type": ["string", "null"], "format": "uuid"},
     "step_name": {"type": "string"},
@@ -369,8 +372,115 @@ def owner_job_overlap_problem(run_type: type[Any]) -> str:
     return ""
 
 
-class ForeignRunIdRefused(ValueError):
-    """A node of a run-minted type names another run's `run_id`; the whole submission was refused."""
+# The stamp's name, and its entry in a run-minted type's effective field declarations.
+TAP_RUN_ID = "tap_run_id"
+TAP_RUN_ID_CRUD_SCHEMA: dict[str, Any] = {"type": "string", "format": "uuid"}
+#: The GRIFT issue code of a stamp refusal: a `RunMinted` node submitted through a run names a
+#: `tap_run_id` that is not the submitting run's id (req-tap-cares-run-id-7).
+RUN_STAMP_REFUSED = "run_stamp_refused"
+
+
+class RunMinted(models.Model):
+    """The declaration that a node type is a run's result: its nodes carry the run's id as `tap_run_id`.
+
+    Inheriting this mixin is the whole declaration (req-tap-cares-run-id): core never decides it
+    from a field's name, so a plugin's own `run_id`, of any type, means only what the plugin says.
+    The mixin supplies the field, a plain indexed UUID and never a foreign key, and the plugin lists
+    `tap_run_id` in the type's `NATURAL_KEY` beside whatever else identifies one result of a run.
+    The plugin declares the stamp nowhere else: core adds it to a per-model copy of the type's
+    `FIELD_CRUD_SCHEMA`, `CREATE_REQUIRED` and `REPLACE_REQUIRED` when the class is created, before
+    anything reads them (req-tap-cares-run-id-16).
+
+    TAP-IMPLEMENTS: req-tap-cares-run-id@f39a26d4cc74/dae1bf0bfc33 (surface) — the marker every core question about a
+        run-minted type reads, the field it supplies, and the effective declarations composed from it.
+    """
+
+    tap_run_id = models.UUIDField(db_index=True)
+
+    class Meta:
+        abstract = True
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        # Composed before the rest of the chain runs: `BaseModel.__init_subclass__` checks the
+        # declarations and synthesizes SERVICE_CRUD_SCHEMA from them, whichever base is listed first.
+        declared = cls.__dict__.get("FIELD_CRUD_SCHEMA")
+        if "ENTITY_TYPE" in cls.__dict__ and isinstance(declared, dict):
+            cls.FIELD_CRUD_SCHEMA = {**declared, TAP_RUN_ID: dict(TAP_RUN_ID_CRUD_SCHEMA)}  # type: ignore[attr-defined]
+            create = list(getattr(cls, "CREATE_REQUIRED", None) or [])
+            replace = list(cls.__dict__["REPLACE_REQUIRED"]) if "REPLACE_REQUIRED" in cls.__dict__ else None
+            cls.CREATE_REQUIRED = create if TAP_RUN_ID in create else [*create, TAP_RUN_ID]  # type: ignore[attr-defined]
+            if replace is not None:
+                cls.REPLACE_REQUIRED = replace if TAP_RUN_ID in replace else [*replace, TAP_RUN_ID]  # type: ignore[attr-defined]
+        super().__init_subclass__(**kwargs)
+
+
+# The first field a core app supplies under the reserved prefix (req-grid-node-reserved-prefix-10):
+# with this, `tap_grid.E008` accepts `tap_run_id` on a type that inherits the mixin and refuses it
+# anywhere else, or redefined.
+declare_supplied_field(RunMinted, TAP_RUN_ID)
+
+
+def is_run_minted(model: Any) -> bool:
+    """Whether `model` is a run-minted type: it inherits `RunMinted` (req-tap-cares-run-id-6).
+
+    The one test, everywhere core asks. Never a field's name.
+    """
+    return isinstance(model, type) and issubclass(model, RunMinted)
+
+
+def mints(entity_type: str) -> bool:
+    """Whether the registered type `entity_type` is run-minted; false for a type nothing registers."""
+    from tap_grid.registry import get_model_class
+
+    try:
+        return is_run_minted(get_model_class(entity_type))
+    except KeyError:
+        return False  # an unknown type: the importer refuses it
+
+
+def run_minted_problems(model: Any) -> list[str]:
+    """Why a type that inherits `RunMinted` may not exist as declared (req-tap-cares-run-id-5).
+
+    Reads the built class only. A `tap_run_id` overridden with a different field is not reported
+    here: the reserved-prefix check refuses it (`tap_grid.E008`, req-grid-node-reserved-prefix-2).
+    """
+    from django.core.exceptions import FieldDoesNotExist
+
+    from tap_grid.models import Edge
+
+    if not is_run_minted(model) or model is RunMinted or getattr(getattr(model, "_meta", None), "abstract", True):
+        return []
+    label = f"{model.__module__}.{model.__qualname__}"
+    problems: list[str] = []
+    if issubclass(model, Edge):
+        problems.append(f"{label} is an edge type and inherits RunMinted: only a node type is a run's result")
+    if issubclass(model, RunMixin):
+        problems.append(
+            f"{label} inherits both RunMinted and RunMixin: a run node reaches its owner through owner_job_id "
+            "and is not itself a run's result"
+        )
+    try:
+        model._meta.get_field(TAP_RUN_ID)
+    except FieldDoesNotExist:
+        problems.append(
+            f"{label} inherits RunMinted and removed its {TAP_RUN_ID} field: the mixin's field is the stamp, "
+            "so remove the override"
+        )
+    key = getattr(model, "NATURAL_KEY", None)
+    if not isinstance(key, (tuple, list)) or TAP_RUN_ID not in key:
+        problems.append(
+            f"{label} inherits RunMinted and does not list {TAP_RUN_ID} in its NATURAL_KEY: add it, beside "
+            "whatever else identifies one result of a run"
+        )
+    return problems
+
+
+class ForeignRunIdRefused(GriftRejectedError, ValueError):
+    """A `RunMinted` node names a `tap_run_id` that is not the submitting run's; the whole submission was refused.
+
+    Raised by a run handle's `submit_grift` under `on_rejection="abort"`; under `"return"` the
+    result carries the same refusal as `run_stamp_refused` issues (req-tap-cares-run-id-13).
+    """
 
 
 class RunNotRunning(RuntimeError):

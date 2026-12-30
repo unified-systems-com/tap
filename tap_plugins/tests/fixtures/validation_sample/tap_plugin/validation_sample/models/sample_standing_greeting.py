@@ -1,7 +1,7 @@
 """SampleStandingGreeting — the persistent node the sample action maintains (req-tap-cares-action-sample).
 
 One per run configuration: the greeting that configuration currently says. It outlives every run,
-so it carries no `run_id`; it is marked with the configuration's entity id, a plain indexed field
+so it carries no `tap_run_id`; it is marked with the configuration's entity id, a plain indexed field
 that is also its natural key, so a repeated write lands on the one row and two configurations of
 the action keep their own (req-tap-cares-action-writes, "An action knows which persistent results
 are its own").
