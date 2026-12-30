@@ -212,7 +212,8 @@ def problems(models: Iterable[Any] | None = None, *, inventory: set[str] | None 
         from tap_grid.checks import registered_grid_models
 
         models = registered_grid_models()
-    checked = list(models)
+    # Only built Django models have fields to read; anything else is another check's to report.
+    checked = [model for model in models if getattr(model, "_meta", None) is not None]
     rows = read_inventory() if inventory is None else inventory
     found: list[ReservedPrefixProblem] = []
     for model in checked:
