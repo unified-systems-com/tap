@@ -24,7 +24,30 @@ Compose file (the AWS box, from
 [tap-deploy-aws](https://github.com/unified-systems-com/tap-deploy-aws)) runs the same steps in its
 own declaration and with `docker compose`.
 
-## Unreleased (next: v0.9.0)
+## Unreleased (next: v0.10.0)
+
+This release is v0.10.0, and it is a breaking change for every existing grid: TAP 0.10 starts only
+on a fresh grid, and boot refuses a database that holds grid data from an older release (owner
+ruling, 2026-12-29). Read entry 1 before you upgrade.
+
+### 1. Back up, reset and collect again: 0.10 does not read grid data from 0.9.x or earlier
+
+**What to do.** Follow [Upgrading to TAP 0.10](upgrading-to-0.10.md): stop the stack and copy its
+data, decide what you need from it, reset, boot 0.10 with plugins released for 0.10, and collect
+again. TAP gives the guidance only, and does not validate the data a deployment holds.
+
+**Why.** 0.10 records which batch set each key of a dimension map or tracked field
+(`req-grid-flip-nested`), and data written before it carries no such record. Rather than
+reconstruct one, 0.10 breaks older grids on purpose.
+
+**How to check.** A 0.10 boot on an old database stops at the schema preflight with exit 3 and the
+message "This database holds grid data written by a TAP release older than 0.10.0", before anything
+is migrated. After the reset, `manage.py showmigrations tap_grid` lists `0005_grid_data_floor` as
+applied.
+
+Introduced by PR# 2166 - tap.
+
+## v0.9.0
 
 This release is v0.9.0, not v0.8.1, because entry 2 is a breaking change: the boot record field
 `auth.agent_oauth.signing_key_secret` is renamed `signing_key_ref`, with no alias, so a record that

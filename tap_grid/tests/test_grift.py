@@ -1487,9 +1487,10 @@ class TestGriftRemovalExecution:
         explicitly for a removal batch — so a removal import run as tap_bootloader
         fails closed (doc-auth-per-app-standards "split cover semantics", decision #3).
 
-        The denial surfaces as an `execution_failed` issue naming grid.delete (the
-        importer's broad except records it); the key invariant is that the target is
-        never tombstoned. A grid.delete message — not an "unguarded" one — proves the
+        The denial surfaces as one `permission_denied` issue whose capability field is
+        grid.delete (req-grid-import-grift-permission-denied; it was `execution_failed`
+        with the capability only in the message). The key invariant is that the target
+        is never tombstoned. The named capability, not an "unguarded" refusal, proves the
         importer's explicit authorize fired, not just the write_batch backstop.
         """
         from tap_auth.actors import get_builtin_actor
@@ -1508,9 +1509,9 @@ class TestGriftRemovalExecution:
         result = grift_import(doc, actor=bootloader)
 
         assert not result.success
-        assert any(
-            e.code == "execution_failed" and "grid.delete" in str(e.message) for e in result.errors
-        ), result.errors
+        assert [(e.code, e.capability, e.refusal_kind) for e in result.errors] == [
+            ("permission_denied", "grid.delete", "capability")
+        ], result.errors
         # Fails closed: the target is still live (never tombstoned).
         assert Entity.objects.filter(pk=uuid.UUID(nid), deleted_at__isnull=True).exists()
 

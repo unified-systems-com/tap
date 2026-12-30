@@ -55,8 +55,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/gryphon-playground-tap",
-          "rev": "v0.7.4",
-          "commit": "1247d003639e00571dd9dd8d6c6337b81b2ebe45"
+          "rev": "v0.7.5",
+          "commit": "5cb653dd792e8710f2a642dd3510a917dccc94bf"
         },
         "note": "Fixture, install-only: the Gridkin scenario corpus + harness the core Gryphon suites run against; owns no types, depends_on grid_fixtures. Declared here so pre-boot reinstalls it on every start (tap#1753)."
       },

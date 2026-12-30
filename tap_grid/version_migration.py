@@ -463,7 +463,15 @@ class _EntryAges:
 
         from tap_grid.models import BatchEvent
 
-        ids = _uuids(sorted({value for value in flip.values() if isinstance(value, str)}))
+        from tap_grid.flip_keys import entry_batch, is_whole_entry
+
+        def batches_of(value: Any) -> list[str | None]:
+            # A field tracked per key holds an entry per key (req-grid-flip-nested rule 3).
+            if not is_whole_entry(value):
+                return [entry_batch(entry) for entry in value.values()]
+            return [value if isinstance(value, str) else None]
+
+        ids = _uuids(sorted({batch for value in flip.values() for batch in batches_of(value) if batch}))
         wrote: dict[str, tuple[datetime, datetime]] = {}
         if ids:
             for found in (
@@ -475,7 +483,16 @@ class _EntryAges:
                 wrote[str(found["batch__entity_id"])] = (found["first"], found["last"])
         legacy: dict[str, Any] = {}
         for name, value in flip.items():
-            span = wrote.get(value) if isinstance(value, str) else None
+            if not is_whole_entry(value):
+                # A per-key entry moves as one when every key's batch wrote this row before the
+                # conversion; one undated key leaves the whole field standing.
+                spans = [wrote.get(batch) if batch else None for batch in batches_of(value)]
+                if not spans or any(found is None for found in spans):
+                    span = None
+                else:
+                    span = (min(found[0] for found in spans), max(found[1] for found in spans))  # type: ignore[index]
+            else:
+                span = wrote.get(value) if isinstance(value, str) else None
             if span is None:
                 self.unplaced += 1  # no record of that batch writing this row, or not an id
                 self.undated += 1

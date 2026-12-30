@@ -34,6 +34,14 @@ reset (``0001_initial`` and on) would pass as a fresh app, migrate and write, an
 on the next boot, when the cure is a reload (``req-boot-schema-floor-6``, PR# 1409 - tap review).
 An app with no migrations on disk carries no chain and passes.
 
+And once more for grid data, at the grid data floor (``tap.compat_floor.GRID_DATA_FLOOR``, 0.10.0):
+a database that records ``tap_grid`` migrations but not :data:`GRID_DATA_MARKER`, the first migration
+of the 0.10 line, holds grid data an older release wrote, and the boot refuses it, naming the latest
+``tap_grid`` migration it records and the upgrade note. 0.10 breaks that data on purpose (owner
+ruling 2026-12-29) and resets no chain, so this is judged by one marker, not by a lineage. A database
+that records no ``tap_grid`` migration is fresh and passes; so an empty 0.9 install whose migrations
+were recorded is refused too, and its cure is the same reset.
+
 It refuses nothing else. A database written by a newer core than this code is refused at start
 by ``tap_grid.spine_version.refuse_newer_database`` (``req-grid-entity-spine-version`` rule 2),
 which this preflight leaves as it is. It reads the database and writes nothing.
@@ -50,7 +58,7 @@ from typing import Any
 from django.core.exceptions import ImproperlyConfigured
 from django.db import DEFAULT_DB_ALIAS, connections
 
-from tap.compat_floor import COMPAT_FLOOR
+from tap.compat_floor import COMPAT_FLOOR, GRID_DATA_FLOOR
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +71,12 @@ RELOAD_COMMAND = (
     "drop this database and boot again, which builds it from the models at the floor, then re-seed "
     "(a session stack: `scripts/dc down -v && scripts/dc up -d` — this destroys the stack's data)"
 )
+
+#: The first migration of the 0.10 line: a database recording ``tap_grid`` migrations but not this one
+#: holds grid data from before the grid data floor.
+GRID_DATA_MARKER = ("tap_grid", "0005_grid_data_floor")
+#: Where an operator refused at the grid data floor reads what to do, from the repository root.
+UPGRADE_NOTE = "docs/upgrading-to-0.10.md"
 
 #: The exit status of ``manage.py check_schema_floor`` when the floor refuses (req-boot-schema-floor-7).
 #: Any other non-zero status means the preflight never reached a verdict (an import error in
@@ -197,6 +211,28 @@ def refusal_message(found: list[PreFloorApp]) -> str:
     )
 
 
+def pre_grid_data_floor(recorded: Iterable[tuple[str, str]]) -> str | None:
+    """The latest ``tap_grid`` migration recorded, when the database predates the grid data floor.
+
+    ``None`` when no ``tap_grid`` migration is recorded (a fresh database) or the marker is.
+    """
+    app_label, marker = GRID_DATA_MARKER
+    names = sorted(name for app, name in recorded if app == app_label)
+    if not names or marker in names:
+        return None
+    return names[-1]
+
+
+def grid_data_message(latest: str) -> str:
+    """The refusal at the grid data floor: what the database holds, the floor, and where to read the cure."""
+    return (
+        f"This database holds grid data written by a TAP release older than {GRID_DATA_FLOOR}: it records "
+        f"tap_grid migrations up to {latest} and not {GRID_DATA_MARKER[1]}. Upgrading to {GRID_DATA_FLOOR} is "
+        f"a breaking change, and TAP {GRID_DATA_FLOOR} starts only on a fresh grid. Nothing has been migrated "
+        f"or written. Back up this data first, then follow {UPGRADE_NOTE} (req-boot-schema-floor)."
+    )
+
+
 def _recorded(using: str) -> list[tuple[str, str]]:
     from django.db.migrations.recorder import MigrationRecorder
 
@@ -226,7 +262,16 @@ def check_schema_floor(using: str = DEFAULT_DB_ALIAS) -> None:
     unreset = unreset_apps(disk, covered)
     if unreset:
         raise SchemaFloorRefused(unreset_message(unreset))
-    found = pre_floor_apps(_recorded(using), disk, covered)
+    recorded = _recorded(using)
+    found = pre_floor_apps(recorded, disk, covered)
     if found:
         raise SchemaFloorRefused(refusal_message(found))
-    logger.info("[ea1e] schema floor: %s holds no TAP-owned migration history from before %s", using, COMPAT_FLOOR)
+    latest = pre_grid_data_floor(recorded)
+    if latest is not None:
+        raise SchemaFloorRefused(grid_data_message(latest))
+    logger.info(
+        "[ea1e] schema floor: %s holds no TAP-owned migration history from before %s, and no grid data from before %s",
+        using,
+        COMPAT_FLOOR,
+        GRID_DATA_FLOOR,
+    )

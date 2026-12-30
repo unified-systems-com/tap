@@ -336,6 +336,21 @@ class CollectionContext(RunContext):
             )
         return int(workers)
 
+    def _count_landing(self, batch_entity_id: str, rows: int) -> None:
+        """The import's `on_landing`: raise the job's `results_written`, as core and not as the collector.
+
+        The count is core's record of the run, in the lifecycle batch core opened as the collector
+        actor; the import that triggers it runs inside the run's write scope, so the count steps out
+        of it (a run's record is written under its lifecycle batch's identity).
+        """
+        from tap_grid.write_identity import outside_run_scope
+
+        run = self._run
+        if run is None:
+            raise RuntimeError("a context with no job counts no landing; it passes no on_landing at all")
+        with outside_run_scope():
+            run.count_landing(batch_entity_id, rows)
+
     def import_grift(self, document: Any, *, dangling_edge_mode: str) -> Any:
         """Import one document as this run's result and account its batches; never raises on rejection.
 
@@ -345,7 +360,7 @@ class CollectionContext(RunContext):
         """
         from tap_cares.run_record import batch_stamp, stamp_document
         from tap_grid.grift import collector_derivation_scope, grift_import
-        from tap_grid.write_identity import collector_write_scope
+        from tap_grid.write_identity import RUN_COLLECTOR, run_write_scope
 
         if self._instance_refusal is not None:
             from tap_cares.instance_identity import InstanceIdMismatchError
@@ -364,14 +379,18 @@ class CollectionContext(RunContext):
         # runner already holds the scope around the whole run; entering it here too covers a context
         # used outside the runner. The context offers no method for it. A context built with no
         # registry key (a test's bare context) names no collector, and its import is the acting user's.
-        identity_scope = collector_write_scope(self._registry_key) if self._registry_key else contextlib.nullcontext()
+        identity_scope = (
+            run_write_scope(RUN_COLLECTOR, self._registry_key, self.config.run_configuration_entity_id)
+            if self._registry_key
+            else contextlib.nullcontext()
+        )
         with collector_derivation_scope(), identity_scope:
             result = grift_import(  # TAP-AUTHZ-COV: grift_import self-authorizes grid.import_grift; runs as bound tap_cares.collector
                 document,
                 dangling_edge_mode=dangling_edge_mode,  # type: ignore[arg-type]
                 # Each landed batch raises the job's `results_written` by its rows in the batch's own
                 # transaction, so the count commits with it (Q78a); a test's bare context has no job.
-                on_landing=self._run.count_landing if self._run is not None else None,
+                on_landing=self._count_landing if self._run is not None else None,
             )
 
         # Only a batch that landed is claimed: a batch the import executed and rolled back keeps an

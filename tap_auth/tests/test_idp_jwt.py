@@ -429,10 +429,20 @@ def test_the_schema_refuses_unusable_values(change: dict[str, Any], reason: str)
         validate_auth_section(_section({**ISSUER_ENTRY, **change}))
 
 
+@pytest.mark.spec("req-tap-auth-idp-jwt-12")
+def test_boot_accepts_an_issuer_whose_scopes_name_a_write_tools_capabilities() -> None:
+    lines: list[str] = []
+    check_idp_jwt(
+        _section({**ISSUER_ENTRY, "scopes": ["grid.read", "grid.import_grift", "grid.delete"]}), echo=lines.append
+    )
+    assert any("grid.import_grift" in line for line in lines)
+
+
 @pytest.mark.spec("req-tap-auth-idp-jwt-8")
-def test_boot_refuses_a_write_scope_and_duplicate_or_colliding_ids() -> None:
-    with pytest.raises(AuthBootError, match="read capabilities"):
-        check_idp_jwt(_section({**ISSUER_ENTRY, "scopes": ["grid.write"]}), echo=lambda _: None)
+def test_boot_refuses_a_scope_no_tool_declares_and_duplicate_or_colliding_ids() -> None:
+    # grid.admin is a real capability that no registered agent tool declares, so it is in no vocabulary.
+    with pytest.raises(AuthBootError, match="not capabilities a registered agent tool"):
+        check_idp_jwt(_section({**ISSUER_ENTRY, "scopes": ["grid.admin"]}), echo=lambda _: None)
     with pytest.raises(AuthBootError, match="used twice"):
         check_idp_jwt(_section(ISSUER_ENTRY, {**ISSUER_ENTRY, "issuer": "https://b.test"}), echo=lambda _: None)
     with pytest.raises(AuthBootError, match="declared twice"):
