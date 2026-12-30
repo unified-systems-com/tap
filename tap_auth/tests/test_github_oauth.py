@@ -639,6 +639,64 @@ class TestAdapterWithGitHub:
         assert ExternalIdentity.objects.get(provider_id=PROVIDER_ID).email_snapshot == ""
 
     @pytest.mark.spec("req-tap-auth-github-oauth-6")
+    def test_a_404_from_the_emails_endpoint_leaves_no_email_on_the_user(self, settings, rf):
+        """The literal path of tap#701, through allauth's own GitHub adapter.
+
+        GitHub's `/user` answers with the address the account holder typed into the profile, and
+        `/user/emails` answers 404, which allauth documents and treats as "no emails". allauth then builds the
+        login from the self-asserted address alone. TAP must clear it: nothing verified was asserted, so
+        `User.email`, the key of the initial-grant map, ends empty and no role is granted.
+        """
+        from allauth.socialaccount import app_settings
+        from allauth.socialaccount.models import SocialApp, SocialToken
+        from allauth.socialaccount.providers.github.views import GitHubOAuth2Adapter
+        from django.contrib.auth import get_user_model
+        from django.contrib.auth.models import Group
+
+        from tap_auth.adapter import TapSocialAccountAdapter
+
+        assert app_settings.QUERY_EMAIL, "the emails endpoint is only asked when allauth queries email"
+        settings.TAP_AUTH_INITIAL_GRANTS = {"admin@example.com": ["tap_admin"]}
+        Group.objects.get_or_create(name="tap_admin")
+        asked: list[str] = []
+
+        class _Session:
+            def __enter__(self) -> _Session:
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                return None
+
+            def get(self, url: str, **kwargs: Any) -> mock.Mock:
+                asked.append(url)
+                if url.endswith("/user/emails"):
+                    return _mock_response(404, {"message": "Not Found"})
+                return _mock_response(200, _claims(email="admin@example.com"))
+
+        # The app a boot record's provider entry becomes; handed to allauth where it looks one up.
+        app = SocialApp(provider="github", provider_id=PROVIDER_ID, name="github", client_id="cid")
+        token = SocialToken(app=app, token="gho_example")
+        request = rf.get("/")
+        with (
+            mock.patch.object(TapSocialAccountAdapter, "get_app", return_value=app),
+            mock.patch.object(TapSocialAccountAdapter, "get_requests_session", return_value=_Session()),
+        ):
+            sociallogin = GitHubOAuth2Adapter(request).complete_login(request, app, token)
+
+        assert [url.rsplit("/", 1)[-1] for url in asked] == ["user", "emails"], "both endpoints were asked"
+        assert "emails" not in sociallogin.account.extra_data, "the 404 left no verified set"
+        assert sociallogin.account.extra_data["email"] == "admin@example.com", "allauth carries what was typed in"
+
+        user = get_user_model().objects.create_user(username="pending-404", email="admin@example.com")
+        adapter = TapSocialAccountAdapter()
+        adapter._sync_external_identity(sociallogin, user)
+        adapter._apply_initial_grants(user)
+
+        user.refresh_from_db()
+        assert user.email == ""
+        assert not user.groups.filter(name="tap_admin").exists()
+
+    @pytest.mark.spec("req-tap-auth-github-oauth-6")
     def test_a_github_verified_email_does_reach_the_user(self):
         from django.contrib.auth import get_user_model
 
