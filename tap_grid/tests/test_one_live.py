@@ -216,8 +216,22 @@ def test_boot_report_logs_existing_duplicates_and_never_refuses(caplog: pytest.L
         register_edge_one_live_per_source(dup_type, True)
         with caplog.at_level(logging.WARNING, logger="tap_grid.one_live"):
             report = report_one_live_at_boot()
-        assert {"edge_type": dup_type, "source": str(source.id), "count": 2} in report["duplicates"]
-        assert f"source {source.id} holds 2 live {dup_type} edges" in caplog.text
+        from tap_grid.models import Edge
+
+        ours = [d for d in report["duplicates"] if d["edge_type"] == dup_type]
+        assert len(ours) == 1, ours  # one entry per duplicate, not two
+        assert (ours[0]["source"], ours[0]["count"]) == (str(source.id), 2)
+        ids = {
+            str(pk)
+            for pk in Edge.objects.filter(
+                edge_type=dup_type, from_entity_id=source.id, spine_deleted_at__isnull=True
+            ).values_list("pk", flat=True)
+        }
+        assert len(ids) == 2 and set(ours[0]["edges"]) == ids  # the report names both edges
+        warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and dup_type in r.getMessage()]
+        assert len(warned) == 1, warned  # one warning per duplicate
+        assert f"source {source.id} holds 2 live {dup_type} edges" in warned[0]
+        assert all(pk in warned[0] for pk in ids)
         assert _live_count(source, dup_type) == 2  # nothing retired or refused
     finally:
         _ONE_LIVE_PER_SOURCE.pop(dup_type, None)
@@ -242,7 +256,8 @@ def test_boot_report_groups_through_default_ordering(caplog: pytest.LogCaptureFi
         register_edge_one_live_per_source(dup_type, True)
         with caplog.at_level(logging.WARNING, logger="tap_grid.one_live"):
             report = report_one_live_at_boot()
-        assert {"edge_type": dup_type, "source": str(source.id), "count": 2} in report["duplicates"]
+        found = [d for d in report["duplicates"] if d["edge_type"] == dup_type]
+        assert len(found) == 1 and (found[0]["source"], found[0]["count"]) == (str(source.id), 2)
     finally:
         _ONE_LIVE_PER_SOURCE.pop(dup_type, None)
 

@@ -99,21 +99,30 @@ def report_one_live_at_boot() -> dict[str, Any]:
                 .filter(**{"n__gt": 1})
             )
             for row in rows:
-                duplicates.append({"edge_type": row["edge_type"], "source": str(row["from_entity_id"]), "count": row["n"]})
+                edge_ids = live_true.filter(
+                    edge_type=row["edge_type"], from_entity_id=row["from_entity_id"]
+                ).order_by().values_list("pk", flat=True)
+                duplicates.append(
+                    {
+                        "edge_type": row["edge_type"],
+                        "source": str(row["from_entity_id"]),
+                        "count": row["n"],
+                        "edges": [str(pk) for pk in edge_ids],
+                    }
+                )
         except Exception:
             logger.warning(
                 "[9c41] one-live-per-source: the boot report could not read live edges; boot continues",
                 exc_info=True,
             )
             return {"duplicates": []}
-        for row in rows:
-            duplicates.append({"edge_type": row["edge_type"], "source": str(row["from_entity_id"]), "count": row["n"]})
         for dup in duplicates:
             logger.warning(
-                "[45d4] one-live-per-source: source %s holds %s live %s edges; its next write is refused until one is retired",
+                "[45d4] one-live-per-source: source %s holds %s live %s edges (%s); its next write is refused until one is retired",
                 dup["source"],
                 dup["count"],
                 dup["edge_type"],
+                ", ".join(dup["edges"]),
             )
     return {"duplicates": duplicates}
 
