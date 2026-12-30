@@ -229,7 +229,8 @@ def _not_only_dimensions(document: Any) -> str | None:
     for index, batch in enumerate(batches):
         if not isinstance(batch, dict):
             return f"batch {index} is not an object"
-        for section in ("edges", "deletes", "purges"):
+        # An `updates` section is refused whole: its records may remove what they name.
+        for section in ("edges", "deletes", "purges", "updates"):
             if batch.get(section):
                 return f"batch {index} carries {section}; a dimension bundle declares Dimension nodes only"
         nodes = batch.get("nodes", [])
