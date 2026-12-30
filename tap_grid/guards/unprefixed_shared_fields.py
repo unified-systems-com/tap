@@ -77,7 +77,7 @@ class UnprefixedSharedFieldsGuard(Guard):
         rows = inventory_rows()
         added = sorted(rows - FROZEN)
         assert not added, (  # nosec B101
-            f"{len(added)} row(s) added to {INVENTORY.relative_to(REPO_ROOT).as_posix()}: {', '.join(added)}. "
+            f"{len(added)} row(s) added to tap_grid/data/unprefixed_shared_fields.txt: {', '.join(added)}. "
             "The inventory only shrinks. A new field core contributes to grid models is named `tap_<name>` "
             "and declared with tap_grid.reserved_prefix.declare_supplied_field "
             "(req-grid-node-reserved-prefix-8, -12)."
