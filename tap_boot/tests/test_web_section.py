@@ -21,7 +21,7 @@ _PAIR = {"landing_entity_id": "01a03f78-11fa-7029-823d-794a7b1f0350", "landing_s
 
 
 def _write(boot_dir, profile_id: str, data: dict[str, object]) -> None:
-    (boot_dir / f"{profile_id}.boot.json").write_text(json.dumps({"identity": _DEV_IDENTITY, **data}))
+    (boot_dir / f"{profile_id}.boot.json").write_text(json.dumps({"identity": _DEV_IDENTITY, "install": {"offline": False}, **data}))
 
 
 @pytest.fixture
@@ -32,7 +32,7 @@ def boot_dir(tmp_path, monkeypatch):
 
 @pytest.mark.spec("req-boot-web-section-1")
 def test_schema_accepts_the_pair_and_profile_carries_it(boot_dir):
-    _write(boot_dir, "p", {"version": 1, "identity": _DEV_IDENTITY, "web": _PAIR, "population": {"steps": []}})
+    _write(boot_dir, "p", {"version": 1, "identity": _DEV_IDENTITY, "install": {"offline": False}, "web": _PAIR, "population": {"steps": []}})
     assert load_profile("p").web == _PAIR
 
 
@@ -48,7 +48,7 @@ def test_schema_accepts_the_pair_and_profile_carries_it(boot_dir):
     ],
 )
 def test_schema_rejects_malformed_web_section(boot_dir, web):
-    _write(boot_dir, "bad", {"version": 1, "identity": _DEV_IDENTITY, "web": web, "population": {"steps": []}})
+    _write(boot_dir, "bad", {"version": 1, "identity": _DEV_IDENTITY, "install": {"offline": False}, "web": web, "population": {"steps": []}})
     with pytest.raises(BootProfileError, match="schema validation"):
         load_profile("bad")
 
@@ -81,7 +81,7 @@ def test_read_web_section_is_tolerant(tmp_path, monkeypatch):
     assert read_web_section("absent") == {}
     (tmp_path / "broken.boot.json").write_text("{not json")
     assert read_web_section("broken") == {}
-    (tmp_path / "ok.boot.json").write_text(json.dumps({"version": 1, "identity": _DEV_IDENTITY, "web": _PAIR}))
+    (tmp_path / "ok.boot.json").write_text(json.dumps({"version": 1, "identity": _DEV_IDENTITY, "install": {"offline": False}, "web": _PAIR}))
     assert read_web_section("ok") == _PAIR
 
 

@@ -1045,6 +1045,60 @@ class _VariableLog(NullBootRecord):
         self.aborted.append(reason)
 
 
+# --- install.offline handed on from pre-boot (req-boot-offline-recorded) -------------------------
+
+
+@pytest.fixture
+def _hand_off(monkeypatch, tmp_path):
+    path = tmp_path / "preboot-resolved.json"
+    monkeypatch.setenv("TAP_PREBOOT_RESOLVED_FILE", str(path))
+    return path
+
+
+@pytest.mark.spec("req-boot-offline-recorded-2")
+def test_the_run_record_carries_what_pre_boot_resolved(_hand_off):
+    from tap import boot_settings
+
+    boot_settings.write_preboot_resolved(
+        "test", [{"section": "install", "key": "offline", "value": True, "source": "flag"}]
+    )
+    log = _VariableLog()
+    orchestrator._record_preboot_resolved("test", log)
+    assert log.variables == [("install", "offline", True, "flag")]
+
+
+@pytest.mark.spec("req-boot-offline-recorded-2")
+def test_a_boot_of_another_record_does_not_record_its_mode(_hand_off, caplog):
+    from tap import boot_settings
+
+    boot_settings.write_preboot_resolved(
+        "other", [{"section": "install", "key": "offline", "value": True, "source": "profile"}]
+    )
+    log = _VariableLog()
+    with caplog.at_level(logging.WARNING, logger="tap_boot.orchestrator"):
+        orchestrator._record_preboot_resolved("test", log)
+    assert log.variables == []
+    assert "[0f21]" in caplog.text
+
+
+def test_no_hand_off_records_nothing_and_says_so(_hand_off, caplog):
+    log = _VariableLog()
+    with caplog.at_level(logging.WARNING, logger="tap_boot.orchestrator"):
+        orchestrator._record_preboot_resolved("test", log)
+    assert log.variables == [] and "[0f20]" in caplog.text
+
+
+def test_a_damaged_hand_off_aborts_the_boot_before_any_phase(_hand_off, monkeypatch):
+    _hand_off.write_text("[]")
+    monkeypatch.delenv("TAP_BOOT_POPULATION__ON_FAILURE", raising=False)
+    monkeypatch.setattr(orchestrator, "_check_boot_invocation_context", lambda: None)
+    monkeypatch.setattr(orchestrator, "_phase_posture", lambda say: pytest.fail("a phase ran"))
+    log = _VariableLog()
+    with pytest.raises(BootError, match="the pre-boot hand-off could not be read"):
+        run_boot(_profile(), record=log)
+    assert len(log.aborted) == 1
+
+
 @pytest.mark.spec("req-boot-variable-resolution-8")
 def test_on_failure_resolves_flag_over_environment_over_record_and_is_recorded(monkeypatch):
     from tap import boot_settings

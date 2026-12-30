@@ -1,5 +1,8 @@
 {
   "version": 1,
+  "install": {
+    "offline": false
+  },
   "identity": {
     "grid_id": "mint",
     "secret_key": "mint",

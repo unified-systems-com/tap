@@ -39,7 +39,7 @@ def boot_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _write(boot_dir: Path, profile_id: str, ai: Any) -> None:
-    data = {"version": 1, "identity": _DEV_IDENTITY, "ai": ai, "population": {"steps": []}}
+    data = {"version": 1, "identity": _DEV_IDENTITY, "install": {"offline": False}, "ai": ai, "population": {"steps": []}}
     (boot_dir / f"{profile_id}.boot.json").write_text(json.dumps(data))
 
 

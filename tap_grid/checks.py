@@ -322,3 +322,17 @@ def check_every_field_reaches_history(app_configs: Any, **kwargs: Any) -> list[E
         )
         for problem in history_field_problems()
     ]
+
+
+@register(Tags.models)
+def check_reserved_field_prefix(app_configs: Any, **kwargs: Any) -> list[Error]:
+    """The ``tap_`` field prefix is core's, in both directions (req-grid-node-reserved-prefix-4).
+
+    A ``tap_`` field on a grid model that no core mixin supplies, or one a model redefines, clashes
+    with a field core adds later; an unprefixed field newly added to a core mixin lands on every
+    plugin model with nothing to warn of the clash. Fail-closed: an Error, from one comparison of
+    the built classes (``tap_grid.reserved_prefix.problems``), the same one ``validate_plugin`` runs.
+    """
+    from tap_grid.reserved_prefix import problems
+
+    return [Error(str(problem), id="tap_grid.E008") for problem in problems()]

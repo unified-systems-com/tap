@@ -375,6 +375,24 @@ class TestOlderRecords:
         assert result.success, result.errors
         assert PgNode.objects.get(entity_id=made.entity_id).description == "set by an analyst"
 
+    @pytest.mark.spec("req-grift-write-sections-4")
+    def test_a_version_1_record_in_updates_is_upgraded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The upgrade runs over an `updates` section's records as over `nodes` (req-grift-write-sections rule 7)."""
+        made = create_node(NODE, {"name": "kept"})
+        assert made.success
+        _node_at_2(monkeypatch, RENAME)
+        update = {
+            "entity": {"entity_id": str(made.entity_id), "entity_type": NODE, "dimensions": {}},
+            "node": {"summary": "said at version 1"},
+        }
+        section = {"on_missing": "error", "on_other_source": "overwrite", "nodes": [update], "edges": []}
+        document = _document(updates=section)
+        assert document["metadata"]["type_versions"][NODE] == 1
+        result = grift_import(document)
+        assert result.success, result.errors
+        row = PgNode.objects.get(entity_id=made.entity_id)
+        assert (row.name, row.description) == ("kept", "said at version 1")
+
     @MV[9]
     def test_a_newer_record_refuses_the_document(self) -> None:
         document = _document(nodes=[_node("from the future")], versions={NODE: 3})

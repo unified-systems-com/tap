@@ -650,13 +650,19 @@ class TestCoreTypes:
     def test_every_type_an_export_of_core_types_carries_has_an_applied_version(self) -> None:
         """The catalog half of the criterion. Stating the versions in the document's header is
         ``req-grift-header-versions``, which is not built."""
-        from tap_grid.models import Keystone
+        from tap_grid.models import Dimension, Keystone
         from tap_grid.tests.test_grift_export import _empty_the_grid
 
         _empty_the_grid()
         with mv._writing_applied_version():
             EntityType.objects.all().delete()
         mv.register_core_types()
+        # Emptying the grid keeps the dimension vocabulary, so a catalog rebuilt from nothing records
+        # dimension at 1 (rows a catalog never described are at version 1, rule 3) while the class
+        # declares 2. A real grid's catalog is never deleted; put back what its migration applied.
+        with mv._writing_applied_version():
+            EntityType.objects.filter(slug="dimension").update(model_version=mv.declared_version(Dimension))
+        mv._pending.pop("dimension", None)
         made = create_node("keystone", {"name": "this grid"})
         assert made.success, made.errors
         assert Keystone.objects.count() == 1
@@ -1074,7 +1080,7 @@ class TestReviewRoundTwo:
             mv.refuse_if_pending("PRODUCED_BATCH", "a write")
         assert mv._start_incomplete
         # A type declared at 1 cannot be behind version 1, and the surrounding transaction still works.
-        mv.refuse_if_pending("dimension", "a write")
+        mv.refuse_if_pending("keystone", "a write")
         assert EntityType.objects.count() >= 0
 
 

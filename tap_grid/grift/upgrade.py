@@ -353,20 +353,44 @@ class _Upgrader:
             entity = batch.get("batch_entity")
             batch_id = entity.get("entity_id") if isinstance(entity, dict) else None
             batch["batch_node"] = self.record("batch", batch["batch_node"], f"{path}.batch_node", _text(batch_id))
-        for index, node in enumerate(_listed(batch.get("nodes"))):
+        self.nodes(_listed(batch.get("nodes")), f"{path}.nodes")
+        self.edges(_listed(batch.get("edges")), f"{path}.edges")
+        # An `updates` section's records are upgraded with the rest, before anything is validated
+        # (req-grift-write-sections rule 7). A step meets partial records there: one that needs a
+        # field the record does not carry refuses it, as for any record it cannot bring forward.
+        updates = batch.get("updates")
+        if isinstance(updates, dict):
+            self.nodes(_listed(updates.get("nodes")), f"{path}.updates.nodes")
+            self.edges(_listed(updates.get("edges")), f"{path}.updates.edges")
+        deletes = batch.get("deletes")
+        for index, target in enumerate(_listed(deletes.get("edges")) if isinstance(deletes, dict) else []):
+            # Only a removal by identity names anything by key; one by id is an operation on the
+            # spine and no type's link applies to it (rule 22).
+            if isinstance(target, dict) and "entity_id" not in target:
+                self.key(target.get("from"), f"{path}.deletes.edges[{index}].from")
+                self.key(target.get("to"), f"{path}.deletes.edges[{index}].to")
+        cases = batch.get("edge_cases")
+        for index, claim in enumerate(_listed(cases.get("authority")) if isinstance(cases, dict) else []):
+            if isinstance(claim, dict):
+                self.key(claim.get("anchor"), f"{path}.edge_cases.authority[{index}].anchor")
+
+    def nodes(self, nodes: list[Any], path: str) -> None:
+        for index, node in enumerate(nodes):
             if not isinstance(node, dict):
                 continue
-            where = f"{path}.nodes[{index}]"
+            where = f"{path}[{index}]"
             entity = node.get("entity")
             slug = entity.get("entity_type") if isinstance(entity, dict) else None
             entity_id = entity.get("entity_id") if isinstance(entity, dict) else None
             if isinstance(slug, str):
                 node["node"] = self.record(slug, node.get("node"), f"{where}.node", _text(entity_id))
             self.envelope(node, "entity", f"{where}.entity")
-        for index, edge in enumerate(_listed(batch.get("edges"))):
+
+    def edges(self, edges: list[Any], path: str) -> None:
+        for index, edge in enumerate(edges):
             if not isinstance(edge, dict):
                 continue
-            where = f"{path}.edges[{index}]"
+            where = f"{path}[{index}]"
             payload = edge.get("edge")
             entity = edge.get("entity")
             entity_id = entity.get("entity_id") if isinstance(entity, dict) else None
@@ -379,17 +403,6 @@ class _Upgrader:
                 self.key(payload.get("from_key"), f"{where}.edge.from_key")
                 self.key(payload.get("to_key"), f"{where}.edge.to_key")
             self.envelope(edge, "entity", f"{where}.entity")
-        deletes = batch.get("deletes")
-        for index, target in enumerate(_listed(deletes.get("edges")) if isinstance(deletes, dict) else []):
-            # Only a removal by identity names anything by key; one by id is an operation on the
-            # spine and no type's link applies to it (rule 22).
-            if isinstance(target, dict) and "entity_id" not in target:
-                self.key(target.get("from"), f"{path}.deletes.edges[{index}].from")
-                self.key(target.get("to"), f"{path}.deletes.edges[{index}].to")
-        cases = batch.get("edge_cases")
-        for index, claim in enumerate(_listed(cases.get("authority")) if isinstance(cases, dict) else []):
-            if isinstance(claim, dict):
-                self.key(claim.get("anchor"), f"{path}.edge_cases.authority[{index}].anchor")
 
 
 def _listed(value: Any) -> list[Any]:

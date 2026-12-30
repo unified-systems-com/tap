@@ -17,7 +17,7 @@ import jsonschema
 from django.conf import settings
 from django.contrib.postgres.indexes import GinIndex, HashIndex, OpClass
 from django.core.exceptions import ImproperlyConfigured, ValidationError
-from django.db import models, transaction
+from django.db import IntegrityError, models, transaction
 from django.db.models.functions import Left
 from django.utils import timezone
 
@@ -2290,6 +2290,8 @@ class Dimension(BaseModel):
     """
 
     ENTITY_TYPE: ClassVar[str] = "dimension"
+    # 2: one live node per name, kept by a database constraint (req-grid-dimension-reference-10).
+    MODEL_VERSION: ClassVar[int] = 2
     # Keyless (req-grid-entity-natural-key):
     # authored, not observed: a dimension is vocabulary TAP declares, and its identity arrives in the GRIFT document that declares it.
     NATURAL_KEY: ClassVar[Keyless] = KEYLESS
@@ -2341,8 +2343,38 @@ class Dimension(BaseModel):
         ),
     )
 
+    LIVE_NAME_CONSTRAINT: ClassVar[str] = "tap_dimension_live_name_unique"
+
     class Meta(BaseModel.Meta):
         db_table = "tap_dimension"
+        constraints = [
+            # One live Dimension node per name (req-grid-dimension-reference-10; owner ruling
+            # 2026-12-29). `validate` below refuses a taken name first and names the node that holds
+            # it, but it reads and then writes, so two writers at once can both pass it. The database
+            # decides. A retired node's name is free: `spine_deleted_at` is the database-kept copy of
+            # the entity row's `deleted_at` (req-grid-entity-spine-copies).
+            models.UniqueConstraint(
+                fields=["name"],
+                condition=models.Q(spine_deleted_at__isnull=True),
+                name="tap_dimension_live_name_unique",
+            )
+        ]
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        """Save, turning the database's refusal of a taken live name into the named refusal
+        (req-grid-dimension-reference-10). The savepoint keeps the caller's transaction usable."""
+        from tap_grid.live_dimensions import DuplicateDimensionName
+
+        try:
+            with transaction.atomic():
+                super().save(*args, **kwargs)
+        except IntegrityError as exc:
+            if getattr(getattr(exc.__cause__, "diag", None), "constraint_name", None) != self.LIVE_NAME_CONSTRAINT:
+                raise
+            raise DuplicateDimensionName(
+                f"DuplicateDimensionName: {self.name!r} is already carried by a live Dimension node; "
+                "a name means one dimension (a renamed node keeps its id)"
+            ) from exc
 
     def validate(self) -> None:
         """Refuse malformed knobs and a name another live Dimension node carries (req-grid-dimension-

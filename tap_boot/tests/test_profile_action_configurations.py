@@ -78,7 +78,7 @@ def _raw(**component: str) -> dict[str, Any]:
 def _load(tmp_path: Path, *entries: dict[str, Any]) -> dict[str, Any]:
     """The profile document as the loader reads it: validated against the shipped boot schema."""
     path = tmp_path / "actiontest.boot.json"
-    path.write_text(json.dumps({"version": 1, "identity": _DEV_IDENTITY, "description": "test", "configurations": list(entries)}))
+    path.write_text(json.dumps({"version": 1, "identity": _DEV_IDENTITY, "install": {"offline": False}, "description": "test", "configurations": list(entries)}))
     return cast("dict[str, Any]", load_json_file(path, schema=_SCHEMA_PATH))
 
 
@@ -112,13 +112,13 @@ class TestProfileParsing:
             _load(tmp_path, _raw(**component))
 
     def test_the_parser_refuses_two_component_keys_rather_than_pick_one(self):
-        data = {"version": 1, "identity": _DEV_IDENTITY, "configurations": [_raw(action=CONF, collector="a:b")]}
+        data = {"version": 1, "identity": _DEV_IDENTITY, "install": {"offline": False}, "configurations": [_raw(action=CONF, collector="a:b")]}
         with pytest.raises(BootProfileError, match="collector, action of collector, emitter, action"):
             _parse("actiontest", data)
 
     def test_the_parser_refuses_an_entry_naming_no_component(self):
         with pytest.raises(BootProfileError, match="names its component with none"):
-            _parse("actiontest", {"version": 1, "identity": _DEV_IDENTITY, "configurations": [_raw()]})
+            _parse("actiontest", {"version": 1, "identity": _DEV_IDENTITY, "install": {"offline": False}, "configurations": [_raw()]})
 
 
 @pytest.mark.spec("req-tap-cares-runconfig-action-1")

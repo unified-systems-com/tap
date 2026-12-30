@@ -270,11 +270,87 @@
         "purges": {
           "$ref": "#/$defs/GriftPurgesSection"
         },
+        "updates": {
+          "$ref": "#/$defs/GriftUpdatesSection"
+        },
         "contents": {
           "$ref": "#/$defs/GriftContents"
         },
         "edge_cases": {
           "$ref": "#/$defs/GriftEdgeCases"
+        }
+      }
+    },
+    "GriftUpdatesSection": {
+      "description": "Records that write the fields they carry to a row that may already exist, without the type's required fields. Every knob is required; the schema applies no default. on_other_source admits only overwrite until yield lands. See req-grift-write-sections and req-grift-partial-update.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["on_missing", "on_other_source", "nodes", "edges"],
+      "properties": {
+        "on_missing": {
+          "enum": ["error", "warn", "ignore", "create"]
+        },
+        "on_other_source": {
+          "enum": ["overwrite"]
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GriftUpdateNodeObject"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GriftUpdateEdgeObject"
+          }
+        }
+      }
+    },
+    "GriftUpdateNodeObject": {
+      "description": "A node in updates: a node object with no retirement block, and an optional remove list. See req-grift-partial-update rule 9.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entity", "node"],
+      "properties": {
+        "entity": {
+          "$ref": "#/$defs/GriftEntityEnvelope"
+        },
+        "node": {
+          "type": "object"
+        },
+        "remove": {
+          "$ref": "#/$defs/GriftRemovalPaths"
+        }
+      }
+    },
+    "GriftUpdateEdgeObject": {
+      "description": "An edge in updates: an edge object with no retirement block, and an optional remove list. See req-grift-partial-update rule 9.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entity", "edge"],
+      "properties": {
+        "entity": {
+          "$ref": "#/$defs/GriftEntityEnvelope"
+        },
+        "edge": {
+          "$ref": "#/$defs/GriftEdgePayload"
+        },
+        "remove": {
+          "$ref": "#/$defs/GriftRemovalPaths"
+        }
+      }
+    },
+    "GriftRemovalPaths": {
+      "description": "What an updates record releases: each path an array of one to three strings, naming a field, a key of a field tracked per key, or [\"entity\", \"dimensions\", <dimension>]. See req-grift-partial-update rule 9.",
+      "type": "array",
+      "items": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 3,
+        "items": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },

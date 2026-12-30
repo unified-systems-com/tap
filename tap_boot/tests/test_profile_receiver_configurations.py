@@ -86,7 +86,7 @@ def _profile(settings: dict[str, Any], *, component: str = LABEL) -> BootProfile
 def _load(tmp_path: Path, entry: dict[str, Any]) -> dict[str, Any]:
     path = tmp_path / "receivertest.boot.json"
     path.write_text(
-        json.dumps({"version": 1, "identity": _DEV_IDENTITY, "description": "t", "configurations": [entry]})
+        json.dumps({"version": 1, "identity": _DEV_IDENTITY, "install": {"offline": False}, "description": "t", "configurations": [entry]})
     )
     return load_json_file(path, schema=_SCHEMA_PATH)  # type: ignore[no-any-return]
 

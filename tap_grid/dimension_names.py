@@ -35,8 +35,10 @@ class UnknownDimension(LookupError):
 
 
 class AmbiguousDimension(LookupError):
-    """A dimension name carried by more than one live Dimension node (Dimension.name is not unique in
-    the database; writes refuse a second one, ``DuplicateDimensionName``)."""
+    """A dimension name carried by more than one live Dimension node (the database keeps one live
+    node per name, ``req-grid-dimension-reference-10``, and writes refuse a second one,
+    ``DuplicateDimensionName``; this is what a reader gets where the vocabulary still holds two, such
+    as two declarations of one name in a GRIFT document that has not landed)."""
 
     def __init__(self, name: str, ids: list[uuid.UUID]) -> None:
         listed = ", ".join(str(i) for i in ids)
