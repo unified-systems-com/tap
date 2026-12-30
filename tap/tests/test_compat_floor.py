@@ -26,6 +26,16 @@ def test_the_floor_is_the_reset_release() -> None:
     assert COMPAT_FLOOR == "0.6.0"
 
 
+@pytest.mark.spec("req-boot-release-tagged-last-6")
+def test_a_release_candidate_does_not_move_the_floor_and_is_a_floor_as_written() -> None:
+    """The compatibility floor is a release (tap#2202): a candidate of a breaking release is cut with
+    the floor where it was, and a plugin's floor on a candidate keeps the tag's spelling."""
+    assert COMPAT_FLOOR == "0.6.0"
+    assert lower_bound(">=0.10.0-rc.1") == "0.10.0-rc.1"
+    assert lower_bound(">=0.10.0-rc.1,<0.11") == "0.10.0-rc.1"
+    assert requires_tap_problem(">=0.10.0-rc.1") is None
+
+
 @FLOOR
 @pytest.mark.parametrize("requires_tap", [f">={COMPAT_FLOOR}", ">=0.6.2,<0.7", "~=0.6", "==0.7.0"])
 def test_a_floor_at_or_above_is_accepted(requires_tap: str) -> None:

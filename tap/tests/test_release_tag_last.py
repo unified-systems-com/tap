@@ -144,6 +144,68 @@ def test_the_version_is_the_manifest_the_commit_moved() -> None:
     assert candidate.released_version('{".": "1.0.0"}', '{".": "0.9.12"}') == "1.0.0"
 
 
+@pytest.mark.spec("req-boot-release-tagged-last-6")
+def test_a_release_candidate_is_a_version_and_sorts_below_its_release() -> None:
+    """X.Y.Z-rc.N (tap#2202): later than every release before X.Y.Z and every earlier candidate of
+    it, earlier than X.Y.Z itself. Numeric, not text, order for N too."""
+    assert candidate.released_version('{".": "0.10.0-rc.1"}', '{".": "0.9.3"}') == "0.10.0-rc.1"
+    assert candidate.released_version('{".": "0.10.0-rc.2"}', '{".": "0.10.0-rc.1"}') == "0.10.0-rc.2"
+    assert candidate.released_version('{".": "0.10.0-rc.10"}', '{".": "0.10.0-rc.9"}') == "0.10.0-rc.10"
+    assert candidate.released_version('{".": "0.10.0"}', '{".": "0.10.0-rc.2"}') == "0.10.0"
+    assert candidate.released_version('{".": "0.10.1"}', '{".": "0.10.0"}') == "0.10.1"
+    assert candidate.version_kind("0.10.0") == "release"
+    assert candidate.version_kind("0.10.0-rc.1") == "candidate"
+
+
+@pytest.mark.spec("req-boot-release-tagged-last-6")
+@pytest.mark.parametrize(
+    ("head", "parent", "says"),
+    [
+        # A release is never followed by a candidate of that same release, nor a candidate by an earlier one.
+        ('{".": "0.10.0-rc.3"}', '{".": "0.10.0"}', "moved back from 0.10.0 to 0.10.0-rc.3"),
+        ('{".": "0.10.0-rc.1"}', '{".": "0.10.0-rc.2"}', "moved back from 0.10.0-rc.2 to 0.10.0-rc.1"),
+        ('{".": "0.10.0-rc.1"}', '{".": "0.10.1"}', "moved back from 0.10.1 to 0.10.0-rc.1"),
+        ('{".": "0.10.0-rc.1"}', '{".": "0.10.0-rc.1"}', "releases nothing"),
+    ],
+)
+def test_a_candidate_only_moves_forward(head: str, parent: str, says: str) -> None:
+    with pytest.raises(candidate.NotARelease, match=says):
+        candidate.released_version(head, parent)
+
+
+@pytest.mark.spec("req-boot-release-tagged-last-6")
+@pytest.mark.parametrize(
+    "version",
+    [
+        "0.10.0-rc1",  # no dot
+        "0.10.0-rc.0",  # candidates count from 1
+        "0.10.0-rc.01",  # one spelling per candidate
+        "0.10.0rc1",  # the PEP 440 spelling is not the manifest's or the tag's
+        "0.10.0-beta.1",
+        "0.10.0-rc.1+build",
+        "0.10.0-rc.1-rc.2",
+        "0.10-rc.1",
+        "v0.10.0-rc.1",
+        "0.10.0-rc.1\n0.10.0",
+        "",
+    ],
+)
+def test_no_other_pre_release_form_is_a_version(version: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(candidate.NotARelease):
+        candidate.version_kind(version)
+    with pytest.raises(candidate.NotARelease, match="not X.Y.Z or X.Y.Z-rc.N"):
+        candidate.manifest_version(json.dumps({".": version}), "commit's")
+    assert candidate.main(["kind", "--version", version]) == 1
+    assert "not an X.Y.Z or X.Y.Z-rc.N version" in capsys.readouterr().err
+
+
+@pytest.mark.spec("req-boot-release-tagged-last-6")
+def test_the_kind_command_prints_one_word(capsys: pytest.CaptureFixture[str]) -> None:
+    assert candidate.main(["kind", "--version", "0.10.0"]) == 0
+    assert candidate.main(["kind", "--version", "0.10.0-rc.2"]) == 0
+    assert capsys.readouterr().out == "release\ncandidate\n"
+
+
 @pytest.mark.spec("req-boot-release-tagged-last-1")
 @pytest.mark.parametrize(
     ("head", "parent", "says"),
@@ -191,6 +253,19 @@ def test_the_notes_are_the_versions_changelog_section() -> None:
         candidate.release_notes("## [1.0.0](x) (d)\n\n## [0.9.0](x)\n* y\n", "1.0.0")
 
 
+@pytest.mark.spec("req-boot-release-tagged-last-6")
+def test_a_candidates_notes_are_its_own_section_not_its_releases() -> None:
+    changelog = (
+        "# Changelog\n\n## [0.10.0](x) (d)\n\n* final\n\n## [0.10.0-rc.2](x) (d)\n\n* second\n\n"
+        "## [0.10.0-rc.1](x) (d)\n\n* first\n"
+    )
+    assert candidate.release_notes(changelog, "0.10.0-rc.1") == "## [0.10.0-rc.1](x) (d)\n\n* first\n"
+    assert candidate.release_notes(changelog, "0.10.0-rc.2") == "## [0.10.0-rc.2](x) (d)\n\n* second\n"
+    assert candidate.release_notes(changelog, "0.10.0") == "## [0.10.0](x) (d)\n\n* final\n"
+    with pytest.raises(candidate.NotARelease, match="no section for 0.10.0-rc.3"):
+        candidate.release_notes(changelog, "0.10.0-rc.3")
+
+
 @pytest.mark.spec("req-boot-release-tagged-last-1")
 @pytest.mark.parametrize("commit", ["HEAD", "../../etc/passwd", "a" * 39, "A" * 40, "a" * 40 + ":x"])
 def test_the_only_input_is_a_full_commit_id(commit: str, capsys: pytest.CaptureFixture[str]) -> None:
@@ -221,8 +296,8 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def _release_merge(tmp_path: Path, bump: bool = True) -> tuple[Path, str]:
-    """main at 0.6.8, then the release-please merge to 0.6.9 (or a merge that moves nothing)."""
+def _release_merge(tmp_path: Path, bump: bool = True, version: str = "0.6.9") -> tuple[Path, str]:
+    """main at 0.6.8, then the release-please merge to `version` (or a merge that moves nothing)."""
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
     shutil.copy(REPO_ROOT / "scripts" / "release_candidate.py", repo / "scripts" / "release_candidate.py")
@@ -232,12 +307,13 @@ def _release_merge(tmp_path: Path, bump: bool = True) -> tuple[Path, str]:
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "base")
     _git(repo, "checkout", "-q", "-b", "release-please--branches--main--components--tap")
+    changelog = _CHANGELOG.replace("[0.6.9]", f"[{version}]")
     if bump:
-        (repo / ".release-please-manifest.json").write_text('{\n  ".": "0.6.9"\n}\n')
-        (repo / "CHANGELOG.md").write_text(_CHANGELOG)
+        (repo / ".release-please-manifest.json").write_text(f'{{\n  ".": "{version}"\n}}\n')
+        (repo / "CHANGELOG.md").write_text(changelog)
     else:
-        (repo / "CHANGELOG.md").write_text(_CHANGELOG)
-    _git(repo, "commit", "-q", "-am", "chore(main): release 0.6.9")
+        (repo / "CHANGELOG.md").write_text(changelog)
+    _git(repo, "commit", "-q", "-am", f"chore(main): release {version}")
     _git(repo, "checkout", "-q", "main")
     _git(
         repo, "merge", "-q", "--no-ff", "-m", "Merge pull request #7", "release-please--branches--main--components--tap"
@@ -246,9 +322,15 @@ def _release_merge(tmp_path: Path, bump: bool = True) -> tuple[Path, str]:
 
 
 def _resolve(
-    tmp_path: Path, *, bump: bool = True, pr: str = "7", labels: str = "autorelease: pending", tag_at: str = ""
+    tmp_path: Path,
+    *,
+    bump: bool = True,
+    pr: str = "7",
+    labels: str = "autorelease: pending",
+    tag_at: str = "",
+    version: str = "0.6.9",
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, str], str]:
-    repo, commit = _release_merge(tmp_path, bump)
+    repo, commit = _release_merge(tmp_path, bump, version)
     bin_dir = tmp_path / "bin"
     # gh evaluates its own --jq; the stub answers as the filter would, and records the call.
     _stub(
@@ -260,7 +342,7 @@ def _resolve(
     )
     real = shutil.which("git")
     assert real
-    refs = f"{tag_at}\\trefs/tags/v0.6.9\\n" if tag_at else ""
+    refs = f"{tag_at}\\trefs/tags/v{version}\\n" if tag_at else ""
     _stub(bin_dir, "git", f'#!/bin/sh\ncase "$1" in ls-remote) printf \'{refs}\' ;; *) exec {real} "$@" ;; esac\n')
     (tmp_path / "runner").mkdir()
     out = tmp_path / "out"
@@ -308,10 +390,35 @@ def test_a_release_merge_resolves_to_its_version_pr_and_notes(tmp_path: Path) ->
     assert done.returncode == 0, done.stdout + done.stderr
     values = _outputs(got["text"])
     assert values["commit"] == commit and values["version"] == "0.6.9" and values["tag"] == "v0.6.9"
+    assert values["kind"] == "release"
     assert values["pr"] == "7"
     assert values["notes"].startswith("## [0.6.9](") and "a fix" in values["notes"] and "older" not in values["notes"]
     assert f"repos/{REPO}/commits/{commit}/pulls" in got["calls"]
     assert f"repos/{REPO}/issues/7/labels" in got["calls"]
+
+
+@pytest.mark.spec("req-boot-release-tagged-last-6")
+def test_a_candidate_merge_resolves_as_a_candidate_with_its_own_tag_and_notes(tmp_path: Path) -> None:
+    done, got, commit = _resolve(tmp_path, version="0.7.0-rc.1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    values = _outputs(got["text"])
+    assert values["commit"] == commit and values["version"] == "0.7.0-rc.1" and values["tag"] == "v0.7.0-rc.1"
+    assert values["kind"] == "candidate"
+    assert values["notes"].startswith("## [0.7.0-rc.1](") and "a fix" in values["notes"]
+
+
+@pytest.mark.spec("req-boot-release-tagged-last-6")
+def test_a_candidate_is_gated_by_every_job_a_release_is() -> None:
+    """One workflow, one set of jobs: nothing but the publish step reads the kind, so a candidate
+    cannot reach its tag by a shorter road than a release."""
+    text = RELEASE.read_text()
+    jobs = _load(RELEASE)["jobs"]
+    assert jobs["release-commit"]["outputs"]["kind"] == "${{ steps.resolve.outputs.kind }}"
+    readers = [name for name, job in jobs.items() if "release-commit.outputs.kind" in yaml.safe_dump(job)]
+    assert readers == ["publish-release"], readers
+    assert text.count("needs.release-commit.outputs.kind") == 1
+    for job in jobs.values():
+        assert "kind" not in str(job.get("if", "")), "no job is skipped or chosen by the kind"
 
 
 def test_the_pr_filter_names_the_merge_and_a_release_please_branch_of_this_repository() -> None:
@@ -393,6 +500,7 @@ def _publish(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess[st
         "REPO": REPO,
         "COMMIT": _COMMIT,
         "TAG": "v0.6.9",
+        "KIND": "release",
         "PR": "7",
         "NOTES": "## [0.6.9](x) (d)\n\n* a fix",
         "RUNNER_TEMP": str(tmp_path / "runner"),
@@ -427,6 +535,48 @@ def test_a_gated_commit_is_tagged_released_as_latest_and_its_pr_marked_tagged(tm
     add = next(i for i, line in enumerate(order) if "labels[]=autorelease: tagged" in line)
     remove = next(i for i, line in enumerate(order) if "-X DELETE" in line and "autorelease:%20pending" in line)
     assert order.index(ref) < order.index(create) < add < remove, "tag, release, then tagged, then no longer pending"
+
+
+@pytest.mark.spec("req-boot-release-tagged-last-6")
+def test_a_gated_candidate_is_tagged_and_published_as_a_prerelease_that_is_not_latest(tmp_path: Path) -> None:
+    """Everything that asks which release is supported reads GitHub's latest, so a candidate must
+    never become it (tap#2202)."""
+    done, calls = _publish(
+        tmp_path,
+        TAG="v0.7.0-rc.1",
+        KIND="candidate",
+        STUB_TAG="v0.7.0-rc.1",
+        NOTES="## [0.7.0-rc.1](x) (d)\n\n* a fix",
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    create = next(line for line in calls.splitlines() if "-X POST repos/" in line and "/releases -f" in line)
+    for field in ("tag_name=v0.7.0-rc.1", "name=v0.7.0-rc.1", "draft=false", "prerelease=true"):
+        assert field in create, field
+    assert create.rstrip().endswith("make_latest=false"), create
+    assert "make_latest=true" not in calls and "prerelease=false" not in calls
+    ref = next(line for line in calls.splitlines() if "/git/refs" in line)
+    assert "ref=refs/tags/v0.7.0-rc.1" in ref and f"sha={_COMMIT}" in ref
+    order = calls.splitlines()
+    add = next(i for i, line in enumerate(order) if "labels[]=autorelease: tagged" in line)
+    assert order.index(ref) < order.index(create) < add, "tag, prerelease, then the release PR marked tagged"
+
+
+@pytest.mark.spec("req-boot-release-tagged-last-6")
+@pytest.mark.parametrize(
+    ("tag", "kind", "says"),
+    [
+        ("v0.7.0-rc.1", "release", "not a vX.Y.Z tag for a release"),  # a candidate must not publish as latest
+        ("v0.7.0", "candidate", "not a vX.Y.Z-rc.N tag for a candidate"),
+        ("v0.7.0-rc.0", "candidate", "not a vX.Y.Z-rc.N tag for a candidate"),
+        ("v0.7.0-beta.1", "candidate", "not a vX.Y.Z-rc.N tag for a candidate"),
+        ("v0.7.0", "", "neither release nor candidate"),
+        ("v0.7.0", "latest", "neither release nor candidate"),
+    ],
+)
+def test_a_kind_that_does_not_match_its_tag_publishes_nothing(tmp_path: Path, tag: str, kind: str, says: str) -> None:
+    done, calls = _publish(tmp_path, TAG=tag, KIND=kind, STUB_TAG=tag)
+    assert done.returncode == 1 and says in done.stdout, done.stdout + done.stderr
+    assert calls == "", "refused before the forge is asked anything"
 
 
 @pytest.mark.spec("req-boot-release-tagged-last-2")
