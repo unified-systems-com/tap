@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/f2c790263c5a (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/3aac70174db1 (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -18,6 +18,7 @@ import math
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -223,6 +224,10 @@ class GriftImportedBatch:
     # The nodes and edges the batch removed: the deleted, retired and purged counts above plus the
     # entities a force re-import swept. Zero for a batch that did not commit (Q79b).
     rows_removed: int = 0
+    # Records per write section and outcome: `created`, `written` (changed), `unchanged` and `skipped`
+    # (req-grift-write-sections rule 12). Empty for a batch that did not commit, and for one with no
+    # write section beside `nodes` and `edges`.
+    section_counts: dict[str, dict[str, int]] = dataclass_field(default_factory=dict)
 
     @property
     def rows_written(self) -> int:
@@ -319,12 +324,182 @@ _BATCH_REQUIRED = frozenset(["batch_entity", "batch_node", "nodes", "edges"])
 # req-grift-import-deletes; presence is detected at parse time and validated
 # in removal preflight. They are NOT in _BATCH_REQUIRED.
 _BATCH_ALLOWED = frozenset(
-    ["batch_entity", "batch_node", "nodes", "edges", "deletes", "purges", "contents", "edge_cases"]
+    ["batch_entity", "batch_node", "nodes", "edges", "deletes", "purges", "updates", "contents", "edge_cases"]
 )
 _NODE_REQUIRED = frozenset(["entity", "node"])
 _NODE_ALLOWED = frozenset(["entity", "node", "retirement"])
 _EDGE_REQUIRED = frozenset(["entity", "edge"])
 _EDGE_ALLOWED = frozenset(["entity", "edge", "retirement"])
+
+# Write sections (req-grift-write-sections). After the document validates, each record of a batch's
+# `updates` section joins its kind's list, after the batch's plain records: every section's nodes
+# then every section's edges, and within a kind `nodes`/`edges` before `updates` (rule 5). Every
+# check and lookup that walks a batch's records then sees it, so one entity named in two sections is
+# a duplicate (rule 4), refs and key endpoints work across sections and the identity locks cover them
+# (rule 6). The record carries its section and its document path under keys no document can hold,
+# since the schema refused any key it does not define.
+_SECTION_KEY = "_tap_section"
+_PATH_KEY = "_tap_path"
+_UPDATE_NODE_ALLOWED = frozenset(["entity", "node", "remove", _SECTION_KEY, _PATH_KEY])
+_UPDATE_EDGE_ALLOWED = frozenset(["entity", "edge", "remove", _SECTION_KEY, _PATH_KEY])
+
+
+def _merge_write_sections(batch_container: dict[str, Any], batch_path: str) -> None:
+    """Fold the batch's ``updates`` section into its ``nodes`` and ``edges``, each record tagged with its section."""
+    updates = batch_container.pop("updates", None)
+    if not isinstance(updates, dict):
+        return
+    knobs = {"section": "updates", "on_missing": updates["on_missing"], "on_other_source": updates["on_other_source"]}
+    for kind in ("nodes", "edges"):
+        for index, record in enumerate(updates[kind]):
+            record[_SECTION_KEY] = knobs
+            record[_PATH_KEY] = f"{batch_path}.updates.{kind}[{index}]"
+            batch_container[kind].append(record)
+
+
+_DIMENSION_PATH = ("entity", "dimensions")
+
+
+def _as_object(value: Any) -> dict[str, Any]:
+    """``value`` when it is a JSON object, else an empty one: preflight reports a malformed member itself."""
+    return value if isinstance(value, dict) else {}
+
+
+def _validate_remove_paths(
+    record: dict[str, Any],
+    *,
+    kind: Literal["node", "edge"],
+    path: str,
+    issues: list[GriftIssue],
+    batch_entity_id: str | None,
+    entity_id: str | None,
+) -> None:
+    """Refuse the ``remove`` paths a record's type alone rules out (req-grift-partial-update rule 9).
+
+    What needs the stored row (a dimension stored ``src: default``, the grid's own ``tap.time``, a
+    path whose dimension is not live) is judged when the write runs. Here: the shape of each path, a
+    path naming no field of the type, a two-segment path on a field not tracked per key, a required
+    field, a field or key a natural key or the edge type's identity declaration names, and a path the
+    record also carries.
+    """
+    from tap_grid.flip_keys import tracked_fields
+    from tap_grid.registry import get_model_class
+
+    paths = record.get("remove") or []
+    envelope = _as_object(record.get("entity"))
+    sent_dims = _as_object(envelope.get("dimensions"))
+    entity_type = envelope.get("entity_type") or ""
+
+    def refuse(index: int, why: str, code: str = "remove_path_refused") -> None:
+        issues.append(
+            _issue(
+                code,
+                f"remove[{index}] {paths[index]!r} at {path}: {why} (req-grift-partial-update rule 9)",
+                "validation",
+                f"{path}.remove[{index}]",
+                entity_id=entity_id,
+                batch_entity_id=batch_entity_id,
+                entity_type=entity_type,
+            )
+        )
+
+    if kind == "edge":
+        from tap_grid.edge_identity import get_edge_identity
+
+        edge = _as_object(record.get("edge"))
+        properties = _as_object(edge.get("properties"))
+        identity = get_edge_identity(str(edge.get("edge_type") or ""))
+        identity_keys = {p.split(".", 1)[0] for p in identity.paths} if identity is not None else set()
+        payload: dict[str, Any] = {"properties": properties}
+        fields: frozenset[str] = frozenset({"properties"})
+        tracked: frozenset[str] = fields
+        required: frozenset[str] = frozenset()
+        keyed: set[str] = set()
+    else:
+        payload = _as_object(record.get("node"))
+        try:
+            model_cls = get_model_class(entity_type)
+        except KeyError:
+            return  # the payload's own validation names the unknown type
+        schema = getattr(model_cls, "SERVICE_CRUD_SCHEMA", {}).get("replace", {})
+        fields = frozenset(schema.get("properties", {}))
+        tracked = tracked_fields(model_cls)
+        required = frozenset(schema.get("required", ()))
+        declared_key = getattr(model_cls, "NATURAL_KEY", None)
+        # A keyless type (`KEYLESS`) and an undeclared one name no field.
+        keyed = (
+            {str(name).split(".", 1)[0] for name in declared_key} if isinstance(declared_key, (tuple, list)) else set()
+        )
+        identity_keys = set()
+
+    seen: set[tuple[str, ...]] = set()
+    for index, raw in enumerate(paths):
+        segments = tuple(raw)
+        if segments in seen:
+            refuse(index, "named twice")
+            continue
+        seen.add(segments)
+        if len(segments) == 3:
+            if segments[:2] != _DIMENSION_PATH:
+                refuse(index, 'a three-segment path must be ["entity", "dimensions", <dimension>]')
+            elif segments[2] in sent_dims:
+                refuse(index, "the envelope's dimensions also carry this key")
+            continue
+        field = segments[0]
+        if field not in fields:
+            refuse(index, f"{field!r} is not a field of {entity_type or 'this edge'}")
+        elif field in required:
+            refuse(index, f"{field!r} is required and cannot be released")
+        elif field in keyed:
+            refuse(index, f"{field!r} is part of the natural key")
+        elif len(segments) == 1:
+            if field in payload:
+                refuse(index, f"the record also carries {field!r}")
+        elif field not in tracked:
+            refuse(index, f"{field!r} is not tracked per key, so it has no keys to release")
+        elif segments[1] in identity_keys:
+            refuse(index, f"{segments[1]!r} is named by the edge type's identity declaration")
+        elif isinstance(payload.get(field), dict) and segments[1] in payload[field]:
+            refuse(index, f"the record also carries {field}.{segments[1]}")
+
+
+def _removal_dimensions(remove: list[list[str]] | None) -> list[list[Any]]:
+    """Each dimension path of a ``remove`` list as ``[key, live, named]``: the live dimension's node id, or the key as written.
+
+    A key naming no live dimension is kept as written, a node id in its stored form, and judged against the
+    stored row under its lock: only the id of a dimension that row stores may be removed (owner ruling Q384a).
+    """
+    from tap_grid.dimension_names import AmbiguousDimension, UnknownDimension, declared
+
+    out: list[list[Any]] = []
+    for path in remove or []:
+        if len(path) != 3:
+            continue
+        try:
+            out.append([str(declared(path[2]).id), True, path[2]])
+        except UnknownDimension, AmbiguousDimension:
+            try:
+                out.append([str(uuid.UUID(path[2])), False, path[2]])
+            except ValueError:
+                out.append([path[2], False, path[2]])
+    return out
+
+
+def _removal_fields(remove: list[list[str]] | None) -> list[list[str]] | None:
+    """The field and key paths of a ``remove`` list, which the write applies; dimension paths are the spine's."""
+    fields = [list(path) for path in remove or [] if len(path) < 3]
+    return fields or None
+
+
+def _section_of(record: Any) -> dict[str, Any] | None:
+    """The write-section knobs a record was folded in with, or ``None`` for a plain ``nodes``/``edges`` record."""
+    return record.get(_SECTION_KEY) if isinstance(record, dict) else None
+
+
+def _record_path(record: Any, default: str) -> str:
+    """Where a record sits in the document: its write section's path, or ``default`` for a plain record."""
+    path = record.get(_PATH_KEY) if isinstance(record, dict) else None
+    return path if isinstance(path, str) else default
 
 
 # A document's `src: derived` dimension values survive only inside this scope (req-grid-dimension-
@@ -365,7 +540,15 @@ def _settled_dimensions(raw: Any) -> Any:
 #: Service refusals a GRIFT issue reports under their own code, not as `execution_failed`: each is a
 #: rule the spec names, so a caller can act on it.
 _PASSTHROUGH_WRITE_CODES = frozenset(
-    {"sourceless_write_refused", "tracked_field_whole_null_refused", "batch_identity_mismatch"}
+    {
+        "sourceless_write_refused",
+        "tracked_field_whole_null_refused",
+        "batch_identity_mismatch",
+        # An `updates` record the write itself refuses (req-grift-partial-update rules 3, 8 and 9).
+        "required_field_null_refused",
+        "remove_path_refused",
+        "edge_identity_change_refused",
+    }
 )
 
 _ENVELOPE_REQUIRED = frozenset(["entity_id", "entity_type", "dimensions"])
@@ -444,6 +627,15 @@ _ERROR_CODES = frozenset(
         "sourceless_write_refused",
         # A join or force re-import by an identity other than the batch's (req-grift-yield rule 1; Q376b).
         "batch_identity_mismatch",
+        # An `updates` record refused (req-grift-partial-update rules 3, 4, 8 and 9; req-grift-write-sections
+        # rule 9): a required field sent as null, a path `remove` may not name, an update that would
+        # change the edge type's identity, a missing target under `on_missing: error`, and a target
+        # addressed by the id of a tombstoned entity.
+        "required_field_null_refused",
+        "remove_path_refused",
+        "edge_identity_change_refused",
+        "update_target_missing",
+        "entity_tombstoned",
         "duplicate_entity_id",
         "duplicate_batch_id",
         "unknown_entity_type",
@@ -1113,8 +1305,15 @@ def _validate_node_payload(
     *,
     batch_entity_id: str | None = None,
     entity_id: str | None = None,
+    partial: bool = False,
 ) -> bool:
-    """Validate node payload against the model's replace schema. Returns True if valid."""
+    """Validate node payload against the model's replace schema. Returns True if valid.
+
+    ``partial`` is a record in ``updates`` (req-grift-partial-update): it is validated field by field
+    and the type's required list is not applied (rule 1), and a required field it sends as ``null``
+    is refused, naming the field, where keep-absent in ``nodes`` would reset it (rule 3). A record
+    that ``on_missing: create`` turns into a create is held to the required fields by the create.
+    """
     from tap_grid.registry import get_model_class
 
     if not isinstance(payload, dict):
@@ -1168,6 +1367,26 @@ def _validate_node_payload(
         return False
 
     replace_schema = model_cls.SERVICE_CRUD_SCHEMA.get("replace", {})
+    if partial:
+        required = sorted(
+            name for name in replace_schema.get("required", ()) if name in payload and payload[name] is None
+        )
+        for name in required:
+            issues.append(
+                _issue(
+                    "required_field_null_refused",
+                    f"{name} is required and cannot be sent as null in updates at {path} "
+                    "(req-grift-partial-update rule 3)",
+                    "validation",
+                    f"{path}.{name}",
+                    entity_id=entity_id,
+                    batch_entity_id=batch_entity_id,
+                    entity_type=entity_type,
+                )
+            )
+        if required:
+            return False
+        replace_schema = {key: value for key, value in replace_schema.items() if key != "required"}
     if replace_schema:
         # Mirror the service write path's null semantics BEFORE validating
         # (req-grid-service-write-observation-2): an explicit null on a known
@@ -1982,13 +2201,13 @@ def _run_preflight(
 ) -> _PreflightResult:
     """Full-file preflight pass. No mutations — returns a _PreflightResult.
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-iterative-dev@223f7d13fe50/d2bd4bb9aed5 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-iterative-dev@223f7d13fe50/c6f29c56edb8 (enforcement) —
         the skip-if-already-imported check here is what makes edited-in-place GRIFT
         content inert: a seen batch_entity_id is skipped (absent an explicit force),
         so plugins MUST version-bump or force-reimport, never rely on silent re-import.
 
 
-    TAP-IMPLEMENTS: req-grid-import-grift-preflight@93cd1de545bb/d2bd4bb9aed5 (derivation) — the
+    TAP-IMPLEMENTS: req-grid-import-grift-preflight@93cd1de545bb/c6f29c56edb8 (derivation) — the
         full-file, mutation-free preflight pass.
 
     When ``force_batches`` contains a batch's entity_id, the default
@@ -2255,9 +2474,13 @@ def _run_preflight(
         retired_nodes = 0
         retired_edges = 0
 
+        # The `updates` section's records join the batch's own, tagged (req-grift-write-sections rule 5).
+        _merge_write_sections(batch_container, batch_path)
+
         # Validate each node object.
         for node_idx, node_obj in enumerate(batch_container["nodes"]):
-            node_path = f"{batch_path}.nodes[{node_idx}]"
+            node_path = _record_path(node_obj, f"{batch_path}.nodes[{node_idx}]")
+            node_section = _section_of(node_obj)
 
             if not isinstance(node_obj, dict):
                 issues.append(
@@ -2272,7 +2495,7 @@ def _run_preflight(
                 continue
 
             for key in node_obj:
-                if key not in _NODE_ALLOWED:
+                if key not in (_UPDATE_NODE_ALLOWED if node_section else _NODE_ALLOWED):
                     issues.append(
                         _issue(
                             "schema_validation_failed",
@@ -2331,7 +2554,17 @@ def _run_preflight(
                 issues,
                 batch_entity_id=batch_entity_id,
                 entity_id=node_entity_id,
+                partial=node_section is not None,
             )
+            if node_section and node_obj.get("remove"):
+                _validate_remove_paths(
+                    node_obj,
+                    kind="node",
+                    path=node_path,
+                    issues=issues,
+                    batch_entity_id=batch_entity_id,
+                    entity_id=node_entity_id,
+                )
             if "retirement" in node_obj:
                 retired_nodes += 1
                 _validate_retirement_block(
@@ -2381,7 +2614,8 @@ def _run_preflight(
 
         # Validate each edge object.
         for edge_idx, edge_obj in enumerate(batch_container["edges"]):
-            edge_path = f"{batch_path}.edges[{edge_idx}]"
+            edge_path = _record_path(edge_obj, f"{batch_path}.edges[{edge_idx}]")
+            edge_section = _section_of(edge_obj)
 
             if not isinstance(edge_obj, dict):
                 issues.append(
@@ -2396,7 +2630,7 @@ def _run_preflight(
                 continue
 
             for key in edge_obj:
-                if key not in _EDGE_ALLOWED:
+                if key not in (_UPDATE_EDGE_ALLOWED if edge_section else _EDGE_ALLOWED):
                     issues.append(
                         _issue(
                             "schema_validation_failed",
@@ -2462,6 +2696,15 @@ def _run_preflight(
             _validate_edge_payload(
                 edge_obj["edge"], f"{edge_path}.edge", issues, batch_entity_id=batch_entity_id, entity_id=edge_entity_id
             )
+            if edge_section and edge_obj.get("remove"):
+                _validate_remove_paths(
+                    edge_obj,
+                    kind="edge",
+                    path=edge_path,
+                    issues=issues,
+                    batch_entity_id=batch_entity_id,
+                    entity_id=edge_entity_id,
+                )
             if "retirement" in edge_obj:
                 retired_edges += 1
                 _validate_retirement_block(
@@ -2635,7 +2878,7 @@ def _run_preflight(
         batch_entity_id = batch_container["batch_entity"]["entity_id"]
 
         for edge_idx, edge_obj in enumerate(batch_container.get("edges", [])):
-            edge_path = f"{batch_path}.edges[{edge_idx}]"
+            edge_path = _record_path(edge_obj, f"{batch_path}.edges[{edge_idx}]")
             edge = edge_obj.get("edge", {})
             edge_entity_id = edge_obj.get("entity", {}).get("entity_id")
 
@@ -2696,7 +2939,7 @@ def _run_preflight(
                 try:
                     grift_types[str(uuid.UUID(raw_eid))] = (
                         raw_type,
-                        f"{batch_path_s}.nodes[{node_idx_s}].entity.entity_type",
+                        f"{_record_path(node_obj_s, f'{batch_path_s}.nodes[{node_idx_s}]')}.entity.entity_type",
                         batch_eid_s,
                     )
                 except ValueError, AttributeError:
@@ -2707,7 +2950,7 @@ def _run_preflight(
                 try:
                     grift_types[str(uuid.UUID(raw_eid))] = (
                         "edge",
-                        f"{batch_path_s}.edges[{edge_idx_s}].entity.entity_type",
+                        f"{_record_path(edge_obj_s, f'{batch_path_s}.edges[{edge_idx_s}]')}.entity.entity_type",
                         batch_eid_s,
                     )
                 except ValueError, AttributeError:
@@ -3140,7 +3383,7 @@ def _execute_grift_batch(
     transaction each ref node is resolved through ``resolve_identity`` and a found row's
     id replaces the provisional one everywhere the batch names it (gate slice 2).
 
-    TAP-IMPLEMENTS: req-grid-import-grift-batch@320946903a46/e7ead70e2ffb (derivation) — each
+    TAP-IMPLEMENTS: req-grid-import-grift-batch@320946903a46/765eb0b0ff29 (derivation) — each
         batch executes as its own import unit here.
     """
     from tap_grid.models import Batch
@@ -3172,7 +3415,13 @@ def _execute_grift_batch(
     upserted_entities: list[GriftUpsertedEntity] = []
     authority: list[dict[str, Any]] = []
     edges_proposed = 0
+    # Records per write section and outcome (req-grift-write-sections rule 12).
+    section_counts: dict[str, dict[str, int]] = {}
     committed = False
+
+    def _tally(section: str, outcome: str) -> None:
+        counts = section_counts.setdefault(section, {"created": 0, "written": 0, "unchanged": 0, "skipped": 0})
+        counts[outcome] += 1
 
     def _removed() -> int:
         """The nodes and edges this batch removed: deleted, retired, purged, or swept by a force re-import.
@@ -3373,6 +3622,63 @@ def _execute_grift_batch(
             retire_nodes: list[tuple[str, str, str, dict[str, Any]]] = []
             retire_edges: list[tuple[str, str, str, dict[str, Any]]] = []
 
+            def _update_target_stands(
+                section: dict[str, Any], path: str, entity_id: str, entity_type: str, exists: bool
+            ) -> bool:
+                """Whether an `updates` record writes: its target is live, or `on_missing: create` makes it.
+
+                A tombstoned target is refused (req-grift-write-sections rule 9), and so is a missing one
+                under `on_missing: error`; both fail the batch. Under `warn` and `ignore` the record is
+                skipped and reported, under `warn` as a warning (req-grift-partial-update rule 4;
+                req-grift-write-sections rule 12).
+                """
+                kind = "edge" if entity_type == "edge" else "node"
+                if exists and Entity.objects.filter(pk=uuid.UUID(entity_id), deleted_at__isnull=False).exists():
+                    issues.append(
+                        _issue(
+                            "entity_tombstoned",
+                            f"The {kind} {entity_id} an updates record addresses is tombstoned; nothing restores a "
+                            "retired entity (req-grift-write-sections rule 9).",
+                            "execution",
+                            path,
+                            entity_id=entity_id,
+                            batch_entity_id=batch_entity_id,
+                            entity_type=entity_type,
+                        )
+                    )
+                    raise _BatchFailed()
+                on_missing = section["on_missing"]
+                if exists or on_missing == "create":
+                    return True
+                if on_missing == "error":
+                    issues.append(
+                        _issue(
+                            "update_target_missing",
+                            f"The {kind} {entity_id} an updates record addresses does not exist; on_missing=error.",
+                            "execution",
+                            path,
+                            entity_id=entity_id,
+                            batch_entity_id=batch_entity_id,
+                            entity_type=entity_type,
+                        )
+                    )
+                    raise _BatchFailed()
+                issues.append(
+                    _issue(
+                        "update_target_missing_warned" if on_missing == "warn" else "update_target_skipped",
+                        f"The {kind} {entity_id} an updates record addresses does not exist; "
+                        f"on_missing={on_missing}, skipped.",
+                        "execution",
+                        path,
+                        entity_id=entity_id,
+                        batch_entity_id=batch_entity_id,
+                        entity_type=entity_type,
+                        operation="skip",
+                    )
+                )
+                _tally("updates", "skipped")
+                return False
+
             def _tombstone_stands(path: str, entity_id: str, entity_type: str) -> bool:
                 """An existing tombstone is left as it is (req-grid-import-grift-retired-3)."""
                 nonlocal retirements_skipped
@@ -3415,7 +3721,7 @@ def _execute_grift_batch(
                 envelope_dims = _settled_dimensions(node_obj["entity"].get("dimensions"))
                 envelope_expected_version = node_obj["entity"].get("entity_expected_version")
                 payload = node_obj["node"]
-                node_path = f"{batch_path}.nodes[{node_idx}]"
+                node_path = _record_path(node_obj, f"{batch_path}.nodes[{node_idx}]")
 
                 if "retirement" in node_obj:
                     if _tombstone_stands(node_path, node_entity_id, entity_type):
@@ -3450,6 +3756,14 @@ def _execute_grift_batch(
                     )
                     raise _BatchFailed()
 
+                # An `updates` record writes only to a live target, or creates one under
+                # `on_missing: create` (req-grift-partial-update rule 4).
+                node_section = _section_of(node_obj)
+                if node_section is not None and not _update_target_stands(
+                    node_section, node_path, node_entity_id, entity_type, entity_exists
+                ):
+                    continue
+
                 if entity_exists:
                     spine_intent = {
                         "entity_id": node_entity_id,
@@ -3461,6 +3775,11 @@ def _execute_grift_batch(
                         # key's owner against the same writer (req-grid-flip-nested rule 12).
                         "batch_id": batch_entity_id,
                     }
+                    if node_section is not None:
+                        # The envelope's dimensions are written key by key and a key is removed only
+                        # by name (req-grift-partial-update rules 5 and 9).
+                        spine_intent["partial"] = True
+                        spine_intent["remove_dims"] = _removal_dimensions(node_obj.get("remove"))
                     ops.append(
                         WriteOperation(
                             verb="replace_node",
@@ -3468,6 +3787,8 @@ def _execute_grift_batch(
                             payload=payload,
                             entity_expected_version=envelope_expected_version,
                             absent="keep",
+                            partial=node_section is not None,
+                            remove=_removal_fields(node_obj.get("remove")) if node_section is not None else None,
                             # An envelope whose name or dimensions differ from the stored spine makes
                             # this replace a change even when no typed value moves: it carries the
                             # one version and the one history row for what the post-pass writes
@@ -3496,7 +3817,13 @@ def _execute_grift_batch(
                         )
                     )
                 op_meta.append(
-                    {"path": node_path, "entity_id": node_entity_id, "entity_type": entity_type, "kind": "node"}
+                    {
+                        "path": node_path,
+                        "entity_id": node_entity_id,
+                        "entity_type": entity_type,
+                        "kind": "node",
+                        "section": node_section["section"] if node_section is not None else None,
+                    }
                 )
 
             for edge_idx, edge_obj in enumerate(batch_container.get("edges", [])):
@@ -3504,7 +3831,7 @@ def _execute_grift_batch(
                 edge = edge_obj["edge"]
                 envelope_dims = _settled_dimensions(edge_obj["entity"].get("dimensions"))
                 envelope_expected_version = edge_obj["entity"].get("entity_expected_version")
-                edge_path = f"{batch_path}.edges[{edge_idx}]"
+                edge_path = _record_path(edge_obj, f"{batch_path}.edges[{edge_idx}]")
 
                 if edge_entity_id in dangling_edge_ids:
                     edges_skipped += 1
@@ -3541,6 +3868,7 @@ def _execute_grift_batch(
 
                 properties = edge.get("properties") or {}
                 edge_exists = str(uuid.UUID(edge_entity_id)) in existing
+                edge_section = _section_of(edge_obj)
 
                 # req-grift-concurrency-version-7 — same declared-on-missing
                 # rule as for node envelopes.
@@ -3564,6 +3892,12 @@ def _execute_grift_batch(
                     )
                     raise _BatchFailed()
 
+                # An `updates` edge writes only to a live target, or creates one under `on_missing: create`.
+                if edge_section is not None and not _update_target_stands(
+                    edge_section, edge_path, edge_entity_id, "edge", edge_exists
+                ):
+                    continue
+
                 if edge_exists:
                     # An existing edge's envelope dimensions are settled as a replaced node's are: the
                     # replace carries them, so the pipeline classifies a moved or newly asserted key as
@@ -3579,6 +3913,9 @@ def _execute_grift_batch(
                         "envelope_dims": envelope_dims,
                         "batch_id": batch_entity_id,
                     }
+                    if edge_section is not None:
+                        edge_spine_intent["partial"] = True
+                        edge_spine_intent["remove_dims"] = _removal_dimensions(edge_obj.get("remove"))
                     ops.append(
                         WriteOperation(
                             verb="replace_edge",
@@ -3586,6 +3923,8 @@ def _execute_grift_batch(
                             payload={"properties": properties},
                             entity_expected_version=envelope_expected_version,
                             absent="keep",
+                            partial=edge_section is not None,
+                            remove=_removal_fields(edge_obj.get("remove")) if edge_section is not None else None,
                             spine_intent=edge_spine_intent,
                         )
                     )
@@ -3610,7 +3949,15 @@ def _execute_grift_batch(
                             dimensions=envelope_dims,
                         )
                     )
-                op_meta.append({"path": edge_path, "entity_id": edge_entity_id, "entity_type": "edge", "kind": "edge"})
+                op_meta.append(
+                    {
+                        "path": edge_path,
+                        "entity_id": edge_entity_id,
+                        "entity_type": "edge",
+                        "kind": "edge",
+                        "section": edge_section["section"] if edge_section is not None else None,
+                    }
+                )
 
             # --- Retirement phase (req-grid-import-grift-retired). Each retired object
             # was written above; it is retired here, in the same write_batch call, edges
@@ -3733,6 +4080,8 @@ def _execute_grift_batch(
                         # says it changed the object, not when it re-observed it unchanged.
                         created = op_result.operation in ("create_node", "create_edge")
                         updated = not created and op_result.state == WRITE_CHANGED
+                        if meta.get("section"):
+                            _tally(meta["section"], "created" if created else "written" if updated else "unchanged")
                         if meta["kind"] == "node":
                             nodes_imported += 1
                             nodes_created += created
@@ -4060,6 +4409,8 @@ def _execute_grift_batch(
             "removal_target_missing_warned",
             "removal_target_tombstoned_warned",
             "retired_target_already_tombstoned",
+            "update_target_missing_warned",
+            "update_target_skipped",
         )
     )
 
@@ -4081,6 +4432,7 @@ def _execute_grift_batch(
         nodes_updated = 0
         edges_created = 0
         edges_updated = 0
+        section_counts = {}
 
     return (
         GriftImportedBatch(
@@ -4113,6 +4465,7 @@ def _execute_grift_batch(
             edges_created=edges_created,
             edges_updated=edges_updated,
             rows_removed=_removed() if committed else 0,
+            section_counts=section_counts,
         ),
         issues,
     )
@@ -4256,7 +4609,7 @@ def _resolve_ref_identities(
     searches each type once; the results are then applied in the batch's node order, so the first
     failure reported is the one the per-object order reported (req-grid-import-grift-setresolve).
 
-    TAP-IMPLEMENTS: req-grid-import-grift-identity@2f2ad067d7b6/8fd7f02ad0eb (enforcement) — a ref
+    TAP-IMPLEMENTS: req-grid-import-grift-identity@2f2ad067d7b6/75ed0305c660 (enforcement) — a ref
         node's search of the live grid runs only after grid.read is authorised (acceptance -5).
     """
     from tap.flaws import HANDLING_ABORT_OPERATION, AppFlaw
@@ -4312,7 +4665,7 @@ def _resolve_ref_identities(
         provisional = node_obj["entity"]["entity_id"]
         ref = ref_of[provisional]
         entity_type = node_obj["entity"]["entity_type"]
-        path = f"{batch_path}.nodes[{node_idx}].entity.ref"
+        path = f"{_record_path(node_obj, f'{batch_path}.nodes[{node_idx}]')}.entity.ref"
         try:
             if isinstance(answer, Exception):
                 raise answer
@@ -4452,7 +4805,7 @@ def _resolve_endpoint_keys(
     anything; the answers are then applied in the batch's edge order, so the first failure and its
     path are the per-object order's (req-grid-import-grift-setresolve rule 2).
 
-    TAP-IMPLEMENTS: req-grid-import-grift-edge-endpoints@95496010e8c8/849aaf545905 (derivation) —
+    TAP-IMPLEMENTS: req-grid-import-grift-edge-endpoints@95496010e8c8/f12948998b87 (derivation) —
         the resolution of a key endpoint: batch first, then the live grid, ambiguity refused,
         nothing minted, an unresolved endpoint left to the dangling-edge mode, under grid.read.
     """
@@ -4504,7 +4857,7 @@ def _resolve_endpoint_keys(
         edge_obj = edges[edge_idx]
         payload = edge_obj["edge"]
         edge_id = edge_obj["entity"]["entity_id"]
-        path = f"{batch_path}.edges[{edge_idx}].edge.{key_field}"
+        path = f"{_record_path(edge_obj, f'{batch_path}.edges[{edge_idx}]')}.edge.{key_field}"
         try:
             if isinstance(answer, list):
                 raise AmbiguousIdentity(entity_type, searched, list[object](answer))
@@ -4804,7 +5157,7 @@ def _resolve_edge_identities(
     switch flips (``ENFORCE_EDGE_IDENTITY_DECLARED``, Issue# 928 - tap). Looking an edge up is
     a read of the grid, so the import authorises ``grid.read`` first (``-13``).
 
-    TAP-IMPLEMENTS: req-grid-edge-identity@004c13324b86/de5dc2ec25e3 (enforcement) — the importer
+    TAP-IMPLEMENTS: req-grid-edge-identity@004c13324b86/15ae300415c9 (enforcement) — the importer
         step that applies edge identity to a batch: which edges are looked up, the in-batch and
         keyless duplicate rules, the read authorisation, and the warn-mode switch for
         undeclared types (acceptance -5, -6, -9, -13).
@@ -4911,7 +5264,7 @@ def _resolve_edge_identities(
         envelope_id = edge_obj["entity"]["entity_id"]
         payload = edge_obj["edge"]
         edge_type = payload["edge_type"]
-        path = f"{batch_path}.edges[{edge_idx}]"
+        path = _record_path(edge_obj, f"{batch_path}.edges[{edge_idx}]")
         if envelope_id in dangling_edge_ids:
             continue  # skipped in permissive mode; there is no relationship to identify
         identity = get_edge_identity(edge_type)
