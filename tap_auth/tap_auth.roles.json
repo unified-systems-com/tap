@@ -34,7 +34,7 @@
       ]
     },
     "tap_grid_writer": {
-      "description": "What a person needs to write to the grid without administering it (spec-tap-auth-agent-oauth-v0, req-tap-auth-oauth-writer-role): grid.read, grid.write and grid.import_grift, which together are what importing a GRIFT document asks of every actor. Holds no grid.delete, so a writer's document cannot carry deletes and retiring stays with administrators; no grid.read_history (a person who needs history also holds tap_viewer); no grid.purge, grid.reconcile or grid.admin; and no auth, config, plugins, cares, files or ai capability. To write through an agent a person holds tap_agent_reader as well, for ai.delegate. Human-only (owner ruling 2026-12-29, Q425).",
+      "description": "What a person needs to write to the grid without administering it (spec-tap-auth-agent-oauth-v0, req-tap-auth-oauth-writer-role): grid.read, grid.write and grid.import_grift, which together are what importing a GRIFT document asks of every actor. Holds no grid.delete, so a writer's document cannot carry deletes: the role does not grant retiring; no grid.read_history (a person who needs history also holds tap_viewer); no grid.purge, grid.reconcile or grid.admin; and no auth, config, plugins, cares, files or ai capability. To write through an agent a person holds tap_agent_reader as well, for ai.delegate. Human-only (owner ruling 2026-12-29, Q425).",
       "capabilities": [
         "grid.read",
         "grid.write",

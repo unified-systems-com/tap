@@ -109,6 +109,23 @@ def test_a_writers_deletes_section_is_refused_whole() -> None:
     assert Entity.objects.filter(pk=uuid.UUID(target), deleted_at__isnull=True).exists()
 
 
+@pytest.mark.spec("req-tap-auth-oauth-writer-role-3")
+def test_a_writers_direct_import_of_deletes_is_refused_in_its_batch() -> None:
+    """Outside the tool there is no whole-document check: the deleting batch is refused, earlier ones stay."""
+    writer = _person("no-deletes-direct", WRITER)
+    target = _node_entity_id()
+    first, second = _batch_entity_id(), _batch_entity_id()
+    with _bound(writer):
+        assert grift_import(_minimal_doc([_adds(node_id=target)])).success
+        result = grift_import(_minimal_doc([_adds(first), _deletes(target, second)]))
+    assert result.success is False
+    refused = [issue for issue in result.errors if issue.code == "permission_denied"]
+    assert [issue.capability for issue in refused] == ["grid.delete"]
+    assert Batch.objects.filter(entity_id=uuid.UUID(first)).exists()
+    assert not Batch.objects.filter(entity_id=uuid.UUID(second)).exists()
+    assert Entity.objects.filter(pk=uuid.UUID(target), deleted_at__isnull=True).exists()
+
+
 @pytest.mark.spec("req-tap-auth-oauth-writer-role-4")
 def test_a_writers_batch_names_the_writer() -> None:
     writer = _person("identity", WRITER)
