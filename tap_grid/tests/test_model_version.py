@@ -142,7 +142,7 @@ class TestTheDeclaredVersion:
         from tap_plugins.base import register_edge_types_from_list
 
         assert mv.declared_edge_version("UNSTATED_LINK") == 1
-        register_edge_types_from_list([{"slug": "VERSIONED_LINK_FOR_TEST", "version": 3}])
+        register_edge_types_from_list([{"slug": "VERSIONED_LINK_FOR_TEST", "version": 3, "at_most_one_live_per_source": False}])
         assert mv.declared_edge_version("VERSIONED_LINK_FOR_TEST") == 3
 
     def test_the_edge_definition_file_accepts_a_version_and_refuses_a_bad_one(self, tmp_path: Path) -> None:
@@ -150,10 +150,10 @@ class TestTheDeclaredVersion:
         from tap_plugins.manifest import _load_edge_schema
 
         good = tmp_path / "links.edge.json"
-        good.write_text('{"slug": "LINKS", "name": "Links", "description": "A link.", "version": 2}')
+        good.write_text('{"slug": "LINKS", "name": "Links", "description": "A link.", "at_most_one_live_per_source": false, "version": 2}')
         assert load_json_file(good, schema=_load_edge_schema())["version"] == 2
         bad = tmp_path / "bad.edge.json"
-        bad.write_text('{"slug": "LINKS", "name": "Links", "description": "A link.", "version": 0}')
+        bad.write_text('{"slug": "LINKS", "name": "Links", "description": "A link.", "at_most_one_live_per_source": false, "version": 0}')
         with pytest.raises(JsonFileError):
             load_json_file(bad, schema=_load_edge_schema())
 
