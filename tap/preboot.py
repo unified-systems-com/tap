@@ -210,7 +210,7 @@ def resolve_var(
 ) -> ResolvedVar:
     """Resolve a boot variable by the precedence ladder (`req-boot-variable-resolution-1`).
 
-    TAP-IMPLEMENTS: req-boot-variable-resolution@85bdf6c15687/bf9b7371a6d3 (derivation) — the one function every boot setting
+    TAP-IMPLEMENTS: req-boot-variable-resolution@ed4d941dc5e0/bf9b7371a6d3 (derivation) — the one function every boot setting
         is resolved by: a flag over the environment over the record, with the source of the winner.
 
     Precedence: flag > env > profile > default. The flag layer is the flags the running command put
@@ -1118,12 +1118,26 @@ _UNCACHED_FIX = (
 )
 
 
-def _offline_verdict(entry: dict[str, Any], secrets_root: Path | None) -> str | None:
+def _carried_requirement(entry: dict[str, Any]) -> list[str]:
+    """``entry``'s own part of its ``uv pip install`` command, to carry into a later entry's dry run.
+
+    Everything after the shared prefix: the source and its build-isolation flags. A wheelhouse's
+    ``--no-index`` is left out, because it would apply to the whole command; the dry run is offline,
+    so no index is read anyway.
+    """
+    return [a for a in _uv_install_args(entry)[len(_uv_pip_install()) :] if a != "--no-index"]
+
+
+def _offline_verdict(entry: dict[str, Any], secrets_root: Path | None, carried: list[dict[str, Any]]) -> str | None:
     """Why ``entry`` cannot be installed with no outside system, or None when it can (`req-boot-offline-preflight`).
 
     Satisfiable means installed already, or installable from the venv and the uv cache alone. That is
     checked by the install pre-boot would run, as an ``--offline --dry-run``: it resolves, and builds
     what it must to learn metadata, from the cache only, and installs nothing.
+
+    The installs run in record order, so an entry may depend on an earlier one that is not installed
+    yet. ``carried`` holds the earlier entries whose own dry run passed; each is resolved together with
+    this one, as the ordered install would find it. An entry whose dry run passes is added to it.
     """
     slug, source = entry["slug"], entry["source"]
     stype = source["type"]
@@ -1138,10 +1152,18 @@ def _offline_verdict(entry: dict[str, Any], secrets_root: Path | None) -> str | 
         return f"'{slug}': its {stype} directory {source['path']} is not present"
     if stype == "wheelhouse":
         # uv reads the wheelhouse in the dry run, so its bytes are checked first, as before the install.
-        _verify_wheelhouse_digest(entry)
+        # A mismatch is one of the verdict's problems, so the entries after it are still named.
+        try:
+            _verify_wheelhouse_digest(entry)
+        except PrebootError as exc:
+            return str(exc)
     cred = resolve_git_credential(secrets_root, source)
-    result = _run_install([*_offline(_uv_install_args(entry)), "--dry-run"], cred)
+    own = _offline(_uv_install_args(entry))
+    prefix = len(_offline(_uv_pip_install()))
+    earlier = [a for e in carried for a in _carried_requirement(e)]
+    result = _run_install([*own[:prefix], *earlier, *own[prefix:], "--dry-run"], cred)
     if result.returncode == 0:
+        carried.append(entry)
         return None
     detail = _offline_failure_detail(result.stderr)
     if stype == "git":
@@ -1163,7 +1185,7 @@ def _offline_verdict(entry: dict[str, Any], secrets_root: Path | None) -> str | 
 def _offline_preflight(entries: list[dict[str, Any]], secrets_root: Path | None) -> None:
     """With ``install.offline`` true: one verdict naming every entry that cannot install offline, before any install.
 
-    TAP-IMPLEMENTS: req-boot-offline-preflight@d4b18e517e35/c9ad65e488f1 (enforcement) —
+    TAP-IMPLEMENTS: req-boot-offline-preflight@2908631510e4/c22d09ac9960 (enforcement) —
         the one place an offline install is checked against the host before any install runs.
 
     Entries whose ``pyproject.toml`` declares hatch build hooks or target dependencies are named in
@@ -1182,7 +1204,8 @@ def _offline_preflight(entries: list[dict[str, Any]], secrets_root: Path | None)
             "may make its own outside call while it builds; pre-boot does not stop that in process",
             ", ".join(f"'{_one_log_line(h)}'" for h in hooks),
         )
-    problems = [v for v in (_offline_verdict(e, secrets_root) for e in entries) if v is not None]
+    carried: list[dict[str, Any]] = []
+    problems = [v for v in (_offline_verdict(e, secrets_root, carried) for e in entries) if v is not None]
     if problems:
         logger.error("[0f1c] pre-boot offline preflight: %d plugin entr(ies) cannot install offline", len(problems))
         raise PrebootError(

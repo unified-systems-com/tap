@@ -404,6 +404,48 @@ def test_a_wheelhouse_is_digest_checked_before_the_dry_run_reads_it(host: _Uv, t
     assert host.ran == []
 
 
+@pytest.mark.spec("req-boot-offline-preflight-1")
+def test_a_wheelhouse_mismatch_is_one_problem_and_the_rest_are_still_named(host: _Uv, tmp_path: Path) -> None:
+    """A wheel whose bytes are wrong is named in the verdict, beside the entries after it; uv never reads it."""
+    (tmp_path / "demo_tap-1.2.3-py3-none-any.whl").write_bytes(b"swapped")
+    wheel = {
+        "slug": "demo",
+        "enabled": True,
+        "source": {"type": "wheelhouse", "dir": str(tmp_path), "version": "1.2.3", "sha256": "00" * 32},
+    }
+    missing = _editable("gone", tmp_path / "gone")
+    with pytest.raises(preboot.PrebootError) as caught:
+        preboot._install_plugins([wheel, missing], "p", offline=True)
+    message = str(caught.value)
+    assert "2 plugin entries cannot be installed" in message
+    assert "'demo'" in message and "does not match the declared" in message
+    assert "'gone'" in message and "is not present" in message
+    assert host.ran == []
+
+
+@pytest.mark.spec("req-boot-offline-preflight-8")
+def test_an_entry_is_checked_with_the_earlier_entries_it_may_depend_on(host: _Uv) -> None:
+    """The installs run in record order, so a plugin needing a sibling earlier in the record is checked with it."""
+    base, dependent = _git("base", commit=COMMIT), _git("dependent", commit=COMMIT)
+    preboot._install_plugins([base, dependent], "p", offline=True)
+    base_spec, dependent_spec = (f"git+{URL.replace('widget', s)}@{COMMIT}" for s in ("base", "dependent"))
+    first, second = host.dry_runs
+    assert base_spec in first and dependent_spec not in first
+    assert second.index(base_spec) < second.index(dependent_spec) == len(second) - 2
+    assert second[3] == "--offline"
+
+
+@pytest.mark.spec("req-boot-offline-preflight-8")
+def test_an_earlier_entry_that_is_named_is_not_counted(host: _Uv) -> None:
+    """An earlier entry that cannot install offline is named, and is not carried into the later entry's check."""
+    host.dry = {"base": _Result(1, _UV_GIT_MISS)}
+    base, dependent = _git("base", commit=COMMIT), _git("dependent", commit=COMMIT)
+    with pytest.raises(preboot.PrebootError, match="'base' is not installed at commit"):
+        preboot._install_plugins([base, dependent], "p", offline=True)
+    assert not any("base" in arg for arg in host.dry_runs[1])
+    assert host.installs == []
+
+
 @pytest.mark.spec("req-boot-offline-preflight-6")
 @pytest.mark.spec("req-boot-offline-no-fetch-3")
 def test_with_the_flag_off_there_is_no_preflight_and_a_miss_goes_online(

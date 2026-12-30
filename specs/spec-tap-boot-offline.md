@@ -220,6 +220,11 @@ What counts as satisfiable, by source:
 | `wheelhouse` | As today: the wheel and its dependencies are in the wheelhouse directory |
 | Product image | Unchanged: the install manifest decides and nothing installs |
 
+The installs run in record order, so an entry's dependencies may also come from an earlier entry in
+the record that is satisfiable but not installed yet: a plugin that depends on a sibling plugin is
+satisfiable on a fresh venv when the sibling comes first. An earlier entry that is itself named does
+not count.
+
 An entry that cannot be satisfied is named with what it needs and the fixes that would satisfy it:
 
 - A `git` entry not installed and not cached, or pinned by tag alone, needs the forge. It is never
@@ -260,6 +265,7 @@ example an offline dry run of the install each entry would perform.
 | req-boot-offline-preflight-5 | Isolated Build Named | Implemented | An entry that would build in isolation and whose backend is not cached is stopped, never built with the network. When the preflight's dry run reaches the backend, the entry is named in the verdict with its isolation reason; when it does not (static metadata), the install fails, fatal and naming the entry and the missing backend, with no online retry. | Q426c, ruled 2026-12-29 |
 | req-boot-offline-preflight-6 | Flag Off Unchanged | Implemented | With the flag off, the preflight does not run and pre-boot behaves as today. | |
 | req-boot-offline-preflight-7 | Build Hooks Named | Implemented | With the flag on, every `editable` or `path` entry whose `pyproject.toml` declares hatch build hooks or target dependencies is named in the verdict as code that may make its own outside call. It is a warning, and it does not fail the preflight. A `git` entry is not named: its `pyproject.toml` is not on the host until it installs, and uv's cache is not read (Q426c). | The in-process limit is Q343c; the CI lane is the catch, for `git` entries too |
+| req-boot-offline-preflight-8 | Earlier Entries Count | Implemented | With the flag on, an entry that depends on an earlier entry not yet installed passes the preflight when that earlier entry passes its own; when the earlier entry is named, it is not counted for the later one. | The installs run in record order |
 
 #### Status Details
 
@@ -269,7 +275,8 @@ outside call, which is the test Q341a set.
 
 Built: each entry that is not already satisfied is checked with the install pre-boot would run, as
 `uv pip install --offline --dry-run`, which resolves and builds metadata from the venv and the uv
-cache only and installs nothing. A tag-only entry is named without a dry run, since it can never be
+cache only and installs nothing. Each dry run also carries the earlier entries whose own dry run
+passed, ahead of the entry, so it resolves the way the ordered install would. A tag-only entry is named without a dry run, since it can never be
 satisfied, and still raises its unpinned Flaw.
 
 Built, and its limit (owner ruling 2026-12-29, Q426c): the dry run catches a dependency or a git commit
