@@ -52,7 +52,10 @@ class SubmitsOneBatch(NotConfigurable, CollectorBase):
 @pytest.mark.django_db(transaction=True)
 class TestACollectorRunsBatchIsTheCollectors:
     @pytest.mark.spec("req-grift-yield-13")
-    def test_the_imported_batch_names_the_plugin_and_the_collector(self) -> None:
+    def test_the_imported_batch_names_the_plugin_and_the_collector(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from tap_grid.tests.join_spy import assert_joins_kept_identity, record_joins
+
+        joins = record_joins(monkeypatch)
         SUBMITTED.clear()
         DIRECT.clear()
         register_collector(key="identity", cls=SubmitsOneBatch, scope=SCOPE, name="Identity", description="fixture")
@@ -63,7 +66,15 @@ class TestACollectorRunsBatchIsTheCollectors:
         job.refresh_from_db()
         assert job.status == "complete", job.status
         imported = cast("Batch", Batch.all_objects.get(entity_id=SUBMITTED[0]))
-        assert imported.write_identity == {"kind": "collector", "plugin": SCOPE, "collector": "identity"}
+        # The identity names the configuration the run executed (req-grift-yield rule 1, owner
+        # ruling 2026-12-28): the one core pinned on the job.
+        assert job.run_configuration_id is not None
+        assert imported.write_identity == {
+            "kind": "collector",
+            "plugin": SCOPE,
+            "component": "identity",
+            "configuration": str(job.run_configuration_id),
+        }
         # Rule 1: a batch the collector's code opens by a service call of its own is the collector's
         # too, not the shared collector program actor's.
         direct = cast("Batch", Batch.all_objects.get(entity_id=DIRECT[0]))
@@ -74,3 +85,7 @@ class TestACollectorRunsBatchIsTheCollectors:
         actor = str(get_builtin_actor(COLLECTOR).pk)
         assert lifecycle.exists()
         assert all(cast("Batch", b).write_identity == {"kind": "user", "user": actor} for b in lifecycle)
+        # The run's record (its declared scopes, its row count) is written into the lifecycle batch as
+        # the actor that opened it, though the collector's own code triggered both from inside the run's
+        # write scope: a run's record is written under its lifecycle batch's identity.
+        assert_joins_kept_identity(joins, str(job.entity.last_changed_batch_id))

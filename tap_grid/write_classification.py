@@ -8,7 +8,9 @@ batch's record of the operation all read that one result; none re-derives it
 
 import copy
 import uuid
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from typing import Any
 
 from tap_grid.flip import _get_service_writeable_fields, is_flip_enabled
@@ -88,6 +90,8 @@ class Snapshot:
     name: str
     derived_key: Any
     flip_keys: frozenset[str]
+    #: The per-key entries of each tracked field as stored (req-grid-flip-nested rule 3).
+    key_entries: dict[str, dict[str, Any]] = dataclass_field(default_factory=dict)
 
 
 def snapshot(instance: Any, named: frozenset[str] = frozenset()) -> Snapshot:
@@ -97,14 +101,22 @@ def snapshot(instance: Any, named: frozenset[str] = frozenset()) -> Snapshot:
     fields outside ``compared_fields``; they are compared too, so a write is never dropped as
     unchanged because the field it moved was not on the published surface.
     """
+    from tap_grid.flip_keys import key_entries, tracked_fields
+
+    values = {
+        name: copy.deepcopy(_stored(instance, name))
+        for name in compared_fields(type(instance)) | stored_fields(type(instance)) | named
+    }
     return Snapshot(
-        values={
-            name: copy.deepcopy(_stored(instance, name))
-            for name in compared_fields(type(instance)) | stored_fields(type(instance)) | named
-        },
+        values=values,
         name=instance.get_name(),
         derived_key=instance.derive_natural_key(),
         flip_keys=frozenset(instance.flip_map or {}),
+        key_entries={
+            field: key_entries(instance.flip_map, field, values.get(field))
+            for field in tracked_fields(type(instance))
+            if field in values
+        },
     )
 
 
@@ -127,7 +139,12 @@ def values_equal(left: Any, right: Any) -> bool:
 
 
 def classify(
-    instance: Any, before: Snapshot, named: frozenset[str], *, caller_spine_change: bool = False
+    instance: Any,
+    before: Snapshot,
+    named: frozenset[str],
+    *,
+    caller_spine_change: bool = False,
+    sent_keys: Mapping[str, Iterable[str]] | None = None,
 ) -> WriteClassification:
     """Compare an instance, after its payload was applied and validated, with its snapshot.
 
@@ -136,14 +153,18 @@ def classify(
         before: The snapshot taken before the payload was applied.
         named: The fields the payload named, including a field reset from an explicit null.
         caller_spine_change: The caller writes a spine value itself in this batch and it differs.
+        sent_keys: For a keep-absent replace, the keys it sent for each field tracked per key. The
+            applied value also holds stored keys the writer left out, and a key it did not send is
+            never asserted by it, so only these are judged for a first assertion. ``None``: the
+            applied value is what the writer sent.
 
     Returns:
         The classification every later step of the operation reads.
 
-    TAP-IMPLEMENTS: req-grid-flip-change@e20cc3805533/8a9b44fc800c (derivation) — the one
+    TAP-IMPLEMENTS: req-grid-flip-change@e20cc3805533/7a5bbb6ca484 (derivation) — the one
         stored-versus-written comparison, and the stamped set it yields: changed fields, plus
         named fields asserted for the first time.
-    TAP-IMPLEMENTS: req-grid-history-reobservation@c613b5f23bfe/8a9b44fc800c (derivation) — the one
+    TAP-IMPLEMENTS: req-grid-history-reobservation@c613b5f23bfe/7a5bbb6ca484 (derivation) — the one
         place an update-shaped operation is ruled changed or re-observed unchanged; the save, the
         version, FLIP and the batch's record all read this result.
     """
@@ -155,6 +176,16 @@ def classify(
         # A named field with no entry yet is asserted for the first time, although its value did
         # not move: a null nobody had looked at becomes a null a source asserted (rule 4).
         first_asserted = frozenset(name for name in (named & fields) - changed if name not in before.flip_keys)
+        # A field tracked per key is asserted for the first time where a key it carries has no
+        # entry, although the field has entries for others (req-grid-flip-nested rule 4, per key).
+        from tap_grid.flip_keys import unasserted_keys
+
+        first_asserted |= frozenset(
+            name
+            for name in (named & fields) - changed
+            if name in before.key_entries
+            and unasserted_keys(before.key_entries[name], _sent_part(_stored(instance, name), name, sent_keys))
+        )
     spine_changed = (
         caller_spine_change or instance.get_name() != before.name or instance.derive_natural_key() != before.derived_key
     )
@@ -245,4 +276,35 @@ def intent_dimensions(intent: dict[str, Any], persisted: dict[str, Any]) -> dict
         type_defaults = dict(getattr(get_model_class(intent.get("entity_type") or ""), "DEFAULT_DIMENSIONS", {}) or {})
     except KeyError:
         type_defaults = {}
-    return dict(settle(type_defaults, intent.get("envelope_dims") or {}, persisted=persisted))
+    if intent.get("edge_type"):
+        # An edge's defaults are its edge type's, as Edge.save applies them on create
+        # (req-grid-dimension-dc-4); without them every re-import of such an edge reads as a change.
+        from tap_grid.constraints import get_edge_default_dimensions
+
+        type_defaults.update(get_edge_default_dimensions(str(intent["edge_type"])))
+    settled = dict(settle(type_defaults, intent.get("envelope_dims") or {}, persisted=persisted))
+    # The envelope is the writer's whole view of its own keys, not of the map: a key another source
+    # set stays (req-grid-flip-nested rule 12, `nodes` of a format "1" document).
+    from tap_grid.flip_keys import kept_dimensions
+
+    return kept_dimensions(
+        settled,
+        persisted,
+        supplied=(intent.get("envelope_dims") or {}).keys(),
+        entity_type=intent.get("entity_type") or "",
+        entity_id=intent.get("entity_id"),
+        batch_id=intent.get("batch_id"),
+    )
+
+
+def _sent_part(value: Any, name: str, sent_keys: Mapping[str, Iterable[str]] | None) -> Any:
+    """The part of a tracked field's applied value its writer sent: all of it, unless ``sent_keys`` says less.
+
+    A keep-absent replace keeps the stored keys it omits, and one with no entry (a model-default key
+    no writer owns) would otherwise read as first asserted on every identical write, writing a
+    revision and a history row each time while stamping nothing (review of PR# 2166 - tap, round 3).
+    """
+    if sent_keys is None or not isinstance(value, Mapping):
+        return value
+    sent = set(sent_keys.get(name) or ())
+    return {key: item for key, item in value.items() if key in sent}

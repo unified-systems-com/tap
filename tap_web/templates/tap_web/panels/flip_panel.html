@@ -48,7 +48,7 @@
                 <tbody>
                     {% for row in flip_rows %}
                     <tr class="border-b border-slate-100 hover:bg-slate-50">
-                        <td class="py-2 pr-4 font-mono text-slate-800">{{ row.field }}</td>
+                        <td class="py-2 pr-4 font-mono text-slate-800">{{ row.field }}{% if row.key is not None %} <span class="text-slate-500">›</span> {{ row.key }}{% endif %}{% if row.yielded %} <span class="text-slate-500">(yielded)</span>{% endif %}</td>
                         <td class="py-2 pr-4 text-slate-600">{{ row.source|default:"—" }}</td>
                         <td class="py-2 pr-4 text-slate-600">{{ row.actor }}</td>
                         <td class="py-2 pr-4 text-slate-500 whitespace-nowrap">

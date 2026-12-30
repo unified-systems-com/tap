@@ -206,7 +206,10 @@ not the major version says it may be.
 
 Surface by surface:
 
-- **Your grid data survives.** Every schema change ships with a migration.
+- **Your grid data survives, except across 0.10.** Every schema change ships with a migration.
+  0.10 is the one exception, on purpose: it starts only on a fresh grid and refuses grid data from
+  0.9.x and earlier. **Upgrading to 0.10 is a breaking change**: back up first, then follow
+  [docs/upgrading-to-0.10.md](docs/upgrading-to-0.10.md).
 - **GRIFT and Gryphon are the most stable things here.** They are vocabulary, and vocabulary is
   the asset that compounds while being copied. Breaking either is a last resort and gets a
   deprecation cycle.

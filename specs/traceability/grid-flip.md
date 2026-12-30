@@ -4,8 +4,7 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 2 |
-| unbuilt | 1 |
+| mapped | 3 |
 | unaccounted | 5 |
 | 0-ACID (payable) | 0 |
 
@@ -14,4 +13,5 @@
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
 | `req-grid-flip-change` | Implemented | Implemented | `classify` | — |
+| `req-grid-flip-nested` | In Development | Tested | — | `req-grid-flip-nested-14`, `req-grid-flip-nested-15`, `req-grid-flip-nested-16`, `req-grid-flip-nested-17`, `req-grid-flip-nested-2`, `req-grid-flip-nested-20`, `req-grid-flip-nested-22`, `req-grid-flip-nested-3`, `req-grid-flip-nested-5`, `req-grid-flip-nested-7` |
 | `req-grid-flip-retirement` | Implemented | Tested | — | `req-grid-flip-retirement-1`, `req-grid-flip-retirement-2`, `req-grid-flip-retirement-3`, `req-grid-flip-retirement-4`, `req-grid-flip-retirement-5` |
