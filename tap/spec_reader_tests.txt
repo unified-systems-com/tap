@@ -5,6 +5,7 @@ tap/tests/test_baseline_owners.py
 tap/tests/test_compose_ports.py
 tap/tests/test_core_names_no_plugin_guard.py
 tap/tests/test_crypto_bom.py
+tap/tests/test_csp.py
 tap/tests/test_dockerignore_guard.py
 tap/tests/test_drive_browser.py
 tap/tests/test_env_registry.py

@@ -18,6 +18,7 @@ from django.conf import settings
 from django.http import HttpRequest, HttpResponse
 from django.middleware.csp import ContentSecurityPolicyMiddleware
 from django.template import engines
+from django.template.response import TemplateResponse
 from django.test import Client, RequestFactory
 from django.utils.csp import CSP
 
@@ -67,7 +68,7 @@ def _inline_script_tags(text: str) -> list[str]:
     return [
         attrs
         for attrs in _SCRIPT_TAG.findall(text)
-        if not re.search(r"\bsrc\s*=", attrs, re.IGNORECASE) and not _DATA_TYPE.search(attrs)
+        if not re.search(r"(?<![\w-])src\s*=", attrs, re.IGNORECASE) and not _DATA_TYPE.search(attrs)
     ]
 
 
@@ -126,6 +127,10 @@ def test_the_policy_is_not_derived_from_debug() -> None:
 @pytest.mark.spec("req-tap-serving-csp-2")
 def test_a_page_request_answers_with_the_policy() -> None:
     """The landing page redirects an anonymous visitor to sign-in; both responses carry the header."""
+    redirect = Client().get("/", follow=False)
+    assert redirect.status_code in {301, 302}, "an anonymous request for the landing page was expected to redirect"
+    assert _directives(redirect.headers[HEADER])["default-src"] == EXPECTED_DIRECTIVES["default-src"]
+    assert "Content-Security-Policy-Report-Only" not in redirect.headers
     response = Client().get("/", follow=True)
     hops = [first for first, _status in response.redirect_chain]
     assert hops, "an anonymous request for the landing page was expected to redirect to sign-in"
@@ -144,7 +149,8 @@ def _through_the_middleware(template_text: str) -> tuple[HttpResponse, str]:
     """Render `template_text` with the configured engine inside Django's CSP middleware."""
 
     def view(request: HttpRequest) -> HttpResponse:
-        return HttpResponse(engines["django"].from_string(template_text).render({}, request))
+        # A template response, so the engine (autoescaping on) is what writes the body.
+        return TemplateResponse(request, engines["django"].from_string(template_text)).render()
 
     response = ContentSecurityPolicyMiddleware(view)(RequestFactory().get("/"))
     assert isinstance(response, HttpResponse)
@@ -201,14 +207,40 @@ def test_no_other_core_template_holds_an_inline_script() -> None:
     assert holders == PAGES_WITH_A_NONCED_SCRIPT
 
 
+#: An inline event handler (quoted or not), hx-on, or a javascript: link (quoted or not).
+_BLOCKED_IN_A_TEMPLATE = re.compile(
+    r"""\son[a-z]+\s*=|\bhx-on\b|\bhx-on:|href\s*=\s*["']?\s*javascript:""", re.IGNORECASE
+)
+
+
+@pytest.mark.spec("req-tap-serving-csp-4")
+def test_the_template_scans_see_the_forms_the_policy_blocks() -> None:
+    """The scans below are only worth their pass if they flag these."""
+    for line in (
+        '<a onclick="go()">',
+        "<a onclick=go()>",
+        "<body onload = start()>",
+        '<div hx-on:click="go()">',
+        '<a href="javascript:void(0)">',
+        "<a href=javascript:history.back()>",
+    ):
+        assert _BLOCKED_IN_A_TEMPLATE.search(line), line
+    for line in ('<a href="/on-call/">', "<p>turned on: yes</p>", '<script src="/static/x.js">'):
+        assert not _BLOCKED_IN_A_TEMPLATE.search(line), line
+    assert _inline_script_tags('<script data-src="/static/x.js">run()</script>') == [' data-src="/static/x.js"']
+    assert _inline_script_tags("<script>run()</script>") == [""]
+    assert _inline_script_tags('<script src="/static/x.js"></script>') == []
+    assert _inline_script_tags("<script defer src=/static/x.js></script>") == []
+    assert _inline_script_tags('<script type="application/json">{}</script>') == []
+
+
 @pytest.mark.spec("req-tap-serving-csp-4")
 def test_no_core_template_uses_what_the_policy_blocks() -> None:
     """Inline event handlers, hx-on and javascript: links are script the policy refuses without a word."""
-    blocked = re.compile(r"""\son[a-z]+\s*=\s*["']|\bhx-on\b|\bhx-on:|href\s*=\s*["']\s*javascript:""", re.IGNORECASE)
     wrong = []
     for path in _core_templates():
         for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-            if blocked.search(line):
+            if _BLOCKED_IN_A_TEMPLATE.search(line):
                 wrong.append(f"{path.relative_to(REPO)}:{number}")
     assert not wrong, wrong
 
