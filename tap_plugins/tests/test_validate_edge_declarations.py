@@ -19,7 +19,7 @@ from tap_plugins.validate.service import ValidationResult, _check_edge_declarati
 
 
 def _edge_file(slug: str) -> str:
-    return json.dumps({"slug": slug, "name": slug.replace("_", " ").title(), "description": f"fixture edge {slug}"})
+    return json.dumps({"slug": slug, "name": slug.replace("_", " ").title(), "description": f"fixture edge {slug}", "at_most_one_live_per_source": False})
 
 
 def _plugin(

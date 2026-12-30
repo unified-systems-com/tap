@@ -557,7 +557,7 @@ class TestEdgeTypes:
         import jsonschema
 
         schema = json.loads((SCHEMAS / "edge-definition.schema.json").read_text(encoding="utf-8"))
-        base = {"slug": "X__y", "name": "X", "description": "x"}
+        base = {"slug": "X__y", "name": "X", "description": "x", "at_most_one_live_per_source": False}
         moment = {"shape": "moment", "field": "since", "kind": "first_seen", "reader": "pkg.times:read"}
         interval = {
             "shape": "interval",
@@ -770,7 +770,7 @@ class TestAMemberOfAJsonField:
         import jsonschema
 
         schema = json.loads((SCHEMAS / "edge-definition.schema.json").read_text(encoding="utf-8"))
-        base = {"slug": "X__y", "name": "X", "description": "x"}
+        base = {"slug": "X__y", "name": "X", "description": "x", "at_most_one_live_per_source": False}
         moment = {"shape": "moment", "field": "detail", "kind": "occurred", "member": ["at"]}
         interval = {
             "shape": "interval",
