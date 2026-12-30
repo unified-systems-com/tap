@@ -78,6 +78,7 @@ only). Rules with a candidate are the backlog for guard rails.
 
 - **Key identity on stable columns and record null for unobserved.** AGENTS.md items 4 and 5. Guard: the
   `NATURAL_KEY`-or-`KEYLESS` requirement. Audit: catalogue entries 10 and 11.
+- **Name fields by the naming table, and leave `tap_` to core.** How each kind of name on a grid model is formed is in `tap_grid/specs/spec-grid-node.md`, *Naming Conventions For Grid Models* (`req-grid-node-naming`). A plugin never declares a field starting `tap_`: boot refuses it. Guard: `tap_grid.E008` and `validate_plugin`'s `reserved-prefix` check (`req-grid-node-reserved-prefix`).
 - **Runs: a run node, plus a `run_id` field on what the run mints.** A run (a scanner pass, an evaluation run)
   is its own node holding the run's information, with no edges to its results. Every node the run *mints*
   carries `run_id`: the run node's entity id, a plain indexed UUID field, written once and part of the

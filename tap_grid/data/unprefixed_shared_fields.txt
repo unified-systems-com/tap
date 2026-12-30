@@ -1,0 +1,30 @@
+# Unprefixed fields that core's abstract bases and mixins contribute to grid models
+# (req-grid-node-reserved-prefix-8). One `<module>.<class>:<field>` per line.
+#
+# This list is closed. A new shared field is named `tap_<name>` and declared with
+# tap_grid.reserved_prefix.declare_supplied_field; it is never added here. The
+# `unprefixed-shared-fields` guard fails any row its baseline lacks
+# (req-grid-node-reserved-prefix-12). Removing a row, when a field is renamed or dropped, is the
+# only allowed change.
+tap_grid.models.BaseModel:entity
+tap_grid.models.BaseModel:flip_map
+tap_grid.models.BaseModel:spine_deleted_at
+tap_grid.models.BaseModel:spine_dimensions
+tap_cares.runs.ParentLinkMixin:parent_run_id
+tap_cares.runs.ParentLinkMixin:step_name
+tap_cares.runs.RunMixin:status
+tap_cares.runs.RunMixin:started_at
+tap_cares.runs.RunMixin:finished_at
+tap_cares.runs.RunMixin:owner_job_id
+tap_cares.runs.RunMixin:closed_by
+tap_cares.runs.RunMixin:failure_kind
+tap_cares.runs.RunMixin:failure
+tap_cares.runs.RunMixin:results_written
+tap_cares.runs.RunMixin:cleanup_status
+tap_cares.runs.RunMixin:cleanup_task_id
+tap_cares.runs.RunMixin:cleanup_started_at
+tap_cares.runs.RunMixin:cleanup_failure
+tap_cares.runs.RunMixin:conclusion
+tap_cares.runs.RunMixin:conclusion_reason
+tap_cares.runs.RunMixin:report
+tap_cares.runs.RunMixin:declared_scopes
