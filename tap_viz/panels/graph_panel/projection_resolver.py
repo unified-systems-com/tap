@@ -30,7 +30,7 @@ Output (runtime-shaped):
             {
               "name": "<l-uuid-1>",
               "description": "...",
-              "js_file": "plugins/.../foo.js",    # null when layout is arrangements-only
+              "js_file": "<pkg>/static/<app>/js/projections/foo.js",  # null when arrangements-only
               "arrangements": [                    # zero or more inline arrangement defs
                 {"anchor": ..., "members": ..., "positioning": ..., "distribution": ...},
                 ...

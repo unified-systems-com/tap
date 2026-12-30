@@ -43,4 +43,5 @@ tap_grid/tests/test_spine_copies.py
 tap_grid/tests/test_write_matrix.py
 tap_health/tests/test_probe_detail_leak.py
 tap_plugins/tests/test_plugin_data_directory.py
+tap_viz/tests/test_layout_module_path.py
 tap_web/tests/test_html_sanitize.py
