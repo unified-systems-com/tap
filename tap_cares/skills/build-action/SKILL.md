@@ -160,7 +160,7 @@ def act(self, ctx):
 - **Safe to run again.** Read the current state, work out what should exist, write the difference. Running twice over an unchanged grid leaves it as one run would, apart from run records and run-minted results.
 - **A value another component also writes**: the later writer wins. Record your decision as data of your own and leave each source's observation in place.
 
-**The series** (`req-tap-cares-action-series`). `ctx.previous_run()` is the same configuration's last run with `status = complete` and `conclusion = complete` since the configuration's `secret_ref` last changed. Core carries nothing else between runs: read a cursor or a period boundary from what that run wrote (its report, or its minted nodes by its `run_id`).
+**The series** (`req-tap-cares-action-series`). `ctx.previous_run()` is the same configuration's last run with `status = complete` and `conclusion = complete` since the configuration's `secret_ref` last changed. Core carries nothing else between runs: read a cursor or a period boundary from what that run wrote (its report, or its minted nodes, whose `tap_run_id` is its run id).
 
 **Failure.** An exception in `act` closes the job `failed` with redacted text; core does not retry (`req-tap-cares-action-execution-4`, `-6`). A retry is a new run.
 
