@@ -16,8 +16,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/grid-fixtures-tap",
-          "rev": "v0.5.0-rc.3",
-          "commit": "fbc979493467b2d25449f70a1421e59fc7f1c66d"
+          "rev": "v0.5.0",
+          "commit": "577c8ca3520f7ed33f9f5d0a1f1a94c6bc3dd97a"
         },
         "note": "Fixture: the neutral grid_fixtures__* vocabulary the core suites build fixtures from (tap.plugin_testing.BASELINE_PLUGIN_SLUGS)."
       },
@@ -27,8 +27,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/gryphon-playground-tap",
-          "rev": "v0.7.5",
-          "commit": "5cb653dd792e8710f2a642dd3510a917dccc94bf"
+          "rev": "v0.8.0",
+          "commit": "b520e71775c21f38df8413eee6679c10285d297c"
         },
         "note": "Fixture: the Gridkin scenario corpus + harness that exercise the Gryphon query language; owns no types, depends_on grid_fixtures."
       },
