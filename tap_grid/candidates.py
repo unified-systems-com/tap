@@ -324,7 +324,7 @@ def _children(parent_id: uuid.UUID, edge_type: str) -> dict[uuid.UUID, str] | No
 def _ended_elsewhere(entity_type: str, cache: dict[str, bool]) -> bool:
     """Whether ``entity_type`` declares ``ENDED_BY``: its producer or cascade ends it, never reconcile.
 
-    TAP-IMPLEMENTS: req-grid-reconcile-ended-by@644d6d659325/cce95c74b89a (derivation) — the one read of the declaration
+    TAP-IMPLEMENTS: req-grid-reconcile-ended-by@8d6861953998/cce95c74b89a (derivation) — the one read of the declaration
     by candidate derivation; a type that is not registered declares nothing.
     """
     if entity_type not in cache:

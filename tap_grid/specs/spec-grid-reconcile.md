@@ -344,7 +344,7 @@ ENDED_BY: ClassVar[str | None] = None
 
 Both values mean the same thing to reconcile: the type is never a retirement candidate. They differ in what they tell a reader and in one validation rule below. Any other value is refused when the class is created, whether the class states it or inherits it from a mixin. Derivation and validation read the attribute through one function, which counts only the two values: anything else reads as undeclared and takes no type out of reconcile.
 
-**Derivation.** In both derivations, for an absent child and for a withdrawn one, a child whose type declares `ENDED_BY` is left out of the candidate set. The surface entry keeps the full fan-out in `children` and records how many children were left out for this reason in `ended_elsewhere`, so the record shows they were seen and why nothing was proposed. The field is optional in `tap_grid/schemas/candidates.schema.json`; a record written before it existed still validates.
+**Derivation.** In both derivations, for an absent child and for a withdrawn one, a child whose type declares `ENDED_BY` is left out of the candidate set. The surface entry keeps the full fan-out in `children` and records how many children were left out for this reason in `ended_elsewhere`, so the record shows they were seen and why nothing was proposed. The field is optional in `tap_grid/schemas/candidates.schema.json`; a record written before it existed still validates. The declaration is read when candidates are derived, and nowhere later: a candidate record already written is judged as recorded.
 
 **Cascade is unchanged.** The contained cascade follows the parent's `CONTAINMENT_EDGES` and does not read `ENDED_BY`. When a parent retires, whether by reconcile's tombstone or by a producer's delete with `cascade="contained"`, every contained child retires with it whatever the child declares. The contradiction check on a parent candidate (`req-grid-reconcile-candidates-6`) is unchanged too.
 
@@ -352,7 +352,7 @@ Both values mean the same thing to reconcile: the type is never a retirement can
 
 - a containment target that declares `ENDED_BY` gets an info line naming the path, in place of the missing-falsifier warning, so `--strict` passes;
 - a type that declares `ENDED_BY` and also has a `[falsifiers]` row fails: it is one or the other;
-- a type that declares `"cascade"` fails when no edge the plugin declares can target it and every containment edge its models name is the plugin's own, because nothing could then end it. Where a containment edge comes from core or a dependency its targets are not readable, and the type is passed.
+- a type that declares `"cascade"` gets a warning, which `--strict` promotes, when no edge the plugin declares can target it and every containment edge its models name is the plugin's own: nothing visible in that manifest could end it. It is a warning and not a failure because another plugin may own both the containing model and the edge that targets the type, and one manifest cannot show that none does. Where a containment edge comes from core or a dependency its targets are not readable, and the type is passed.
 
 #### Acceptance Criteria
 
@@ -363,7 +363,7 @@ Both values mean the same thing to reconcile: the type is never a retirement can
 | req-grid-reconcile-ended-by-3 | Cascade still reaches it | Implemented | Deleting a parent with `cascade="contained"`, and reconcile's tombstone of a parent, retire a contained child whose type declares `ENDED_BY`. | `TestEndedElsewhere` (the delete) and `tap_grid/tests/test_reconcile_verb.py::TestApplying` (the tombstone). |
 | req-grid-reconcile-ended-by-4 | Two values only | Implemented | A model class whose `ENDED_BY` is neither `None`, `"producer"` nor `"cascade"` is refused at class creation, including a value inherited from a plain mixin; a value outside the two that is set after class creation leaves the type a candidate. | `TestEndedElsewhere`. |
 | req-grid-reconcile-ended-by-5 | Stands in for a falsifier, never beside one | Implemented | Plugin validation reports a containment target that declares `ENDED_BY` as info, not a warning, and `--strict` passes; a type with both the declaration and a `[falsifiers]` row fails. | `tap_plugins/tests/test_manifest_falsifiers.py::TestEndedBy`. |
-| req-grid-reconcile-ended-by-6 | A cascade-ended type has a container | Implemented | Plugin validation fails a type declared `"cascade"` that no edge the plugin declares can target, when every containment edge the plugin's models name is its own. | `TestEndedBy`. |
+| req-grid-reconcile-ended-by-6 | A cascade-ended type with no visible container is reported | Implemented | Plugin validation warns about a type declared `"cascade"` that no edge the plugin declares can target, when every containment edge the plugin's models name is its own; `--strict` promotes the warning; it is never a failure by default, because the container may be another plugin's. | `TestEndedBy`. |
 
 ---
 

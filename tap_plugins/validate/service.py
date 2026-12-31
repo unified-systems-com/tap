@@ -1,6 +1,6 @@
 """Plugin validation service.
 
-TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/62175d052aba (derivation) — the
+TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/c9b5c4acb257 (derivation) — the
     validation capability's own package subtree, as the requirement locates it.
 
 Implements req-tap-plugin-validate-* from spec-tap-plugin-validation.md.
@@ -2101,8 +2101,9 @@ def _check_falsifier_coverage(manifest: Any, result: ValidationResult) -> None:
 
     A model that declares ``ENDED_BY`` is ended by its producer or by cascade and never by
     reconcile (req-grid-reconcile-ended-by): the declaration stands in for the row and is
-    reported as info. Declaring both is a failure, and so is ``"cascade"`` on a model that no
-    containment edge readable here can target, because nothing could then end it.
+    reported as info. Declaring both is a failure. ``"cascade"`` on a model that no edge
+    declared here targets is a WARNING, promoted by ``--strict``: nothing visible here could
+    end it, but another plugin may own the container and its edge, which one manifest cannot see.
     """
     if not manifest.models:
         return
@@ -2185,7 +2186,9 @@ def _check_cascade_ended_has_a_container(
     Read from what this plugin declares: an edge of this plugin that some model of it names in
     ``CONTAINMENT_EDGES`` and that targets the type (or any type), or any edge this plugin
     declares with the type among its targets, since another plugin's model may be the one that
-    names it containment. A type no declared edge targets cannot be shown to have a container.
+    names it containment. A type no declared edge targets cannot be shown to have a container
+    FROM THIS MANIFEST, so it is warned about, never failed: another plugin may own both the
+    containing model and the edge that targets this type, and one manifest cannot prove it does not.
     """
     for entity_type, value in sorted(ended_by.items()):
         if value != "cascade":
@@ -2204,9 +2207,10 @@ def _check_cascade_ended_has_a_container(
                 "the container is expected to be another plugin's model"
             )
             continue
-        check.fail(
+        check.warn(
             f"{entity_type} declares ENDED_BY = 'cascade' and no edge this plugin declares targets it: "
-            "nothing contains it, so nothing could ever end it (req-grid-reconcile-ended-by-6)",
+            "nothing here contains it, so nothing here could end it. If another plugin's model contains it "
+            "there is nothing to do (req-grid-reconcile-ended-by-6)",
             path=entity_type,
         )
 
