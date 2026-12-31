@@ -569,6 +569,48 @@ def test_edge_names_do_not_survive_the_round_trip() -> None:
     ), "Issue# 743 - tap may be fixed; invert this test and drop the exclusion in the round-trip test"
 
 
+def _exported_edge(document: dict[str, Any], alpha: uuid.UUID, gamma: uuid.UUID) -> dict[str, Any]:
+    matches = [
+        edge
+        for edge in document["batches"][0]["edges"]
+        if edge["edge"]["from_entity_id"] == str(alpha) and edge["edge"]["to_entity_id"] == str(gamma)
+    ]
+    assert len(matches) == 1
+    return cast("dict[str, Any]", matches[0])
+
+
+@pytest.mark.django_db
+def test_a_replayed_edge_name_is_not_written_and_versions_nothing_for_the_name(settings: Any) -> None:
+    """A replay whose envelope declares another edge name leaves the name and the version alone (`Issue# 743 - tap`).
+
+    The replace path still carries the edge's dimensions, and an identical re-import writes no revision.
+    The envelope's name is not written to the spine, so the edge keeps core's derived label and a
+    name change is never recorded against it. Pins the back-out of the edge name sync (Q463).
+    """
+    created = _populate()
+    export = export_grid()
+    exported = _exported_edge(export.document, created["alpha"].id, created["gamma"].id)
+    entity_id = exported["entity"]["entity_id"]
+    derived = f"{created['alpha'].id} --[{CONSTRAINED}]--> {created['gamma'].id}"
+
+    _empty_the_grid()
+    exported["entity"]["name"] = "alpha->gamma"
+    assert grift_import(export.document).success
+    first = Entity.objects.get(pk=entity_id)
+    assert first.name == derived
+    version = first.version
+
+    # A plain re-import skips a batch that is already present, so the replay is a forced re-import,
+    # which is DEBUG-only (as in test_grift_edge_endpoints).
+    settings.DEBUG = True
+    batch_id = export.document["batches"][0]["batch_entity"]["entity_id"]
+    exported["entity"]["name"] = "renamed-in-a-replay"
+    assert grift_import(export.document, force_batches=[batch_id]).success
+    replayed = Entity.objects.get(pk=entity_id)
+    assert replayed.name == derived, "a replay wrote the envelope's name to the spine"
+    assert replayed.version == version, "a replay that changes only the name versioned the edge"
+
+
 # ---------------------------------------------------------------------------
 # The management command — the operator surface, which had no tests until the
 # PR's AI review pointed out that both stdout findings would have been caught
