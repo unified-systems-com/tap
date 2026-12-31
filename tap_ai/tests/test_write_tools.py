@@ -372,10 +372,10 @@ def test_a_bearer_caller_lacking_only_a_may_require_capability_sees_the_tool_and
     assert ran.actors == [human.user]
 
 
+@pytest.mark.spec("req-tap-ai-tool-may-require-3")
 def test_a_missing_scope_is_refused_as_a_scope_and_is_the_step_up_offer(tool: Tool, ran: _Ran) -> None:
-    """The registry half of may-require `-3`. Unmarked on purpose: `-3` also wants the MCP route's `403` form
-    (the MCP plugin's, tested there from mcp-tap v0.1.4) and an end-to-end walk of re-consent and of an
-    `idp_jwt` refusal (tap#2241), so this test must not put `-3` in the evidence table as verified."""
+    """The registry half of may-require `-3`. The walk with real tokens (refusal, re-consent, retry) and the
+    `idp_jwt` refusal are in `tap_auth/tests` (tap#2241); the `/mcp` route's `403` is the MCP plugin's."""
     human = _holding("holder", IMPORT, DELETE, DELEGATE)
     with pytest.raises(ToolError) as refused:
         registry.call(NAME, {"removes": True, "lands": 1}, caller=_bearer(human, IMPORT), adapter="mcp", listed=[NAME])

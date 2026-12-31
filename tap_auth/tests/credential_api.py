@@ -6,9 +6,10 @@ at ``/api/<label>/``, a ``CredentialRefused`` handler that sets ``WWW-Authentica
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.urls import path
 from ninja import NinjaAPI, Router
 
@@ -38,6 +39,30 @@ def _denied(request: HttpRequest, exc: AuthzError) -> HttpResponse:
 def _who(request: HttpRequest) -> dict[str, Any]:
     credential = getattr(request, "tap_credential", None)
     return {"user": request.user.get_username(), "kind": credential.kind if credential else "session"}
+
+
+def _run_tool(request: HttpRequest, name: str) -> HttpResponse:
+    """Run one registered tool as the request's bound caller, as an adapter does.
+
+    Core has no agent route of its own (the MCP plugin's is not core code), so this stands in for one: the
+    caller is the context the credential middleware bound, with the token's scopes as its ceiling, never a
+    context a test built by hand. A missing scope is answered as the MCP plugin answers it: ``403`` with the
+    challenge naming the scopes (req-tap-auth-oauth-scopes-5).
+    """
+    from tap_ai import registry
+    from tap_ai.errors import ErrorCode, ToolError
+    from tap_grid.caller_context import require_caller_context
+
+    try:
+        output = registry.call(
+            name, json.loads(request.body or b"{}"), caller=require_caller_context(), adapter="mcp", listed=[name]
+        )
+    except ToolError as exc:
+        refused = JsonResponse(exc.as_dict(), status=403 if exc.code is ErrorCode.INSUFFICIENT_SCOPE else 400)
+        if exc.code is ErrorCode.INSUFFICIENT_SCOPE:
+            refused["WWW-Authenticate"] = insufficient_scope_challenge(" ".join(exc.details["scopes"]))
+        return refused
+    return JsonResponse(output)
 
 
 agent = Router()  # /api/agentapp/: bearer only, plus one session-only and one mixed operation
@@ -77,6 +102,11 @@ def agent_needs(request: HttpRequest, capability: str) -> dict[str, Any]:
     return _who(request)
 
 
+@agent.post("/tool/{name}", auth=Accepts("oauth_bearer"))
+def agent_tool(request: HttpRequest, name: str) -> HttpResponse:
+    return _run_tool(request, name)
+
+
 @agent.post("/batch", auth=Accepts("session", "oauth_bearer"))
 def agent_batch(request: HttpRequest, join: str = "") -> dict[str, Any]:
     from tap_grid.batch import create_batch
@@ -111,6 +141,11 @@ jwt = Router()  # /api/jwtapp/: OAuth bearer and idp_jwt on the same operations,
 def jwt_call(request: HttpRequest) -> dict[str, Any]:
     credential = request.tap_credential  # type: ignore[attr-defined]  # set by CredentialMiddleware
     return {**_who(request), "client_id": credential.client_id, "scopes": list(credential.scopes)}
+
+
+@jwt.post("/tool/{name}", auth=Accepts("oauth_bearer", "idp_jwt"))
+def jwt_tool(request: HttpRequest, name: str) -> HttpResponse:
+    return _run_tool(request, name)
 
 
 @jwt.get("/needs/{capability}", auth=Accepts("oauth_bearer", "idp_jwt"))
