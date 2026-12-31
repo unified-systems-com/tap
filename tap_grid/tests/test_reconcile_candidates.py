@@ -667,3 +667,157 @@ class TestContradiction:
             "count": 1,
         }
         assert by_id[str(graph.c[0].pk)]["contradiction"] is None
+
+
+# ---------------------------------------------------------------------------
+# req-grid-reconcile-ended-by — a type its producer or a cascade ends is never a candidate
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+class TestEndedElsewhere:
+    """``ENDED_BY`` on the child's model: reconcile never proposes the type; cascade still reaches it."""
+
+    @staticmethod
+    def _declare(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+        from tap_plugin.grid_fixtures.models import ConstrainedTarget
+
+        monkeypatch.setattr(ConstrainedTarget, "ENDED_BY", value, raising=False)
+
+    @pytest.mark.spec("req-grid-reconcile-ended-by-1")
+    @pytest.mark.parametrize("value", ["producer", "cascade"])
+    def test_an_unobserved_child_of_a_declared_type_is_not_a_candidate(
+        self, graph: Graph, monkeypatch: pytest.MonkeyPatch, value: str
+    ) -> None:
+        self._declare(monkeypatch, value)
+        write = graph.observe(graph.p, graph.c[0])
+        run = _run(_surface(graph.p, applied_batches=[str(write.entity_id)]))
+
+        [entry] = record_candidates(run, produced_batches=[str(write.entity_id)])["surfaces"]
+
+        assert entry["outcome"] == "derived" and entry["candidates"] == []
+        assert (entry["children"], entry["observed"], entry["ended_elsewhere"]) == (3, 1, 2)
+
+    @pytest.mark.spec("req-grid-reconcile-ended-by-1")
+    def test_an_undeclared_type_is_a_candidate_as_before(self, graph: Graph) -> None:
+        write = graph.observe(graph.p, graph.c[0])
+        run = _run(_surface(graph.p, applied_batches=[str(write.entity_id)]))
+
+        [entry] = record_candidates(run, produced_batches=[str(write.entity_id)])["surfaces"]
+
+        assert _ids(entry) == {str(graph.c[1].pk), str(graph.c[2].pk)}
+        assert entry["ended_elsewhere"] == 0
+
+    @pytest.mark.spec("req-grid-reconcile-ended-by-1")
+    def test_a_skipped_surface_counts_nothing(self, graph: Graph) -> None:
+        run = _run(_surface(graph.p))  # P was not observed this run
+
+        [entry] = record_candidates(run, produced_batches=[])["surfaces"]
+
+        assert entry["outcome"] == "skipped" and entry["ended_elsewhere"] is None
+
+    @pytest.mark.spec("req-grid-reconcile-ended-by-2")
+    def test_a_withdrawn_child_of_a_declared_type_is_not_a_candidate(
+        self, graph: Graph, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._declare(monkeypatch, "producer")
+        previous = close_batch(
+            _run(
+                _surface(graph.p, applied_batches=[str(graph.seed.entity_id)]),
+                _surface(graph.q, applied_batches=[str(graph.seed.entity_id)]),
+            )
+        )
+        write = graph.observe(graph.p, *graph.c)
+        run = _run(_surface(graph.p, applied_batches=[str(write.entity_id)]))  # Q is no longer in scope
+
+        record = record_candidates(
+            run,
+            produced_batches=[str(write.entity_id)],
+            previous_batch=previous,
+            previous_produced_batches=[str(graph.seed.entity_id)],
+        )
+
+        _, q_entry = record["surfaces"]
+        assert q_entry["outcome"] == "withdrawn" and q_entry["candidates"] == []
+        assert (q_entry["children"], q_entry["observed"], q_entry["ended_elsewhere"]) == (2, 2, 2)
+
+    @pytest.mark.spec("req-grid-reconcile-ended-by-3")
+    def test_a_contained_cascade_still_retires_a_declared_child(
+        self, graph: Graph, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._declare(monkeypatch, "cascade")
+
+        assert delete_node(graph.p.pk, reason="operator", cascade="contained").success
+
+        assert all(Entity.objects.get(pk=c.pk).deleted_at is not None for c in graph.c)
+        assert Entity.objects.get(pk=graph.r.pk).deleted_at is None, "a reference is not contained"
+
+    @pytest.mark.spec("req-grid-reconcile-ended-by-4")
+    def test_a_value_outside_the_two_is_refused_when_the_class_is_created(self) -> None:
+        from django.core.exceptions import ImproperlyConfigured
+
+        from tap_grid.models import ENDED_BY_VALUES, BaseModel, _check_ended_by
+
+        assert ENDED_BY_VALUES == ("producer", "cascade") and BaseModel.ENDED_BY is None
+        for value in (None, "producer", "cascade"):
+            _check_ended_by(type("Declares", (), {"ENDED_BY": value}))
+        refused: tuple[Any, ...] = ("reconcile", "", True, "Producer")
+        for other in refused:
+            with pytest.raises(ImproperlyConfigured, match="ENDED_BY"):
+                _check_ended_by(type("Declares", (), {"ENDED_BY": other}))
+
+    @pytest.mark.spec("req-grid-reconcile-ended-by-4")
+    def test_a_value_inherited_from_a_plain_mixin_is_checked_too(self) -> None:
+        """The class does not redeclare it, so it is not in the class's own ``__dict__``."""
+        from django.core.exceptions import ImproperlyConfigured
+
+        from tap_grid.models import _check_ended_by
+
+        class Typo:
+            ENDED_BY = "cascdae"
+
+        class Valid:
+            ENDED_BY = "cascade"
+
+        inherits_typo = type("InheritsTypo", (Typo,), {})
+        assert "ENDED_BY" not in inherits_typo.__dict__
+        with pytest.raises(ImproperlyConfigured, match="cascdae"):
+            _check_ended_by(inherits_typo)
+        _check_ended_by(type("InheritsValid", (Valid,), {}))
+
+    @pytest.mark.spec("req-grid-reconcile-ended-by-4")
+    def test_class_creation_checks_every_model_not_only_one_that_declares(self) -> None:
+        import inspect
+
+        from tap_grid.models import BaseModel
+
+        hook = inspect.getsource(BaseModel.__init_subclass__)
+        assert "_check_ended_by(cls)" in hook and '"ENDED_BY" in cls.__dict__' not in hook
+
+    @pytest.mark.spec("req-grid-reconcile-ended-by-4")
+    def test_a_value_outside_the_two_set_after_creation_leaves_the_type_a_candidate(
+        self, graph: Graph, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tap_grid.models import ended_by_of
+
+        self._declare(monkeypatch, "cascdae")
+        write = graph.observe(graph.p, graph.c[0])
+        run = _run(_surface(graph.p, applied_batches=[str(write.entity_id)]))
+
+        [entry] = record_candidates(run, produced_batches=[str(write.entity_id)])["surfaces"]
+
+        assert _ids(entry) == {str(graph.c[1].pk), str(graph.c[2].pk)} and entry["ended_elsewhere"] == 0
+        assert ended_by_of(type("T", (), {"ENDED_BY": "cascdae"})) is None
+        assert ended_by_of(type("T", (), {"ENDED_BY": "producer"})) == "producer"
+
+    def test_a_record_written_before_the_count_existed_still_validates(self, graph: Graph) -> None:
+        from tap.jsonfiles import validate_json
+        from tap_grid.candidates import _SCHEMA
+
+        write = graph.observe(graph.p, graph.c[0])
+        run = _run(_surface(graph.p, applied_batches=[str(write.entity_id)]))
+        record = record_candidates(run, produced_batches=[str(write.entity_id)])
+        for surface in record["surfaces"]:
+            del surface["ended_elsewhere"]
+
+        validate_json(record, _SCHEMA, source="a record without ended_elsewhere")
