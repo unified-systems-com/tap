@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/0a11f1674501 (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/d02c44059e48 (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -3392,7 +3392,7 @@ def _execute_grift_batch(
     transaction each ref node is resolved through ``resolve_identity`` and a found row's
     id replaces the provisional one everywhere the batch names it (gate slice 2).
 
-    TAP-IMPLEMENTS: req-grid-import-grift-batch@320946903a46/7e3155416c20 (derivation) — each
+    TAP-IMPLEMENTS: req-grid-import-grift-batch@320946903a46/f485a8849f3b (derivation) — each
         batch executes as its own import unit here.
     """
     from tap_grid.models import Batch
@@ -4005,7 +4005,9 @@ def _execute_grift_batch(
                         "entity_type": "edge",
                         # An edge takes its defaults from its edge type, not its model class (req-grid-dimension-dc-4).
                         "edge_type": edge["edge_type"],
-                        "envelope_name": edge_obj["entity"].get("name"),
+                        # No envelope name here: a re-imported edge keeps core's derived label and
+                        # never writes Entity.name from its envelope (tap#743, deferred to the
+                        # housekeeping epic; Q463).
                         "envelope_dims": envelope_dims,
                         "batch_id": batch_entity_id,
                     }
