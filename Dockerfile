@@ -183,8 +183,8 @@ RUN for i in 1 2 3; do \
     py3-pip-wheel=26.3.1-r0 \
     git \
     bash \
-    postgresql-18-client=18.7-r3 \
-    libpq-18=18.7-r3 \
+    postgresql-18-client=18.7-r4 \
+    libpq-18=18.7-r4 \
     krb5-libs=1.22.5-r0 \
     libldap-2.7=2.7.2-r2 \
     curl \
@@ -197,7 +197,7 @@ RUN for i in 1 2 3; do \
     openssl-4.0-dev=4.0.5_git20261229-r0 \
     pkgconf \
     python-3.14-dev=3.14.11_git20261230-r0 \
-    postgresql-18-dev=18.7-r3 \
+    postgresql-18-dev=18.7-r4 \
     xmlsec=1.3.13-r1 \
     xmlsec-openssl=1.3.13-r1 \
     xmlsec-dev=1.3.13-r1 \
