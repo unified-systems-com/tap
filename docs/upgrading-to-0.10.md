@@ -2,6 +2,29 @@
 
 TAP 0.10 first ships as release candidates, `v0.10.0-rc.N`. Each is published as a prerelease and is never marked latest, so an install that follows the latest release stays on 0.9.x until 0.10.0 itself. A plugin tests against a candidate by declaring `requires_tap = ">=0.10.0-rc.N"`.
 
+## What 0.10.0-rc.2 adds over rc.1
+
+rc.2 is the first candidate that carries the 0.10 preflight and edge fixes below. It changes nothing
+about the fresh-grid rule that follows: 0.10 still starts only on a fresh grid.
+
+- **A node name over the column limit is refused at preflight** (#2253). The entity name column holds
+  255 characters. A node whose name is longer is refused at the schema phase, before anything is
+  written, naming the entity and its path. Both the payload's name and the envelope's name are
+  measured as written. Before rc.2 the batch failed later, at the database. Edge names are not refused
+  by this check; their limit is deferred to tap#743.
+- **A re-imported edge keeps the name the grid derived for it** (#2246). The import no longer
+  overwrites an existing edge's name from its envelope.
+- **A type can declare that its producer or a cascade ends it** (#2244). A type may declare that its
+  producer, or a cascade, ends it. An inherited `ENDED_BY` is checked and acts only on its two values.
+  A cascade-ended type with no visible container is a validation warning, not a failure.
+- **The may-require step-up is tested end to end** (#2245). The step-up path is walked from request to
+  refusal, including the refusal a bearer caller gets.
+- **The agent-write step-up criteria are marked built** (#2240). The auth and AI specs state the
+  required set wherever they name a gating set.
+
+A plugin whose tests need the re-imported-edge fix (#2246), for example qualys's convergence test,
+should pin `>=0.10.0-rc.2`. A pin of `>=0.10.0-rc.1` would also admit rc.1, which does not have the fix.
+
 **Upgrading to 0.10 is a breaking change.** TAP 0.10 starts only on a fresh grid. It does not read,
 migrate or carry over grid data written by 0.9.x or any earlier release. A 0.10 boot on a database
 that holds older grid data stops at its schema preflight, before anything is migrated or written,
