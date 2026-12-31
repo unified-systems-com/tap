@@ -330,6 +330,7 @@ def test_a_write_tool_the_install_does_not_list_is_not_exposed(tool: Tool, ran: 
 
 
 @pytest.mark.spec("req-tap-ai-tool-may-require-1")
+@pytest.mark.spec("req-tap-auth-oauth-scopes-2")
 def test_a_may_require_capability_is_not_demanded_up_front(tool: Tool, ran: _Ran) -> None:
     caller = _holding("adds", IMPORT)
     assert [t.name for t in registry.list_tools(caller, listed=None)] == [NAME]
@@ -341,6 +342,7 @@ def test_a_may_require_capability_is_not_demanded_up_front(tool: Tool, ran: _Ran
 
 
 @pytest.mark.spec("req-tap-ai-tool-may-require-2")
+@pytest.mark.spec("req-tap-auth-oauth-scopes-2")
 def test_an_input_that_needs_it_is_refused_before_any_write(tool: Tool, ran: _Ran) -> None:
     with pytest.raises(ToolError) as refused:
         registry.call(

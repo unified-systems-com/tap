@@ -165,6 +165,7 @@ class TestCeiling:
 
     @pytest.mark.spec("req-tap-ai-mcp-7")
     @pytest.mark.spec("req-tap-ai-mcp-9")
+    @pytest.mark.spec("req-tap-auth-oauth-scopes-2")
     def test_everything_outside_the_set_is_the_same_unknown(self, tools: None, reader: CallerContext) -> None:
         """A tool the human lacks, an unlisted tool and an unregistered name: same code, same known list."""
         caller = _bearer(reader, "grid.read", "grid.discover", "grid.write")
