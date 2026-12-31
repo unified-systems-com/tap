@@ -84,3 +84,40 @@ class TestNameLimit:
         result = grift_import(_doc_with_node(_node_with_names(name, name)))
         assert result.success, result.errors
         assert Entity.objects.filter(name=name).exists()
+
+    def test_an_oversized_payload_name_is_refused_when_the_envelope_omits_its_name(self) -> None:
+        """The name the writer stores is the payload's name. An envelope that omits its name must not
+        let an over-length payload name through preflight (a preflight gap, not a database backstop)."""
+        over = "x" * (LIMIT + 1)
+        node = _character_node(_node_entity_id(), name="Frodo")
+        del node["entity"]["name"]
+        node["node"]["name"] = over
+        before = _snapshot()
+        result = grift_import(_doc_with_node(node))
+        assert not result.success
+        assert len(result.errors) == 1, result.errors
+        error = result.errors[0]
+        assert (error.code, error.phase) == ("schema_validation_failed", "schema"), error
+        assert node["entity"]["entity_id"] in error.message
+        assert f"{LIMIT + 1} characters" in error.message
+        assert error.path.endswith(".name"), error.path
+        assert result.imported_batches == [] and result.skipped_batches == []
+        assert _snapshot() == before, "the refusal wrote something"
+
+    def test_a_padded_payload_name_behind_a_short_envelope_name_is_refused(self) -> None:
+        """The mismatch check compares stripped names, so a short envelope name can sit in front of a
+        payload name padded with spaces past the limit. The stored name is the raw payload name."""
+        padded = "abc" + " " * (LIMIT + 1 - 3)
+        assert len(padded) == LIMIT + 1 and padded.strip() == "abc"
+        node = _character_node(_node_entity_id(), name="abc")
+        node["node"]["name"] = padded
+        before = _snapshot()
+        result = grift_import(_doc_with_node(node))
+        assert not result.success
+        assert len(result.errors) == 1, result.errors
+        error = result.errors[0]
+        assert (error.code, error.phase) == ("schema_validation_failed", "schema"), error
+        assert node["entity"]["entity_id"] in error.message
+        assert f"{LIMIT + 1} characters" in error.message
+        assert result.imported_batches == [] and result.skipped_batches == []
+        assert _snapshot() == before, "the refusal wrote something"
