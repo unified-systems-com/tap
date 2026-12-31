@@ -57,8 +57,9 @@ release, with no new grant. Rename that group or remove its members first. An in
 of that name has nothing to do.
 
 **Granting the role is optional.** A new human role, `tap_grid_writer`, holds `grid.read`,
-`grid.write` and `grid.import_grift`: enough to submit an add-only GRIFT document, and nothing else.
-It holds no `grid.delete`, so a writer's document cannot carry deletes. No existing role changes,
+`grid.write` and `grid.import_grift`: enough to submit a GRIFT document that creates and updates grid
+data, subject to each service's own checks. It holds no `grid.delete`, so a writer's document cannot
+retire or delete anything. No existing role changes,
 and apart from the case above nobody holds the role until an administrator grants it. It is a value of `auth.initial_grants` and
 of an identity provider's `group_roles` in the boot record, beside `tap_viewer` and
 `tap_agent_reader`.
