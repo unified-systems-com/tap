@@ -232,7 +232,7 @@ def _apply(tool: Tool, app_label: str) -> Tool:
 
     TAP-IMPLEMENTS: req-tap-ai-write-tools@8886e6ccee72/54a82e28ed6c (enforcement) —
         every tool enters through here: both classes admitted, each declaration field checked.
-    TAP-IMPLEMENTS: req-tap-ai-tool-may-require@a64bfb10261a/54a82e28ed6c (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-tool-may-require@00dad74dbc5b/54a82e28ed6c (enforcement) —
         may_require is checked as the other fields are, and a capability sits in at most one of the three.
 
     Raises:

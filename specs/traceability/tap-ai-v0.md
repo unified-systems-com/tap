@@ -30,5 +30,5 @@
 | `req-tap-ai-search` | Implemented | Verified | `<module>`, `<module>`, `find_search` | `req-tap-ai-search-1`, `req-tap-ai-search-2`, `req-tap-ai-search-3`, `req-tap-ai-search-4`, `req-tap-ai-search-5` |
 | `req-tap-ai-skill` | Implemented | Tested | — | `req-tap-ai-skill-1` |
 | `req-tap-ai-tool-capabilities` | Implemented | Verified | `_required` | `req-tap-ai-tool-capabilities-1`, `req-tap-ai-tool-capabilities-2` |
-| `req-tap-ai-tool-may-require` | Implemented | Verified | `_apply` | `req-tap-ai-tool-may-require-1`, `req-tap-ai-tool-may-require-2`, `req-tap-ai-tool-may-require-4`, `req-tap-ai-tool-may-require-5`, `req-tap-ai-tool-may-require-6` |
+| `req-tap-ai-tool-may-require` | Implemented | Verified | `_apply` | `req-tap-ai-tool-may-require-1`, `req-tap-ai-tool-may-require-2`, `req-tap-ai-tool-may-require-3`, `req-tap-ai-tool-may-require-4`, `req-tap-ai-tool-may-require-5`, `req-tap-ai-tool-may-require-6` |
 | `req-tap-ai-write-tools` | Implemented | Verified | `_apply` | `req-tap-ai-write-tools-1`, `req-tap-ai-write-tools-2`, `req-tap-ai-write-tools-3`, `req-tap-ai-write-tools-4`, `req-tap-ai-write-tools-5`, `req-tap-ai-write-tools-6`, `req-tap-ai-write-tools-7` |

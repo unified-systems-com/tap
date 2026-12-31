@@ -152,6 +152,7 @@ class TestCeiling:
     """req-tap-ai-mcp-7 and -9: one disclosure set, with step-up the one named exception (tap#1766 SC2, SC4)."""
 
     @pytest.mark.spec("req-tap-ai-mcp-9")
+    @pytest.mark.spec("req-tap-auth-oauth-scopes-2")
     def test_step_up_names_the_missing_scope_and_does_not_run(
         self, tools: None, reader: CallerContext, ran: _Ran
     ) -> None:
