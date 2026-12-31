@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/d02c44059e48 (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/d05284a0ed48 (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import jsonschema
+from django.core.exceptions import FieldDoesNotExist
 from django.db import transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -712,6 +713,43 @@ _ERROR_CODES = frozenset(
 # ---------------------------------------------------------------------------
 # Issue factory
 # ---------------------------------------------------------------------------
+
+
+def _name_limit(model_cls: Any) -> int | None:
+    """The declared length of a model's ``name`` column, or None where it has none.
+
+    Read off the field rather than hardcoded, so widening a column cannot leave a stale
+    constant behind (the rule clamp_to_fields follows).
+    """
+    try:
+        return cast("int | None", model_cls._meta.get_field("name").max_length)
+    except FieldDoesNotExist:
+        return None
+
+
+def _check_node_name_limit(
+    envelope: dict[str, Any], path: str, issues: list[GriftIssue], batch_entity_id: str | None
+) -> None:
+    """Refuse a node whose name is over the entity name column's limit, before any write (Q463, Q466).
+
+    Node names only. An over-length edge name is not refused here: its name is the edge-name design
+    deferred to the housekeeping epic (tap#743).
+    """
+    name = envelope.get("name")
+    name_limit = _name_limit(Entity)
+    if not isinstance(name, str) or name_limit is None or len(name) <= name_limit:
+        return
+    issues.append(
+        _issue(
+            "schema_validation_failed",
+            f"Entity {envelope.get('entity_id')} at {path}.name is {len(name)} characters; "
+            f"the name limit is {name_limit}.",
+            "schema",
+            f"{path}.name",
+            entity_id=str(envelope.get("entity_id")),
+            batch_entity_id=batch_entity_id,
+        )
+    )
 
 
 def _issue(
@@ -2210,13 +2248,13 @@ def _run_preflight(
 ) -> _PreflightResult:
     """Full-file preflight pass. No mutations — returns a _PreflightResult.
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-iterative-dev@223f7d13fe50/c6f29c56edb8 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-iterative-dev@223f7d13fe50/6497b6bbf23c (enforcement) —
         the skip-if-already-imported check here is what makes edited-in-place GRIFT
         content inert: a seen batch_entity_id is skipped (absent an explicit force),
         so plugins MUST version-bump or force-reimport, never rely on silent re-import.
 
 
-    TAP-IMPLEMENTS: req-grid-import-grift-preflight@93cd1de545bb/c6f29c56edb8 (derivation) — the
+    TAP-IMPLEMENTS: req-grid-import-grift-preflight@93cd1de545bb/6497b6bbf23c (derivation) — the
         full-file, mutation-free preflight pass.
 
     When ``force_batches`` contains a batch's entity_id, the default
@@ -2539,6 +2577,7 @@ def _run_preflight(
             )
             if node_entity_id is None:
                 continue
+            _check_node_name_limit(node_obj["entity"], f"{node_path}.entity", issues, batch_entity_id)
 
             if node_entity_id in all_entity_ids:
                 issues.append(
