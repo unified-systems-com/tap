@@ -1,7 +1,7 @@
 """A ``tap_grid_writer`` cannot configure CARES through a submitted GRIFT document.
 
-Schedules and run configurations are grid nodes, and the writer role may write any node type a document can
-carry (req-tap-auth-oauth-writer-role). What stops a writer from scheduling or configuring is not the type but
+Schedules and run configurations are grid nodes, and the writer role carries no node-type restriction of its
+own (req-tap-auth-oauth-writer-role). What stops a writer from scheduling or configuring is not the type but
 the batch-close checks ``tap_cares`` registers for every write path (req-tap-cares-runconfig-capabilities-3 for
 schedules, ``cares.configure`` for run configurations). These tests drive that through ``grid.grift.submit``,
 the tool an agent calls, as a person holding only the writer role.
