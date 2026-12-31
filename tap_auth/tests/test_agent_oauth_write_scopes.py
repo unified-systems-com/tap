@@ -1,12 +1,13 @@
 """Write capabilities as OAuth scopes, through the real authorize, consent and token endpoints.
 
-Covers req-tap-auth-oauth-scopes-11, -13 and -15 and req-tap-ai-tool-may-require-6. The harness (issuer
+Covers req-tap-auth-oauth-scopes-11, -13 and -15 and req-tap-ai-tool-may-require-3 and -6. The harness (issuer
 settings, signing key, the signed-in browser) is ``test_agent_oauth_flow``'s; the clients here are registered
 the way ``register_oauth_client`` registers them, so consent is asked.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -181,3 +182,71 @@ def test_no_step_up_past_the_clients_registration(browser: Client, human: Any) -
         asked = _authorize(browser, client, challenge, scope=" ".join([READ, IMPORT, WRITE, DELETE]))
         granted_code = asked.status_code == 302 and "code=" in asked["Location"]
         assert not granted_code and asked.status_code != 200, (asked.status_code, asked.content[:300])
+
+
+def _call_submit(access_token: str, arguments: dict[str, Any]) -> Any:
+    """``grid.grift.submit`` over the test route, authenticated by the token itself."""
+    return Client().post(
+        flow.MOUNT + "tool/" + SUBMIT,
+        data=json.dumps(arguments),
+        content_type="application/json",
+        HTTP_AUTHORIZATION=f"Bearer {access_token}",
+    )
+
+
+@pytest.mark.spec("req-tap-ai-tool-may-require-3")
+def test_a_refused_may_require_scope_is_granted_by_re_consent_and_the_same_call_runs(
+    browser: Client, human: Any
+) -> None:
+    """Refusal, re-authorization, consent, retry, as one sequence with real tokens (tap#2241).
+
+    Every step uses what the server issued: the token's scopes reach the registry through the credential
+    middleware, and no caller context is built by hand.
+    """
+    from tap_grid.models import Batch, Entity
+    from tap_grid.tests.test_grift_agent_tools import _adds, _batch_entity_id, _deletes, _minimal_doc, _node_entity_id
+
+    human.groups.add(Group.objects.get(name="tap_admin"))  # holds every capability the tool may need
+    client = _client(READ, IMPORT, WRITE, DELETE)  # the administrator registered it for grid.delete too
+    node_id, removal_batch = _node_entity_id(), _batch_entity_id()
+    removal = {"document": _minimal_doc([_deletes(node_id, removal_batch)]), "dangling_edge_mode": "strict"}
+
+    def live() -> bool:
+        return Entity.objects.filter(pk=node_id, deleted_at__isnull=True).exists()
+
+    # First authorization: the person consents to everything offered except grid.delete.
+    verifier, challenge = _pkce()
+    page = _authorize(browser, client, challenge, scope=None)
+    assert _offered(page) == sorted([READ, IMPORT, WRITE, DELETE])
+    first = _grant(browser, client, verifier, page, [READ, IMPORT, WRITE])["access_token"]
+    assert _scopes_of(first) == sorted([READ, IMPORT, WRITE])
+
+    # That token writes: an input that needs no may_require capability runs.
+    added = _call_submit(first, {"document": _minimal_doc([_adds(node_id=node_id)]), "dangling_edge_mode": "strict"})
+    assert added.status_code == 200, added.content
+    assert live()
+
+    # An input that needs grid.delete is refused as a scope, naming it, and writes nothing.
+    refused = _call_submit(first, removal)
+    assert refused.status_code == 403, refused.content
+    assert refused["WWW-Authenticate"] == 'Bearer error="insufficient_scope", scope="grid.delete"'
+    error = refused.json()["error"]
+    assert error["code"] == "insufficient_scope"
+    assert error["scopes"] == [DELETE]
+    assert live(), "the refused call retired nothing"
+    assert not Batch.objects.filter(entity_id=removal_batch).exists()
+
+    # The step-up the refusal offers: the same client asks again and the person consents to grid.delete.
+    verifier, challenge = _pkce()
+    page = _authorize(browser, client, challenge, scope=" ".join([READ, IMPORT, WRITE, DELETE]))
+    second = _grant(browser, client, verifier, page, [READ, IMPORT, WRITE, DELETE])["access_token"]
+    assert _scopes_of(second) == sorted([READ, IMPORT, WRITE, DELETE])
+
+    # The same call now runs, as the person.
+    retried = _call_submit(second, removal)
+    assert retried.status_code == 200, retried.content
+    assert not live()
+    assert Batch.objects.get(entity_id=removal_batch).actor == human
+
+    # The earlier token is no wider for it.
+    assert _scopes_of(first) == sorted([READ, IMPORT, WRITE])

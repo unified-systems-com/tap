@@ -232,7 +232,7 @@ def _apply(tool: Tool, app_label: str) -> Tool:
 
     TAP-IMPLEMENTS: req-tap-ai-write-tools@8886e6ccee72/54a82e28ed6c (enforcement) —
         every tool enters through here: both classes admitted, each declaration field checked.
-    TAP-IMPLEMENTS: req-tap-ai-tool-may-require@4c673fbd1a02/54a82e28ed6c (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-tool-may-require@554afd5488db/54a82e28ed6c (enforcement) —
         may_require is checked as the other fields are, and a capability sits in at most one of the three.
 
     Raises:
@@ -294,7 +294,7 @@ def _required(tool: Tool) -> tuple[str, ...]:
     declared set as the scope vocabulary, so a secondary or input-dependent capability can be granted as a
     token scope (tap-auth, #1796 review).
 
-    TAP-IMPLEMENTS: req-tap-ai-tool-capabilities@9b6859fd9f80/c025c2e76824 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-tool-capabilities@253cc732bd74/c025c2e76824 (enforcement) —
         the required set gates listing, the step-up and the top-of-call check.
     """
     return tool.required

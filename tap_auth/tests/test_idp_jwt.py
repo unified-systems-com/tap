@@ -207,6 +207,59 @@ def test_the_configured_scopes_are_the_ceiling(jwks: _Jwks, signing_key: Any, al
     assert 'error="insufficient_scope"' in denied["WWW-Authenticate"]
 
 
+@pytest.mark.spec("req-tap-ai-tool-may-require-3")
+def test_a_may_require_scope_the_issuer_omits_is_refused_with_no_step_up(
+    jwks: _Jwks, signing_key: Any, alice: Any, settings: Any
+) -> None:
+    """The same refusal for an ``idp_jwt`` caller, with a signed token (tap#2241).
+
+    alice holds ``grid.delete``; the issuer's scopes, fixed in the boot record, do not name it. The refusal
+    names the scope and offers no re-authorization, because no client can ask for more. It lifts only when
+    the operator changes the issuer's scopes, which is the last step here.
+    """
+    from tap_grid.models import Batch, Entity
+    from tap_grid.tests.test_grift_agent_tools import _adds, _batch_entity_id, _deletes, _minimal_doc, _node_entity_id
+
+    writes = ["grid.read", "grid.import_grift", "grid.write"]
+    settings.TAP_IDP_JWT_ISSUERS = [dict(ISSUER_ENTRY, scopes=writes)]
+    alice.groups.add(Group.objects.get(name="tap_admin"))  # holds every capability the tool may need
+    node_id, removal_batch = _node_entity_id(), _batch_entity_id()
+    removal = {"document": _minimal_doc([_deletes(node_id, removal_batch)]), "dangling_edge_mode": "strict"}
+
+    def submit(arguments: dict[str, Any]) -> Any:
+        return Client().post(
+            JWT + "tool/grid.grift.submit",
+            data=json.dumps(arguments),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {_token(signing_key)}",
+        )
+
+    def live() -> bool:
+        return Entity.objects.filter(pk=node_id, deleted_at__isnull=True).exists()
+
+    added = submit({"document": _minimal_doc([_adds(node_id=node_id)]), "dangling_edge_mode": "strict"})
+    assert added.status_code == 200, added.content
+    assert live()
+
+    refused = submit(removal)
+    assert refused.status_code == 403, refused.content
+    assert refused["WWW-Authenticate"] == 'Bearer error="insufficient_scope", scope="grid.delete"'
+    error = refused.json()["error"]
+    assert error["code"] == "insufficient_scope"
+    assert error["scopes"] == ["grid.delete"]
+    message = error["message"].lower()
+    assert "granted" not in message and "authoriz" not in message and "consent" not in message, message
+    assert live(), "the refused call retired nothing"
+    assert not Batch.objects.filter(entity_id=removal_batch).exists()
+
+    # Only the operator can lift it: the issuer's scopes in the boot record.
+    settings.TAP_IDP_JWT_ISSUERS = [dict(ISSUER_ENTRY, scopes=[*writes, "grid.delete"])]
+    retried = submit(removal)
+    assert retried.status_code == 200, retried.content
+    assert not live()
+    assert Batch.objects.get(entity_id=removal_batch).actor == alice
+
+
 @pytest.mark.spec("req-tap-auth-idp-jwt-7")
 def test_oauth_callers_are_unchanged_on_the_same_mount(alice: Any) -> None:
     """A non-JWT bearer value, and a JWT naming an issuer nobody configured, stay oauth_bearer."""
