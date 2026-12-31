@@ -294,7 +294,7 @@ def _required(tool: Tool) -> tuple[str, ...]:
     declared set as the scope vocabulary, so a secondary or input-dependent capability can be granted as a
     token scope (tap-auth, #1796 review).
 
-    TAP-IMPLEMENTS: req-tap-ai-tool-capabilities@9b6859fd9f80/c025c2e76824 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-tool-capabilities@253cc732bd74/c025c2e76824 (enforcement) —
         the required set gates listing, the step-up and the top-of-call check.
     """
     return tool.required
