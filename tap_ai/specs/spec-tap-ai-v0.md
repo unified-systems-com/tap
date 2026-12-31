@@ -67,7 +67,7 @@ The doctrine:
 | req-tap-ai-acceptance | [Accepted Against User Questions](#accepted-against-user-questions) | Proposed | A written set of user questions over demo grids, each answered through the tools alone with its evidence cited (changed 2026-12-01, Q119e) |
 | req-tap-ai-read-only | [Read Only In Phase 1](#read-only-in-phase-1) | Retired | The registry refuses a write-class tool until `req-tap-ai-write-tools` is built (the 2026-12-28 amendment of `req-ai-readonly-v0` lifts nothing by itself) |
 | req-tap-ai-write-tools | [Write Tools](#write-tools) | Implemented | The registry admits a write-class tool that a requirement specifies; it runs as the caller through the owning app's service function, and its call record names the batches it landed |
-| req-tap-ai-tool-may-require | [Capabilities Only Some Inputs Need](#capabilities-only-some-inputs-need) | Implemented | A tool may declare capabilities that only some inputs need: grantable as scopes, not demanded before the call, and checked by the tool before it writes. Criterion `-3` stays Proposed until the MCP route's `403` form exists; the rest is built |
+| req-tap-ai-tool-may-require | [Capabilities Only Some Inputs Need](#capabilities-only-some-inputs-need) | Implemented | A tool may declare capabilities that only some inputs need: grantable as scopes, not demanded before the call, and checked by the tool before it writes. Criterion `-3` stays Proposed until a test walks it end to end (tap#2241); the rest is built |
 
 ---
 

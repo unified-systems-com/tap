@@ -353,6 +353,25 @@ def test_an_input_that_needs_it_is_refused_before_any_write(tool: Tool, ran: _Ra
     assert ran.actors == [], "nothing was written"
 
 
+@pytest.mark.spec("req-tap-auth-oauth-scopes-2")
+def test_a_bearer_caller_lacking_only_a_may_require_capability_sees_the_tool_and_is_refused_by_name(
+    tool: Tool, ran: _Ran
+) -> None:
+    """The same two facts for a bearer caller, through the install's tool list. The token carries the scope;
+    the person does not hold the capability, so the answer is `capability_denied`, never a step-up, and the
+    tool is not hidden."""
+    human = _holding("bearer-no-del", IMPORT, DELEGATE)
+    caller = _bearer(human, IMPORT, DELETE)
+    assert [t.name for t in registry.list_tools(caller, listed=[NAME])] == [NAME]
+    with pytest.raises(ToolError) as refused:
+        registry.call(NAME, {"removes": True, "lands": 1}, caller=caller, adapter="mcp", listed=[NAME])
+    assert refused.value.code is ErrorCode.CAPABILITY_DENIED
+    assert refused.value.details["capability"] == DELETE
+    assert ran.actors == [], "nothing was written"
+    registry.call(NAME, {"lands": 1}, caller=caller, adapter="mcp", listed=[NAME])
+    assert ran.actors == [human.user]
+
+
 def test_a_missing_scope_is_refused_as_a_scope_and_is_the_step_up_offer(tool: Tool, ran: _Ran) -> None:
     """The registry half of may-require `-3`. Unmarked on purpose: `-3` also wants the MCP route's `403` form
     (the MCP plugin's, tested there from mcp-tap v0.1.4) and an end-to-end walk of re-consent and of an
