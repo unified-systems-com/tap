@@ -393,6 +393,34 @@ class TestApplying:
             e.entity_id for e in Edge.all_objects.filter(to_entity_id=graph.c[2].pk)
         }, "only the candidate and its edges moved"
 
+    @pytest.mark.spec("req-grid-reconcile-ended-by-3")
+    def test_the_tombstone_cascades_to_a_child_whose_type_is_ended_elsewhere(
+        self, graph: Graph, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """c3 holds a child of its own. Candidates are recorded first, then the fixture type is
+        declared ``ENDED_BY`` (the fixtures have one child type, so it cannot be declared before
+        c3 itself is derived): the verb's tombstone and its contained cascade do not read the
+        declaration, and c3's child retires with c3."""
+        from tap_plugin.grid_fixtures.models import ConstrainedTarget
+
+        from tap_grid.services import create_edge
+
+        with batch("test.reconcile.grandchild"):
+            grandchild = _node(TARGET, "c3's child")
+            create_edge(graph.c[2], grandchild, "NESTING_LINK__grid_fixtures")
+        monkeypatch.setattr(ConstrainedTarget, "CONTAINMENT_EDGES", ("NESTING_LINK__grid_fixtures",), raising=False)
+        run, _ = _run_with_candidates(graph, graph.c[0], graph.c[1])
+        source = _source_for(graph, graph.c[2])
+        source.dropped(graph.c[2].pk)
+        register_falsifier(TARGET, FakeSourceFalsifier(source))
+        monkeypatch.setattr(ConstrainedTarget, "ENDED_BY", "cascade", raising=False)
+
+        record = _reconcile_armed(run, budget=10)
+
+        assert record["applied"]["applied"] == 1
+        assert Entity.objects.get(pk=graph.c[2].pk).deleted_at is not None
+        assert Entity.objects.get(pk=grandchild.pk).deleted_at is not None, "the cascade took c3's child"
+
     @pytest.mark.spec("req-grid-reconcile-falsifier-8")
     def test_a_rename_updates_the_name_and_retires_nothing(self, graph: Graph) -> None:
         run, produced = _run_with_candidates(graph, graph.c[0], graph.c[1])

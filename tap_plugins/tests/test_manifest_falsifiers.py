@@ -228,3 +228,65 @@ class TestValidateChecks:
         strict = validate_plugin(plugin, level="loads", strict=True)
         assert _named_check(lenient, "falsifier-coverage").status == "warn"
         assert _named_check(strict, "falsifier-coverage").status == "fail" and not strict.ok
+
+
+@pytest.mark.spec("req-grid-reconcile-ended-by-5")
+@pytest.mark.spec("req-grid-reconcile-ended-by-6")
+class TestEndedBy:
+    """``ENDED_BY`` on a model stands in for a ``[falsifiers]`` row (req-grid-reconcile-ended-by)."""
+
+    def _check(self, plugin: Path) -> Any:
+        result = _result(plugin)
+        _check_falsifier_coverage(load_manifest(plugin), result)
+        return _named_check(result, "falsifier-coverage")
+
+    @pytest.mark.parametrize(
+        ("value", "path"), [("producer", "its producer's own write"), ("cascade", "cascade from its container")]
+    )
+    def test_a_declared_target_is_info_not_a_warning(
+        self, tmp_path: Path, fake_module: Any, value: str, path: str
+    ) -> None:
+        fake_module.Child.ENDED_BY = value
+        check = self._check(_plugin(tmp_path))
+        assert check.status == "pass" and not [m for m in check.messages if m.severity == "warning"]
+        assert any(f"test_plugin__child is ended by {path}, not by reconcile" in m.text for m in check.messages)
+
+    def test_strict_passes_a_declared_target(self, tmp_path: Path, fake_module: Any) -> None:
+        from tap_plugins.validate.service import validate_plugin
+
+        fake_module.Child.ENDED_BY = "producer"
+        strict = validate_plugin(_plugin(tmp_path), level="loads", strict=True)
+        assert _named_check(strict, "falsifier-coverage").status == "pass"
+
+    def test_the_declaration_beside_a_falsifier_row_fails(self, tmp_path: Path, fake_module: Any) -> None:
+        fake_module.Child.ENDED_BY = "producer"
+        plugin = _plugin(tmp_path, falsifiers=f'[falsifiers]\ntest_plugin__child = "{FAKE_MODULE}.Good"\n')
+        check = self._check(plugin)
+        failures = [m for m in check.messages if m.severity == "error"]
+        assert check.status == "fail" and [m.path for m in failures] == ["test_plugin__child"]
+        assert "never both" in failures[0].text
+
+    def test_cascade_on_a_type_nothing_can_contain_fails(self, tmp_path: Path, fake_module: Any) -> None:
+        fake_module.Loner.ENDED_BY = "cascade"  # HOLDS targets the child only
+        check = self._check(_plugin(tmp_path))
+        failures = [m for m in check.messages if m.severity == "error"]
+        assert check.status == "fail" and [m.path for m in failures] == ["test_plugin__loner"]
+        assert "nothing contains it" in failures[0].text
+
+    def test_producer_on_a_type_nothing_contains_is_fine(self, tmp_path: Path, fake_module: Any) -> None:
+        fake_module.Loner.ENDED_BY = "producer"
+        check = self._check(_plugin(tmp_path))
+        assert not [m for m in check.messages if m.severity == "error"]
+
+    def test_cascade_is_passed_when_a_containment_edge_cannot_be_read(self, tmp_path: Path, fake_module: Any) -> None:
+        fake_module.Loner.ENDED_BY = "cascade"
+        fake_module.Parent.CONTAINMENT_EDGES = ("PRODUCED_BATCH",)  # a core edge: its targets are not readable here
+        check = self._check(_plugin(tmp_path))
+        assert not [m for m in check.messages if m.severity == "error"]
+
+    def test_cascade_without_any_containment_fails(self, tmp_path: Path, fake_module: Any) -> None:
+        fake_module.Loner.ENDED_BY = "cascade"
+        toml = _MIN_TOML + f'[models]\ntest_plugin__loner = "{FAKE_MODULE}.Loner"\n'
+        plugin = _make_plugin(tmp_path, toml=toml, extra_files={"models/__init__.py": ""})
+        check = self._check(plugin)
+        assert check.status == "fail"

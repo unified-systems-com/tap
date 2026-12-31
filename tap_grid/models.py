@@ -135,6 +135,23 @@ def _check_compound_edge(cls: type, containment: Iterable[str]) -> None:
         )
 
 
+#: The values ``ENDED_BY`` takes (req-grid-reconcile-ended-by). Both mean reconcile never retires
+#: the type; they say which other path does.
+ENDED_BY_PRODUCER = "producer"
+ENDED_BY_CASCADE = "cascade"
+ENDED_BY_VALUES: tuple[str, ...] = (ENDED_BY_PRODUCER, ENDED_BY_CASCADE)
+
+
+def _check_ended_by(cls: type) -> None:
+    """Refuse an ``ENDED_BY`` outside its two values at class creation (req-grid-reconcile-ended-by-4)."""
+    declared = cls.__dict__["ENDED_BY"]
+    if declared is not None and declared not in ENDED_BY_VALUES:
+        raise ImproperlyConfigured(
+            f"{cls.__name__}.ENDED_BY is {declared!r}; it is None or one of {list(ENDED_BY_VALUES)} "
+            "(req-grid-reconcile-ended-by-4)."
+        )
+
+
 def _check_field_schemas(cls: type) -> None:
     """Enforce FIELD_VALIDATION_SCHEMA startup invariants at class definition time.
 
@@ -1381,6 +1398,13 @@ class BaseModel(models.Model):
     # retires this node too, by a plain delete or a cascade. None: this type is not a middle node.
     # Parsed by tap_grid.compound_edges.parse_compound_edge, at class creation and at every read.
     COMPOUND_EDGE: ClassVar[dict[str, Any] | None] = None
+    # Which path ends a node of this type when reconcile must not (req-grid-reconcile-ended-by).
+    # "producer": the plugin that writes the node retires it by its own write, on its own
+    # evidence. "cascade": the node ends only when the node that contains it ends. Either way
+    # reconcile never makes the type a retirement candidate, and it needs no [falsifiers] row.
+    # None: reconcile may propose it, and a falsifier judges the proposal. A contained cascade
+    # reaches the type whatever it declares.
+    ENDED_BY: ClassVar[str | None] = None
     FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict]] = {}
     # Write surface declarations — concrete subclasses override these.
     # SERVICE_CRUD_SCHEMA is synthesized from them at class definition time.
@@ -1541,6 +1565,8 @@ class BaseModel(models.Model):
                 )
         if "COMPOUND_EDGE" in cls.__dict__:
             _check_compound_edge(cls, containment)
+        if "ENDED_BY" in cls.__dict__:
+            _check_ended_by(cls)
         if outbound is not None or inbound is not None:
             from tap_grid.constraints import register_constraints
 

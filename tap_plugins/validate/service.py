@@ -1,6 +1,6 @@
 """Plugin validation service.
 
-TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/394f82900a8b (derivation) — the
+TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/d7383591c132 (derivation) — the
     validation capability's own package subtree, as the requirement locates it.
 
 Implements req-tap-plugin-validate-* from spec-tap-plugin-validation.md.
@@ -2098,6 +2098,11 @@ def _check_falsifier_coverage(manifest: Any, result: ValidationResult) -> None:
     kind — a declared target of a containment edge one of this plugin's models declares in
     ``CONTAINMENT_EDGES`` — that has no ``[falsifiers]`` row. A ratchet, not a gate; ``--strict``
     promotes it. A containment edge with wildcard targets makes every declared model reconcilable.
+
+    A model that declares ``ENDED_BY`` is ended by its producer or by cascade and never by
+    reconcile (req-grid-reconcile-ended-by): the declaration stands in for the row and is
+    reported as info. Declaring both is a failure, and so is ``"cascade"`` on a model that no
+    containment edge readable here can target, because nothing could then end it.
     """
     if not manifest.models:
         return
@@ -2107,17 +2112,30 @@ def _check_falsifier_coverage(manifest: Any, result: ValidationResult) -> None:
     from django.utils.module_loading import import_string
 
     containment: set[str] = set()
+    ended_by: dict[str, str] = {}
     for entry in manifest.models:
         cls = _import_or_none(import_string, entry.class_path)  # model-classes already reported a failure
         containment.update(getattr(cls, "CONTAINMENT_EDGES", ()) or ())
+        if getattr(cls, "ENDED_BY", None) is not None:
+            ended_by[entry.slug] = cls.ENDED_BY
+
+    covered = {f.entity_type for f in manifest.falsifiers}
+    for entity_type in sorted(set(ended_by) & covered):
+        check.fail(
+            f"{entity_type} declares ENDED_BY = {ended_by[entity_type]!r} and a [falsifiers] row: a type is ended "
+            "by its producer or by cascade, or it is reconcilable, never both (req-grid-reconcile-ended-by-5)",
+            path=entity_type,
+        )
+
+    declared = {e.slug: e for e in manifest.edges}
+    owned = {m.slug for m in manifest.models}
+    _check_cascade_ended_has_a_container(ended_by, containment, declared, check)
 
     if not containment:
         check.info("No model declares CONTAINMENT_EDGES; falsifier coverage is not applicable")
         result.checks.append(check)
         return
 
-    declared = {e.slug: e for e in manifest.edges}
-    owned = {m.slug for m in manifest.models}
     reconcilable: set[str] = set()
     for edge_type in sorted(containment):
         edge = declared.get(edge_type)
@@ -2134,9 +2152,13 @@ def _check_falsifier_coverage(manifest: Any, result: ValidationResult) -> None:
             continue
         reconcilable.update(owned if edge.targets is None else (set(edge.targets) & owned))
 
-    covered = {f.entity_type for f in manifest.falsifiers}
     for entity_type in sorted(reconcilable):
-        if entity_type in covered:
+        if entity_type in ended_by:
+            check.info(
+                f"{entity_type} is ended by {_ENDED_BY_PATHS.get(ended_by[entity_type], ended_by[entity_type])}, "
+                "not by reconcile (ENDED_BY); it needs no [falsifiers] row"
+            )
+        elif entity_type in covered:
             check.info(f"Falsifier declared for {entity_type}")
         else:
             check.warn(
@@ -2146,6 +2168,44 @@ def _check_falsifier_coverage(manifest: Any, result: ValidationResult) -> None:
             )
 
     result.checks.append(check)
+
+
+#: How the coverage check words each ``ENDED_BY`` value.
+_ENDED_BY_PATHS = {"producer": "its producer's own write", "cascade": "cascade from its container"}
+
+
+def _check_cascade_ended_has_a_container(
+    ended_by: dict[str, str], containment: set[str], declared: dict[str, Any], check: CheckResult
+) -> None:
+    """A type declared ``ENDED_BY = "cascade"`` must be reachable by some containment edge.
+
+    Read from what this plugin declares: an edge of this plugin that some model of it names in
+    ``CONTAINMENT_EDGES`` and that targets the type (or any type), or any edge this plugin
+    declares with the type among its targets, since another plugin's model may be the one that
+    names it containment. A type no declared edge targets cannot be shown to have a container.
+    """
+    for entity_type, value in sorted(ended_by.items()):
+        if value != "cascade":
+            continue
+        targeting = [e for e in declared.values() if e.targets is None or entity_type in e.targets]
+        own = [e.slug for e in targeting if e.slug in containment]
+        if own:
+            continue
+        if any(edge_type not in declared for edge_type in containment):
+            # A core or dependency containment edge: its targets are not readable here, so it
+            # may reach this type. Same fail-closed reading as the coverage loop below.
+            continue
+        if targeting:
+            check.info(
+                f"{entity_type} declares ENDED_BY = 'cascade' and no model of this plugin contains it; "
+                "the container is expected to be another plugin's model"
+            )
+            continue
+        check.fail(
+            f"{entity_type} declares ENDED_BY = 'cascade' and no edge this plugin declares targets it: "
+            "nothing contains it, so nothing could ever end it (req-grid-reconcile-ended-by-6)",
+            path=entity_type,
+        )
 
 
 def _check_search_callables(manifest: Any, result: ValidationResult) -> None:

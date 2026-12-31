@@ -30,6 +30,7 @@ Design record: [`docs/misc/doc-grid-reconcile-design.md`](../../docs/misc/doc-gr
 | req-grid-reconcile-candidates | [Candidate Derivation And Prerequisites](#candidate-derivation-and-prerequisites) | Implemented | Fan-out from the parent; prerequisite read per parent; withdrawal is not absence — derived and recorded on the run's Batch, authority off |
 | req-grid-reconcile-previous-run | [The Previous Run Is The Same Configuration's](#the-previous-run-is-the-same-configurations) | Proposed | The previous run that withdrawal compares against is the latest successful run of the same run configuration with the same `secret_ref` |
 | req-grid-reconcile-falsifier | [Per-Type Falsifiers And Their Verdicts](#per-type-falsifiers-and-their-verdicts) | Implemented | Manifest-registered probe; five verdicts; probe compares identity and owner, not HTTP status; no falsifier means not reconcilable. Slice 3 landed the contract, registry, classification and the recorded verdicts (authority off); the writes are the verb's (slice 4) |
+| req-grid-reconcile-ended-by | [Two Retirement Paths](#two-retirement-paths) | Implemented | Reconcile retires what a listing stopped returning; a producer retires what its own evidence ended, and cascade carries that down containment. A type declares `ENDED_BY` to say it takes the second path only: it is never a candidate and needs no falsifier. |
 | req-grid-reconcile-verb | [Service-Owned Reconciliation](#service-owned-reconciliation) | Implemented | One `reconcile` verb, run-config authority default off, budget, fence against stale verdicts. Slice 4 (Issue# 652 - tap): `grid.reconcile` capability, per-collector authority and budget, verdicts applied behind the fence, collectors never retire |
 | req-grid-reconcile-hysteresis | [No Time-Based Hysteresis](#no-time-based-hysteresis) | Proposed | The completeness gate is the hysteresis; corroboration is a second *independent* observation, not a clock |
 | req-grid-reconcile-breaker | [Bulk-Absence Circuit Breaker](#bulk-absence-circuit-breaker) | Backlog | A run that would retire an implausible share of what it observed stops before writing, defers rather than discards, and quarantines for an operator |
@@ -199,7 +200,7 @@ Presenting a withdrawal as absence-from-a-complete-listing would claim evidence 
 
 **Contradiction — ruled 2026-09-19 (Issue# 656 - tap).** A candidate exists because this run did not observe it; a contained cascade from it would retire everything under it. If the same run observed a node *under* the candidate — a create or update in one of its committed batches — both cannot be true of the source at once: the collector's enumeration missed the parent, the source deleted it mid-collection, or the child belongs to an owner the directed graph does not model (Issue# 649 - tap). All three want a human, not a cascade. So derivation checks each candidate's contained closure — read through the service layer's own cascade discovery, `tap_grid.services.contained_closure`, so "under it" is the cascade's definition — against the run's observed set and records the result on the candidate: `contradiction: {kind, observed_descendants, count}`, or null. A closure that exceeds the cascade cap is a contradiction of its own kind, `closure_unknown`: unknown is refused, never passed. A contradicted candidate is refused by every later stage — the dispatch records it `contradicted` without asking a falsifier or spending budget, whatever the authority, and the verb never applies it — and resolved by none of them. The verb adds a second fence at apply (`req-grid-reconcile-verb-9`): the closure and the observations can both move between derivation and apply. **Compound edges' middle nodes are left out of both checks** (ruled on Issue# 1261 - tap; `req-grid-edge-compound-7`): the closure is read with `compound_dependents=False`, because a middle node retires as a consequence of its end and is usually observed by another source on another clock (a scanner finding hours old beside a fresh listing), so it is not evidence against the end's retirement. The cascade that follows still retires it with reason `cascaded`.
 
-**The record.** One entry per surface examined: this run's surfaces in statement order, then every surface of the previous statement this run's scope no longer holds. Each names the parent it fanned out from, an `outcome` (`derived` / `withdrawn` / `skipped`), a code-first `reason` when not derived (`parent_retired`, `parent_not_observed`, `surface_not_reconcilable`, `relation_not_containment`, `relation_unmapped`, `subject_unresolved`, `parent_unknown`, `fan_out_exceeds_cap`, `scope_withdrawn`), the fan-out and observed counts, and the candidates — each with its entity type and the closed-vocabulary reason it *would* carry (`dropped_from_observation` or `scope_withdrawn`). `previous` is `null` when no earlier run was offered: withdrawal not observable, which is a different fact from nothing withdrawn. `authority` is the constant `off`.
+**The record.** One entry per surface examined: this run's surfaces in statement order, then every surface of the previous statement this run's scope no longer holds. Each names the parent it fanned out from, an `outcome` (`derived` / `withdrawn` / `skipped`), a code-first `reason` when not derived (`parent_retired`, `parent_not_observed`, `surface_not_reconcilable`, `relation_not_containment`, `relation_unmapped`, `subject_unresolved`, `parent_unknown`, `fan_out_exceeds_cap`, `scope_withdrawn`), the fan-out and observed counts, how many children were left out because their type is ended elsewhere (`ended_elsewhere`, `req-grid-reconcile-ended-by`), and the candidates — each with its entity type and the closed-vocabulary reason it *would* carry (`dropped_from_observation` or `scope_withdrawn`). `previous` is `null` when no earlier run was offered: withdrawal not observable, which is a different fact from nothing withdrawn. `authority` is the constant `off`.
 
 #### Development
 The first contradiction had narrowing-out-of-scope both receiving "the same tombstone" and being subtracted from the candidate set — the same input, opposite outcomes. Each half was correct for the case that produced it: the first from the ruling that an unobservable thing is dead to us, the second from the rule that a credential must not retire what it was never allowed to see. The second contradiction had completeness described as "per surface, not per run" in one place and gated on the parent *tier* in another.
@@ -299,7 +300,7 @@ Verdicts began as a boolean and were widened deliberately. A two-valued falsifie
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-grid-reconcile-falsifier-1 | No falsifier, no retirement | Implemented | A candidate of a type with no registered falsifier is recorded as not-re-observed and is never retired. | `test_reconcile_falsifier.py::TestDispatch::test_no_falsifier_means_not_reconcilable_and_nothing_probed`: the entry is `not_reconcilable`, no probe runs, the grid is unchanged. |
-| req-grid-reconcile-falsifier-2 | Coverage is visible | Implemented | Plugin validation reports every model of a reconcilable kind that declares no falsifier. | Ratchet, not a gate: `validate_plugin` `falsifier-coverage` warns per containment-target model without a `[falsifiers]` row; `--strict` promotes. `tap_plugins/tests/test_manifest_falsifiers.py::TestValidateChecks`. |
+| req-grid-reconcile-falsifier-2 | Coverage is visible | Implemented | Plugin validation reports every model of a reconcilable kind that declares no falsifier. A model that declares `ENDED_BY` (`req-grid-reconcile-ended-by`) is reported as info in place of the warning. | Ratchet, not a gate: `validate_plugin` `falsifier-coverage` warns per containment-target model without a `[falsifiers]` row; `--strict` promotes. `tap_plugins/tests/test_manifest_falsifiers.py::TestValidateChecks`. |
 | req-grid-reconcile-falsifier-3 | Verdicts have one home each | Implemented | `DROPPED_FROM_OBSERVATION` tombstones the **entity**. The scope-ending half of `RELOCATED` retires the **ownership edge** and leaves the entity live. `PRESENT_AT_PROBE`, `UNDETERMINED` and `REIDENTIFIED` write run records only. | Clarified 2026-09-15: "write to the entity" read as though a transfer could tombstone the row. Slice 3 records the home per entry (`would.write` / `would.home`, `test_would_names_one_home_per_verdict`); the write itself is slice 4. Write half landed with the verb (slice 4): `test_reconcile_verb.py::TestApplying` — the tombstone on the entity, the edge on a transfer, run record only for the rest. |
 | req-grid-reconcile-falsifier-4 | Present-at-probe claims no defect | Implemented | A `PRESENT_AT_PROBE` record states the disjunction and names a cause of `created_after_listing_started` or `indeterminate`; it never asserts a collector defect, and frequency is not used to classify cause. | Review acceptance case: object appears between listing and probe. `TestPresentAtProbeClaimsNoDefect` (timing rules a cause in, never restored access out) and `TestDispatch::test_present_at_probe_is_recorded_with_the_disjunction_and_a_cause`. |
 | req-grid-reconcile-falsifier-7 | Probe compares identity and owner | Implemented | A probe returning success for a candidate under a different owner ends that owner's relationship rather than recording presence; one returning a different source identity at the same address retires the old observation. | Otherwise a transferred object stays attached to its former owner. Classification landed (`TestClassification`: transfer → `RELOCATED(transferred)`, a different identity → `REIDENTIFIED`, never presence); the writes are slice 4. Write half landed with the verb: a transfer ends this parent's containment edge (`test_a_transfer_ends_this_parents_edge_only_and_cascades_nothing`). |
@@ -310,6 +311,57 @@ Verdicts began as a boolean and were widened deliberately. A two-valued falsifie
 
 #### Future
 `REIDENTIFIED` currently records and does nothing. When aliases exist it becomes a migration: the new identity is adopted and the former natural key stays findable.
+
+---
+
+### Two Retirement Paths
+----
+RID: `req-grid-reconcile-ended-by`
+
+Status: `Implemented`
+
+A node's observation ends by one of two paths, and a type may say it takes only the second.
+
+1. **Reconcile.** A listing stopped returning the node. The run derives it as a candidate (`req-grid-reconcile-candidates`), the type's falsifier probes the source (`req-grid-reconcile-falsifier`), and the verb retires it (`req-grid-reconcile-verb`). The evidence is the absence, checked.
+2. **The producer, then cascade.** The plugin that writes the node has already established, by its own process, that the node has ended, and retires it with its own write. Everything the node contains goes with it by the contained cascade (`req-grid-service-delete-cascade`). The evidence is the producer's, and the retirement of what hangs under the node follows from it. A scanner that has shown a vulnerability is fixed and retires its finding is the usual case: nothing needs to probe for the finding again.
+
+For a type that only ever ends by the second path, a reconcile candidate is noise. No falsifier exists for it, so each candidate is recorded `not_reconcilable` on every run and never resolved (`req-grid-reconcile-falsifier-1`), and plugin validation warns that the type has no falsifier.
+
+#### Implementation
+**The declaration** is a class attribute on the type's model, beside `CONTAINMENT_EDGES`:
+
+```python
+ENDED_BY: ClassVar[str | None] = None
+```
+
+| Value | Meaning |
+| --- | --- |
+| `"producer"` | The plugin that writes the node retires it by its own write, on its own evidence. |
+| `"cascade"` | The node ends only when the node that contains it ends. |
+| `None` (the default) | Reconcile may propose the node, and a falsifier judges the proposal. |
+
+Both values mean the same thing to reconcile: the type is never a retirement candidate. They differ in what they tell a reader and in one validation rule below. Any other value is refused when the class is created.
+
+**Derivation.** In both derivations, for an absent child and for a withdrawn one, a child whose type declares `ENDED_BY` is left out of the candidate set. The surface entry keeps the full fan-out in `children` and records how many children were left out for this reason in `ended_elsewhere`, so the record shows they were seen and why nothing was proposed. The field is optional in `tap_grid/schemas/candidates.schema.json`; a record written before it existed still validates.
+
+**Cascade is unchanged.** The contained cascade follows the parent's `CONTAINMENT_EDGES` and does not read `ENDED_BY`. When a parent retires, whether by reconcile's tombstone or by a producer's delete with `cascade="contained"`, every contained child retires with it whatever the child declares. The contradiction check on a parent candidate (`req-grid-reconcile-candidates-6`) is unchanged too.
+
+**Validation.** `validate_plugin`'s `falsifier-coverage` check reads the attribute from each model class it already imports:
+
+- a containment target that declares `ENDED_BY` gets an info line naming the path, in place of the missing-falsifier warning, so `--strict` passes;
+- a type that declares `ENDED_BY` and also has a `[falsifiers]` row fails: it is one or the other;
+- a type that declares `"cascade"` fails when no edge the plugin declares can target it and every containment edge its models name is the plugin's own, because nothing could then end it. Where a containment edge comes from core or a dependency its targets are not readable, and the type is passed.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-grid-reconcile-ended-by-1 | Never an absent candidate | Implemented | A child whose type declares `ENDED_BY`, with either value, is not in a derived surface's candidates when the run did not observe it; `ended_elsewhere` counts it and `children` still counts the full fan-out. | `tap_grid/tests/test_reconcile_candidates.py::TestEndedElsewhere`. |
+| req-grid-reconcile-ended-by-2 | Never a withdrawn candidate | Implemented | A previously observed child of such a type under a withdrawn scope is not a `scope_withdrawn` candidate and is counted in `ended_elsewhere`. | `TestEndedElsewhere`. |
+| req-grid-reconcile-ended-by-3 | Cascade still reaches it | Implemented | Deleting a parent with `cascade="contained"`, and reconcile's tombstone of a parent, retire a contained child whose type declares `ENDED_BY`. | `TestEndedElsewhere` (the delete) and `tap_grid/tests/test_reconcile_verb.py::TestApplying` (the tombstone). |
+| req-grid-reconcile-ended-by-4 | Two values only | Implemented | A model class whose `ENDED_BY` is neither `None`, `"producer"` nor `"cascade"` is refused at class creation. | `TestEndedElsewhere`. |
+| req-grid-reconcile-ended-by-5 | Stands in for a falsifier, never beside one | Implemented | Plugin validation reports a containment target that declares `ENDED_BY` as info, not a warning, and `--strict` passes; a type with both the declaration and a `[falsifiers]` row fails. | `tap_plugins/tests/test_manifest_falsifiers.py::TestEndedBy`. |
+| req-grid-reconcile-ended-by-6 | A cascade-ended type has a container | Implemented | Plugin validation fails a type declared `"cascade"` that no edge the plugin declares can target, when every containment edge the plugin's models name is its own. | `TestEndedBy`. |
 
 ---
 

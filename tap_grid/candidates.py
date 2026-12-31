@@ -27,6 +27,9 @@ The inputs are all already on the record:
   the surface listing P's R-children is ``reconcilable`` by the completeness statement's
   own derivation (``tap_grid.completeness``). What happened to the listing of P's siblings
   is not consulted. A retired P is skipped outright: its children are cascade's business (-3).
+- **a type ended elsewhere is never a candidate** (``req-grid-reconcile-ended-by``): a child
+  whose model declares ``ENDED_BY`` is retired by its producer or by cascade, so it is left out
+  of both derivations and counted on the surface as ``ended_elsewhere``.
 - **withdrawal is not absence** (-4): a surface the previous run's statement held in scope
   (``scope_authorized: true``) that this run's statement does not is a narrowed scope. Its
   candidates are the children the PREVIOUS run observed, with reason ``scope_withdrawn``;
@@ -122,7 +125,7 @@ def derive_candidates(
 ) -> dict[str, Any]:
     """Derive the candidate record for a run from its completeness statement — no write.
 
-    TAP-IMPLEMENTS: req-grid-reconcile-candidates@6d2e5dfdffd5/a71f4747ed43 (derivation) — the one
+    TAP-IMPLEMENTS: req-grid-reconcile-candidates@1df8957c03d5/a71f4747ed43 (derivation) — the one
     place the candidate set is computed: fan-out through the declared containment edge type,
     minus the run's committed observations, per-parent prerequisite, withdrawal from the
     previous statement.
@@ -245,6 +248,7 @@ def _entry(surface: Mapping[str, Any], **fields: Any) -> dict[str, Any]:
         "reason": None,
         "children": None,
         "observed": None,
+        "ended_elsewhere": None,
         "candidates": [],
     }
     entry.update(fields)
@@ -315,6 +319,22 @@ def _children(parent_id: uuid.UUID, edge_type: str) -> dict[uuid.UUID, str] | No
         child_id: str(child_type)
         for child_id, child_type in query.values_list("to_entity_id", "to_entity__entity_type").distinct()  # type: ignore[misc]  # django-stubs sees the BaseModel manager
     }
+
+
+def _ended_elsewhere(entity_type: str, cache: dict[str, bool]) -> bool:
+    """Whether ``entity_type`` declares ``ENDED_BY``: its producer or cascade ends it, never reconcile.
+
+    TAP-IMPLEMENTS: req-grid-reconcile-ended-by@615164e10919/423553eb8bf6 (derivation) — the one read of the declaration
+    by candidate derivation; a type that is not registered declares nothing.
+    """
+    if entity_type not in cache:
+        from tap_grid.registry import get_model_class
+
+        try:
+            cache[entity_type] = getattr(get_model_class(entity_type), "ENDED_BY", None) is not None
+        except KeyError:
+            cache[entity_type] = False
+    return cache[entity_type]
 
 
 #: A candidate whose contained closure holds a node THIS run observed live is a contradiction
@@ -415,6 +435,8 @@ def _derive_surface(surface: Mapping[str, Any], observed: set[uuid.UUID]) -> dic
     if children is None:
         return _skip(surface, f"fan_out_exceeds_cap: more than {MAX_CANDIDATES_PER_SURFACE} children", parent=parent)
     seen = {c for c in children if c in observed}
+    declared: dict[str, bool] = {}
+    elsewhere = {c for c, t in children.items() if c not in seen and _ended_elsewhere(t, declared)}
     return _entry(
         surface,
         parent=parent,
@@ -422,6 +444,7 @@ def _derive_surface(surface: Mapping[str, Any], observed: set[uuid.UUID]) -> dic
         reason=None,
         children=len(children),
         observed=len(seen),
+        ended_elsewhere=len(elsewhere),
         candidates=[
             {
                 "entity_id": str(c),
@@ -430,7 +453,7 @@ def _derive_surface(surface: Mapping[str, Any], observed: set[uuid.UUID]) -> dic
                 "contradiction": _contradiction_of(c, t, observed),
             }
             for c, t in sorted(children.items(), key=lambda item: item[0])
-            if c not in seen
+            if c not in seen and c not in elsewhere
         ],
     )
 
@@ -461,13 +484,17 @@ def _withdraw_surface(
     # Another series last observed it: not this series' to withdraw (req-tap-cares-runconfig-series-5).
     kept = observed_elsewhere(list(withdrawn)) if observed_elsewhere and withdrawn else set()
     withdrawn = {c: t for c, t in withdrawn.items() if c not in kept}
+    declared: dict[str, bool] = {}
+    elsewhere = {c for c, t in withdrawn.items() if _ended_elsewhere(t, declared)}
+    withdrawn = {c: t for c, t in withdrawn.items() if c not in elsewhere}
     return _entry(
         prior,
         parent=parent,
         outcome="withdrawn",
         reason="scope_withdrawn: the previous run held this surface in scope and this run does not",
         children=len(children),
-        observed=len(withdrawn),
+        observed=len(withdrawn) + len(elsewhere),
+        ended_elsewhere=len(elsewhere),
         candidates=[
             {
                 "entity_id": str(c),
