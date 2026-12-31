@@ -290,3 +290,8 @@ class TestEndedBy:
         plugin = _make_plugin(tmp_path, toml=toml, extra_files={"models/__init__.py": ""})
         check = self._check(plugin)
         assert check.status == "fail"
+
+    def test_a_value_outside_the_two_is_not_a_declaration(self, tmp_path: Path, fake_module: Any) -> None:
+        fake_module.Child.ENDED_BY = "cascdae"
+        check = self._check(_plugin(tmp_path))
+        assert [m.path for m in check.messages if m.severity == "warning"] == ["test_plugin__child"]

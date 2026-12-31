@@ -125,7 +125,7 @@ def derive_candidates(
 ) -> dict[str, Any]:
     """Derive the candidate record for a run from its completeness statement — no write.
 
-    TAP-IMPLEMENTS: req-grid-reconcile-candidates@1df8957c03d5/a71f4747ed43 (derivation) — the one
+    TAP-IMPLEMENTS: req-grid-reconcile-candidates@cead82e23bd5/a71f4747ed43 (derivation) — the one
     place the candidate set is computed: fan-out through the declared containment edge type,
     minus the run's committed observations, per-parent prerequisite, withdrawal from the
     previous statement.
@@ -324,14 +324,15 @@ def _children(parent_id: uuid.UUID, edge_type: str) -> dict[uuid.UUID, str] | No
 def _ended_elsewhere(entity_type: str, cache: dict[str, bool]) -> bool:
     """Whether ``entity_type`` declares ``ENDED_BY``: its producer or cascade ends it, never reconcile.
 
-    TAP-IMPLEMENTS: req-grid-reconcile-ended-by@615164e10919/423553eb8bf6 (derivation) — the one read of the declaration
+    TAP-IMPLEMENTS: req-grid-reconcile-ended-by@644d6d659325/cce95c74b89a (derivation) — the one read of the declaration
     by candidate derivation; a type that is not registered declares nothing.
     """
     if entity_type not in cache:
+        from tap_grid.models import ended_by_of
         from tap_grid.registry import get_model_class
 
         try:
-            cache[entity_type] = getattr(get_model_class(entity_type), "ENDED_BY", None) is not None
+            cache[entity_type] = ended_by_of(get_model_class(entity_type)) is not None
         except KeyError:
             cache[entity_type] = False
     return cache[entity_type]

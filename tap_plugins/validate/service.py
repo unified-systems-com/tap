@@ -1,6 +1,6 @@
 """Plugin validation service.
 
-TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/d7383591c132 (derivation) — the
+TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/62175d052aba (derivation) — the
     validation capability's own package subtree, as the requirement locates it.
 
 Implements req-tap-plugin-validate-* from spec-tap-plugin-validation.md.
@@ -2111,13 +2111,16 @@ def _check_falsifier_coverage(manifest: Any, result: ValidationResult) -> None:
 
     from django.utils.module_loading import import_string
 
+    from tap_grid.models import ended_by_of
+
     containment: set[str] = set()
     ended_by: dict[str, str] = {}
     for entry in manifest.models:
         cls = _import_or_none(import_string, entry.class_path)  # model-classes already reported a failure
         containment.update(getattr(cls, "CONTAINMENT_EDGES", ()) or ())
-        if getattr(cls, "ENDED_BY", None) is not None:
-            ended_by[entry.slug] = cls.ENDED_BY
+        path = ended_by_of(cls)
+        if path is not None:
+            ended_by[entry.slug] = path
 
     covered = {f.entity_type for f in manifest.falsifiers}
     for entity_type in sorted(set(ended_by) & covered):

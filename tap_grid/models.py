@@ -142,10 +142,24 @@ ENDED_BY_CASCADE = "cascade"
 ENDED_BY_VALUES: tuple[str, ...] = (ENDED_BY_PRODUCER, ENDED_BY_CASCADE)
 
 
+def ended_by_of(model_cls: Any) -> str | None:
+    """The path a type declares ends it, or ``None``: the one read of ``ENDED_BY``.
+
+    Only the two known values count. Anything else reads as undeclared, so a value that got past
+    class creation (set after it, say) never takes a type out of reconcile.
+    """
+    declared = getattr(model_cls, "ENDED_BY", None)
+    return declared if isinstance(declared, str) and declared in ENDED_BY_VALUES else None
+
+
 def _check_ended_by(cls: type) -> None:
-    """Refuse an ``ENDED_BY`` outside its two values at class creation (req-grid-reconcile-ended-by-4)."""
-    declared = cls.__dict__["ENDED_BY"]
-    if declared is not None and declared not in ENDED_BY_VALUES:
+    """Refuse an ``ENDED_BY`` outside its two values at class creation (req-grid-reconcile-ended-by-4).
+
+    The EFFECTIVE value is checked, not the class's own ``__dict__``: a value a plain mixin
+    supplies is inherited without being redeclared and must be refused the same way.
+    """
+    declared = getattr(cls, "ENDED_BY", None)
+    if declared is not None and not (isinstance(declared, str) and declared in ENDED_BY_VALUES):
         raise ImproperlyConfigured(
             f"{cls.__name__}.ENDED_BY is {declared!r}; it is None or one of {list(ENDED_BY_VALUES)} "
             "(req-grid-reconcile-ended-by-4)."
@@ -1565,8 +1579,7 @@ class BaseModel(models.Model):
                 )
         if "COMPOUND_EDGE" in cls.__dict__:
             _check_compound_edge(cls, containment)
-        if "ENDED_BY" in cls.__dict__:
-            _check_ended_by(cls)
+        _check_ended_by(cls)
         if outbound is not None or inbound is not None:
             from tap_grid.constraints import register_constraints
 

@@ -766,6 +766,50 @@ class TestEndedElsewhere:
             with pytest.raises(ImproperlyConfigured, match="ENDED_BY"):
                 _check_ended_by(type("Declares", (), {"ENDED_BY": other}))
 
+    @pytest.mark.spec("req-grid-reconcile-ended-by-4")
+    def test_a_value_inherited_from_a_plain_mixin_is_checked_too(self) -> None:
+        """The class does not redeclare it, so it is not in the class's own ``__dict__``."""
+        from django.core.exceptions import ImproperlyConfigured
+
+        from tap_grid.models import _check_ended_by
+
+        class Typo:
+            ENDED_BY = "cascdae"
+
+        class Valid:
+            ENDED_BY = "cascade"
+
+        inherits_typo = type("InheritsTypo", (Typo,), {})
+        assert "ENDED_BY" not in inherits_typo.__dict__
+        with pytest.raises(ImproperlyConfigured, match="cascdae"):
+            _check_ended_by(inherits_typo)
+        _check_ended_by(type("InheritsValid", (Valid,), {}))
+
+    @pytest.mark.spec("req-grid-reconcile-ended-by-4")
+    def test_class_creation_checks_every_model_not_only_one_that_declares(self) -> None:
+        import inspect
+
+        from tap_grid.models import BaseModel
+
+        hook = inspect.getsource(BaseModel.__init_subclass__)
+        assert "_check_ended_by(cls)" in hook and '"ENDED_BY" in cls.__dict__' not in hook
+
+    @pytest.mark.spec("req-grid-reconcile-ended-by-4")
+    def test_a_value_outside_the_two_set_after_creation_leaves_the_type_a_candidate(
+        self, graph: Graph, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tap_grid.models import ended_by_of
+
+        self._declare(monkeypatch, "cascdae")
+        write = graph.observe(graph.p, graph.c[0])
+        run = _run(_surface(graph.p, applied_batches=[str(write.entity_id)]))
+
+        [entry] = record_candidates(run, produced_batches=[str(write.entity_id)])["surfaces"]
+
+        assert _ids(entry) == {str(graph.c[1].pk), str(graph.c[2].pk)} and entry["ended_elsewhere"] == 0
+        assert ended_by_of(type("T", (), {"ENDED_BY": "cascdae"})) is None
+        assert ended_by_of(type("T", (), {"ENDED_BY": "producer"})) == "producer"
+
     def test_a_record_written_before_the_count_existed_still_validates(self, graph: Graph) -> None:
         from tap.jsonfiles import validate_json
         from tap_grid.candidates import _SCHEMA

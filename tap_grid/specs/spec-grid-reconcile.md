@@ -180,8 +180,10 @@ Implemented 2026-09-18 (phase 4 slice 2, Issue# 596 - tap; authority off — der
 For a parent P and a containment relation R declared in the collector's descent table, the candidate set is:
 
 ```
-children(P, R) in the grid   −   observed(this run, P, R)   −   outside_scope(this run)
+children(P, R) in the grid   −   observed(this run, P, R)   −   outside_scope(this run)   −   ended_elsewhere
 ```
+
+`ended_elsewhere` is the children whose type declares `ENDED_BY`: its producer or a cascade ends it, never reconcile (`req-grid-reconcile-ended-by`).
 
 **The prerequisite is read per parent, not per tier.** A parent's completeness establishes two different facts, needed for two different decisions: that *the set of parents is complete* (required to judge whether a **parent** is gone) and that *this parent exists and is observable* (required to falsify **its children**). Only the first needs the sibling set. If P was observed successfully this run and P's R-surface enumeration completed, P's children may be falsified whatever happened to the enumeration that lists P's siblings — P's existence is established by direct observation, not by that listing. A tier-wide gate would let one flaky parent listing veto every sibling's children, which is both wrong and expensive.
 
@@ -340,7 +342,7 @@ ENDED_BY: ClassVar[str | None] = None
 | `"cascade"` | The node ends only when the node that contains it ends. |
 | `None` (the default) | Reconcile may propose the node, and a falsifier judges the proposal. |
 
-Both values mean the same thing to reconcile: the type is never a retirement candidate. They differ in what they tell a reader and in one validation rule below. Any other value is refused when the class is created.
+Both values mean the same thing to reconcile: the type is never a retirement candidate. They differ in what they tell a reader and in one validation rule below. Any other value is refused when the class is created, whether the class states it or inherits it from a mixin. Derivation and validation read the attribute through one function, which counts only the two values: anything else reads as undeclared and takes no type out of reconcile.
 
 **Derivation.** In both derivations, for an absent child and for a withdrawn one, a child whose type declares `ENDED_BY` is left out of the candidate set. The surface entry keeps the full fan-out in `children` and records how many children were left out for this reason in `ended_elsewhere`, so the record shows they were seen and why nothing was proposed. The field is optional in `tap_grid/schemas/candidates.schema.json`; a record written before it existed still validates.
 
@@ -359,7 +361,7 @@ Both values mean the same thing to reconcile: the type is never a retirement can
 | req-grid-reconcile-ended-by-1 | Never an absent candidate | Implemented | A child whose type declares `ENDED_BY`, with either value, is not in a derived surface's candidates when the run did not observe it; `ended_elsewhere` counts it and `children` still counts the full fan-out. | `tap_grid/tests/test_reconcile_candidates.py::TestEndedElsewhere`. |
 | req-grid-reconcile-ended-by-2 | Never a withdrawn candidate | Implemented | A previously observed child of such a type under a withdrawn scope is not a `scope_withdrawn` candidate and is counted in `ended_elsewhere`. | `TestEndedElsewhere`. |
 | req-grid-reconcile-ended-by-3 | Cascade still reaches it | Implemented | Deleting a parent with `cascade="contained"`, and reconcile's tombstone of a parent, retire a contained child whose type declares `ENDED_BY`. | `TestEndedElsewhere` (the delete) and `tap_grid/tests/test_reconcile_verb.py::TestApplying` (the tombstone). |
-| req-grid-reconcile-ended-by-4 | Two values only | Implemented | A model class whose `ENDED_BY` is neither `None`, `"producer"` nor `"cascade"` is refused at class creation. | `TestEndedElsewhere`. |
+| req-grid-reconcile-ended-by-4 | Two values only | Implemented | A model class whose `ENDED_BY` is neither `None`, `"producer"` nor `"cascade"` is refused at class creation, including a value inherited from a plain mixin; a value outside the two that is set after class creation leaves the type a candidate. | `TestEndedElsewhere`. |
 | req-grid-reconcile-ended-by-5 | Stands in for a falsifier, never beside one | Implemented | Plugin validation reports a containment target that declares `ENDED_BY` as info, not a warning, and `--strict` passes; a type with both the declaration and a `[falsifiers]` row fails. | `tap_plugins/tests/test_manifest_falsifiers.py::TestEndedBy`. |
 | req-grid-reconcile-ended-by-6 | A cascade-ended type has a container | Implemented | Plugin validation fails a type declared `"cascade"` that no edge the plugin declares can target, when every containment edge the plugin's models name is its own. | `TestEndedBy`. |
 
