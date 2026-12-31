@@ -84,7 +84,7 @@ Before any mutation begins, the importer must complete a full-file preflight pas
 
 1. Parse the file as raw JSON — the `str | bytes` arm, one decoder, every failure a structured refusal (`req-grid-import-grift-preflight-3`).
 2. Validate the top-level document and container structure against the GRIFT schemas, and pin `metadata.grift_version` to a format this importer reads (`req-grid-import-grift-preflight-4`). Before this step a document at format `"1"` is upgraded from the versions its header states to the installed ones, or refused (`req-grid-entity-model-version` rules 19 to 26 in `spec-grid-entity.md`).
-3. Validate every batch, node, and edge wrapper shape. An entity `name` longer than its column's limit (the grid's entity name column, 255 characters) is a schema refusal at this step, naming the entity and its path, so nothing is written. The limit is read from the field, not hardcoded (Q466). Edge names are checked by the same rule, and no edge name is written differently (tap#743 is deferred).
+3. Validate every batch, node, and edge wrapper shape. An entity `name` longer than its column's limit (the grid's entity name column, 255 characters) is a schema refusal at this step, naming the entity and its path, so nothing is written. The limit is read from the field, not hardcoded (Q466). This check covers node (entity) names only. Edge names are not refused at this step and are written as today; a refusal for an over-limit edge name is deferred to tap#743 and the housekeeping epic (tap#1681).
 4. Validate typed payloads against the local TAP model registry and field contract:
    - field shapes from `FIELD_CRUD_SCHEMA`
    - required fields from `REPLACE_REQUIRED` if declared, otherwise `CREATE_REQUIRED`
