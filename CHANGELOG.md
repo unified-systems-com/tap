@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.10.0-rc.2](https://github.com/unified-systems-com/tap/compare/v0.10.0-rc.1...v0.10.0-rc.2) (2026-12-31)
+
+
+### Features
+
+* **grid:** a type can declare that its producer or a cascade ends it, never reconcile ([a597a01](https://github.com/unified-systems-com/tap/commit/a597a0116dc953c71d420be6fdf872e3b35f2b53))
+* **grid:** a type can declare that its producer or a cascade ends it, never reconcile [via reconcile-build] ([88c3ef2](https://github.com/unified-systems-com/tap/commit/88c3ef24a669692153e0932577b54107881fc441))
+
+
+### Bug Fixes
+
+* **grid:** a re-imported edge keeps its derived name ([e60102f](https://github.com/unified-systems-com/tap/commit/e60102f9be900aa46c4f404b3e3ed7223aa85011))
+* **grid:** a re-imported edge keeps its derived name [via hard-things-workflows] ([ad16a3b](https://github.com/unified-systems-com/tap/commit/ad16a3b1fd79b5d8a1b53b8bdffbb541f2f674f0))
+* **grid:** check an inherited ENDED_BY, and act only on its two values ([204dafa](https://github.com/unified-systems-com/tap/commit/204dafac377f3f38063a1e3cf7f7a452606aef27))
+* **grid:** measure the stored name raw on the payload too, one refusal per node ([b089641](https://github.com/unified-systems-com/tap/commit/b0896416a5fb672eefc0beb330cc14a9016a301a))
+* **grid:** refuse a node name over the column limit at preflight ([5f4a1f1](https://github.com/unified-systems-com/tap/commit/5f4a1f134cc272e65b5c5a7918e9f6f1aed0b706))
+* **grid:** refuse a node name over the column limit at preflight [via hard-things-workflows] ([9f73d02](https://github.com/unified-systems-com/tap/commit/9f73d02d5899e2c9cd8559cb171e0bc30cdd3932))
+* **validate:** a cascade-ended type with no visible container is a warning, not a failure ([06cec6d](https://github.com/unified-systems-com/tap/commit/06cec6d6eb7607abb0f26578d96bcfaefcccdfdb))
+
+
+### Documentation
+
+* **auth,ai:** finish the required-set wording; keep may-require-3 Proposed ([4de00ec](https://github.com/unified-systems-com/tap/commit/4de00ecc21fe3ae36cb125c47be9fe9078f42a22))
+* **auth,ai:** mark the agent-write step-up criteria as built ([535ee45](https://github.com/unified-systems-com/tap/commit/535ee45590ee8be05effec744c4de42cfe516c59))
+* **auth,ai:** mark the agent-write step-up criteria as built [via reality-check] ([8ec6638](https://github.com/unified-systems-com/tap/commit/8ec663867b64c41561844ed316f560941636643c))
+* **auth,ai:** qualify the nested-call rule where it is stated ([322ce2d](https://github.com/unified-systems-com/tap/commit/322ce2d57618090f9a16197f611ab34dd0607c4a))
+* **auth,ai:** state the required set wherever the specs name the gating set ([445b3f4](https://github.com/unified-systems-com/tap/commit/445b3f47c4b6ef31b3d763ba1e485b9d672d5de8))
+* **grid:** the preflight name limit covers node names only ([7230d67](https://github.com/unified-systems-com/tap/commit/7230d67ce3b6775900f2e746b746d346c8976245))
+* **upgrading:** what 0.10.0-rc.2 adds over rc.1 ([3137fa0](https://github.com/unified-systems-com/tap/commit/3137fa07e00f9e5d6b8ac0dff724a03485c96b20))
+* **upgrading:** what 0.10.0-rc.2 adds over rc.1 [via hard-things-workflows] ([675b093](https://github.com/unified-systems-com/tap/commit/675b09333648ef1b0026001b5f289899bd9b6f4c))
+
 ## [0.10.0-rc.1](https://github.com/unified-systems-com/tap/compare/v0.9.3...v0.10.0-rc.1) (2026-12-30)
 
 
