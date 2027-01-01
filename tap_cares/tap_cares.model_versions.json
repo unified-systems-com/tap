@@ -332,6 +332,29 @@
         "fingerprint": "3e95f6003c56a2e49979289b3192073c16842bda8db7b542af90ecce7757acce",
         "version": 1
       }
+    ],
+    "TRIGGERED_WORKFLOW": [
+      {
+        "definition": {
+          "endpoint_rules": {
+            "sources": [
+              "schedule_fire"
+            ],
+            "targets": [
+              "workflow_job"
+            ]
+          },
+          "event_time": null,
+          "identity": {
+            "keyless": {
+              "reason": "One edge per fire that starts a workflow run, written when the job is created; it records an act of this grid, not an observed relationship."
+            }
+          },
+          "property_rules": null
+        },
+        "fingerprint": "677d7e9570b5c8d3c480e6c7a75f166d7a44bb3a76dd5964d7ce411eeb61bbd7",
+        "version": 1
+      }
     ]
   },
   "format": 1,
@@ -15669,6 +15692,194 @@
         },
         "fingerprint": "300b53001a5c37847cb9e27e45e0a03c9a5918ea83a52e3d3a905dee1121b7a8",
         "version": 4
+      },
+      {
+        "definition": {
+          "constraints": [],
+          "edge_rules": {
+            "inbound": [
+              {
+                "edges": [
+                  {
+                    "type": "HAS_FIRED"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "schedule"
+                  }
+                ]
+              }
+            ],
+            "outbound": [
+              {
+                "edges": [
+                  {
+                    "type": "TRIGGERED_ACTION"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "action_job"
+                  }
+                ]
+              },
+              {
+                "edges": [
+                  {
+                    "type": "TRIGGERED_EMISSION"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "emission_job"
+                  }
+                ]
+              },
+              {
+                "edges": [
+                  {
+                    "type": "TRIGGERED_JOB"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "collection_job"
+                  }
+                ]
+              },
+              {
+                "edges": [
+                  {
+                    "type": "TRIGGERED_WORKFLOW"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "workflow_job"
+                  }
+                ]
+              }
+            ]
+          },
+          "event_time": {
+            "shape": "none"
+          },
+          "fields": {
+            "description": {
+              "null": false,
+              "type": "TextField"
+            },
+            "fired_at": {
+              "null": false,
+              "type": "DateTimeField"
+            },
+            "id": {
+              "null": false,
+              "primary_key": true,
+              "type": "BigAutoField"
+            },
+            "missed_count": {
+              "null": false,
+              "type": "PositiveIntegerField"
+            },
+            "name": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "scheduled_for": {
+              "null": false,
+              "type": "DateTimeField"
+            },
+            "status": {
+              "choices": [
+                "FAILED",
+                "PENDING",
+                "SKIPPED",
+                "TRIGGERED"
+              ],
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "summary": {
+              "max_length": 2048,
+              "null": false,
+              "type": "CharField"
+            }
+          },
+          "key": "keyless",
+          "service_schema": {
+            "create_required": [
+              "fired_at",
+              "name",
+              "scheduled_for"
+            ],
+            "fields": {
+              "description": {
+                "type": "string"
+              },
+              "fired_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "missed_count": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "scheduled_for": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "PENDING",
+                  "TRIGGERED",
+                  "SKIPPED",
+                  "FAILED"
+                ],
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              }
+            },
+            "validation": {
+              "missed_count": {
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "validation": "jsonschema"
+              },
+              "status": {
+                "schema": {
+                  "enum": [
+                    "PENDING",
+                    "TRIGGERED",
+                    "SKIPPED",
+                    "FAILED"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "summary": {
+                "schema": {
+                  "maxLength": 2048,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              }
+            }
+          }
+        },
+        "fingerprint": "c3a84f1bb33e588dc4420de9812ba70cc895cabe2401dc48c0848e3e00e4714c",
+        "version": 5
       }
     ],
     "workflow": [
@@ -16682,7 +16893,20 @@
         "definition": {
           "constraints": [],
           "edge_rules": {
-            "inbound": null,
+            "inbound": [
+              {
+                "edges": [
+                  {
+                    "type": "TRIGGERED_WORKFLOW"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "schedule_fire"
+                  }
+                ]
+              }
+            ],
             "outbound": null
           },
           "event_time": {
@@ -17150,7 +17374,7 @@
             }
           }
         },
-        "fingerprint": "e66fd3e5a1874875f391d42229d5af1666674a035af75e606c57d8f305153723",
+        "fingerprint": "db943c04b529e86b2dae0f7d68c0757f4c0eed216533ef48572a3c49eae0a2e1",
         "version": 4
       }
     ]

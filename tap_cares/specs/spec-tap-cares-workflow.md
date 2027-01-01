@@ -28,6 +28,7 @@ Version 1 is lean by design. The aim is a workflow that works end to end. Anythi
 | req-tap-cares-workflow-declaration | [Declared Choices](#declared-choices) | Proposed | `WORKFLOW_VERSION`, deadline, configuration, secrets, self-test, overlap, manifest and `on_step_failure` declared in the class body |
 | req-tap-cares-workflow-manifest | [Manifest Of Reach](#manifest-of-reach) | Proposed | Entries name kind, key and a required version range; checked at self-test and start; collector entries use `COLLECTOR_VERSION`, built with workflows (Q71, Q72a) |
 | req-tap-cares-workflow-entry | [Starting A Workflow Run](#starting-a-workflow-run) | Proposed | `run_workflow` is the one way a workflow run starts: capability, requester, configuration, admission, one lifecycle batch, one task on the workflow queue |
+| req-tap-cares-workflow-schedule | [Scheduling](#scheduling) | Proposed | A schedule targets a workflow's run configuration and starts it through `run_workflow`, with a `TRIGGERED_WORKFLOW` edge from the fire |
 | req-tap-cares-workflow-start | [Starting A Step Run](#starting-a-step-run) | Proposed | `ctx.start_run` starts one step with a name and an explicit configuration; PR 5b-2a returns its job row, and the wait for it lands in PR 5b-2b |
 | req-tap-cares-workflow-parent | [Parent Link](#parent-link) | Proposed | Each step run records its parent and its step name |
 | req-tap-cares-workflow-authority | [Run Capability Checked](#run-capability-checked) | Proposed | The start checks the workflow actor and the requester each hold the step kind's run capability |
@@ -123,6 +124,21 @@ A workflow run takes a run configuration (George, Q498, 2027-01-01: "yes it take
 
 A workflow run has no self-test phase and no secret envelope in this version (Known Gaps). A workflow run is not linked to its node by an edge (`req-tap-cares-workflow-node-2`, deferred): a run names its configuration, and the configuration's `CONFIGURES` edge names the node.
 
+## Scheduling
+
+RID: `req-tap-cares-workflow-schedule`
+
+Status: `Proposed`
+
+A `Schedule` targets a workflow's `RunConfiguration` through `SCHEDULED_TARGET`, exactly as it targets an action's (`req-tap-cares-action-schedule`). At a due slot the scheduler calls `run_workflow` with that configuration and writes a `TRIGGERED_WORKFLOW` edge from the `ScheduleFire` to the `WorkflowJob`, in the fire's one batch. `TRIGGERED_WORKFLOW` is the workflow twin of `TRIGGERED_ACTION`: internal-only and keyless. A fire at an overlap limit is recorded `skipped` naming the blocking run. The scheduler's own rules (slot dedupe, missed count, `max_active_runs`) are unchanged, and a schedule's active runs count its live workflow runs.
+
+**The scheduler is the requester.** The scheduler's program actor starts the run, so it is recorded as `requested_by`, as for a scheduled action, and the scheduler role holds `cares.run_workflows`. Each step start is then checked against the scheduler actor (Q69a, `req-tap-cares-workflow-authority`), which holds the collector and action run capabilities. Who may create a schedule is the scheduler's own rule (`cares.manage_schedules`), unchanged.
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-workflow-schedule-1 | A Schedule Runs A Workflow | Proposed | A schedule whose target is a workflow's configuration starts one `WorkflowJob` at its due slot through `run_workflow`, requested by the scheduler actor, with a `TRIGGERED_WORKFLOW` edge from the fire, written in the fire's batch. | Mirrors `req-tap-cares-action-schedule-1`. |
+| req-tap-cares-workflow-schedule-2 | Skipped At The Limit | Proposed | A fire for a configuration at its overlap limit is recorded `skipped` naming the blocking run, writes no `TRIGGERED_WORKFLOW` edge, and is not caught up later. | |
+
 ## Starting A Step Run
 
 RID: `req-tap-cares-workflow-start`
@@ -201,7 +217,7 @@ Each run model gains `parent_run_id`: a nullable plain UUID, indexed, with no fo
 
 1. the run lifecycle's sweep and abandonment: the mop-up sweeps `WorkflowJob` as the workflow actor, abandons a run past its deadline or whose task is dead, and seals the lifecycle batch of a run no execution is left to seal. A workflow class has no `on_abort` hook, so an abandoned run queues no clean-up;
 2. run-configuration status (`tap_cares/run_configuration_status.py`) and admission (`tap_cares/run_record.py`), so a workflow configuration's occupancy and counts are read and its overlap limits are judged;
-3. model links: `workflow_job` 4, `run_configuration` 7 and `CONFIGURES` 4, each an identity step, with migrations 0035 (schema) and 0036 (versions);
+3. model links: `workflow_job` 4, `run_configuration` 7, `CONFIGURES` 4 and `schedule_fire` 5, each an identity step, with migrations 0035 (schema) and 0036 (versions);
 4. the target lists in `tap_cares/apps.py`: `CONFIGURES` may point at a `workflow`.
 
 It does not write `HAS_WORKFLOW_JOB`: that edge is deferred with `req-tap-cares-workflow-node-2` (Q127). The inert guard's wiring allowance is retired with it (see "Inert Job Model"). Source: tap#1936 item 2.
@@ -367,7 +383,7 @@ Stated so that the next design starts from them. Each is accepted for v1.
 - **No parallel steps.** Steps run one after another.
 - **A workflow's self-test is declared and not run.** Registration requires the choice (`self_test` or `SELF_TEST = NO_SELF_TEST`), and no code calls a workflow's `self_test` in this version: a run has no self-test phase, and nothing checks the manifest "at self-test" (Manifest Of Reach). The check at each step start is built and is the one that refuses.
 - **A workflow's code is handed no secret envelope.** Registration requires the choice (`SECRET_KINDS` or `SECRETS = NO_SECRETS`) and the node records the declared kinds, and the runner resolves no envelope for the workflow and passes none to `act()`. Each step runs under its own configuration and its own envelope.
-- **A workflow cannot be scheduled.** A schedule on a workflow's configuration fails when it fires: the scheduler starts collectors, emitters and actions only. A workflow run is started by `run_workflow`.
+- **A bundle cannot yet seed a schedule for a workflow.** The schedule-grift guard accepts a seeded `SCHEDULED_TARGET` to a collector's, an emitter's or an action's configuration, and was not extended to a workflow's. A schedule for a workflow is created through the schedule service.
 - **No formal ordering convention.** Steps are ordered by the sequence of `ctx.start_run` calls in `act()` (Q496a). A declared ordering call-out is part of the next slice (George, Q499, 2027-01-01: "it's part of the next slice").
 - **A workflow configuration that sets `stamp_dimensions` is not yet refused here.** The refusal is `req-tap-cares-runconfig-stamp-dimensions`'s, built with stamped dimensions (tap#907).
 

@@ -246,6 +246,8 @@ class TestCoreTypesDeclare:
             # The action's lifecycle twins (req-tap-cares-action-job).
             "HAS_ACTION_JOB",
             "TRIGGERED_ACTION",
+            # The workflow's scheduled-run twin (req-tap-cares-workflow-schedule).
+            "TRIGGERED_WORKFLOW",
             # The receiver's lifecycle edge (req-tap-cares-receiver-record).
             "HAS_RECEPTION_JOB",
         }

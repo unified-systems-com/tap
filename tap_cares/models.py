@@ -1380,7 +1380,7 @@ class ScheduleFireStatus(models.TextChoices):
 class ScheduleFire(BaseModel):
     """The on-grid execution-decision record for one evaluated cron slot.
 
-    TAP-IMPLEMENTS: req-tap-cares-scheduler-fire-model@3c7180cf74e0/58a65826d0d6 (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-scheduler-fire-model@3c7180cf74e0/2615ec9a4c92 (derivation) —
         the per-slot execution-decision record.
 
     Created in Stage 1 of the scheduler tick (slot claim, status=PENDING) and
@@ -1408,7 +1408,8 @@ class ScheduleFire(BaseModel):
     # 2026-11-23). No stored value changes; the step is the identity (model_links).
     # 3: the outbound TRIGGERED_EMISSION edge to an emission job (req-tap-cares-v0-emitter-2). No stored value changes.
     # 4: the outbound TRIGGERED_ACTION edge to an action job (req-tap-cares-action-job). No stored value changes.
-    MODEL_VERSION: ClassVar[int] = 4
+    # 5: the outbound TRIGGERED_WORKFLOW edge to a workflow job (req-tap-cares-workflow-schedule). No stored value changes.
+    MODEL_VERSION: ClassVar[int] = 5
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "schedule_fire"}
     INTERNAL_ONLY: ClassVar[bool] = True
 
@@ -1419,6 +1420,7 @@ class ScheduleFire(BaseModel):
         {"nodes": [{"type": "collection_job"}], "edges": [{"type": "TRIGGERED_JOB"}]},
         {"nodes": [{"type": "emission_job"}], "edges": [{"type": "TRIGGERED_EMISSION"}]},
         {"nodes": [{"type": "action_job"}], "edges": [{"type": "TRIGGERED_ACTION"}]},
+        {"nodes": [{"type": "workflow_job"}], "edges": [{"type": "TRIGGERED_WORKFLOW"}]},
     ]
 
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
@@ -1865,6 +1867,11 @@ class WorkflowJob(BaseModel, RunMixin, ParentLinkMixin):
     INTERNAL_ONLY: ClassVar[bool] = True
 
     HAS_DEADLINE: ClassVar[bool] = True
+
+    # What started a scheduled run is an inbound edge from its fire, as for an action job.
+    INBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
+        {"nodes": [{"type": "schedule_fire"}], "edges": [{"type": "TRIGGERED_WORKFLOW"}]},
+    ]
 
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         **RUN_FIELD_CRUD_SCHEMA,

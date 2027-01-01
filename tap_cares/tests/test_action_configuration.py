@@ -322,9 +322,9 @@ class TestSitesThatNameTheKind:
             schedule = create_schedule(name="nightly", cron_expression=CRON, run_configuration=cfg)
         unknown = consistency.Component(nodes["conf"].entity_id, "receiver", CONF, None)
         monkeypatch.setattr(consistency, "component_of", lambda config: unknown)
-        with pytest.raises(ValueError, match="not a collector, an emitter or an action"):
+        with pytest.raises(ValueError, match="not a collector, an emitter, an action or a workflow"):
             status.blocker_of(cfg)
-        with pytest.raises(ValueError, match="not a collector, an emitter or an action"):
+        with pytest.raises(ValueError, match="not a collector, an emitter, an action or a workflow"):
             status.resolve_schedule_target(schedule)
 
     def test_a_schedule_resolves_to_the_action(self, nodes: dict[str, Action]):

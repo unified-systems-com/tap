@@ -98,6 +98,23 @@ class TapCaresConfig(AppConfig):
             },
         },
         {
+            # The workflow twin of TRIGGERED_ACTION (req-tap-cares-workflow-schedule): internal-only and
+            # keyless, written by the scheduler in the fire's own batch.
+            "slug": "TRIGGERED_WORKFLOW",
+            "at_most_one_live_per_source": False,
+            "internal_only": True,
+            "sources": [{"type": "schedule_fire"}],
+            "targets": [{"type": "workflow_job"}],
+            "identity": {
+                "keyless": {
+                    "reason": (
+                        "One edge per fire that starts a workflow run, written when the job is created; it "
+                        "records an act of this grid, not an observed relationship."
+                    )
+                }
+            },
+        },
+        {
             # An opt-in reception job's lifecycle edge (req-tap-cares-receiver-record): internal-only and
             # keyless, written as the shared receiver actor on the reception's own lifecycle batch.
             "slug": "HAS_RECEPTION_JOB",

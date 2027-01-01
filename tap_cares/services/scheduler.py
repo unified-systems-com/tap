@@ -723,7 +723,7 @@ def _finalize_fire_triggered(
     caller_context: CallerContext,
 ) -> None:
     """Stage 2 TRIGGERED transition: status patch + the trigger edge of the run's kind
-    (TRIGGERED_JOB, TRIGGERED_EMISSION or TRIGGERED_ACTION).
+    (TRIGGERED_JOB, TRIGGERED_EMISSION, TRIGGERED_ACTION or TRIGGERED_WORKFLOW).
 
     Wrapped in one transaction so the status and the edge cannot diverge.
     """
@@ -737,7 +737,7 @@ def _finalize_fire_triggered(
             raise SchedulerError(
                 f"TRIGGERED patch failed for fire {fire.entity_id}: " f"{[(e.code, e.message) for e in result.errors]}"
             )
-        from tap_cares.models import ActionJob, CollectionJob, EmissionJob
+        from tap_cares.models import ActionJob, CollectionJob, EmissionJob, WorkflowJob
 
         # Each kind of run is matched explicitly: nothing falls through to the collector's edge.
         if isinstance(job, CollectionJob):
@@ -746,10 +746,12 @@ def _finalize_fire_triggered(
             edge_type = "TRIGGERED_EMISSION"
         elif isinstance(job, ActionJob):
             edge_type = "TRIGGERED_ACTION"
+        elif isinstance(job, WorkflowJob):
+            edge_type = "TRIGGERED_WORKFLOW"
         else:
             raise SchedulerError(
-                f"fire {fire.entity_id} triggered a {type(job).__name__}, which is no collection, emission or "
-                "action job; no trigger edge names it"
+                f"fire {fire.entity_id} triggered a {type(job).__name__}, which is no collection, emission, "
+                "action or workflow job; no trigger edge names it"
             )
         _create_edge_internal(  # TAP-AUTHZ-COV: bound tap_cares.scheduler via _scheduler_ctx, carried into the fire's batch by _fire_ctx; grid.write re-checked at the write backstop
             from_entity=fire.entity,
@@ -860,7 +862,7 @@ def evaluate_tick(
                 # (req-tap-cares-v0-emitter, Scheduling); a schedule is the standing policy that
                 # authorizes an armed emitter's sends, and arming still decides whether it sends.
                 # Each kind is matched explicitly: nothing falls through to the collector's path.
-                from tap_cares.models import Action, Collector, Emitter
+                from tap_cares.models import Action, Collector, Emitter, Workflow
                 from tap_cares.services import run_collection
 
                 job: Any
@@ -876,10 +878,16 @@ def evaluate_tick(
                     from tap_cares.services import run_action
 
                     job = run_action(component, run_configuration=configuration, caller_context=ctx)
+                elif isinstance(component, Workflow):
+                    # The scheduler's program actor is the run's requester, as for an action, so each step
+                    # start is checked against it (Q69a); the run itself executes as the workflow actor.
+                    from tap_cares.services import run_workflow
+
+                    job = run_workflow(component, run_configuration=configuration, caller_context=ctx)
                 else:
                     raise TypeError(
                         f"a schedule's configuration configures a {type(component).__name__}, "
-                        "which is no collector, emitter or action"
+                        "which is no collector, emitter, action or workflow"
                     )
             except Exception as exc:  # noqa: BLE001
                 logger.exception(
@@ -888,11 +896,14 @@ def evaluate_tick(
                 )
                 from tap_cares.models import Action as _Action
                 from tap_cares.models import Emitter as _Emitter
+                from tap_cares.models import Workflow as _Workflow
 
                 if isinstance(component, _Emitter):
                     verb = "run_emission"
                 elif isinstance(component, _Action):
                     verb = "run_action"
+                elif isinstance(component, _Workflow):
+                    verb = "run_workflow"
                 else:
                     verb = "run_collection"
                 batch_error = f"{verb} failed: {type(exc).__name__}: {exc}"

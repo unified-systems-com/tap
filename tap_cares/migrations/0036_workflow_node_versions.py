@@ -6,7 +6,8 @@ stored value changes, so every step is the identity:
 - ``run_configuration`` 6 -> 7: a configuration may also configure a workflow (req-tap-cares-workflow-node, Q500);
 - ``CONFIGURES`` 3 -> 4: the edge's target may also be a workflow;
 - ``workflow_job`` 3 -> 4: the run's configuration record, its idempotency key, its refusal and its request
-  provenance. Nothing created a workflow job before this version, so there is no stored row to carry.
+  provenance. Nothing created a workflow job before this version, so there is no stored row to carry;
+- ``schedule_fire`` 4 -> 5: a fire may also trigger a workflow run (``TRIGGERED_WORKFLOW``).
 
 A migration of its own because one that rewrites rows does nothing else (req-boot-upgrade-parity-9). A grid
 that has never held or catalogued a type is left alone: its first registration records the version its class
@@ -20,7 +21,7 @@ from django.db import migrations
 from tap.migration_transforms import Transform
 
 # Type slug -> the version this migration carries its stored rows to.
-_VERSIONS = (("run_configuration", 7), ("CONFIGURES", 4), ("workflow_job", 4))
+_VERSIONS = (("run_configuration", 7), ("CONFIGURES", 4), ("workflow_job", 4), ("schedule_fire", 5))
 
 
 def forwards(apps: Any, schema_editor: Any) -> None:
@@ -44,8 +45,9 @@ class Migration(migrations.Migration):
             table="tap_entity_type",
             columns=("model_version",),
             reason=(
-                "run_configuration moves to model version 7, CONFIGURES to 4 and workflow_job to 4, as a workflow "
-                "gains its grid node and its run configuration (req-tap-cares-workflow-node, tap#1894)"
+                "run_configuration moves to model version 7, CONFIGURES to 4, workflow_job to 4 and schedule_fire to 5, "
+                "as a workflow gains its grid node, its run configuration and its schedule "
+                "(req-tap-cares-workflow-node, tap#1894)"
             ),
         ),
     )

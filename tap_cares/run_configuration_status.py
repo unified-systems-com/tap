@@ -396,7 +396,7 @@ def blocker_of(configuration: RunConfiguration) -> AdmissionRefusal | None:
     make under their admission locks (`tap_cares.run_record.judge_admission`), read as the rows
     stand. Each kind is counted by its own occupancy predicate, chosen there.
     """
-    from tap_cares.models import Action, Collector, Emitter
+    from tap_cares.models import Action, Collector, Emitter, Workflow
     from tap_cares.run_configuration_consistency import component_of
     from tap_cares.run_record import RunConfigurationSelectionError, judge_admission
 
@@ -411,9 +411,11 @@ def blocker_of(configuration: RunConfiguration) -> AdmissionRefusal | None:
         return judge_admission(Emitter.objects.get(entity_id=component.entity_id), configuration)
     if component.entity_type == ACTION:
         return judge_admission(Action.objects.get(entity_id=component.entity_id), configuration)
+    if component.entity_type == WORKFLOW:
+        return judge_admission(Workflow.objects.get(entity_id=component.entity_id), configuration)
     raise ValueError(
         f"run configuration {configuration.entity_id} CONFIGURES a {component.entity_type}, which is not a "
-        "collector, an emitter or an action"
+        "collector, an emitter, an action or a workflow"
     )
 
 
@@ -425,7 +427,7 @@ def resolve_schedule_target(schedule: Any) -> tuple[RunConfiguration | None, Any
     (req-tap-cares-scheduler-edges-2); a removed or non-configuration target is never retargeted
     (req-tap-cares-runconfig-mode-switch-3). The scheduler raises the problem; a page shows it.
     """
-    from tap_cares.models import Action, Collector, Emitter
+    from tap_cares.models import Action, Collector, Emitter, Workflow
     from tap_cares.run_configuration_consistency import component_of
     from tap_grid.models import Edge
 
@@ -470,10 +472,12 @@ def resolve_schedule_target(schedule: Any) -> tuple[RunConfiguration | None, Any
             found = Emitter.objects.filter(entity_id=component.entity_id).first()
         elif component.entity_type == ACTION:
             found = Action.objects.filter(entity_id=component.entity_id).first()
+        elif component.entity_type == WORKFLOW:
+            found = Workflow.objects.filter(entity_id=component.entity_id).first()
         else:
             raise ValueError(
                 f"Schedule {schedule.entity_id}'s run configuration {target} CONFIGURES a {component.entity_type}, "
-                "which is not a collector, an emitter or an action"
+                "which is not a collector, an emitter, an action or a workflow"
             )
     if found is None:
         return (
@@ -508,13 +512,18 @@ def active_runs_of(schedule: Any) -> int:
     """How many runs this schedule triggered still occupy a slot (req-tap-cares-scheduler-concurrency-2).
 
     Walks Schedule -HAS_FIRED-> ScheduleFire -TRIGGERED_JOB-> CollectionJob (or -TRIGGERED_EMISSION->
-    EmissionJob, or -TRIGGERED_ACTION-> ActionJob) and counts the runs that occupy capacity by the
+    EmissionJob, -TRIGGERED_ACTION-> ActionJob, or -TRIGGERED_WORKFLOW-> WorkflowJob) and counts the runs that occupy capacity by the
     same occupancy predicates admission reads (req-tap-cares-runconfig-concurrency-6): a non-terminal
     collection job, and a running emission or action, or one abandoned for its deadline whose task
     still runs (req-tap-cares-run-mopup-4, req-tap-cares-action-deadline). The scheduler's overlap
     check and the pages both read this one count.
     """
-    from tap_cares.run_record import live_action_jobs, live_emission_jobs, occupying_collection_jobs
+    from tap_cares.run_record import (
+        live_action_jobs,
+        live_emission_jobs,
+        live_workflow_jobs,
+        occupying_collection_jobs,
+    )
     from tap_grid.models import Edge
 
     fire_ids = Edge.objects.filter(  # type: ignore[misc]  # django-stubs types the manager as the history one
@@ -523,10 +532,11 @@ def active_runs_of(schedule: Any) -> int:
     ids = list(
         Edge.objects.filter(  # type: ignore[misc]
             from_entity_id__in=list(fire_ids),
-            edge_type__in=("TRIGGERED_JOB", "TRIGGERED_EMISSION", "TRIGGERED_ACTION"),
+            edge_type__in=("TRIGGERED_JOB", "TRIGGERED_EMISSION", "TRIGGERED_ACTION", "TRIGGERED_WORKFLOW"),
         ).values_list("to_entity_id", flat=True)
     )
     collections = occupying_collection_jobs().filter(entity_id__in=ids).count()
     emissions = live_emission_jobs().filter(entity_id__in=ids).count()
     actions = live_action_jobs().filter(entity_id__in=ids).count()
-    return int(collections) + int(emissions) + int(actions)
+    workflows = live_workflow_jobs().filter(entity_id__in=ids).count()
+    return int(collections) + int(emissions) + int(actions) + int(workflows)

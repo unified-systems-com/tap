@@ -62,6 +62,8 @@ When a schedule fires successfully, it invokes `tap_cares.services.run_collectio
 
 For a target `Action` the scheduler invokes `tap_cares.services.run_action(action)` with the target configuration (`req-tap-cares-action-entry`), under the same prohibitions: no direct enqueue of the action task, and no direct `ActionJob` or `HAS_ACTION_JOB` write. The overlap guard's active runs are the `ActionJob`s reached through `ScheduleFire --TRIGGERED_ACTION-->` whose status is `running`, plus those closed `abandoned` with `failure_kind = deadline_exceeded` whose steady_queue task has not finished, as for an emitter below.
 
+For a target `Workflow` the scheduler invokes `tap_cares.services.run_workflow(workflow)` with the target configuration (`req-tap-cares-workflow-entry`), under the same prohibitions, and links the run with `TRIGGERED_WORKFLOW`. The rule is `req-tap-cares-workflow-schedule` in `spec-tap-cares-workflow.md`, which owns it.
+
 Pointing a schedule at an emitter, and changing when it fires, is gated: writing a `SCHEDULED_TARGET` edge whose target configuration `CONFIGURES` an `Emitter` (resolved through the configuration, never by the edge's target type) (creating a schedule or retargeting one), or changing `cron`, `enabled` or `max_active_runs` on a schedule whose target configuration `CONFIGURES` an `Emitter` (resolved through the configuration, never by the edge's target type), is refused for an actor without the capability `cares.schedule_emitters` (`req-tap-cares-v0-emitter-22`). Collector targets are not gated by it.
 
 A run closed `cancelled` is terminal and holds no slot; a run with a cancel request that has not yet closed is still `running` and holds its slot (`req-tap-cares-cancel-unconfirmed` in `spec-tap-cares-run-cancel.md`).
@@ -254,6 +256,7 @@ Schedule --HAS_FIRED--> ScheduleFire
 ScheduleFire --TRIGGERED_JOB--> CollectionJob
 ScheduleFire --TRIGGERED_EMISSION--> EmissionJob
 ScheduleFire --TRIGGERED_ACTION--> ActionJob
+ScheduleFire --TRIGGERED_WORKFLOW--> WorkflowJob   (req-tap-cares-workflow-schedule)
 ```
 
 `TRIGGERED_EMISSION` is the emitter twin of `TRIGGERED_JOB`: internal-only and keyless, present only on a triggered fire. It is declared with the emitter (`req-tap-cares-v0-emitter-2`) rather than by widening `TRIGGERED_JOB`, so every walk of `TRIGGERED_JOB` keeps meaning "a collection job". `TRIGGERED_ACTION` is the action twin, declared with the action for the same reason (`req-tap-cares-action-job` in `spec-tap-cares-action.md`).

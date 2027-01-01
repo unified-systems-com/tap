@@ -554,3 +554,88 @@ class TestRunnerEndToEnd:
         parent = flow.run(flow.configure(), user=_operator("cares.run_workflows"))
         assert parent.status == "failed" and parent.requested_by is not None
         assert not CollectionJob.all_objects.filter(parent_run_id=parent.entity_id).exists()
+
+
+def _tick() -> list[Any]:
+    from datetime import UTC, datetime
+
+    from tap_cares.services import evaluate_tick
+
+    return evaluate_tick(now=datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(minutes=1))
+
+
+@pytest.mark.spec("req-tap-cares-workflow-schedule")
+class TestScheduledStart:
+    def test_a_due_schedule_starts_one_workflow_job_requested_by_the_scheduler(self, flow: Flow) -> None:
+        from tap_auth.actors import SCHEDULER, get_builtin_actor
+        from tap_cares.models import CollectionJob, ScheduleFire, WorkflowJob
+        from tap_cares.run_configuration_status import active_runs_of
+        from tap_cares.services import create_schedule
+        from tap_grid.models import Edge
+
+        def act(workflow: Any, ctx: WorkflowContext) -> None:
+            ctx.start_run(name="ok", kind="collector", key=OK, configuration=ctx.settings["ok"])
+
+        BODIES["act"] = act
+        config = flow.configure()
+        schedule = create_schedule(name="every minute", cron_expression="* * * * *", run_configuration=config)
+        scheduler = get_builtin_actor(SCHEDULER)
+        with acting_as(scheduler):
+            fires = _tick()
+        fire = ScheduleFire.objects.get(entity_id=fires[0].entity_id)
+        job = WorkflowJob.objects.get()
+        assert fire.status == "TRIGGERED", fire.summary
+        assert (job.status, job.requested_by) == ("complete", scheduler.pk), job.failure
+        triggered = Edge.objects.get(edge_type="TRIGGERED_WORKFLOW", to_entity_id=job.entity_id)
+        assert triggered.from_entity_id == fire.entity_id
+        # Written in the fire's one batch, beside the fire itself.
+        assert triggered.entity.last_changed_batch_id == fire.entity.last_changed_batch_id
+        # The step was started on the scheduler's authority (Q69a) and is the run's child, not the fire's.
+        child = CollectionJob.all_objects.get(parent_run_id=job.entity_id)
+        assert child.status == "complete"
+        assert not Edge.objects.filter(edge_type__in=("TRIGGERED_JOB", "TRIGGERED_ACTION")).exists()
+        assert active_runs_of(schedule) == 0  # a closed run holds no slot
+
+    def test_a_fire_at_the_overlap_limit_is_skipped_naming_the_blocking_run(
+        self, flow: Flow, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tap_auth.actors import SCHEDULER, get_builtin_actor
+        from tap_cares.models import ScheduleFire, WorkflowJob
+        from tap_cares.services import create_schedule
+        from tap_grid.models import Edge
+
+        ran: list[str] = []
+        BODIES["act"] = lambda workflow, ctx: ran.append("ran")
+        config = flow.configure()
+
+        class _Queue:
+            @staticmethod
+            def using(**_: Any) -> Any:
+                return _Queue
+
+            @staticmethod
+            def enqueue(*args: str) -> Any:
+                return type("Queued", (), {"id": ""})()
+
+        with monkeypatch.context() as patch:  # a run admitted and never executed: it holds the slot
+            patch.setattr("tap_cares.services.workflow.run_workflow_job", _Queue)
+            held = flow.run(config)
+        create_schedule(name="every minute", cron_expression="* * * * *", run_configuration=config)
+        with acting_as(get_builtin_actor(SCHEDULER)):
+            fires = _tick()
+        fire = ScheduleFire.objects.get(entity_id=fires[0].entity_id)
+        assert fire.status == "SKIPPED" and str(held.entity_id) in fire.summary
+        refused: Any = WorkflowJob.objects.exclude(entity_id=held.entity_id).get()
+        assert refused.refusal_reason == "overlap_refused"
+        assert not Edge.objects.filter(edge_type="TRIGGERED_WORKFLOW").exists() and ran == []
+
+    def test_the_blocker_and_the_schedule_target_read_a_workflow_configuration(self, flow: Flow) -> None:
+        from tap_cares.run_configuration_status import blocker_of, resolve_schedule_target
+        from tap_cares.services import create_schedule
+
+        config = flow.configure()
+        schedule = create_schedule(name="every minute", cron_expression="* * * * *", run_configuration=config)
+        assert blocker_of(config) is None
+        found_config, component, problem = resolve_schedule_target(schedule)
+        assert problem == "" and found_config is not None and found_config.entity_id == config.entity_id
+        assert component.entity_id == flow.workflow.entity_id

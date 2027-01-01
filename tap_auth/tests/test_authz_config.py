@@ -143,6 +143,7 @@ def test_cares_bundles_are_least_privilege():
         "cares.run_collectors",
         "cares.run_emitters",
         "cares.run_actions",
+        "cares.run_workflows",
         "cares.run_scheduler",
     }
     # The emitter actor writes its runs' bookkeeping and reads what it sends; it cannot arm,

@@ -207,7 +207,8 @@ LINKS: dict[str, TypeLinks] = {
     # 3: a fire may also trigger an emission (TRIGGERED_EMISSION, req-tap-cares-v0-emitter-2).
     # 4: or an action run (TRIGGERED_ACTION, req-tap-cares-action-job). An edge rule widened; no
     # field of a fire changes, so a version-3 record is already a version-4 record.
-    "schedule_fire": TypeLinks({4: Step(_unchanged)}, oldest=3),
+    # 5: or a workflow run (TRIGGERED_WORKFLOW, req-tap-cares-workflow-schedule). An edge rule widened again.
+    "schedule_fire": TypeLinks({4: Step(_unchanged), 5: Step(_unchanged)}, oldest=3),
     # 2: a configuration may also configure an action (req-tap-cares-runconfig-action). The CONFIGURES
     # rule widened; no field of a configuration changes.
     # 3: `import_workers` (req-tap-cares-collector-parallel rule 11). A record stated below 3 says
@@ -274,7 +275,21 @@ LINKS: dict[str, TypeLinks] = {
     # 3: `parent_run_id` and `step_name` (PR 5b): a record below 3 has no parent.
     # 4: the run's configuration record, idempotency key, refusal and request provenance (the start call):
     # a record below 4 names none of them, and nothing is derived.
-    "workflow_job": TypeLinks({2: Step(_unchanged), 3: Step(_unchanged), 4: Step(_unchanged)}, oldest=1),
+    # It also states the job's first inbound rule (TRIGGERED_WORKFLOW from its fire), where none was stated.
+    "workflow_job": TypeLinks(
+        {
+            2: Step(_unchanged),
+            3: Step(_unchanged),
+            4: Step(
+                _unchanged,
+                tightens_edges=(
+                    "version 4 states the job's inbound rule for the first time (TRIGGERED_WORKFLOW from a "
+                    "schedule fire); no edge to a workflow job exists before it, since nothing created one"
+                ),
+            ),
+        },
+        oldest=1,
+    ),
     # 2: the target may also be an action (req-tap-cares-runconfig-action). The endpoint rule widened
     # (no live edge is refused by it) and the edge carries no properties.
     # 3: the target may also be a receiver (req-tap-cares-receiver-amendments). The endpoint rule
