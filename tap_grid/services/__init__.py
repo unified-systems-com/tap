@@ -132,6 +132,7 @@ __all__ = [
     "resolve_edge_identities",
     "find_by_natural_keys",
     "existing_entity_ids",
+    "measure_stored_name",
     # Read API (grid.read)
     "resolve_entity",
     "entity_liveness",
@@ -2645,3 +2646,68 @@ def _refuse_internal_edge_object(edge_type: str, verb: str) -> None:
         _refuse_internal_edge_type(edge_type, verb, internal_only_bypass=False)
     except ServiceUnsupportedOperationError as exc:
         raise InvalidEdgeError(str(exc)) from exc
+
+
+def _stored_instance(model_cls: Any, entity_id: object) -> Any:
+    """The stored row of a node target, read for measurement only (nothing is saved). None for a create."""
+    try:
+        key = uuid.UUID(str(entity_id))
+    except ValueError:
+        return None
+    return model_cls.all_objects.select_related("entity").filter(entity_id=key).first()
+
+
+@requires_capability(IMPORT_GRIFT_CAPABILITY, operation="measure_stored_name")
+def measure_stored_name(
+    entity_type: object,
+    entity_id: object,
+    payload: dict[str, Any],
+    *,
+    partial: bool,
+    removals: list[list[str]] | None,
+    caller_context: CallerContext | None = None,
+) -> tuple[object, str | None]:
+    """The ``Entity.name`` the writer stores for a node record, or why it cannot be known.
+
+    The writer stores ``get_name()`` of the row it writes. For a target that exists, that row is the
+    stored row with the record laid over it (services/_impl.py loads it, then ``_apply_replace_keep``
+    sets the submitted fields, the same for ``nodes`` and ``updates``). So this loads the stored row
+    read-only and runs the writer's own steps on it: the explicit-null preparation, then
+    ``_apply_replace_keep``. A target that does not exist is a create, which the writer builds fresh
+    from the payload's concrete fields.
+
+    Returns ``(name, None)`` when the name is known; ``(None, exception type name)`` when it cannot be
+    computed, so the caller refuses the node; ``(None, None)`` when the writer refuses the record on its
+    own (a refusal the preflight already reports), or the type is not registered here.
+    """
+    from tap_grid.registry import get_model_class
+
+    if not isinstance(entity_type, str):
+        return None, None
+    try:
+        model_cls: Any = get_model_class(entity_type)
+    except KeyError:
+        return None, None
+    stored = _stored_instance(model_cls, entity_id)
+    if stored is None:
+        concrete = {field.name for field in model_cls._meta.concrete_fields}
+        fields = {key: value for key, value in payload.items() if key in concrete}
+        try:
+            return model_cls(**fields).get_name(), None
+        except Exception as error:
+            return None, type(error).__name__
+
+    from tap_grid.exceptions import ServiceValidationError
+    from tap_grid.services._impl import _apply_replace_keep, _prepare_null_payload, _verb_to_schema_key
+
+    schema = model_cls.SERVICE_CRUD_SCHEMA.get(_verb_to_schema_key("replace_node"), {})
+    prepared = _prepare_null_payload(payload, schema)
+    reset = frozenset(key for key in payload if key not in prepared)
+    try:
+        _apply_replace_keep(stored, prepared, reset, partial=partial, remove=removals)
+    except ServiceValidationError:
+        return None, None
+    try:
+        return stored.get_name(), None
+    except Exception as error:
+        return None, type(error).__name__

@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/4214de168260 (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/3f71eaa1ab03 (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -50,6 +50,7 @@ from tap_grid.services import (
     find_by_natural_key,
     find_by_natural_keys,
     find_edge_by_identity,
+    measure_stored_name,
     resolve_edge_identities,
     resolve_identities,
     write_batch,
@@ -732,10 +733,10 @@ def _check_node_name_limit(
 ) -> bool:
     """Refuse a node name over the entity name column's limit, before any write (Q463, Q466).
 
-    Called for the envelope's name and for the payload's name, each raw: the writer stores the
-    payload's raw name (the model's get_name), and a replace also stores the envelope's raw name, so
-    the length is measured as written, not after stripping. Node names only; an over-length edge name
-    is not refused here (tap#743).
+    Called for the envelope's name and for the name the writer stores from the payload (its
+    ``get_name()``, see ``measure_stored_name``). Each is measured as written, not after stripping: a
+    replace stores the envelope's raw name. Node names only; an over-length edge name is not refused
+    here (tap#743).
     """
     name_limit = _name_limit(Entity)
     if not isinstance(name, str) or name_limit is None or len(name) <= name_limit:
@@ -2246,16 +2247,17 @@ def _run_preflight(
     reference_time: datetime,
     dangling_edge_mode: Literal["strict", "permissive"],
     force_batches: set[str] | None = None,
+    caller_context: CallerContext | None = None,
 ) -> _PreflightResult:
     """Full-file preflight pass. No mutations — returns a _PreflightResult.
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-iterative-dev@223f7d13fe50/6a6890d59f1d (enforcement) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-iterative-dev@223f7d13fe50/b9c97316c949 (enforcement) —
         the skip-if-already-imported check here is what makes edited-in-place GRIFT
         content inert: a seen batch_entity_id is skipped (absent an explicit force),
         so plugins MUST version-bump or force-reimport, never rely on silent re-import.
 
 
-    TAP-IMPLEMENTS: req-grid-import-grift-preflight@93cd1de545bb/6a6890d59f1d (derivation) — the
+    TAP-IMPLEMENTS: req-grid-import-grift-preflight@93cd1de545bb/b9c97316c949 (derivation) — the
         full-file, mutation-free preflight pass.
 
     When ``force_batches`` contains a batch's entity_id, the default
@@ -2586,16 +2588,6 @@ def _run_preflight(
                 issues,
                 batch_entity_id,
             )
-            payload_node = node_obj["node"]
-            if not envelope_over and isinstance(payload_node, dict):
-                _check_node_name_limit(
-                    payload_node.get("name"),
-                    node_entity_id,
-                    f"{node_path}.node",
-                    issues,
-                    batch_entity_id,
-                )
-
             if node_entity_id in all_entity_ids:
                 issues.append(
                     _issue(
@@ -2621,6 +2613,7 @@ def _run_preflight(
                 entity_id=node_entity_id,
                 partial=node_section is not None,
             )
+            issues_before_remove = len(issues)
             if node_section and node_obj.get("remove"):
                 _validate_remove_paths(
                     node_obj,
@@ -2630,6 +2623,41 @@ def _run_preflight(
                     batch_entity_id=batch_entity_id,
                     entity_id=node_entity_id,
                 )
+            # Measure only after the remove paths pass their shape checks: a malformed path would make
+            # the measurement's removal step raise, and the node is already refused for that path.
+            remove_refused = len(issues) > issues_before_remove
+            payload_node = node_obj["node"]
+            if not envelope_over and not remove_refused and isinstance(payload_node, dict):
+                entity_type = node_obj["entity"].get("entity_type")
+                stored, failure = measure_stored_name(
+                    entity_type=entity_type,
+                    entity_id=node_entity_id,
+                    payload=payload_node,
+                    partial=node_section is not None,
+                    removals=_removal_fields(node_obj.get("remove")) if node_section is not None else None,
+                    caller_context=caller_context,
+                )
+                if failure is not None:
+                    issues.append(
+                        _issue(
+                            "schema_validation_failed",
+                            f"Node {node_entity_id} at {node_path}.node: model {entity_type} could not compute "
+                            f"its stored name from the payload ({failure} raised), so the length the writer "
+                            f"would store cannot be measured; the node is refused.",
+                            "schema",
+                            f"{node_path}.node",
+                            entity_id=str(node_entity_id),
+                            batch_entity_id=batch_entity_id,
+                        )
+                    )
+                else:
+                    _check_node_name_limit(
+                        stored,
+                        node_entity_id,
+                        f"{node_path}.node",
+                        issues,
+                        batch_entity_id,
+                    )
             if "retirement" in node_obj:
                 retired_nodes += 1
                 _validate_retirement_block(
@@ -6713,7 +6741,6 @@ def _grift_import_parsed(
     if _carries_updates(document):
         from tap_auth import policy
         from tap_auth.capabilities import READ_CAPABILITY
-        from tap_grid.caller_context import CallerContext
 
         policy.authorize(CallerContext(user=actor), READ_CAPABILITY, operation="grift_import_update_targets")
 
@@ -6722,6 +6749,7 @@ def _grift_import_parsed(
         reference_time=reference_time,
         dangling_edge_mode=dangling_edge_mode,
         force_batches=force_batches_set,
+        caller_context=CallerContext(user=actor),
     )
     # A field a step dropped is never dropped without a report (rule 25): by type and field.
     for dropped_type, dropped_fields in upgrade.dropped.items():
