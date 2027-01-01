@@ -25,6 +25,7 @@ tap_boot/tests/test_guards_command.py
 tap_cares/tests/test_action_run.py
 tap_cares/tests/test_collection_job_model.py
 tap_cares/tests/test_run_report.py
+tap_cares/tests/test_workflow_runner.py
 tap_cares/tests/test_write_matrix_pending.py
 tap_files/tests/test_gateway.py
 tap_files/tests/test_grid_file.py
