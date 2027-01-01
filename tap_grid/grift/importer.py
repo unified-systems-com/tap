@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/e218bf01dce7 (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/6ca82807592a (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -50,6 +50,7 @@ from tap_grid.services import (
     find_by_natural_key,
     find_by_natural_keys,
     find_edge_by_identity,
+    measure_stored_name,
     resolve_edge_identities,
     resolve_identities,
     write_batch,
@@ -727,78 +728,13 @@ def _name_limit(model_cls: Any) -> int | None:
         return None
 
 
-def _stored_payload_name(
-    entity_type: object,
-    payload: dict[str, Any],
-    *,
-    entity_id: object,
-    partial: bool,
-    removals: list[list[str]] | None,
-) -> tuple[object, str | None]:
-    """The ``Entity.name`` the writer stores for a node record, or why it cannot be known.
-
-    The writer stores ``get_name()`` of the row it writes. For a target that exists, that row is the
-    stored row with the record laid over it (services/_impl.py loads it, then ``_apply_replace_keep``
-    sets the submitted fields, the same for ``nodes`` and ``updates``). So this loads the stored row
-    read-only and runs the writer's own steps on it: the explicit-null preparation, then
-    ``_apply_replace_keep``. A target that does not exist is a create, which the writer builds fresh
-    from the payload's concrete fields.
-
-    Returns ``(name, None)`` when the name is known; ``(None, exception type name)`` when it cannot be
-    computed, so the caller refuses the node; ``(None, None)`` when the writer refuses the record on its
-    own (a refusal the preflight already reports), or the type is not registered here.
-    """
-    from tap_grid.registry import get_model_class
-
-    if not isinstance(entity_type, str):
-        return None, None
-    try:
-        model_cls: Any = get_model_class(entity_type)
-    except KeyError:
-        return None, None
-    stored = _stored_instance(model_cls, entity_id)
-    if stored is None:
-        concrete = {field.name for field in model_cls._meta.concrete_fields}
-        fields = {key: value for key, value in payload.items() if key in concrete}
-        try:
-            return model_cls(**fields).get_name(), None
-        except Exception as error:
-            return None, type(error).__name__
-
-    from tap_grid.exceptions import ServiceValidationError
-    from tap_grid.services._impl import _apply_replace_keep, _prepare_null_payload, _verb_to_schema_key
-
-    schema = model_cls.SERVICE_CRUD_SCHEMA.get(_verb_to_schema_key("replace_node"), {})
-    prepared = _prepare_null_payload(payload, schema)
-    reset = frozenset(key for key in payload if key not in prepared)
-    try:
-        _apply_replace_keep(stored, prepared, reset, partial=partial, remove=removals)
-    except ServiceValidationError:
-        return None, None
-    try:
-        return stored.get_name(), None
-    except Exception as error:
-        return None, type(error).__name__
-
-
-def _stored_instance(model_cls: Any, entity_id: object) -> Any:
-    """The stored row of a node target, read for measurement only (nothing is saved). None for a create."""
-    import uuid
-
-    try:
-        key = uuid.UUID(str(entity_id))
-    except ValueError:
-        return None
-    return model_cls.all_objects.select_related("entity").filter(entity_id=key).first()
-
-
 def _check_node_name_limit(
     name: object, entity_id: object, path: str, issues: list[GriftIssue], batch_entity_id: str | None
 ) -> bool:
     """Refuse a node name over the entity name column's limit, before any write (Q463, Q466).
 
     Called for the envelope's name and for the name the writer stores from the payload (its
-    ``get_name()``, see ``_stored_payload_name``). Each is measured as written, not after stripping: a
+    ``get_name()``, see ``measure_stored_name``). Each is measured as written, not after stripping: a
     replace stores the envelope's raw name. Node names only; an over-length edge name is not refused
     here (tap#743).
     """
@@ -2314,13 +2250,13 @@ def _run_preflight(
 ) -> _PreflightResult:
     """Full-file preflight pass. No mutations — returns a _PreflightResult.
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-iterative-dev@223f7d13fe50/7d93b031723d (enforcement) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-iterative-dev@223f7d13fe50/6f6cf7097b6d (enforcement) —
         the skip-if-already-imported check here is what makes edited-in-place GRIFT
         content inert: a seen batch_entity_id is skipped (absent an explicit force),
         so plugins MUST version-bump or force-reimport, never rely on silent re-import.
 
 
-    TAP-IMPLEMENTS: req-grid-import-grift-preflight@93cd1de545bb/7d93b031723d (derivation) — the
+    TAP-IMPLEMENTS: req-grid-import-grift-preflight@93cd1de545bb/6f6cf7097b6d (derivation) — the
         full-file, mutation-free preflight pass.
 
     When ``force_batches`` contains a batch's entity_id, the default
@@ -2654,10 +2590,10 @@ def _run_preflight(
             payload_node = node_obj["node"]
             if not envelope_over and isinstance(payload_node, dict):
                 entity_type = node_obj["entity"].get("entity_type")
-                stored, failure = _stored_payload_name(
-                    entity_type,
-                    payload_node,
+                stored, failure = measure_stored_name(
+                    entity_type=entity_type,
                     entity_id=node_entity_id,
+                    payload=payload_node,
                     partial=node_section is not None,
                     removals=_removal_fields(node_obj.get("remove")) if node_section is not None else None,
                 )
