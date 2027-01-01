@@ -6,6 +6,7 @@ Spec: tap_cares/specs/spec-tap-cares-run-configuration.md (req-tap-cares-runconf
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, cast
@@ -430,7 +431,7 @@ class TestTypedForm:
         del settings["names"]  # optional: absent stays absent
 
         class Obj:
-            name, description, secret_ref, max_concurrent_runs = "cfg", "", "", None
+            name, description, secret_ref, max_concurrent_runs, stamp_dimensions = "cfg", "", "", None, None
 
         initial = initial_for(form_class, cast("Any", Obj()), settings)
         form = form_class(data={k: v for k, v in initial.items() if v is not None})
@@ -563,3 +564,111 @@ class TestEditorDescriptor:
         descriptor = RunConfigurationEditorDescriptor()
         assert descriptor.get_form_class(fixed) is None
         assert "not-configurable" in descriptor.get_extra_context(fixed)["run_configuration_no_form_reason"]
+
+
+class _Messages:
+    """What a request's message storage is to `django.contrib.messages`: it takes each message."""
+
+    def __init__(self) -> None:
+        self.seen: list[tuple[int, str]] = []
+
+    def add(self, level: int, message: str, extra_tags: str = "") -> None:
+        self.seen.append((level, message))
+
+
+def _stamp_dimension(name: str) -> None:
+    from tap_grid.service_types import WriteOperation
+    from tap_grid.services import write_batch
+
+    result = write_batch(
+        [
+            WriteOperation(
+                verb="create_node",
+                type_slug="dimension",
+                payload={"name": name, "usable_in_keys": False},
+                dimensions={"tap.graph": "web"},
+            )
+        ]
+    )
+    assert result.success, result.errors
+
+
+@pytest.mark.django_db
+class TestStampDimensionsInTheEditor:
+    """req-tap-cares-runconfig-stamp-dimensions-1, -13: the field, and the warning a save may show."""
+
+    def _request(self) -> Any:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(_messages=_Messages())
+
+    def _save(self, cfg: RunConfiguration, request: Any, **changed: Any) -> RunConfiguration:
+        descriptor = RunConfigurationEditorDescriptor()
+        form_class = descriptor.get_form_class(cfg)
+        assert form_class is not None
+        initial = descriptor.get_editor_initial(cfg)
+        data = {k: (json.dumps(v) if k == "stamp_dimensions" else v) for k, v in initial.items() if v is not None}
+        form = form_class(data=data | changed)
+        assert form.is_valid(), form.errors
+        return cast("RunConfiguration", descriptor.handle_save(form, cfg, request))
+
+    @pytest.mark.spec("req-tap-cares-runconfig-stamp-dimensions-1")
+    def test_the_field_is_optional_and_saves_through_the_service(self, components):
+        _stamp_dimension("webstamp.env")
+        cfg = _config()
+        form_class = RunConfigurationEditorDescriptor().get_form_class(cfg)
+        assert form_class is not None and not form_class.base_fields["stamp_dimensions"].required
+        request = self._request()
+        saved = self._save(cfg, request, stamp_dimensions='{"webstamp.env": "prod"}')
+        assert saved.stamp_dimensions == {"webstamp.env": "prod"}
+        assert request._messages.seen == []
+        # Opened again, the form shows the stamp, and a save that changes nothing writes nothing.
+        version = saved.entity.version
+        again = self._save(saved, self._request())
+        again.refresh_from_db()
+        assert again.entity.version == version
+        # Blanked, the configuration stamps nothing.
+        cleared = self._save(saved, self._request(), stamp_dimensions="")
+        assert not cleared.stamp_dimensions
+
+    @pytest.mark.spec("req-tap-cares-runconfig-stamp-dimensions-1")
+    def test_a_member_that_is_not_a_stamp_is_refused_on_the_field(self, components):
+        from tap_cares.services.run_configuration import RunConfigurationRefused
+
+        cfg = _config()
+        descriptor = RunConfigurationEditorDescriptor()
+        form_class = descriptor.get_form_class(cfg)
+        assert form_class is not None
+        initial = descriptor.get_editor_initial(cfg)
+        form = form_class(
+            data={k: v for k, v in initial.items() if v is not None} | {"stamp_dimensions": '{"tap.graph": "web"}'}
+        )
+        assert form.is_valid(), form.errors
+        with pytest.raises(RunConfigurationRefused):
+            descriptor.handle_save(form, cfg, self._request())
+        assert "only the grid writes" in str(form.errors["stamp_dimensions"])
+        cfg.refresh_from_db()
+        assert not cfg.stamp_dimensions
+
+    @pytest.mark.spec("req-tap-cares-runconfig-stamp-dimensions-13")
+    def test_a_save_that_disagrees_with_a_sibling_warns_and_still_saves(self, components):
+        from django.contrib import messages
+
+        _stamp_dimension("webstamp.env")
+        _config(name="first", stamp_dimensions={"webstamp.env": "prod"})
+        second = _config(name="second")
+        request = self._request()
+        saved = self._save(second, request, stamp_dimensions='{"webstamp.env": "dev"}')
+        assert saved.stamp_dimensions == {"webstamp.env": "dev"}, "the save is not refused"
+        [(level, text)] = request._messages.seen
+        assert level == messages.WARNING
+        assert "webstamp.env" in text and "'dev'" in text and "'prod'" in text and "'first'" in text
+
+    @pytest.mark.spec("req-tap-cares-runconfig-stamp-dimensions-13")
+    def test_an_equal_value_and_another_components_value_raise_no_warning(self, components):
+        _stamp_dimension("webstamp.env")
+        _config(name="first", stamp_dimensions={"webstamp.env": "prod"})
+        _config(key="serial", name="other component", stamp_dimensions={"webstamp.env": "dev"})
+        request = self._request()
+        self._save(_config(name="second"), request, stamp_dimensions='{"webstamp.env": "prod"}')
+        assert request._messages.seen == []

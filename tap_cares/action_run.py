@@ -433,6 +433,12 @@ class ActionContext(RunContext):
                 },
             )
 
+        # What the configuration's dimension stamp replaced, and which dropped keys stayed
+        # (req-tap-cares-runconfig-stamp-dimensions-11, -12).
+        from tap_cares.stamp_dimensions import report_stamp_issues
+
+        report_stamp_issues(self.report, result)
+
         if result.errors and on_rejection == "abort":
             issues = "; ".join(
                 f"{getattr(i, 'code', '?')}: {getattr(i, 'message', '')}"
@@ -1027,6 +1033,7 @@ def _run_action_job(run: RunHandle, batch_id: str, claimed: _Claimed) -> None:
         settings=snapshot.settings,
         secret_ref=snapshot.secret_ref,
         secret_data=secret_data,
+        stamp_dimensions=dict(snapshot.stamp_dimensions),
     )
     # The lifecycle batch was opened at kickoff, before any class was loaded or revision pinned;
     # stamp it now, in place (req-tap-cares-action-context-1, -6). A direct grid write inside `act`
@@ -1073,7 +1080,11 @@ def _run_action_job(run: RunHandle, batch_id: str, claimed: _Claimed) -> None:
         # Every batch the action's code opens from here is its configuration's, from `submit_grift` or a
         # service call of its own; a direct write in no batch of its own lands on the lifecycle batch,
         # opened in this same scope at kickoff (req-grift-yield rule 1, Q371a).
-        with run_write_scope(RUN_ACTION, registry, config.run_configuration_entity_id):
+        # The scope is given the pinned revision's dimension stamp here, before the action is built,
+        # so nothing the action does to its config changes it (req-grid-import-grift-run-stamp rule 1).
+        from tap_cares.stamp_dimensions import scope_stamp
+
+        with run_write_scope(RUN_ACTION, registry, config.run_configuration_entity_id, **scope_stamp(config)):
             cls(config).act(ctx)
     except Exception as exc:
         # Only the scrubbed text leaves the handler; the close happens below, outside it, so an error

@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/20e25de9a5c8 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/63e428988dc5 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/20e25de9a5c8 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/63e428988dc5 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -1559,11 +1559,18 @@ def _apply_profile_configurations(profile: BootProfile, say: Echo, rec: NullBoot
             wanted["reconcile_authority"] = entry.reconcile_authority
         if entry.reconcile_budget is not None:
             wanted["reconcile_budget"] = entry.reconcile_budget
+        # The entry is the whole statement of the stamp: one that leaves it out stamps nothing, so a
+        # stamp removed from the profile comes off the configuration at the next boot. A stored null
+        # and a stored {} both already say that, and neither is rewritten
+        # (req-tap-cares-runconfig-stamp-dimensions-1).
+        stamp_wanted = entry.stamp_dimensions or None
         record: dict[str, Any] = {"type": "configuration", "entity_id": entry.entity_id, "component": entry.component}
         try:
             existing = cast("RunConfiguration | None", RunConfiguration.objects.filter(entity_id=entity_id).first())
             if existing is None:
-                create_run_configuration(component=entry.component, entity_id=entity_id, **wanted)
+                create_run_configuration(
+                    component=entry.component, entity_id=entity_id, stamp_dimensions=stamp_wanted, **wanted
+                )
                 status = "created"
             else:
                 component = component_of(existing)
@@ -1573,6 +1580,8 @@ def _apply_profile_configurations(profile: BootProfile, say: Echo, rec: NullBoot
                         [("component", f"{entity_id} already configures {configures or 'nothing'}")]
                     )
                 changes = {k: v for k, v in wanted.items() if getattr(existing, k) != v}
+                if (existing.stamp_dimensions or None) != stamp_wanted:
+                    changes["stamp_dimensions"] = stamp_wanted
                 if changes:
                     update_run_configuration(entity_id, **changes)
                     status = "updated"

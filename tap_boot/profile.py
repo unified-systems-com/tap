@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@16f73031a630/f3ca24dcb77a (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@16f73031a630/1ffd6ca3fc49 (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@17659fc980df/f3ca24dcb77a (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@17659fc980df/1ffd6ca3fc49 (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a
@@ -159,6 +159,9 @@ class ProfileConfiguration:
     # A collector entry states both; any other entry states neither (req-tap-cares-runconfig-reconcile).
     reconcile_authority: bool | None = None
     reconcile_budget: int | None = None
+    # Optional on a collector, action or receiver entry: dimension name or id to a fixed value, set on
+    # everything the configuration's runs write. None stamps nothing (req-tap-cares-runconfig-stamp-dimensions).
+    stamp_dimensions: dict[str, str] | None = None
 
     @property
     def label(self) -> str:
@@ -308,6 +311,39 @@ def _component_key(profile_id: str, entry: dict[str, Any]) -> str:
 
 
 _RECONCILE_FIELDS = ("reconcile_authority", "reconcile_budget")
+# The component kinds whose runs write grid data through GRIFT, so whose configuration may stamp.
+_STAMPING_KINDS = ("collector", "action", "receiver")
+
+
+def _stamp_dimensions(profile_id: str, entry: dict[str, Any]) -> dict[str, str] | None:
+    """A configurations entry's `stamp_dimensions`, or the refusal of what can be judged offline.
+
+    The field is optional on every entry, and leaving it out or giving `{}` stamps nothing
+    (req-tap-cares-runconfig-stamp-dimensions-1). Refused here, at load, before any boot write: a
+    non-empty stamp on an entry of a kind that writes no GRIFT (-9), and a member that names a
+    `tap.*` key, which only the grid writes. The schema has already held every value to a
+    non-empty string. Whether each member resolves to a live dimension is a fact of the grid, so it
+    is judged when the entry is applied, by the check every configuration write passes.
+    """
+    stamp = entry.get("stamp_dimensions")
+    if not stamp:
+        return None
+    kind = _component_key(profile_id, entry)
+    where = f"Boot profile '{profile_id}': configurations entry {entry.get('entity_id')!r} ({kind} {entry[kind]})"
+    if kind not in _STAMPING_KINDS:
+        article = "an" if kind[0] in "aeiou" else "a"
+        raise BootProfileError(
+            f"{where}: stamp_dimensions is not valid on {article} {kind} configuration. Its runs write no GRIFT "
+            "document, so the stamp would never be applied; remove the field "
+            "(req-tap-cares-runconfig-stamp-dimensions-9)."
+        )
+    reserved = sorted(name for name in stamp if name.startswith("tap."))
+    if reserved:
+        raise BootProfileError(
+            f"{where}: stamp_dimensions names {', '.join(reserved)}. A tap.* dimension is written by the grid "
+            "only; remove the member(s) (req-tap-cares-runconfig-stamp-dimensions-1)."
+        )
+    return dict(stamp)
 
 
 def _reconcile_fields(profile_id: str, entry: dict[str, Any]) -> dict[str, Any]:
@@ -397,6 +433,7 @@ def _parse(profile_id: str, data: dict[str, Any]) -> BootProfile:
                 secret=e.get("secret", ""),
                 note=e.get("note", ""),
                 **_reconcile_fields(profile_id, e),
+                stamp_dimensions=_stamp_dimensions(profile_id, e),
             )
             for e in data.get("configurations", [])
         ),

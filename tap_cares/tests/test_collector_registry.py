@@ -124,6 +124,7 @@ class TestCollectorConfig:
             "run_configuration_version",
             "settings",
             "secret_ref",
+            "stamp_dimensions",
         }
         import json
 
@@ -143,6 +144,7 @@ class TestCollectorConfig:
             "run_configuration_version",
             "settings",
             "secret_ref",
+            "stamp_dimensions",
         }
 
 

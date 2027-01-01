@@ -311,6 +311,7 @@ class TestConfig:
             "settings",
             "secret_ref",
             "secret_data",
+            "stamp_dimensions",
         }
         with pytest.raises(dataclasses.FrozenInstanceError):
             config.secret_ref = "other"  # type: ignore[misc]

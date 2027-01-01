@@ -373,6 +373,7 @@ class TestBatchStamp:
             "entity_id": str(job.run_configuration_id),
             "history_id": job.run_configuration_history_id,
             "version": job.run_configuration_version,
+            "stamp_dimensions": "none",
         }
         assert meta["collector"]["registry_key"] == f"{SCOPE}:imports"
         assert meta["collector"]["collector_version"] == 2 and meta["collector"]["entity_id"] == str(importer.entity_id)

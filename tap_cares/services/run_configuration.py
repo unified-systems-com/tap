@@ -112,6 +112,7 @@ def create_run_configuration(
     import_workers: int | None = None,
     reconcile_authority: bool | None = None,
     reconcile_budget: int | None = None,
+    stamp_dimensions: dict[str, str] | None = None,
     seeded_by: str = "",
     entity_id: uuid.UUID | None = None,
     caller_context: CallerContext | None = None,
@@ -125,6 +126,11 @@ def create_run_configuration(
     required there: omitted, nothing is filled in and the write is refused on the field. On an
     action's, an emitter's or a receiver's configuration either one is refused
     (req-tap-cares-runconfig-reconcile-2, -8).
+
+    `stamp_dimensions` is optional: a map of dimension name or id to a fixed value that core sets on
+    everything the configuration's runs write. Omitted or empty, nothing is stamped. A member that
+    is not a stamp, or any member on a configuration of a kind that writes no GRIFT, is refused on
+    the field (req-tap-cares-runconfig-stamp-dimensions-1, -9).
     """
     target = _component(component)
     config_id = entity_id or uuid.uuid7()
@@ -144,6 +150,8 @@ def create_run_configuration(
         payload["reconcile_authority"] = reconcile_authority
     if reconcile_budget is not None:
         payload["reconcile_budget"] = reconcile_budget
+    if stamp_dimensions is not None:
+        payload["stamp_dimensions"] = stamp_dimensions
     _write(
         [
             WriteOperation(verb="create_node", type_slug="run_configuration", entity_id=config_id, payload=payload),
@@ -169,6 +177,7 @@ def update_run_configuration(
     import_workers: Any = _UNSET,
     reconcile_authority: Any = _UNSET,
     reconcile_budget: Any = _UNSET,
+    stamp_dimensions: Any = _UNSET,
     seeded_by: Any = _UNSET,
     caller_context: CallerContext | None = None,
 ) -> RunConfiguration:
@@ -176,7 +185,8 @@ def update_run_configuration(
 
     `max_concurrent_runs=None` clears the cap, and `import_workers=None` withdraws the declared
     workers. `reconcile_authority` and `reconcile_budget` are a collector configuration's: setting
-    either to None there is refused, as is setting either on any other kind's. The component, configurability, schema stamp and arming fields are not parameters: none
+    either to None there is refused, as is setting either on any other kind's. `stamp_dimensions=None`
+    or `{}` stops the configuration stamping; its value replaces the stored map whole. The component, configurability, schema stamp and arming fields are not parameters: none
     of them is the editor's to change.
     """
     changes = {
@@ -190,6 +200,7 @@ def update_run_configuration(
             "import_workers": import_workers,
             "reconcile_authority": reconcile_authority,
             "reconcile_budget": reconcile_budget,
+            "stamp_dimensions": stamp_dimensions,
             "seeded_by": seeded_by,
         }.items()
         if v is not _UNSET

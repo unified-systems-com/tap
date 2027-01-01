@@ -161,6 +161,45 @@ class TestReconcileFields:
         with pytest.raises(BootProfileError, match=f"{field} is not valid on {wording}"):
             _parse("p", self._data(self._entry(kind, CONF, **{field: value})))
 
+    @pytest.mark.spec("req-tap-cares-runconfig-stamp-dimensions-1")
+    def test_an_entry_may_state_a_stamp_and_omitting_it_stamps_nothing(self):
+        stated = self._entry("collector", self.COLLECTOR, reconcile_authority=False, reconcile_budget=0)
+        [entry] = _parse("p", self._data(stated | {"stamp_dimensions": {"team.env": "prod"}})).configurations
+        assert entry.stamp_dimensions == {"team.env": "prod"}
+        [entry] = _parse("p", self._data(stated)).configurations
+        assert entry.stamp_dimensions is None
+        [entry] = _parse("p", self._data(stated | {"stamp_dimensions": {}})).configurations
+        assert entry.stamp_dimensions is None
+
+    @pytest.mark.spec("req-tap-cares-runconfig-stamp-dimensions-1")
+    def test_a_stamp_that_names_a_grid_key_is_refused_at_load(self):
+        stated = self._entry("collector", self.COLLECTOR, reconcile_authority=False, reconcile_budget=0)
+        with pytest.raises(BootProfileError, match="tap.graph. A tap.\\* dimension is written by the grid only"):
+            _parse("p", self._data(stated | {"stamp_dimensions": {"tap.graph": "web"}}))
+
+    @pytest.mark.spec("req-tap-cares-runconfig-stamp-dimensions-9")
+    def test_an_emitter_entry_with_a_stamp_is_refused_at_load_and_an_empty_one_is_not(self):
+        raw = self._entry("emitter", CONF)
+        with pytest.raises(BootProfileError, match="stamp_dimensions is not valid on an emitter configuration"):
+            _parse("p", self._data(raw | {"stamp_dimensions": {"team.env": "prod"}}))
+        [entry] = _parse("p", self._data(raw | {"stamp_dimensions": {}})).configurations
+        assert entry.stamp_dimensions is None
+
+    def test_the_record_schema_knows_the_stamp(self):
+        import json
+        from pathlib import Path
+
+        import jsonschema
+
+        import tap_boot
+
+        schema = json.loads((Path(tap_boot.__file__).parent / "schemas" / "boot.schema.json").read_text())
+        stamp = schema["properties"]["configurations"]["items"]["properties"]["stamp_dimensions"]
+        jsonschema.validate({"team.env": "prod"}, stamp)
+        for bad in ({"team.env": ""}, {"team.env": 1}, ["team.env"]):
+            with pytest.raises(jsonschema.ValidationError):
+                jsonschema.validate(bad, stamp)
+
     def test_the_record_schema_knows_both_fields(self):
         import json
         from pathlib import Path

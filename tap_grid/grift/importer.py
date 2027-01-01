@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/3f71eaa1ab03 (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/fc8e341fc460 (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -101,6 +101,14 @@ class GriftIssue:
     # token whose scopes omit it (`scope`). Both are `None` on every other code.
     capability: str | None = None
     refusal_kind: Literal["capability", "scope"] | None = None
+    # How much a reader should make of an issue that is not an error: ``warn`` or ``info``. ``None``
+    # is read as ``warn``. It never decides whether an issue is an error; the code does
+    # (req-grid-import-grift-results, "Issue Object").
+    level: Literal["warn", "info"] | None = None
+    # The issue's own values, for a code whose reader needs them without parsing the message: the
+    # run-stamp issues carry ``key``, ``old``, ``new``, ``other_owner`` and ``count``
+    # (req-grid-import-grift-run-stamp rule 9). ``None`` on every other code.
+    data: dict[str, Any] | None = None
 
 
 @dataclass
@@ -771,6 +779,8 @@ def _issue(
     actual_entity_version: int | None = None,
     capability: str | None = None,
     refusal_kind: Literal["capability", "scope"] | None = None,
+    level: Literal["warn", "info"] | None = None,
+    data: dict[str, Any] | None = None,
 ) -> GriftIssue:
     return GriftIssue(
         code=code,
@@ -788,6 +798,8 @@ def _issue(
         actual_entity_version=actual_entity_version,
         capability=capability,
         refusal_kind=refusal_kind,
+        level=level,
+        data=data,
     )
 
 
@@ -3461,6 +3473,7 @@ def _execute_grift_batch(
     read_boundary: datetime | None = None,
     version_upgrades: dict[str, dict[str, int]] | None = None,
     on_landing: Callable[[str, int], None] | None = None,
+    run_stamp: Any = None,
 ) -> tuple[GriftImportedBatch, list[GriftIssue]]:
     """Import one GRIFT batch atomically. Returns (batch_summary, issues).
 
@@ -3476,7 +3489,7 @@ def _execute_grift_batch(
     transaction each ref node is resolved through ``resolve_identity`` and a found row's
     id replaces the provisional one everywhere the batch names it (gate slice 2).
 
-    TAP-IMPLEMENTS: req-grid-import-grift-batch@320946903a46/f485a8849f3b (derivation) — each
+    TAP-IMPLEMENTS: req-grid-import-grift-batch@320946903a46/61e9633354d2 (derivation) — each
         batch executes as its own import unit here.
     """
     from tap_grid.models import Batch
@@ -3699,6 +3712,14 @@ def _execute_grift_batch(
             if edge_substitutions:
                 substitute_ids(batch_container, edge_substitutions)
                 final_refs = {ref: edge_substitutions.get(pid, pid) for ref, pid in final_refs.items()}
+
+            # What the run's dimension stamp is about to replace of another source's, and which of
+            # its dropped keys stay, read before the writes change the rows
+            # (req-grid-import-grift-run-stamp rule 8). ``None`` outside a run that stamps.
+            stamp_findings = (
+                run_stamp.before_write(batch_container, batch_entity_id, actor) if run_stamp is not None else None
+            )
+            stamp_landed: dict[str, str] = {}
 
             # Build operations: determine create vs replace per entity before executing.
             ops: list[WriteOperation] = []
@@ -4264,6 +4285,8 @@ def _execute_grift_batch(
                         updated = not created and op_result.state == WRITE_CHANGED
                         if meta.get("section"):
                             _tally(meta["section"], "created" if created else "written" if updated else "unchanged")
+                        if meta["kind"] in ("node", "edge"):
+                            stamp_landed[str(meta["entity_id"])] = str(meta["entity_type"])
                         if meta["kind"] == "node":
                             nodes_imported += 1
                             nodes_created += created
@@ -4496,6 +4519,14 @@ def _execute_grift_batch(
                     issues=issues,
                 )
                 edges_proposed = sum(claim["proposed"] for claim in authority)
+
+            if run_stamp is not None and stamp_findings is not None:
+                # The stamp's issues and the per-record events of what it replaced, inside the
+                # batch's transaction: a batch that rolls back reports neither
+                # (req-grid-import-grift-run-stamp rules 6, 8 and 9).
+                issues.extend(
+                    run_stamp.report(batch, str(batch_entity_id), batch_path, stamp_findings, stamp_landed, actor)
+                )
 
             close_batch(batch)
             # The caller's record of what landed, in the batch's own transaction: it commits with
@@ -6735,6 +6766,14 @@ def _grift_import_parsed(
                 warnings=[],
             )
 
+    # A run's dimension stamp is merged into the envelopes here: after the upgrade and the caller's
+    # step, before the preflight, so validation, identity keys, locks and the write all read the
+    # stamped record (req-grid-import-grift-run-stamp rule 4). Outside a run write scope that holds a
+    # stamp this is ``None`` and nothing below is changed by it. No document member reaches it.
+    from tap_grid.grift import run_stamp as _run_stamp
+
+    stamp_state = _run_stamp.merge(document)
+
     # Preflight reads an `updates` target's stored type, so a document carrying one authorises grid.read
     # first: whether a target exists, and what it is, is a read of the grid (req-grift-write-sections
     # rule 10). Raised like a purge refusal, before anything is read or written.
@@ -6857,6 +6896,7 @@ def _grift_import_parsed(
             read_boundary=read_boundary,
             version_upgrades=upgrade.upgraded,
             on_landing=on_landing,
+            run_stamp=stamp_state,
         )
         imported_batches.append(summary)
         exec_issues.extend(batch_issues)

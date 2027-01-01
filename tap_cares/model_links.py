@@ -222,6 +222,8 @@ LINKS: dict[str, TypeLinks] = {
     # stated below 6 says nothing about either, and nothing is derived for it: both stay unsent, and
     # the write is then judged as any other is, so a collector's configuration that states neither
     # is refused on the field.
+    # 7: `stamp_dimensions` (req-tap-cares-runconfig-stamp-dimensions). A record stated below 7 says
+    # nothing about it, and nothing is derived: the field stays unsent, which stamps nothing.
     "run_configuration": TypeLinks(
         {
             2: Step(_unchanged),
@@ -229,6 +231,7 @@ LINKS: dict[str, TypeLinks] = {
             4: Step(_unchanged),
             5: Step(_run_configuration_5, drops=_RUN_CONFIGURATION_5_DROPS),
             6: Step(_unchanged),
+            7: Step(_unchanged),
         },
         oldest=1,
     ),

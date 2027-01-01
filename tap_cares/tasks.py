@@ -984,6 +984,7 @@ def _run_collection_job(
             run_configuration_version=snapshot.version,
             settings=snapshot.settings,
             secret_ref=snapshot.secret_ref,
+            stamp_dimensions=dict(snapshot.stamp_dimensions),
         )
         if snapshot is not None
         else None
@@ -1086,7 +1087,16 @@ def _run_collection_job(
         # it comes from `submit_grift` or from a service call of its own (req-grift-yield rule 1).
         # The key is the one on the Collector node core started, and the configuration the one whose
         # revision core pinned for this run, not anything the context carries.
-        with run_write_scope(RUN_COLLECTOR, collector.collector_registry, config.run_configuration_entity_id):
+        # The scope also carries the pinned revision's dimension stamp, read from the config before
+        # the collector's code is given it (req-grid-import-grift-run-stamp rule 1).
+        from tap_cares.stamp_dimensions import scope_stamp
+
+        with run_write_scope(
+            RUN_COLLECTOR,
+            collector.collector_registry,
+            config.run_configuration_entity_id,
+            **scope_stamp(config),
+        ):
             cls(config).run(ctx)
     except Exception as exc:
         # Only the scrubbed text leaves the handler; the close happens below, outside it, so an error

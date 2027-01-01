@@ -905,12 +905,41 @@ def _is_collector(registry_key: str) -> bool:
     return collector_registry.get_optional(registry_key) is not None
 
 
+class _BlankableJSONField(forms.JSONField):
+    """A JSON field whose empty value is shown as a blank box, not as the text ``null``."""
+
+    def prepare_value(self, value: Any) -> Any:
+        return "" if value is None else super().prepare_value(value)
+
+
+def _stamps(registry_key: str) -> bool:
+    """Whether a configuration of `registry_key` may stamp dimensions: every kind but one that writes no GRIFT."""
+    from tap_cares.registry import emitter_registry
+
+    return emitter_registry.get_optional(registry_key) is None
+
+
+def _warn_of_sibling_stamps(request: HttpRequest | None, saved: Any) -> None:
+    """Warn, after a save, that another configuration of the component stamps a key differently.
+
+    The save stands whatever this finds (req-tap-cares-runconfig-stamp-dimensions-13).
+    """
+    if request is None:
+        return
+    from django.contrib import messages
+
+    from tap_cares.stamp_dimensions import sibling_stamp_conflicts
+
+    for conflict in sibling_stamp_conflicts(saved):
+        messages.warning(request, conflict)
+
+
 def form_class_for(
     registry_key: str, declaration: Declaration, *, stored_settings: Any = None
 ) -> type[RunConfigurationForm]:
     """The form for a configuration of the component `registry_key`: typed, or raw JSON naming why.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@4d974e73b570/3ff1089aa9ba (surface) — the one generic form drawn from any form-drawable
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@4d974e73b570/41b73eeedb15 (surface) — the one generic form drawn from any form-drawable
         CONFIG_SCHEMA, with the loud raw-JSON fallback.
 
     `stored_settings` are the settings an edit opens with (migrated in memory); when they hold a field
@@ -1003,6 +1032,20 @@ def form_class_for(
                 "recorded as undetermined for budget. 0 probes nothing. There is no default."
             ),
         )
+    if _stamps(registry_key):
+        # Optional on every kind whose runs write GRIFT. An emitter's configuration has no such field:
+        # a stamp there would never be applied (req-tap-cares-runconfig-stamp-dimensions-1, -9).
+        fields["stamp_dimensions"] = _BlankableJSONField(
+            required=False,
+            label="Stamp dimensions",
+            widget=forms.Textarea(attrs={"rows": 3}),
+            help_text=(
+                'Optional. A JSON object of dimension name to a fixed value, for example {"tap.env": "prod"} '
+                "with a dimension of your own. Every node and edge a run of this configuration writes gets "
+                "each one, and this value replaces one the component sends. Values are used exactly as "
+                "written. Blank stamps nothing."
+            ),
+        )
     attrs = {
         **fields,
         "declaration": declaration,
@@ -1027,6 +1070,8 @@ def initial_for(form_class: type[RunConfigurationForm], config: RunConfiguration
         initial["reconcile_authority"] = "true" if config.reconcile_authority else "false"
     if "reconcile_budget" in form_class.base_fields:
         initial["reconcile_budget"] = config.reconcile_budget
+    if "stamp_dimensions" in form_class.base_fields and config.stamp_dimensions:
+        initial["stamp_dimensions"] = config.stamp_dimensions
     if form_class.settings_plan is None:
         initial[SETTINGS_JSON] = json.dumps(settings, indent=2, sort_keys=True)
     else:
@@ -1100,10 +1145,15 @@ class RunConfigurationEditorDescriptor(EditorDescriptor):
         ):
             if key in data and data[key] != getattr(obj, key):
                 changes[key] = data[key]
+        # A blank field and a stored null or {} all stamp nothing: only a real difference is a change.
+        if "stamp_dimensions" in data and (data["stamp_dimensions"] or None) != (obj.stamp_dimensions or None):
+            changes["stamp_dimensions"] = data["stamp_dimensions"] or None
         if not changes:
             return obj
         try:
-            return update_run_configuration(obj.entity_id, **changes)
+            saved = update_run_configuration(obj.entity_id, **changes)
+            _warn_of_sibling_stamps(request, saved)
+            return saved
         except RunConfigurationRefused as exc:
             put_refusals(form, exc.errors)
             raise
@@ -1119,7 +1169,7 @@ class RunConfigurationEditorDescriptor(EditorDescriptor):
 
         data = form.cleaned_data
         try:
-            return create_run_configuration(
+            saved = create_run_configuration(
                 component=component_registry_key,
                 name=data["name"],
                 description=data.get("description") or "",
@@ -1129,7 +1179,10 @@ class RunConfigurationEditorDescriptor(EditorDescriptor):
                 import_workers=data.get("import_workers"),
                 reconcile_authority=data.get("reconcile_authority"),
                 reconcile_budget=data.get("reconcile_budget"),
+                stamp_dimensions=data.get("stamp_dimensions") or None,
             )
+            _warn_of_sibling_stamps(request, saved)
+            return saved
         except RunConfigurationRefused as exc:
             put_refusals(form, exc.errors)
             raise

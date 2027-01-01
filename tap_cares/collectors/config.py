@@ -11,7 +11,7 @@ mid-run, and JSON-safe (`to_dict` / `from_dict`).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
@@ -25,6 +25,10 @@ class CollectorConfig:
     run_configuration_version: int
     settings: dict[str, Any]  # {} when the configuration is not_configurable
     secret_ref: str  # "" when the configuration names none
+    # The configuration's dimension stamp at the pinned revision, dimension id to value. Core
+    # applies it in the importer (req-tap-cares-runconfig-stamp-dimensions); a collector that
+    # changes its copy changes nothing, and a different one is refused by the run's write scope.
+    stamp_dimensions: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -35,6 +39,7 @@ class CollectorConfig:
             "run_configuration_version": self.run_configuration_version,
             "settings": self.settings,
             "secret_ref": self.secret_ref,
+            "stamp_dimensions": dict(self.stamp_dimensions),
         }
 
     @classmethod
@@ -47,4 +52,5 @@ class CollectorConfig:
             run_configuration_version=int(data["run_configuration_version"]),
             settings=dict(data["settings"]),
             secret_ref=str(data["secret_ref"]),
+            stamp_dimensions=dict(data.get("stamp_dimensions") or {}),
         )
