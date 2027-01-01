@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.10.0-rc.3](https://github.com/unified-systems-com/tap/compare/v0.10.0-rc.2...v0.10.0-rc.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* **grid:** measure a node's name as the model stores it, not its raw field ([7fc7774](https://github.com/unified-systems-com/tap/commit/7fc7774885502959b015a63772a9179c66a60a99))
+* **grid:** measure a node's name as the model stores it, not its raw field [via hard-things-workflows] ([ddff007](https://github.com/unified-systems-com/tap/commit/ddff007836b9648001b604bc68deb7ba941cff9c))
+* **grid:** measure a partial update's name on the merged stored row ([29f584b](https://github.com/unified-systems-com/tap/commit/29f584b5b22eb3f3c499f810ba25268eed87e74e))
+* **grid:** measure the merged stored row through the service gateway ([63a1dee](https://github.com/unified-systems-com/tap/commit/63a1deef519f184ac9dd8a2f4edccb5687988856))
+* **grid:** pass the import's actor into the stored-name measurement ([cf34660](https://github.com/unified-systems-com/tap/commit/cf3466070452f441c071840ec1e01f76b3d53385))
+* **grid:** refuse a malformed remove path before measuring the stored name ([44f5309](https://github.com/unified-systems-com/tap/commit/44f5309cbd15114d49144cc4e652099c07cfa17f))
+* **grid:** refuse a node whose stored name cannot be computed, never the raw name ([afc114e](https://github.com/unified-systems-com/tap/commit/afc114e624a23a207e20155c371687f9ed89d613))
+
+
+### Documentation
+
+* **cares:** stamp dimensions are optional, not breaking ([da875c5](https://github.com/unified-systems-com/tap/commit/da875c52f482ee8398588b890283bdedb88756d8))
+* **cares:** stamp dimensions are optional, not breaking [via hard-things-workflows] ([7cd00ca](https://github.com/unified-systems-com/tap/commit/7cd00cabaeddd747b1b04f773c2b68a540c76b30))
+
+
+### Miscellaneous Chores
+
+* **release:** 0.10.0-rc.3 ([9e5d2d4](https://github.com/unified-systems-com/tap/commit/9e5d2d481bcea29ebd9ba8cdc50924326344df29))
+
 ## [0.10.0-rc.2](https://github.com/unified-systems-com/tap/compare/v0.10.0-rc.1...v0.10.0-rc.2) (2026-12-31)
 
 
