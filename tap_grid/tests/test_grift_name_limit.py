@@ -286,3 +286,56 @@ class TestStoredNameIsRefusedWhenUnmeasurable:
         assert error.path.endswith(".node"), error.path
         assert result.imported_batches == [] and result.skipped_batches == []
         assert _snapshot() == before, "the refusal wrote something"
+
+
+def _partial_doc(updates: list[dict[str, Any]]) -> str:
+    """A document whose batch carries one `updates` section: records that change only what they carry."""
+    batch_id = _batch_entity_id()
+    container = _batch_container(batch_id)
+    container["updates"] = {"on_missing": "error", "on_other_source": "overwrite", "nodes": updates, "edges": []}
+    return json.dumps(_minimal_doc(batches=[container]))
+
+
+class TestPartialUpdateMeasuresTheMergedRow:
+    def test_a_partial_update_omitting_a_get_name_input_passes_when_the_stored_row_gives_a_name(
+        self, truncating_vendor_node: type[BaseModel], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The writer loads the stored row and sets only the submitted fields, so get_name() sees the stored
+        name. Preflight measuring a fresh instance would find no name and refuse a valid partial write."""
+
+        def needs_the_stored_name(self: Any) -> Any:
+            if not self.name:
+                raise ValueError("name not set")
+            return self.name[: self.DISPLAY_LIMIT]
+
+        monkeypatch.setattr(truncating_vendor_node, "get_name", needs_the_stored_name)
+        entity_id = _node_entity_id()
+        assert grift_import(_doc_with_node(_vendor_node(truncating_vendor_node, entity_id, "Frodo"))).success
+        partial = {
+            "entity": {"entity_id": entity_id, "entity_type": truncating_vendor_node.ENTITY_TYPE, "dimensions": {}},
+            "node": {"vendor_id": entity_id},
+        }
+        result = grift_import(_partial_doc([partial]))
+        assert result.success, result.errors
+        assert Entity.objects.get(pk=entity_id).name == "Frodo"
+
+    def test_a_partial_update_whose_merged_name_is_over_the_limit_is_refused(
+        self, truncating_vendor_node: type[BaseModel], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The stored name is 100 characters and get_name() doubles it. A partial record that replaces the
+        name with 200 characters computes 400 on the merged row: over the column, refused before any write."""
+        monkeypatch.setattr(truncating_vendor_node, "get_name", lambda self: self.name * 2)
+        entity_id = _node_entity_id()
+        assert grift_import(_doc_with_node(_vendor_node(truncating_vendor_node, entity_id, "a" * 100))).success
+        partial = {
+            "entity": {"entity_id": entity_id, "entity_type": truncating_vendor_node.ENTITY_TYPE, "dimensions": {}},
+            "node": {"vendor_id": entity_id, "name": "b" * 200},
+        }
+        before = _snapshot()
+        result = grift_import(_partial_doc([partial]))
+        assert not result.success
+        assert len(result.errors) == 1, result.errors
+        error = result.errors[0]
+        assert (error.code, error.phase) == ("schema_validation_failed", "schema"), error
+        assert "400 characters" in error.message, error.message
+        assert _snapshot() == before, "the refusal wrote something"
