@@ -1,8 +1,8 @@
 # tap-cares Workflow Specification
 
-**Status: approved for the MVP build. George ruled the build's open points on 2027-01-01 (Q496, Q497, Q498): steps are ordered by sequential `ctx.start_run` calls in `act()`, a step that does not complete fails the parent, the nested-wait decision below is confirmed, and a workflow run takes a run configuration.**
+**Status: approved for the MVP build. George ruled the build's open points on 2027-01-01 (Q496, Q497, Q498): steps are ordered by sequential `ctx.start_run` calls in `act()`, a step that does not complete fails the parent, the nested-wait decision below is confirmed, a workflow run takes a run configuration, and the `Workflow` node that configuration points at is built with the start call (Q500).**
 
-Tracked by tap#1894. The decisions below are George's rulings (Q68, Q69, 2026-12-12; Q496 to Q498, 2027-01-01).
+Tracked by tap#1894. The decisions below are George's rulings (Q68, Q69, 2026-12-12; Q496 to Q500, 2027-01-01).
 
 ## Philosophy
 
@@ -27,6 +27,7 @@ Version 1 is lean by design. The aim is a workflow that works end to end. Anythi
 | req-tap-cares-workflow-kind | [A Separate Kind](#a-separate-kind) | Proposed | Workflow is its own kind with its own copy of the action checks; actions are untouched |
 | req-tap-cares-workflow-declaration | [Declared Choices](#declared-choices) | Proposed | `WORKFLOW_VERSION`, deadline, configuration, secrets, self-test, overlap, manifest and `on_step_failure` declared in the class body |
 | req-tap-cares-workflow-manifest | [Manifest Of Reach](#manifest-of-reach) | Proposed | Entries name kind, key and a required version range; checked at self-test and start; collector entries use `COLLECTOR_VERSION`, built with workflows (Q71, Q72a) |
+| req-tap-cares-workflow-entry | [Starting A Workflow Run](#starting-a-workflow-run) | Proposed | `run_workflow` is the one way a workflow run starts: capability, requester, configuration, admission, one lifecycle batch, one task on the workflow queue |
 | req-tap-cares-workflow-start | [Starting A Step Run](#starting-a-step-run) | Proposed | `ctx.start_run` starts one step with a name and an explicit configuration; PR 5b-2a returns its job row, and the wait for it lands in PR 5b-2b |
 | req-tap-cares-workflow-parent | [Parent Link](#parent-link) | Proposed | Each step run records its parent and its step name |
 | req-tap-cares-workflow-authority | [Run Capability Checked](#run-capability-checked) | Proposed | The start checks the workflow actor and the requester each hold the step kind's run capability |
@@ -68,6 +69,8 @@ Status: `Proposed`
 
 A workflow declares in its class body: `WORKFLOW_VERSION` (an integer of 1 or more), `DEADLINE`, configuration, secrets, self-test, overlap, its manifest (below) and its `on_step_failure` method. Its declaration checks are its own copy (A Separate Kind). Registration refuses a class missing any of them. Nothing is inferred from absence.
 
+**The shared choices are declared as an action declares them.** Configuration is `CONFIG_SCHEMA` with `CONFIG_SCHEMA_VERSION`, or `RUN_CONFIGURATION = NOT_CONFIGURABLE`. Overlap is `OVERLAP_WITHIN_CONFIGURATION` and `OVERLAP_ACROSS_CONFIGURATIONS`, each a stated boolean. Secrets are `SECRET_KINDS`, or `SECRETS = NO_SECRETS`. Self-test is a `self_test(cls, config)` classmethod, or `SELF_TEST = NO_SELF_TEST`; a class that states both is refused. Registration checks each of these in this version. What this version does with two of them is narrower than the declaration, and is stated in Known Gaps: a workflow's `self_test` is not run, and a workflow's code is handed no secret envelope.
+
 **`on_step_failure` method (required, Q70 ruled).** A method on the workflow class, `on_step_failure(self, step)`, where the workflow's own handling of a step that ends other than `complete` lives (Q68d, option a). It is called once for each such step, after the step has closed. It is required on every workflow. There is no inherited default: a workflow without its own `on_step_failure` is refused at registration. A workflow that wants no handling writes an empty method, so the choice is always visible in the class.
 
 ## Manifest Of Reach
@@ -94,6 +97,31 @@ Checks:
 - **On mismatch:** the start is refused, naming the declared range and the target's actual version.
 
 No default range is allowed (Q85c): an entry without a range is refused at registration. The manifest is still the grant, reviewed with the workflow in code. The required version range is ruled yes (Q71).
+
+## Starting A Workflow Run
+
+RID: `req-tap-cares-workflow-entry`
+
+Status: `Proposed`
+
+`run_workflow(workflow, run_configuration=…, idempotency_key=…)` in `tap_cares/services/workflow.py` is the one way a workflow run starts, and the only code that creates a `WorkflowJob`. It follows `run_action` (`req-tap-cares-action-entry`), and differs only where this section says so.
+
+A workflow run takes a run configuration (George, Q498, 2027-01-01: "yes it takes a run configuration. note that it will also need to define configurations for the components that it calls too, which is expected and fine."). The configuration is chosen as for every kind (`req-tap-cares-runconfig-selection`): the workflow's only configuration, or the one the caller names. It points at the workflow's `Workflow` node by a `CONFIGURES` edge (`req-tap-cares-workflow-node`; George, Q500, 2027-01-01).
+
+**Where the steps' configurations live.** *This paragraph is atc2's reading of the second sentence of Q498, not George's words, recorded for George to see at approval.* The workflow's own configuration carries the run-configuration id of each step, in the settings its `CONFIG_SCHEMA` declares. The runner pins the configuration's current revision when the task starts and gives the workflow that revision's settings, read-only, as `ctx.settings`. The workflow passes each id to `ctx.start_run(configuration=…)` itself. A step never inherits the parent's configuration, and core resolves nothing on the workflow's behalf.
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-workflow-entry-1 | One Entry Point | Proposed | Only `run_workflow` creates a `WorkflowJob` and only it enqueues `run_workflow_job`. The task runs nothing and writes nothing for a payload `run_workflow` did not write: the job must have been created in the named lifecycle batch, that batch's source must be `tap_cares.workflow`, and the job's configuration must configure the named workflow. | Replaces the inert guard (PR 4 to 5a). |
+| req-tap-cares-workflow-entry-2 | Capability And Requester | Proposed | The caller must hold `cares.run_workflows`, and must be a named user: a start with no user is refused before any read or write. The user's id is recorded as `requested_by`, and each step start is checked against that user (`req-tap-cares-workflow-authority`). The run itself executes as the `tap_cares.workflow` program actor, which does not hold `cares.run_workflows`. | |
+| req-tap-cares-workflow-entry-3 | One Transaction | Proposed | The lifecycle batch, the admission check, the `WorkflowJob` and the enqueue commit together or not at all. The job opens `running` through `open_run` as its own owner job. | |
+| req-tap-cares-workflow-entry-4 | Refused At The Limit | Proposed | A start at the workflow's declared overlap limit is recorded as one closed `failed` job with `refusal_reason` `overlap_refused` and `blocked_by_job_id`, and no task is enqueued. | Same record as an action's. |
+| req-tap-cares-workflow-entry-5 | Idempotency Key | Proposed | A repeated start of the same configuration with the same non-empty `idempotency_key` returns the run the first one opened. | |
+| req-tap-cares-workflow-entry-6 | The Workflow Queue | Proposed | The task is enqueued on the workflow queue (`req-tap-cares-workflow-queue`), never the default queue. | Q69b. |
+| req-tap-cares-workflow-entry-7 | Claim, Pin And Code Identity | Proposed | The first execution to claim the job writes `task_started_at`, `deadline_at` (task start plus `DEADLINE`) and the code identity (`workflow_version`, plugin slug, release, commit, source hash) in one write; a second delivery runs nothing. The task then pins `run_configuration_history_id` and `run_configuration_version`. A class that does not load, a configuration that cannot be read, or a requester that no longer exists closes the run `failed` with reason `misconfigured` before any workflow code runs. | |
+| req-tap-cares-workflow-entry-8 | Lifecycle Batch Holds Only The Run | Proposed | The run's lifecycle batch carries the `WorkflowJob` and its own writes and nothing else. Each step run rides its own lifecycle batch. The batch is closed when the run concludes `complete` and failed otherwise, by the execution that claimed the start, or by the mop-up when no execution is left to do it. | |
+
+A workflow run has no self-test phase and no secret envelope in this version (Known Gaps). A workflow run is not linked to its node by an edge (`req-tap-cares-workflow-node-2`, deferred): a run names its configuration, and the configuration's `CONFIGURES` edge names the node.
 
 ## Starting A Step Run
 
@@ -153,7 +181,7 @@ A workflow may start a workflow. Where the child runs is part of this requiremen
 
 ## Inert Job Model (PR 4, history)
 
-PR 4 merged the `WorkflowJob` model and its migration as a plain `BaseModel`, and nothing created one. That is history: PR 5a (see "PR 5a" below) makes it a run type with `RunMixin`, and the start call in PR 5b is the first code that creates a row. The rule for that first creator is the start call's (PR 5b, Q113 conditions) and it is enforced by the guard `tap_cares/tests/test_workflow_job_inert.py`, which allows only the PR 5a wiring lines by exact text and fails any creation shape.
+PR 4 merged the `WorkflowJob` model and its migration as a plain `BaseModel`, and nothing created one. That is history: PR 5a (see "PR 5a" below) makes it a run type with `RunMixin`, and the start call in PR 5b is the first code that creates a row. The rule for that first creator is the start call's (PR 5b, Q113 conditions) and it was enforced until then by the guard `tap_cares/tests/test_workflow_job_inert.py`, which allowed only the PR 5a wiring lines by exact text. The first creator retired that guard in full. `tap_cares/tests/test_workflow_job_one_creator.py` holds the rule that stays true: only `tap_cares/services/workflow.py` creates a `WorkflowJob`.
 
 ## PR 5a: The Run Type And Its Actor
 
@@ -169,14 +197,14 @@ Each run model gains `parent_run_id`: a nullable plain UUID, indexed, with no fo
 
 ## First Creator Checklist
 
-The start call (PR 5b-2) is the first code that creates a `WorkflowJob`. In the same PR it must wire, and test, each of these:
+`run_workflow` (`req-tap-cares-workflow-entry`) is the first code that creates a `WorkflowJob`. The PR that adds it wires, and tests, each of these:
 
-1. the run lifecycle's sweep and abandonment, so an abandoned workflow run is closed by the mop-up (already wired by PR 5a's owner branch);
-2. run-configuration status (`tap_cares/run_configuration_status.py`), so its occupancy and counts are read;
-3. model links (already recorded by PR 5a and PR 5b-1);
-4. the target lists in `tap_cares/apps.py`.
+1. the run lifecycle's sweep and abandonment: the mop-up sweeps `WorkflowJob` as the workflow actor, abandons a run past its deadline or whose task is dead, and seals the lifecycle batch of a run no execution is left to seal. A workflow class has no `on_abort` hook, so an abandoned run queues no clean-up;
+2. run-configuration status (`tap_cares/run_configuration_status.py`) and admission (`tap_cares/run_record.py`), so a workflow configuration's occupancy and counts are read and its overlap limits are judged;
+3. model links: `workflow_job` 4, `run_configuration` 7 and `CONFIGURES` 4, each an identity step, with migrations 0035 (schema) and 0036 (versions);
+4. the target lists in `tap_cares/apps.py`: `CONFIGURES` may point at a `workflow`.
 
-It does not write `HAS_WORKFLOW_JOB`: that edge is deferred with `req-tap-cares-workflow-node-2` (Q127). It removes the wiring allowance in `tap_cares/tests/test_workflow_job_inert.py` only when the first creator lands. Source: tap#1936 item 2.
+It does not write `HAS_WORKFLOW_JOB`: that edge is deferred with `req-tap-cares-workflow-node-2` (Q127). The inert guard's wiring allowance is retired with it (see "Inert Job Model"). Source: tap#1936 item 2.
 
 ## Run Capability Checked
 
@@ -289,16 +317,16 @@ RID: `req-tap-cares-workflow-node`
 
 Status: `Proposed`
 
-**The one rule (Q127, 2026-12-14).** Q127 deferred one edge: `HAS_WORKFLOW_JOB`, which is `req-tap-cares-workflow-node-2`. It did not defer the node (node-1) or the `REACHES` edges (reach-edge-1 and -2): those are not part of the 0.8 MVP, but Q127 does not defer them, and they follow in their own PR. Every item that reads a workflow's runs *by the workflow* needs node-2, because a `WorkflowJob` carries no workflow key, and is Deferred with it: the admin list's latest run (admin-list-2), the viewer's latest-run badge (generic-viewer-1), the latest run's sealed-report errors (generic-viewer-5), recent runs (generic-viewer-4), and in-progress by status (generic-viewer-6).
+**The one rule (Q127, 2026-12-14).** Q127 deferred one edge: `HAS_WORKFLOW_JOB`, which is `req-tap-cares-workflow-node-2`. It did not defer the node (node-1) or the `REACHES` edges (reach-edge-1 and -2). The node is built with the start call (George, Q500, 2027-01-01, option a): a workflow run takes a run configuration (Q498), and a run configuration must point at its component's node. The `REACHES` edges and `HAS_WORKFLOW_JOB` stay deferred (George, Q496b, 2027-01-01: "b yes to defer both") and follow in their own PR. Every item that reads a workflow's runs *by the workflow* needs node-2, because a `WorkflowJob` carries no workflow key, and is Deferred with it: the admin list's latest run (admin-list-2), the viewer's latest-run badge (generic-viewer-1), the latest run's sealed-report errors (generic-viewer-5), recent runs (generic-viewer-4), and in-progress by status (generic-viewer-6).
 
-A registered workflow has an on-grid `Workflow` node, mirroring the `Action` node: its NATURAL_KEY is the workflow registry key, and it is reconciled from `workflow_registry` at boot, as `reconcile_action_nodes` does for actions. Its fields are `name`, `workflow_registry`, `workflow_version`, `deadline_seconds`, and `secret_kinds`. Each workflow run is linked to its node by `HAS_WORKFLOW_JOB`, which would be written at start, so "latest run of this workflow" is an edge query. That edge is deferred out of the start call (Q127, 2026-12-14; see node-2 and its Future note), so until it lands the latest-run items wait for it. Ruled by George as Q116 a.
+A registered workflow has an on-grid `Workflow` node, mirroring the `Action` node: its NATURAL_KEY is the workflow registry key, and it is reconciled from `workflow_registry` at boot, as `reconcile_action_nodes` does for actions. Its fields are `name`, `workflow_registry`, `workflow_version`, `deadline_seconds`, and `secret_kinds`. `register_workflow` takes the display `name`, which is required and never derived from the key. `reconcile_workflow_nodes` is the only writer of `Workflow` rows; it runs at boot beside the other kinds' reconciles under the capability `cares.reconcile_workflows`, which the bootloader role holds, and it never retires a row. A run configuration's `CONFIGURES` edge may point at a `Workflow` node. Each workflow run is linked to its node by `HAS_WORKFLOW_JOB`, which would be written at start, so "latest run of this workflow" is an edge query. That edge is deferred out of the start call (Q127, 2026-12-14; see node-2 and its Future note), so until it lands the latest-run items wait for it. Ruled by George as Q116 a.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-workflow-node-1 | Node Per Registered Workflow | Proposed | Boot reconciles one `Workflow` node per registered workflow, keyed by the registry key. | Mirrors `req-tap-cares-action-node`. |
+| req-tap-cares-workflow-node-1 | Node Per Registered Workflow | Proposed | Boot reconciles one `Workflow` node per registered workflow, keyed by the registry key. | Mirrors `req-tap-cares-action-node`. Built with the start call (Q500). |
 | req-tap-cares-workflow-node-2 | Run Linked At Start | Deferred | Starting a run writes a `HAS_WORKFLOW_JOB` edge from the workflow node to the run's `WorkflowJob`. | Deferred out of the start call (Q127, 2026-12-14; see the Future note). Not built in 5b-2a. |
 
-Future (George, Q127, 2026-12-14): the `HAS_WORKFLOW_JOB` edge is deferred out of the start call. Only the edge: the 0.8 MVP needs a workflow to run, not a node to show it. The node (node-1) and the `REACHES` edges are not deferred by Q127. Until node-2 lands, a run has no edge to its workflow, and the items listed in the one rule above wait for it.
+Future (George, Q127, 2026-12-14): the `HAS_WORKFLOW_JOB` edge is deferred out of the start call. Only the edge. The node (node-1) is built (Q500). The `REACHES` edges were not deferred by Q127 and are deferred by Q496b. Until node-2 lands, a run has no edge to its workflow, and the items listed in the one rule above wait for it.
 
 RID: `req-tap-cares-workflow-reach-edge`
 
@@ -337,6 +365,11 @@ Stated so that the next design starts from them. Each is accepted for v1.
 - **No cooperative cancel for a workflow.** Cooperative cancel (`spec-tap-cares-run-cancel.md`) is not built, so a workflow is stopped the way any run is stopped today.
 - **Waiting holds a thread.** A waiting parent holds a worker thread on its own queue (Q69b; pool size Q128a). Nested workflows run inline, so a chain costs one thread (`req-tap-cares-workflow-nested-wait`).
 - **No parallel steps.** Steps run one after another.
+- **A workflow's self-test is declared and not run.** Registration requires the choice (`self_test` or `SELF_TEST = NO_SELF_TEST`), and no code calls a workflow's `self_test` in this version: a run has no self-test phase, and nothing checks the manifest "at self-test" (Manifest Of Reach). The check at each step start is built and is the one that refuses.
+- **A workflow's code is handed no secret envelope.** Registration requires the choice (`SECRET_KINDS` or `SECRETS = NO_SECRETS`) and the node records the declared kinds, and the runner resolves no envelope for the workflow and passes none to `act()`. Each step runs under its own configuration and its own envelope.
+- **A workflow cannot be scheduled.** A schedule on a workflow's configuration fails when it fires: the scheduler starts collectors, emitters and actions only. A workflow run is started by `run_workflow`.
+- **No formal ordering convention.** Steps are ordered by the sequence of `ctx.start_run` calls in `act()` (Q496a). A declared ordering call-out is part of the next slice (George, Q499, 2027-01-01: "it's part of the next slice").
+- **A workflow configuration that sets `stamp_dimensions` is not yet refused here.** The refusal is `req-tap-cares-runconfig-stamp-dimensions`'s, built with stamped dimensions (tap#907).
 
 ## Future
 

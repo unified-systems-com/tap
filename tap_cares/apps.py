@@ -137,11 +137,18 @@ class TapCaresConfig(AppConfig):
             # it in GRIFT through the component's natural key. A collector or an emitter
             # (req-tap-cares-v0-emitter). Version 2: or an action (req-tap-cares-runconfig-action).
             # Version 3: or a receiver (req-tap-cares-receiver-amendments, -activation).
+            # Version 4: or a workflow (req-tap-cares-workflow-node, Q500).
             "slug": "CONFIGURES",
             "at_most_one_live_per_source": False,
-            "version": 3,
+            "version": 4,
             "sources": [{"type": "run_configuration"}],
-            "targets": [{"type": "collector"}, {"type": "emitter"}, {"type": "action"}, {"type": "receiver"}],
+            "targets": [
+                {"type": "collector"},
+                {"type": "emitter"},
+                {"type": "action"},
+                {"type": "receiver"},
+                {"type": "workflow"},
+            ],
             "identity": {"discriminators": []},
         },
         {

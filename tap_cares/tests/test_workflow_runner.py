@@ -1,17 +1,27 @@
-"""The workflow runner: the task body, the dispatch into act(), the wait, and the parent's close
-(req-tap-cares-workflow-nested-wait, req-tap-cares-workflow-status; tap#1894, PR 5b-2b).
+"""A workflow run through its real entry point: `run_workflow`, the task it enqueues, the dispatch into `act()`, the
+wait, and the parent's close (req-tap-cares-workflow-entry, -nested-wait, -status, -node; tap#1894).
 
-Step runs go through the existing collector service on the immediate task backend, so a step has closed by the time
-`start_run` returns.
+Every run here starts at `run_workflow` on a registered workflow with a reconciled `Workflow` node and its own run
+configuration, which carries the run-configuration ids of its steps. Step runs go through the existing collector
+service on the immediate task backend, so a step has closed by the time `start_run` returns, and the parent has
+closed by the time `run_workflow` returns.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import timedelta
-from typing import Any
+from pathlib import Path
+from typing import Any, ClassVar
 
 import pytest
 
+from tap_auth.actors import acting_as
+from tap_auth.errors import CapabilityDenied, MissingActor
+from tap_cares import NO_SECRETS
+from tap_cares.emitters import NO_SELF_TEST
+from tap_cares.workflows import runner
+from tap_cares.workflows.base import WorkflowBase
 from tap_cares.workflows.context import WorkflowContext
 from tap_cares.workflows.runner import run_workflow_job, wait_for_step
 
@@ -56,11 +66,50 @@ class TestWait:
             wait_for_step(_Model([None]), "step-1", sleep=lambda _: None)
 
 
-def _collector(key: str, scope: str, *, fails: bool) -> Any:
+SCOPE = "runner_fixture"
+OK = f"{SCOPE}:runner_ok"
+BAD = f"{SCOPE}:runner_bad"
+FLOW = f"{SCOPE}:runner_flow"
+
+# What the fixture workflow does in a test: its `act` and `on_step_failure` bodies, set per test.
+BODIES: dict[str, Any] = {}
+
+FLOW_CONFIG_SCHEMA = {
+    "$id": "https://tap.example/tap_cares/tests/runner_flow_config.schema.json",
+    "type": "object",
+    "required": ["ok", "bad"],
+    "properties": {
+        "ok": {"type": "string", "title": "Run configuration of the step that completes"},
+        "bad": {"type": "string", "title": "Run configuration of the step that fails"},
+    },
+    "additionalProperties": False,
+}
+
+
+class RunnerFlow(WorkflowBase):
+    """The fixture workflow: configurable, its configuration naming each step's own run configuration (Q498)."""
+
+    WORKFLOW_VERSION: ClassVar[int] = 4
+    DEADLINE: ClassVar[timedelta] = timedelta(hours=1)
+    MANIFEST: ClassVar[Any] = frozenset([("collector", OK, (1, 5)), ("collector", BAD, (1, 5))])
+    CONFIG_SCHEMA: ClassVar[dict[str, Any]] = FLOW_CONFIG_SCHEMA
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 1
+    SECRETS: ClassVar[Any] = NO_SECRETS
+    SELF_TEST: ClassVar[Any] = NO_SELF_TEST
+    OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
+    OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
+
+    def act(self, ctx: WorkflowContext) -> None:
+        BODIES["act"](self, ctx)
+
+    def on_step_failure(self, step: Any) -> None:
+        BODIES.get("on_step_failure", lambda workflow, failed: None)(self, step)
+
+
+def _collector(short: str, *, fails: bool) -> None:
     from tap_cares.collectors import CollectorBase
-    from tap_cares.models import Collector
-    from tap_cares.registry import collector_registry, reconcile_collector_nodes, register_collector
-    from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
+    from tap_cares.registry import collector_registry, register_collector
+    from tap_cares.tests.fakes import NotConfigurable
 
     class Step(NotConfigurable, CollectorBase):
         COLLECTOR_VERSION = 2
@@ -70,47 +119,8 @@ def _collector(key: str, scope: str, *, fails: bool) -> Any:
                 raise RuntimeError("the step fails on purpose")
             ctx.report.declare_no_scopes()
 
-    if collector_registry.get_optional(key, scope=scope) is None:
-        register_collector(key=key, cls=Step, scope=scope, name=key, description="runner fixture")
-    reconcile_collector_nodes()
-    seed_test_configurations()
-    return Collector.objects.get(collector_registry=f"{scope}:{key}")
-
-
-def _parent() -> str:
-    from tap_grid.services import _create_node_internal
-
-    result = _create_node_internal(
-        "workflow_job",
-        {"status": "running", "workflow_version": 1, "plugin_slug": "runner_fixture", "requested_by": 1},
-    )
-    assert result.success, result.errors
-    return str(result.entity_id)
-
-
-def _workflow_cls(act: Any, *, on_failure: Any = None) -> type[Any]:
-    return type(
-        "RunnerFixture",
-        (),
-        {
-            "WORKFLOW_VERSION": 1,
-            "DEADLINE": timedelta(hours=1),
-            "MANIFEST": frozenset([("collector", "runner_fixture:runner_ok", (1, 5)), ("collector", "runner_fixture:runner_bad", (1, 5))]),
-            "act": act,
-            "on_step_failure": on_failure or (lambda self, step: None),
-        },
-    )
-
-
-def _run(monkeypatch: pytest.MonkeyPatch, cls: type[Any], parent: str) -> None:
-    from tap_auth.actors import get_builtin_actor
-    from tap_auth.sync import ACTOR_TEST
-    from tap_grid.caller_context import CallerContext
-
-    requester = CallerContext(user=get_builtin_actor(ACTOR_TEST))
-    monkeypatch.setattr("tap_cares.workflows.runner._requester_context", lambda job: requester)
-    monkeypatch.setattr("tap_cares.workflows.registry.workflow_registry.get_optional", lambda bare, scope: cls)
-    run_workflow_job.func("runner_fixture:runner_flow", parent)
+    if collector_registry.get_optional(short, scope=SCOPE) is None:
+        register_collector(key=short, cls=Step, scope=SCOPE, name=short, description="runner fixture")
 
 
 def _cfg(key: str) -> str:
@@ -123,87 +133,424 @@ def _cfg(key: str) -> str:
     return str(configured[0].entity_id)
 
 
-OK = "runner_fixture:runner_ok"
-BAD = "runner_fixture:runner_bad"
+class Flow:
+    """Handle on the registered fixture workflow: its node, its configurations and its starts."""
+
+    def __init__(self, workflow: Any) -> None:
+        self.workflow = workflow
+        self.operator = _operator("cares.run_workflows", "cares.run_collectors")
+
+    def configure(self, name: str = "nightly", **kw: Any) -> Any:
+        from tap_cares.services import create_run_configuration
+
+        return create_run_configuration(
+            component=FLOW, name=name, settings={"ok": _cfg(OK), "bad": _cfg(BAD)}, **kw
+        )
+
+    def run(self, config: Any = None, *, user: Any = None, **kw: Any) -> Any:
+        """Start the workflow as `user` (the operator by default); on return the run has closed."""
+        from tap_cares.services import run_workflow
+
+        with acting_as(user or self.operator):
+            job = run_workflow(self.workflow, run_configuration=config, **kw)
+        job.refresh_from_db()
+        return job
 
 
-@pytest.mark.django_db(transaction=True)
+def _operator(*capability_names: str) -> Any:
+    from tap_cares.tests.test_run_configuration_model import _operator as operator
+
+    return operator(*capability_names)
+
+
+@pytest.fixture
+def flow(transactional_db: Any) -> Iterator[Flow]:
+    """Register the fixture workflow and its two step collectors, reconcile their nodes, seed the steps' configurations."""
+    from tap.pytest_harness import isolated_registry
+    from tap_auth.actors import BOOTLOADER, get_builtin_actor
+    from tap_cares.models import Workflow
+    from tap_cares.registry import collector_registry, reconcile_collector_nodes
+    from tap_cares.tests.fakes import seed_test_configurations
+    from tap_cares.workflows.registry import (
+        _WORKFLOW_NODE_METADATA,
+        reconcile_workflow_nodes,
+        register_workflow,
+        workflow_registry,
+    )
+
+    saved = dict(_WORKFLOW_NODE_METADATA)
+    BODIES.clear()
+    try:
+        with isolated_registry(workflow_registry, collector_registry):
+            _collector("runner_ok", fails=False)
+            _collector("runner_bad", fails=True)
+            register_workflow("runner_flow", RunnerFlow, scope=SCOPE, name="Runner flow")
+            with acting_as(get_builtin_actor(BOOTLOADER)):
+                reconcile_collector_nodes()
+                assert reconcile_workflow_nodes() == {"created": 1, "updated": 0, "unchanged": 0}
+            seed_test_configurations()
+            yield Flow(Workflow.objects.get(workflow_registry=FLOW))
+    finally:
+        BODIES.clear()
+        _WORKFLOW_NODE_METADATA.clear()
+        _WORKFLOW_NODE_METADATA.update(saved)
+
+
+def _batch_of(job: Any) -> Any:
+    from tap_grid.models import Batch
+
+    return Batch.objects.get(entity_id=runner.lifecycle_batch_id_of(job.entity_id))
+
+
+@pytest.mark.spec("req-tap-cares-workflow-node")
+class TestWorkflowNode:
+    def test_the_node_carries_what_the_class_declares(self, flow: Flow) -> None:
+        node = flow.workflow
+        assert (node.name, node.workflow_registry, node.workflow_version) == ("Runner flow", FLOW, 4)
+        assert (node.secret_kinds, node.deadline_seconds) == ([], 3600.0)
+
+    def test_reconcile_is_idempotent_and_patches_drift(self, flow: Flow) -> None:
+        from tap_auth.actors import BOOTLOADER, get_builtin_actor
+        from tap_cares.workflows.registry import _WORKFLOW_NODE_METADATA, reconcile_workflow_nodes
+
+        with acting_as(get_builtin_actor(BOOTLOADER)):
+            assert reconcile_workflow_nodes() == {"created": 0, "updated": 0, "unchanged": 1}
+            _WORKFLOW_NODE_METADATA[FLOW] = {"name": "Renamed flow"}
+            assert reconcile_workflow_nodes() == {"created": 0, "updated": 1, "unchanged": 0}
+        flow.workflow.refresh_from_db()
+        assert flow.workflow.name == "Renamed flow"
+
+    def test_reconcile_needs_its_capability(self, flow: Flow) -> None:
+        from tap_cares.workflows.registry import reconcile_workflow_nodes
+
+        with acting_as(_operator("cares.run_workflows")), pytest.raises(CapabilityDenied):
+            reconcile_workflow_nodes()
+
+    def test_a_configuration_configures_the_workflow_node(self, flow: Flow) -> None:
+        from tap_cares.run_configuration_consistency import component_of
+
+        config = flow.configure()
+        component = component_of(config)
+        assert component is not None and component.entity_id == flow.workflow.entity_id
+        assert runner.workflow_of(config.entity_id).entity_id == flow.workflow.entity_id
+
+
+@pytest.mark.spec("req-tap-cares-workflow-entry")
+class TestEntry:
+    def test_only_run_workflow_enqueues_the_task(self) -> None:
+        root = Path(runner.__file__).resolve().parents[2]
+        callers = sorted(
+            str(path.relative_to(root))
+            for path in root.rglob("*.py")
+            if "/tests/" not in str(path)
+            and ".venv" not in path.parts
+            and "node_modules" not in path.parts
+            and "run_workflow_job.using(" in path.read_text(encoding="utf-8", errors="replace")
+        )
+        assert callers == ["tap_cares/services/workflow.py"]
+
+    def test_a_caller_without_the_capability_is_refused_before_any_write(self, flow: Flow) -> None:
+        from tap_cares.models import WorkflowJob
+        from tap_grid.models import Batch
+
+        config = flow.configure()
+        batches = Batch.objects.count()
+        with pytest.raises(CapabilityDenied):
+            flow.run(config, user=_operator("cares.run_collectors"))
+        assert not WorkflowJob.all_objects.exists() and Batch.objects.count() == batches
+
+    def test_a_start_with_no_named_requester_is_refused_before_any_write(self, flow: Flow) -> None:
+        from tap_auth.actors import WORKFLOW, get_builtin_actor
+        from tap_cares.models import WorkflowJob
+        from tap_cares.services import run_workflow
+        from tap_grid.caller_context import get_caller_context, set_caller_context
+
+        config = flow.configure()
+        ambient = get_caller_context()
+        set_caller_context(None)
+        try:
+            with pytest.raises(MissingActor):
+                run_workflow(flow.workflow, run_configuration=config)
+        finally:
+            set_caller_context(ambient)
+        # The workflow's own program actor is not a requester: it holds no cares.run_workflows.
+        with pytest.raises(CapabilityDenied):
+            flow.run(config, user=get_builtin_actor(WORKFLOW))
+        assert not WorkflowJob.all_objects.exists()
+
+    def test_a_run_records_its_requester_its_configuration_and_its_code(self, flow: Flow) -> None:
+        BODIES["act"] = lambda workflow, ctx: None
+        config = flow.configure()
+        job = flow.run(config)
+        assert (job.status, job.conclusion, job.closed_by) == ("complete", "complete", "run")
+        assert job.requested_by == flow.operator.pk
+        assert job.owner_job_id == job.entity_id
+        assert job.run_configuration_id == config.entity_id
+        assert job.run_configuration_history_id and job.run_configuration_version == 1
+        assert (job.workflow_version, job.plugin_slug) == (4, SCOPE)
+        assert job.task_started_at is not None and job.deadline_at == job.task_started_at + timedelta(hours=1)
+
+    def test_the_workflow_reads_its_pinned_settings_and_cannot_change_them(self, flow: Flow) -> None:
+        seen: dict[str, Any] = {}
+
+        def act(workflow: Any, ctx: WorkflowContext) -> None:
+            seen.update(ctx.settings)
+            with pytest.raises(TypeError):
+                ctx.settings["ok"] = "another"  # type: ignore[index]
+
+        BODIES["act"] = act
+        job = flow.run(flow.configure())
+        assert job.status == "complete", job.failure
+        assert seen == {"ok": _cfg(OK), "bad": _cfg(BAD)}
+
+    def test_the_only_configuration_is_chosen_and_one_of_two_must_be_named(self, flow: Flow) -> None:
+        from tap_cares.run_record import RunConfigurationSelectionError
+
+        BODIES["act"] = lambda workflow, ctx: None
+        only = flow.configure()
+        assert flow.run().run_configuration_id == only.entity_id
+        flow.configure(name="weekly")
+        with pytest.raises(RunConfigurationSelectionError):
+            flow.run()
+
+    def test_the_lifecycle_batch_is_the_runs_own_and_is_sealed(self, flow: Flow) -> None:
+        from tap_grid.models import BatchStatus
+
+        BODIES["act"] = lambda workflow, ctx: None
+        job = flow.run(flow.configure())
+        batch = _batch_of(job)
+        assert (batch.source, batch.status) == (runner.LIFECYCLE_BATCH_SOURCE, BatchStatus.CLOSED)
+
+        def act(workflow: Any, ctx: WorkflowContext) -> None:
+            raise ValueError("stop")
+
+        BODIES["act"] = act
+        failed = flow.run(flow.configure(name="weekly"))
+        assert _batch_of(failed).status == BatchStatus.FAILED
+
+    def test_a_repeated_idempotency_key_returns_the_first_run(self, flow: Flow) -> None:
+        from tap_cares.models import WorkflowJob
+
+        BODIES["act"] = lambda workflow, ctx: None
+        config = flow.configure()
+        first = flow.run(config, idempotency_key="fire-1")
+        again = flow.run(config, idempotency_key="fire-1")
+        assert again.entity_id == first.entity_id and WorkflowJob.objects.count() == 1
+        assert flow.run(config, idempotency_key="fire-2").entity_id != first.entity_id
+
+    def test_a_start_at_the_overlap_limit_is_one_closed_refusal_and_no_task(self, flow: Flow) -> None:
+        from tap_cares.models import WorkflowJob
+
+        config = flow.configure()
+        inner: list[Any] = []
+
+        def act(workflow: Any, ctx: WorkflowContext) -> None:
+            # The parent is running: a second start of the same configuration is at its limit.
+            if not inner:
+                inner.append(flow.run(config))
+
+        BODIES["act"] = act
+        outer = flow.run(config)
+        refused = inner[0]
+        assert outer.status == "complete", outer.failure
+        assert (refused.status, refused.refusal_reason, refused.conclusion_reason) == (
+            "failed",
+            "overlap_refused",
+            "overlap_refused",
+        )
+        assert refused.blocked_by_job_id == outer.entity_id
+        assert refused.task_started_at is None and refused.run_configuration_history_id is None
+        assert WorkflowJob.objects.count() == 2
+
+    def test_a_start_that_rolls_back_leaves_neither_job_nor_batch(
+        self, flow: Flow, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tap_cares.models import WorkflowJob
+        from tap_grid.models import Batch
+
+        config = flow.configure()
+        batches = Batch.objects.count()
+
+        class _Down:
+            @staticmethod
+            def using(**_: Any) -> Any:
+                raise RuntimeError("the queue is down")
+
+        monkeypatch.setattr("tap_cares.services.workflow.run_workflow_job", _Down)
+        with pytest.raises(RuntimeError, match="the queue is down"):
+            flow.run(config)
+        assert not WorkflowJob.all_objects.exists() and Batch.objects.count() == batches
+
+    def test_the_run_is_enqueued_on_the_workflow_queue(self, flow: Flow, monkeypatch: pytest.MonkeyPatch) -> None:
+        from tap import serving
+
+        queues: list[str] = []
+        real = run_workflow_job.using
+
+        class _Spy:
+            @staticmethod
+            def using(**kw: Any) -> Any:
+                queues.append(kw["queue_name"])
+                return real(**kw)
+
+        BODIES["act"] = lambda workflow, ctx: None
+        monkeypatch.setattr("tap_cares.services.workflow.run_workflow_job", _Spy)
+        assert flow.run(flow.configure()).status == "complete"
+        assert queues == [serving.WORKFLOW_QUEUE]
+
+
+@pytest.mark.spec("req-tap-cares-workflow-entry")
+class TestTheTaskRefusesWhatItWasNotGiven:
+    def _held(self, flow: Flow, monkeypatch: pytest.MonkeyPatch, name: str) -> tuple[Any, tuple[str, ...]]:
+        """Admit a run without executing its task: the job, and the payload that was enqueued."""
+        captured: list[tuple[str, ...]] = []
+
+        class _Queue:
+            @staticmethod
+            def using(**_: Any) -> Any:
+                return _Queue
+
+            @staticmethod
+            def enqueue(*args: str) -> Any:
+                captured.append(args)
+                return type("Queued", (), {"id": ""})()
+
+        with monkeypatch.context() as patch:
+            patch.setattr("tap_cares.services.workflow.run_workflow_job", _Queue)
+            job = flow.run(flow.configure(name=name))
+        return job, captured[0]
+
+    def test_a_foreign_batch_or_another_workflow_runs_nothing(self, flow: Flow, monkeypatch: pytest.MonkeyPatch) -> None:
+        ran: list[str] = []
+        BODIES["act"] = lambda workflow, ctx: ran.append("ran")
+        held, payload = self._held(flow, monkeypatch, "held")
+        other, other_payload = self._held(flow, monkeypatch, "other")
+        assert held.status == "running" and payload == (str(flow.workflow.entity_id), str(held.entity_id), payload[2])
+        # Another run's lifecycle batch; then a node that is not the workflow the job's configuration configures.
+        run_workflow_job.func(payload[0], payload[1], other_payload[2])
+        run_workflow_job.func(str(other.entity_id), payload[1], payload[2])
+        held.refresh_from_db()
+        assert (held.status, held.task_started_at, held.workflow_version) == ("running", None, None)
+        assert ran == []
+        # The payload run_workflow wrote runs; a second delivery of it does not run again.
+        run_workflow_job.func(*payload)
+        run_workflow_job.func(*payload)
+        held.refresh_from_db()
+        assert held.status == "complete" and ran == ["ran"]
+
+
+    def test_a_class_not_loaded_in_the_worker_closes_misconfigured(
+        self, flow: Flow, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tap_cares.workflows.registry import workflow_registry
+        from tap_grid.models import BatchStatus
+
+        held, payload = self._held(flow, monkeypatch, "held")
+
+        def gone(*_: Any, **__: Any) -> Any:
+            raise LookupError("not registered in this worker")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(workflow_registry, "get", gone)
+            run_workflow_job.func(*payload)
+        held.refresh_from_db()
+        assert (held.status, held.conclusion_reason) == ("failed", "misconfigured")
+        assert held.task_started_at is not None and held.deadline_at is None and held.workflow_version is None
+        assert _batch_of(held).status == BatchStatus.FAILED
+
+    def test_the_mop_up_abandons_a_run_past_its_deadline_and_seals_its_batch(
+        self, flow: Flow, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import UTC, datetime
+
+        from tap_cares.models import WorkflowJob
+        from tap_cares.run_lifecycle import mop_up
+        from tap_grid.models import BatchStatus
+
+        held, _ = self._held(flow, monkeypatch, "held")
+        assert mop_up(WorkflowJob) == []  # queued with no task id: it waits its turn
+        past: dict[str, Any] = {"deadline_at": datetime(2026, 1, 1, tzinfo=UTC)}
+        WorkflowJob.objects.filter(entity_id=held.entity_id).update(**past)
+        assert mop_up(WorkflowJob) == [str(held.entity_id)]
+        held.refresh_from_db()
+        assert (held.status, held.closed_by, held.failure_kind) == ("abandoned", "mop_up", "deadline_exceeded")
+        assert _batch_of(held).status == BatchStatus.FAILED
+
+
+@pytest.mark.spec("req-tap-cares-workflow-nested-wait")
 class TestRunnerEndToEnd:
-    def test_a_parent_closes_complete_when_its_step_completes(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from tap_cares.models import CollectionJob, WorkflowJob
+    def test_a_parent_closes_complete_when_its_step_completes(self, flow: Flow) -> None:
+        from tap_cares.models import CollectionJob
 
-        _collector("runner_ok", "runner_fixture", fails=False)
-        parent = _parent()
-
-        def act(self: Any, ctx: WorkflowContext) -> None:
-            row = ctx.start_run(name="ok", kind="collector", key=OK, configuration=_cfg(OK))
+        def act(workflow: Any, ctx: WorkflowContext) -> None:
+            row = ctx.start_run(name="ok", kind="collector", key=OK, configuration=ctx.settings["ok"])
             assert row.status == "complete"  # the call returns the step's final status
 
-        _run(monkeypatch, _workflow_cls(act), parent)
-        child = CollectionJob.all_objects.get(parent_run_id=parent)
-        row = WorkflowJob.all_objects.get(entity_id=parent)
-        assert row.status == child.status == "complete"
-        assert row.conclusion == "complete" and row.conclusion_reason == ""
-        assert row.report["scopes"] == [{"kind": "step", "key": "ok", "status": "complete"}]
+        BODIES["act"] = act
+        parent = flow.run(flow.configure())
+        child = CollectionJob.all_objects.get(parent_run_id=parent.entity_id)
+        assert parent.status == child.status == "complete", parent.failure
+        assert parent.conclusion == "complete" and parent.conclusion_reason == ""
+        assert parent.report["scopes"] == [{"kind": "step", "key": "ok", "status": "complete"}]
+        # The step rode its own lifecycle batch, never the parent's.
+        assert str(child.entity.last_changed_batch_id) != runner.lifecycle_batch_id_of(parent.entity_id)
 
     @pytest.mark.spec("req-tap-cares-workflow-status")
-    def test_a_step_that_fails_is_handed_to_on_step_failure_and_the_parent_closes_failed(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from tap_cares.models import WorkflowJob
-
-        _collector("runner_bad", "runner_fixture", fails=True)
-        parent = _parent()
+    def test_a_step_that_fails_is_handed_to_on_step_failure_and_the_parent_closes_failed(self, flow: Flow) -> None:
         handed: list[Any] = []
 
-        def act(self: Any, ctx: WorkflowContext) -> None:
-            ctx.start_run(name="bad", kind="collector", key=BAD, configuration=_cfg(BAD))
+        def act(workflow: Any, ctx: WorkflowContext) -> None:
+            ctx.start_run(name="bad", kind="collector", key=BAD, configuration=ctx.settings["bad"])
 
-        def on_failure(self: Any, step: Any) -> None:
-            handed.append(step)
-
-        _run(monkeypatch, _workflow_cls(act, on_failure=on_failure), parent)
+        BODIES["act"] = act
+        BODIES["on_step_failure"] = lambda workflow, step: handed.append(step)
+        parent = flow.run(flow.configure())
         assert [step.name for step in handed] == ["bad"]
         assert handed[0].status != "complete"
-        row = WorkflowJob.all_objects.get(entity_id=parent)
-        assert row.status == "failed"
-        assert row.conclusion_reason == row.failure_kind == "step_not_complete"
-        assert [(s["key"], s["status"]) for s in row.report["scopes"]] == [("bad", "failed")]
+        assert parent.status == "failed"
+        assert parent.conclusion_reason == parent.failure_kind == "step_not_complete"
+        assert [(s["key"], s["status"]) for s in parent.report["scopes"]] == [("bad", "failed")]
 
     @pytest.mark.spec("req-tap-cares-workflow-declaration")
-    def test_on_step_failure_runs_once_on_the_same_instance_before_the_next_step(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from tap_cares.models import WorkflowJob
-
-        _collector("runner_bad", "runner_fixture", fails=True)
-        _collector("runner_ok", "runner_fixture", fails=False)
-        parent = _parent()
+    def test_on_step_failure_runs_once_on_the_same_instance_before_the_next_step(self, flow: Flow) -> None:
         order: list[str] = []
 
-        def act(self: Any, ctx: WorkflowContext) -> None:
-            self.seen = []
-            ctx.start_run(name="bad", kind="collector", key=BAD, configuration=_cfg(BAD))
-            order.append(f"after bad: {self.seen}")
-            ctx.start_run(name="ok", kind="collector", key=OK, configuration=_cfg(OK))
+        def act(workflow: Any, ctx: WorkflowContext) -> None:
+            workflow.seen = []
+            ctx.start_run(name="bad", kind="collector", key=BAD, configuration=ctx.settings["bad"])
+            order.append(f"after bad: {workflow.seen}")
+            ctx.start_run(name="ok", kind="collector", key=OK, configuration=ctx.settings["ok"])
             order.append("after ok")
 
-        def on_failure(self: Any, step: Any) -> None:
-            self.seen.append(step.name)  # the instance whose act is running: `seen` is there
+        def on_failure(workflow: Any, step: Any) -> None:
+            workflow.seen.append(step.name)  # the instance whose act is running: `seen` is there
             order.append(f"handed {step.name}")
 
-        _run(monkeypatch, _workflow_cls(act, on_failure=on_failure), parent)
+        BODIES["act"] = act
+        BODIES["on_step_failure"] = on_failure
+        parent = flow.run(flow.configure())
         assert order == ["handed bad", "after bad: ['bad']", "after ok"]
-        row = WorkflowJob.all_objects.get(entity_id=parent)
-        assert row.status == "failed" and row.conclusion_reason == "step_not_complete"
-        assert [(s["key"], s["status"]) for s in row.report["scopes"]] == [("bad", "failed"), ("ok", "complete")]
+        assert parent.status == "failed" and parent.conclusion_reason == "step_not_complete"
+        assert [(s["key"], s["status"]) for s in parent.report["scopes"]] == [("bad", "failed"), ("ok", "complete")]
 
-    def test_an_act_that_raises_closes_the_parent_failed_with_its_text(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from tap_cares.models import WorkflowJob
-
-        parent = _parent()
-
-        def act(self: Any, ctx: WorkflowContext) -> None:
+    def test_an_act_that_raises_closes_the_parent_failed_with_its_text(self, flow: Flow) -> None:
+        def act(workflow: Any, ctx: WorkflowContext) -> None:
             raise ValueError("the workflow chose to stop")
 
-        _run(monkeypatch, _workflow_cls(act), parent)
-        row = WorkflowJob.all_objects.get(entity_id=parent)
-        assert row.status == "failed"
-        assert row.conclusion_reason == "error"
-        assert "the workflow chose to stop" in (row.failure or "")
+        BODIES["act"] = act
+        parent = flow.run(flow.configure())
+        assert parent.status == "failed"
+        assert parent.conclusion_reason == "error"
+        assert "the workflow chose to stop" in (parent.failure or "")
+
+    @pytest.mark.spec("req-tap-cares-workflow-status")
+    def test_a_requester_without_the_steps_capability_fails_the_step_not_the_start(self, flow: Flow) -> None:
+        from tap_cares.models import CollectionJob
+
+        def act(workflow: Any, ctx: WorkflowContext) -> None:
+            ctx.start_run(name="ok", kind="collector", key=OK, configuration=ctx.settings["ok"])
+
+        BODIES["act"] = act
+        parent = flow.run(flow.configure(), user=_operator("cares.run_workflows"))
+        assert parent.status == "failed" and parent.requested_by is not None
+        assert not CollectionJob.all_objects.filter(parent_run_id=parent.entity_id).exists()

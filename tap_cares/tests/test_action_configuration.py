@@ -181,7 +181,7 @@ class TestConfiguredLikeACollector:
         assert not RunConfiguration.all_objects.filter(entity_id=config_id).exists()
 
     def test_an_unregistered_key_is_refused_naming_every_kind(self, nodes: dict[str, Action]):
-        with pytest.raises(RunConfigurationRefused, match="no collector, emitter, action or receiver is registered"):
+        with pytest.raises(RunConfigurationRefused, match="no collector, emitter, action, workflow or receiver is registered"):
             create_run_configuration(component=f"{ACTION_SCOPE}:nobody", name="x", settings={})
 
     def test_it_is_selected_like_a_collectors(self, nodes: dict[str, Action]):
@@ -233,7 +233,7 @@ class TestSitesThatNameTheKind:
     def test_registry_key_of_refuses_what_is_no_component(self):
         from tap_cares.run_record import registry_key_of
 
-        with pytest.raises(TypeError, match="not a collector, an emitter or an action"):
+        with pytest.raises(TypeError, match="not a collector, an emitter, an action or a workflow"):
             registry_key_of(SimpleNamespace(name="neither"))
 
     def test_the_form_reads_an_actions_declaration(self, nodes: dict[str, Action]):
@@ -242,7 +242,7 @@ class TestSitesThatNameTheKind:
         declaration = _declaration_of(CONF)
         assert declaration.configurable and declaration.schema == ACTION_CONFIG_SCHEMA
         assert not _declaration_of(FIXED).configurable
-        with pytest.raises(LookupError, match="no collector, emitter or action"):
+        with pytest.raises(LookupError, match="no collector, emitter, action or workflow"):
             _declaration_of(f"{ACTION_SCOPE}:nobody")
 
     def test_its_state_names_the_action(self, nodes: dict[str, Action]):
@@ -296,9 +296,9 @@ class TestSitesThatNameTheKind:
     ):
         cfg = _configure()
         monkeypatch.setattr(status, "_kinds_of", lambda ids: dict.fromkeys(ids, "receiver"))
-        with pytest.raises(ValueError, match="not a collector, an emitter or"):
+        with pytest.raises(ValueError, match="not a collector, an emitter, an action or a workflow"):
             status.run_status_of([cfg])
-        with pytest.raises(ValueError, match="not a collector, an emitter or"):
+        with pytest.raises(ValueError, match="not a collector, an emitter, an action or a workflow"):
             status.runs_of(cfg)
 
     def test_nothing_blocks_an_action_while_none_runs(self, nodes: dict[str, Action]):

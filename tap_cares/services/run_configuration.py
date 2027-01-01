@@ -23,7 +23,7 @@ import uuid
 from typing import Any, cast
 
 from tap_auth.enforcement import requires_capability
-from tap_cares.models import Action, Collector, Emitter, Receiver, RunConfiguration
+from tap_cares.models import Action, Collector, Emitter, Receiver, RunConfiguration, Workflow
 from tap_grid.caller_context import CallerContext
 from tap_grid.service_types import WriteOperation
 
@@ -39,8 +39,8 @@ class RunConfigurationRefused(Exception):
         super().__init__("; ".join(f"{f}: {m}" if f else m for f, m in errors) or "refused")
 
 
-def _component(registry_key: str) -> Collector | Emitter | Action | Receiver:
-    """The collector, emitter, action or receiver registered as `registry_key` (req-tap-cares-runconfig-action).
+def _component(registry_key: str) -> Collector | Emitter | Action | Receiver | Workflow:
+    """The collector, emitter, action, receiver or workflow registered as `registry_key` (req-tap-cares-runconfig-action).
 
     Each kind is looked up by its own registry field; a receiver, a switched API route, by its app label
     (req-tap-api-route-switch-5). A key no kind holds is refused, and so is a key more than one kind holds.
@@ -51,6 +51,7 @@ def _component(registry_key: str) -> Collector | Emitter | Action | Receiver:
             Collector.objects.filter(collector_registry=registry_key).first(),
             Emitter.objects.filter(emitter_registry=registry_key).first(),
             Action.objects.filter(action_registry=registry_key).first(),
+            Workflow.objects.filter(workflow_registry=registry_key).first(),
             Receiver.objects.filter(api_label=registry_key).first(),
         )
         if row is not None
@@ -62,13 +63,13 @@ def _component(registry_key: str) -> Collector | Emitter | Action | Receiver:
         raise RunConfigurationRefused(
             [("component", f"{registry_key!r} is registered as more than one kind ({kinds}); it must name one")]
         )
-    component = cast("Collector | Emitter | Action | Receiver | None", found[0] if found else None)
+    component = cast("Collector | Emitter | Action | Receiver | Workflow | None", found[0] if found else None)
     if component is None:
         raise RunConfigurationRefused(
             [
                 (
                     "component",
-                    f"no collector, emitter, action or receiver is registered as {registry_key!r}; name it by its "
+                    f"no collector, emitter, action, workflow or receiver is registered as {registry_key!r}; name it by its "
                     "registry key, or a receiver by its route's app label",
                 )
             ]

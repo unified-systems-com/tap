@@ -75,14 +75,16 @@ def _live_configures_targets(config_entity_id: uuid.UUID) -> list[uuid.UUID]:
 
 
 def _component_for_entity(entity_id: uuid.UUID, *, include_retired: bool = False) -> Component | None:
-    """The collector, emitter, action or receiver at `entity_id`, with its declaration when registered here.
+    """The collector, emitter, action, receiver or workflow at `entity_id`, with its declaration when registered here.
 
-    An action is a third component kind under the same rules (req-tap-cares-runconfig-action), and a
-    receiver a fourth (req-tap-cares-receiver-amendments). An entity of any other type is no
-    component: None, which every caller reports or refuses.
+    An action is a third component kind under the same rules (req-tap-cares-runconfig-action), a
+    receiver a fourth (req-tap-cares-receiver-amendments), and a workflow a fifth
+    (req-tap-cares-workflow-node, Q500). An entity of any other type is no component: None, which
+    every caller reports or refuses.
     """
-    from tap_cares.models import Action, Collector, Emitter, Receiver
+    from tap_cares.models import Action, Collector, Emitter, Receiver, Workflow
     from tap_cares.registry import action_registry, collector_registry, emitter_registry
+    from tap_cares.workflows.registry import workflow_registry
 
     receiver_row = (Receiver.all_objects if include_retired else Receiver.objects).filter(entity_id=entity_id)
     found = receiver_row.values_list(  # type: ignore[misc]  # django-stubs: BaseModel manager
@@ -113,6 +115,7 @@ def _component_for_entity(entity_id: uuid.UUID, *, include_retired: bool = False
         (Collector, "collector_registry", "collector", collector_registry),
         (Emitter, "emitter_registry", "emitter", emitter_registry),
         (Action, "action_registry", "action", action_registry),
+        (Workflow, "workflow_registry", "workflow", workflow_registry),
     ):
         manager = model.all_objects if include_retired else model.objects
         row = manager.filter(entity_id=entity_id).values_list(field, "entity__deleted_at").first()

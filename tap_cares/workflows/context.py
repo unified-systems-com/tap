@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, cast
 
 from django.core.exceptions import ImproperlyConfigured
@@ -106,9 +108,20 @@ class WorkflowContext:
     instance, so what `act` kept on `self` is there when a step fails.
     """
 
-    def __init__(self, *, workflow: Any, parent_run_id: uuid.UUID | str, caller_context: Any = None) -> None:  # noqa: ANN401
+    def __init__(
+        self,
+        *,
+        workflow: Any,  # noqa: ANN401 - the workflow instance
+        parent_run_id: uuid.UUID | str,
+        settings: Mapping[str, Any],
+        caller_context: Any = None,  # noqa: ANN401
+    ) -> None:
         self.workflow = workflow
         self.workflow_cls = type(workflow)
+        #: The settings of the run configuration revision this run pinned, read-only. A workflow keeps the run
+        #: configuration ids of its steps here and passes each to `start_run` itself: a step never inherits
+        #: (Q498; atc2's reading of "it will also need to define configurations for the components that it calls").
+        self.settings: Mapping[str, Any] = MappingProxyType(dict(settings))
         self.parent_run_id = str(parent_run_id)
         self.caller_context = caller_context
         #: Every step this context started, in start order; the runner reads each one's final status from here.

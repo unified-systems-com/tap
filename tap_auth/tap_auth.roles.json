@@ -59,6 +59,7 @@
         "cares.reconcile_collectors",
         "cares.reconcile_emitters",
         "cares.reconcile_actions",
+        "cares.reconcile_workflows",
         "cares.configure"
       ],
       "assignable_to": [

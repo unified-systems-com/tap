@@ -42,15 +42,17 @@ class RunConfigurationRefusedAtStart(RuntimeError):
 
 
 def registry_key_of(component: Any) -> str:
-    """A collector's, an emitter's or an action's `scope:key`.
+    """A collector's, an emitter's, an action's or a workflow's `scope:key`.
 
-    Each kind is read from its own registry field; a thing that carries none of the three is not a
+    Each kind is read from its own registry field; a thing that carries none of the four is not a
     component, and is refused rather than read as one (req-tap-cares-runconfig-action).
     """
-    for registry_field in ("collector_registry", "emitter_registry", "action_registry"):
+    for registry_field in ("collector_registry", "emitter_registry", "action_registry", "workflow_registry"):
         if hasattr(component, registry_field):
             return str(getattr(component, registry_field) or "")
-    raise TypeError(f"{type(component).__name__} is not a collector, an emitter or an action: it has no registry key")
+    raise TypeError(
+        f"{type(component).__name__} is not a collector, an emitter, an action or a workflow: it has no registry key"
+    )
 
 
 def configurations_of(collector: Any) -> list[RunConfiguration]:
@@ -336,6 +338,27 @@ def live_action_jobs() -> Any:
     return running | ActionJob.objects.filter(entity_id__in=held)
 
 
+def live_workflow_jobs() -> Any:
+    """Workflow jobs that occupy capacity (req-tap-cares-runconfig-concurrency-6).
+
+    The action's predicate, for a workflow: a job occupies while it is `running`, and also after the
+    mop-up closed it for its deadline while its task is still claimed by a live process, since core
+    cannot stop that thread. A start refused at its limit was never `running` and occupies nothing.
+    """
+    from tap_cares.models import WorkflowJob
+    from tap_cares.runs import ClosedBy, RunStatus
+
+    running = WorkflowJob.objects.filter(status=RunStatus.RUNNING.value)
+    held = [
+        job.entity_id
+        for job in WorkflowJob.objects.filter(
+            status=RunStatus.ABANDONED.value, closed_by=ClosedBy.MOP_UP.value, failure_kind="deadline_exceeded"
+        )
+        if task_still_executing(job)
+    ]
+    return running | WorkflowJob.objects.filter(entity_id__in=held)
+
+
 def task_still_executing(job: Any) -> bool:
     """Whether `job`'s task is still claimed by a live, heartbeating steady_queue process.
 
@@ -455,10 +478,18 @@ def judge_admission(collector: Any, configuration: RunConfiguration) -> Admissio
                 "(req-tap-cares-collector-parallel rule 20)"
             )
         live = live_action_jobs()
+    elif kind == "workflow":
+        if fresh.import_workers is not None:
+            raise RunConfigurationSelectionError(
+                f"run configuration {fresh.entity_id} declares import_workers = {fresh.import_workers} for the "
+                f"workflow {registry_key_of(collector)}; a workflow imports nothing, and only collection runs are "
+                "counted against the instance's import workers (req-tap-cares-collector-parallel rule 20)"
+            )
+        live = live_workflow_jobs()
     else:
         raise RunConfigurationSelectionError(
             f"run configuration {fresh.entity_id} configures a {kind or 'thing of no kind'}, which is not a "
-            "collector, an emitter or an action; its occupancy cannot be counted"
+            "collector, an emitter, an action or a workflow; its occupancy cannot be counted"
         )
     within = list(
         live.filter(run_configuration_id=fresh.entity_id).order_by("enqueued_at").values_list("entity_id", flat=True)

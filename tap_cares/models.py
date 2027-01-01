@@ -314,6 +314,92 @@ class Action(BaseModel):
             raise ValidationError({"action_registry": [str(exc)]}) from exc
 
 
+class Workflow(BaseModel):
+    """An on-grid tap_cares workflow: a registered component that starts other components and waits for them
+    (req-tap-cares-workflow-node).
+
+    Materialized only by `reconcile_workflow_nodes()` from what `register_workflow` recorded at `ready()`. Its id is
+    assigned at create, never derived; reconcile finds it by its unique `workflow_registry`. It is what a workflow's
+    run configuration `CONFIGURES` (Q500, 2027-01-01). Its `REACHES` edges and the `HAS_WORKFLOW_JOB` edge to its
+    runs are deferred (Q496b, Q127): a run is found from its workflow through the run's `run_configuration_id`.
+
+    Spec: tap_cares/specs/spec-tap-cares-workflow.md
+    """
+
+    ENTITY_TYPE: ClassVar[str] = "workflow"
+    ENTITY_NAME: ClassVar[str] = "Workflow"
+    ENTITY_DESCRIPTION: ClassVar[str] = (
+        "A registered component that starts collectors and actions in order and waits for each. Each run is a "
+        "Workflow Job."
+    )
+    NATURAL_KEY: ClassVar[tuple[str, ...]] = ("workflow_registry",)
+    # No field of this type says when a thing happened in the world (req-grid-entity-event-time rule 1).
+    EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "workflow"}
+    INTERNAL_ONLY: ClassVar[bool] = True
+
+    INBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
+        {"nodes": [{"type": "run_configuration"}], "edges": [{"type": "CONFIGURES"}]},
+    ]
+
+    FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        "name": {"type": "string", "minLength": 1},
+        "workflow_registry": {"type": "string", "minLength": 3},
+        "secret_kinds": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": True},
+        "deadline_seconds": {"type": "number", "exclusiveMinimum": 0},
+        "workflow_version": {"type": "integer", "minimum": 1},
+    }
+    # `secret_kinds` is required too: a workflow with no envelope kind states [], never nothing.
+    CREATE_REQUIRED: ClassVar[list[str]] = [
+        "name",
+        "workflow_registry",
+        "secret_kinds",
+        "deadline_seconds",
+        "workflow_version",
+    ]
+    FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        name: {"validation": "jsonschema", "schema": schema} for name, schema in FIELD_CRUD_SCHEMA.items()
+    }
+
+    # The reverse accessor on Entity, named explicitly: a plugin may have a model called Workflow too, and the
+    # default name (the lowercased class name) would clash with it on Entity (fields.E304/E305), as
+    # WorkflowJob's did.
+    entity = models.OneToOneField(
+        Entity,
+        on_delete=models.CASCADE,
+        related_name="cares_workflow",
+    )
+
+    name = models.CharField(max_length=255)
+    workflow_registry = models.CharField(max_length=512, unique=True)
+    # The envelope kinds the class declares, by name and sorted; [] where it declares SECRETS = NO_SECRETS.
+    secret_kinds = models.JSONField(default=list, blank=True)
+    # The class's DEADLINE, in seconds, so the bound is visible on the grid.
+    deadline_seconds = models.FloatField()
+    workflow_version = models.PositiveIntegerField()
+
+    class Meta(BaseModel.Meta):
+        db_table = "tap_cares_workflow"
+
+    def get_name(self) -> str:
+        return self.name or ""
+
+    def __str__(self) -> str:
+        return self.name
+
+    def validate(self) -> None:
+        """The scope:key format on `workflow_registry`, through the registry's own token check."""
+        value = self.workflow_registry or ""
+        if ":" not in value:
+            raise ValidationError({"workflow_registry": ["Must use scope:key format; short keys are not allowed."]})
+        scope_part, key_part = value.rsplit(":", 1)
+        try:
+            _validate_collector_token(scope_part)
+            _validate_collector_token(key_part)
+        except InvalidCollectorRegistryKeyError as exc:
+            raise ValidationError({"workflow_registry": [str(exc)]}) from exc
+
+
 def _empty_results_dict() -> dict[str, list]:
     """Default the dropped `CollectionJob.results` had; kept because the baseline migration names it.
 
@@ -1403,7 +1489,7 @@ class RunConfigurationConfigurability(models.TextChoices):
 class RunConfiguration(BaseModel):
     """What a collector, an emitter or an action is to do on a run: one generic, history-tracked node.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@40a3626605bd/a95826835a0a (derivation) — the one generic configuration
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@40a3626605bd/264278e8170c (derivation) — the one generic configuration
         node every collector and emitter runs through.
 
     User-creatable on the `Schedule` precedent: every write path (the CRUD API, the editor, boot,
@@ -1433,7 +1519,8 @@ class RunConfiguration(BaseModel):
     # 6: `reconcile_authority` and `reconcile_budget` (req-tap-cares-runconfig-reconcile): required on
     # a collector's configuration and refused on any other kind's. No stored value changes; the step
     # is the identity (model_links), and no migration sets either field.
-    MODEL_VERSION: ClassVar[int] = 6
+    # 7: CONFIGURES may also target a workflow (req-tap-cares-workflow-node, Q500). No stored value changes.
+    MODEL_VERSION: ClassVar[int] = 7
     NATURAL_KEY: ClassVar[Keyless] = KEYLESS
     NATURAL_KEY_REASON: ClassVar[str] = (
         "authored, not observed: a configuration is declared, and the declaration carries its id"
@@ -1444,7 +1531,13 @@ class RunConfiguration(BaseModel):
 
     OUTBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
         {
-            "nodes": [{"type": "collector"}, {"type": "emitter"}, {"type": "action"}, {"type": "receiver"}],
+            "nodes": [
+                {"type": "collector"},
+                {"type": "emitter"},
+                {"type": "action"},
+                {"type": "receiver"},
+                {"type": "workflow"},
+            ],
             "edges": [{"type": "CONFIGURES"}],
         },
     ]
@@ -1749,18 +1842,21 @@ class WorkflowJob(BaseModel, RunMixin, ParentLinkMixin):
     """The record of one workflow run (req-tap-cares-workflow-kind, spec-tap-cares-workflow).
 
     A run type since PR 5a: it carries RunMixin, so the mop-up sweep enrols it, and its owner branch is
-    run_lifecycle._as_owner with the workflow program actor. Still inert: nothing creates one until the
-    start call (PR 5b), which must also wire run configuration status and the target lists in apps.py.
-    Spec: tap_cares/specs/spec-tap-cares-workflow.md, "Inert Job Model".
+    run_lifecycle._as_owner with the workflow program actor. Created only by `run_workflow`
+    (tap_cares/services/workflow.py), the one start of a workflow run.
+    Spec: tap_cares/specs/spec-tap-cares-workflow.md.
     """
 
     ENTITY_TYPE: ClassVar[str] = "workflow_job"
     # Version 2: the run convention (RunMixin) joins the record (PR 5a). Its apply_version migration is 0027.
-    MODEL_VERSION: ClassVar[int] = 3
+    # 3: the parent link (PR 5b). 4: the run's configuration record, its idempotency key, its refusal and its
+    # request provenance, as an action run has them (the start call, Q498). No stored row exists to change.
+    MODEL_VERSION: ClassVar[int] = 4
     SELF_OWNING: ClassVar[bool] = True
     ENTITY_NAME: ClassVar[str] = "Workflow Job"
     ENTITY_DESCRIPTION: ClassVar[str] = (
-        "The record of one workflow run: the workflow version and plugin build it ran with. Nothing creates one until the start call (PR 5b)."
+        "The record of one workflow run: the configuration it ran with, the workflow version and plugin build, "
+        "and how it ended."
     )
     NATURAL_KEY: ClassVar[Keyless] = KEYLESS
     NATURAL_KEY_REASON: ClassVar[str] = "a run: an act of this grid"
@@ -1782,6 +1878,14 @@ class WorkflowJob(BaseModel, RunMixin, ParentLinkMixin):
         "deadline_at": {"type": ["string", "null"], "format": "date-time"},
         "enqueued_at": {"type": ["string", "null"], "format": "date-time"},
         "task_started_at": {"type": ["string", "null"], "format": "date-time"},
+        "run_configuration_id": {"type": ["string", "null"], "format": "uuid"},
+        "run_configuration_history_id": {"type": ["integer", "null"], "minimum": 1},
+        "run_configuration_version": {"type": ["integer", "null"], "minimum": 1},
+        "idempotency_key": {"type": "string", "maxLength": 255},
+        "refusal_reason": {"type": "string", "enum": ["", "overlap_refused"]},
+        "blocked_by_job_id": {"type": ["string", "null"], "format": "uuid"},
+        "request_provenance": {"type": "object"},
+        "task_result_id": {"type": "string", "maxLength": 128},
     }
 
     FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
@@ -1808,6 +1912,17 @@ class WorkflowJob(BaseModel, RunMixin, ParentLinkMixin):
     deadline_at = models.DateTimeField(null=True, blank=True)
     enqueued_at = models.DateTimeField(null=True, blank=True)
     task_started_at = models.DateTimeField(null=True, blank=True)
+    # The run record: plain ids, as on ActionJob. The configuration is what ties a run to its workflow while
+    # HAS_WORKFLOW_JOB is deferred: the configuration's CONFIGURES edge names the Workflow node.
+    run_configuration_id = models.UUIDField(null=True, blank=True, db_index=True)
+    run_configuration_history_id = models.BigIntegerField(null=True, blank=True)
+    run_configuration_version = models.PositiveIntegerField(null=True, blank=True)
+    idempotency_key = models.CharField(max_length=255, blank=True, default="")
+    refusal_reason = models.CharField(max_length=32, blank=True, default="", db_index=True)
+    blocked_by_job_id = models.UUIDField(null=True, blank=True)
+    # The credential provenance of the request that started the run, as on ActionJob (Q13c); {} for none.
+    request_provenance = models.JSONField(default=dict, db_default={}, blank=True)
+    task_result_id = models.CharField(max_length=128, blank=True, default="", db_index=True)
 
     class Meta(BaseModel.Meta):
         db_table = "tap_cares_workflow_job"

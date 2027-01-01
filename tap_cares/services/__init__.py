@@ -94,6 +94,7 @@ __all__ = [
     "arm_emitter",
     # Action ops (defined in services/action.py, re-exported below)
     "run_action",
+    "run_workflow",
     # Scheduler ops (defined in services/scheduler.py, re-exported below)
     "create_schedule",
     "set_schedule_enabled",
@@ -967,3 +968,4 @@ from tap_cares.services.scheduler import (  # noqa: E402
     evaluate_tick,
     set_schedule_enabled,
 )
+from tap_cares.services.workflow import run_workflow  # noqa: E402
