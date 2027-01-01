@@ -1,8 +1,8 @@
 # tap-cares Workflow Specification
 
-**Status: DRAFT for design review. No implementation code until George approves this spec.**
+**Status: approved for the MVP build. George ruled the build's open points on 2027-01-01 (Q496, Q497, Q498): steps are ordered by sequential `ctx.start_run` calls in `act()`, a step that does not complete fails the parent, the nested-wait decision below is confirmed, and a workflow run takes a run configuration.**
 
-Tracked by tap#1894. The decisions below are George's rulings (Q68, Q69, 2026-12-12), except the one marked **Decision point**, which is still open.
+Tracked by tap#1894. The decisions below are George's rulings (Q68, Q69, 2026-12-12; Q496 to Q498, 2027-01-01).
 
 ## Philosophy
 
@@ -128,7 +128,7 @@ Status: `Proposed`
 
 A workflow may start a workflow. Where the child runs is part of this requirement, because a child on the workflow queue can deadlock its parent.
 
-**Decision (ruled by design review, to be confirmed by George with this PR).** A step of kind `workflow` runs *inline* on its parent's worker thread, as its own run row, linked by `parent_run_id`. A step of kind `collector`, `emitter` or `action` is enqueued on the `default` queue, and the parent waits on it while holding its workflow-queue thread.
+**Decision (ruled by design review, confirmed by George, Q497e, 2027-01-01).** A step of kind `workflow` runs *inline* on its parent's worker thread, as its own run row, linked by `parent_run_id`. A step of kind `collector`, `emitter` or `action` is enqueued on the `default` queue, and the parent waits on it while holding its workflow-queue thread.
 
 **Why no deadlock.** A workflow-queue thread waits only on default-queue steps. Those are leaf jobs: an action cannot start a run, so a default-queue job never waits on another job. The waits-for graph therefore has edges only from workflow threads to default jobs, and it cannot cycle. An inline child shares its parent's thread and adds no edge. A chain of nested workflows costs one thread, whatever its depth.
 

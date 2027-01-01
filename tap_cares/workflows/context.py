@@ -2,10 +2,11 @@
 
 A workflow's `act(ctx)` starts steps through `ctx.start_run(name=, kind=, key=, configuration=)`. This module
 runs the checks the spec names, in order, before any row is created, and then starts the step as its own run
-with its parent link (`parent_run_id`, `step_name`), and waits for it to close (PR 5b-2b, `runner.wait_for_step`). The
-runner (`runner.py`) records each step's final status and hands an unfinished one to `on_step_failure`. The kinds this
-slice starts are `collector` and `action`; an `emitter` or a nested `workflow` is refused until its own slice lands.
-A workflow that starts a workflow already on its chain is refused as a cycle (no depth or fan-out limit).
+with its parent link (`parent_run_id`, `step_name`), and waits for it to close (PR 5b-2b, `runner.wait_for_step`). A
+step that closed other than `complete` is handed to the workflow's own `on_step_failure`, once, as soon as it has closed
+and before `start_run` returns, on the instance whose `act` is running (req-tap-cares-workflow-declaration, Q70). The
+kinds this slice starts are `collector` and `action`; an `emitter` or a nested `workflow` is refused until its own
+slice lands. A cycle is not refused (spec, Known Gaps): a nested `workflow` step is not started at all yet.
 
 Manifest keys are full registry keys, `scope:key` (atc2's concurrence, not a George ruling: explicit, no guessing,
 Q85c). A bare key is refused at the start, and at registration.
@@ -20,7 +21,7 @@ from typing import Any, cast
 
 from django.core.exceptions import ImproperlyConfigured
 
-from tap_cares.workflows.runner import active_keys, wait_for_step
+from tap_cares.workflows.runner import wait_for_step
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,7 @@ class Step:
     key: str
     run_id: str
     status: str
+
 
 __all__ = ["StartRefused", "Step", "WorkflowContext", "STEP_KINDS_5B2A"]
 
@@ -98,10 +100,15 @@ def _target_version(cls: type[Any], kind: str) -> int:
 
 
 class WorkflowContext:
-    """The context a workflow's `act` receives. One per parent run; its `start_run` is the only way to start a step."""
+    """The context a workflow's `act` receives. One per parent run; its `start_run` is the only way to start a step.
 
-    def __init__(self, *, workflow_cls: type[Any], parent_run_id: uuid.UUID | str, caller_context: Any = None) -> None:
-        self.workflow_cls = workflow_cls
+    `workflow` is the one instance whose `act` this run dispatches. Its `on_step_failure` is called on that same
+    instance, so what `act` kept on `self` is there when a step fails.
+    """
+
+    def __init__(self, *, workflow: Any, parent_run_id: uuid.UUID | str, caller_context: Any = None) -> None:  # noqa: ANN401
+        self.workflow = workflow
+        self.workflow_cls = type(workflow)
         self.parent_run_id = str(parent_run_id)
         self.caller_context = caller_context
         #: Every step this context started, in start order; the runner reads each one's final status from here.
@@ -110,15 +117,13 @@ class WorkflowContext:
     def start_run(self, *, name: str, kind: str, key: str, configuration: Any) -> Any:  # noqa: ANN401 - the job row
         """Start one step as its own run, wait for it to close, and return its run row (req-tap-cares-workflow-nested-wait).
 
-        The parent does not continue until the step has closed. The returned row carries the step's final status; the
-        step is recorded on `self.steps` for the runner's `on_step_failure` and the parent's close.
+        The parent does not continue until the step has closed. The returned row carries the step's final status. The
+        step is recorded on `self.steps` for the parent's close, and one that did not complete is handed to the
+        workflow's `on_step_failure` before this returns.
         """
         # 0. The parent is an existing workflow run row (the services check the same, and so does start_run).
         if not _parent_exists(self.parent_run_id):
             raise StartRefused(f"parent run {self.parent_run_id} is not an existing workflow run")
-        # 0a. A cycle: a workflow that starts a workflow already running on this chain is refused (no depth limit, Q498 n/a).
-        if kind == "workflow" and key in active_keys():
-            raise StartRefused(f"workflow {key!r} is already running on this chain; starting it again would be a cycle")
         # 1. The name: required and non-empty. No length cap (no cap without George's ok; the column is unbounded).
         if not isinstance(name, str) or not name:
             raise StartRefused("name is required, and must be a non-empty string")
@@ -157,7 +162,7 @@ class WorkflowContext:
         # Round 2: log only a run the service opened. A recorded refusal (overlap, or import workers) is a row with
         # refusal_reason set and no run behind it; it gets no start line.
         if getattr(job, "refusal_reason", ""):
-            self.steps.append(Step(name=name, kind=kind, key=key, run_id=str(job.entity_id), status="refused"))
+            self._closed(Step(name=name, kind=kind, key=key, run_id=str(job.entity_id), status="refused"))
             return job
         logger.info(
             "[7a31] workflow step started: parent=%s step=%s kind=%s key=%s run=%s",
@@ -168,8 +173,18 @@ class WorkflowContext:
 
         model = CollectionJob if kind == "collector" else ActionJob
         status = wait_for_step(model, job.entity_id)
-        self.steps.append(Step(name=name, kind=kind, key=key, run_id=str(job.entity_id), status=status))
+        self._closed(Step(name=name, kind=kind, key=key, run_id=str(job.entity_id), status=status))
         return model.all_objects.get(entity_id=job.entity_id)
+
+    def _closed(self, step: Step) -> None:
+        """Record a step that has closed, and hand one that did not complete to the workflow's `on_step_failure`.
+
+        Called once per step, after it has closed (req-tap-cares-workflow-declaration). What `on_step_failure` raises
+        is the workflow's own error: it leaves `start_run` into `act`, like any other error of the workflow's code.
+        """
+        self.steps.append(step)
+        if step.status != "complete":
+            self.workflow.on_step_failure(step)
 
     def _refuse_unless_authorized(self, kind: str) -> None:
         """Q69a: the workflow's actor and the requester both hold the run capability for the kind, or it is refused."""
