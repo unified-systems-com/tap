@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/d390da5c718d (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/3f71eaa1ab03 (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -2251,13 +2251,13 @@ def _run_preflight(
 ) -> _PreflightResult:
     """Full-file preflight pass. No mutations — returns a _PreflightResult.
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-iterative-dev@223f7d13fe50/b65366bcb3e1 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-iterative-dev@223f7d13fe50/b9c97316c949 (enforcement) —
         the skip-if-already-imported check here is what makes edited-in-place GRIFT
         content inert: a seen batch_entity_id is skipped (absent an explicit force),
         so plugins MUST version-bump or force-reimport, never rely on silent re-import.
 
 
-    TAP-IMPLEMENTS: req-grid-import-grift-preflight@93cd1de545bb/b65366bcb3e1 (derivation) — the
+    TAP-IMPLEMENTS: req-grid-import-grift-preflight@93cd1de545bb/b9c97316c949 (derivation) — the
         full-file, mutation-free preflight pass.
 
     When ``force_batches`` contains a batch's entity_id, the default
@@ -2588,8 +2588,46 @@ def _run_preflight(
                 issues,
                 batch_entity_id,
             )
+            if node_entity_id in all_entity_ids:
+                issues.append(
+                    _issue(
+                        "duplicate_entity_id",
+                        f"Duplicate entity_id '{node_entity_id}'",
+                        "preflight",
+                        f"{node_path}.entity.entity_id",
+                        entity_id=node_entity_id,
+                        batch_entity_id=batch_entity_id,
+                    )
+                )
+                continue
+            all_entity_ids.add(node_entity_id)
+            file_node_ids.add(node_entity_id)
+
+            entity_type = node_obj["entity"].get("entity_type", "")
+            _validate_node_payload(
+                node_obj["node"],
+                entity_type,
+                f"{node_path}.node",
+                issues,
+                batch_entity_id=batch_entity_id,
+                entity_id=node_entity_id,
+                partial=node_section is not None,
+            )
+            issues_before_remove = len(issues)
+            if node_section and node_obj.get("remove"):
+                _validate_remove_paths(
+                    node_obj,
+                    kind="node",
+                    path=node_path,
+                    issues=issues,
+                    batch_entity_id=batch_entity_id,
+                    entity_id=node_entity_id,
+                )
+            # Measure only after the remove paths pass their shape checks: a malformed path would make
+            # the measurement's removal step raise, and the node is already refused for that path.
+            remove_refused = len(issues) > issues_before_remove
             payload_node = node_obj["node"]
-            if not envelope_over and isinstance(payload_node, dict):
+            if not envelope_over and not remove_refused and isinstance(payload_node, dict):
                 entity_type = node_obj["entity"].get("entity_type")
                 stored, failure = measure_stored_name(
                     entity_type=entity_type,
@@ -2620,41 +2658,6 @@ def _run_preflight(
                         issues,
                         batch_entity_id,
                     )
-
-            if node_entity_id in all_entity_ids:
-                issues.append(
-                    _issue(
-                        "duplicate_entity_id",
-                        f"Duplicate entity_id '{node_entity_id}'",
-                        "preflight",
-                        f"{node_path}.entity.entity_id",
-                        entity_id=node_entity_id,
-                        batch_entity_id=batch_entity_id,
-                    )
-                )
-                continue
-            all_entity_ids.add(node_entity_id)
-            file_node_ids.add(node_entity_id)
-
-            entity_type = node_obj["entity"].get("entity_type", "")
-            _validate_node_payload(
-                node_obj["node"],
-                entity_type,
-                f"{node_path}.node",
-                issues,
-                batch_entity_id=batch_entity_id,
-                entity_id=node_entity_id,
-                partial=node_section is not None,
-            )
-            if node_section and node_obj.get("remove"):
-                _validate_remove_paths(
-                    node_obj,
-                    kind="node",
-                    path=node_path,
-                    issues=issues,
-                    batch_entity_id=batch_entity_id,
-                    entity_id=node_entity_id,
-                )
             if "retirement" in node_obj:
                 retired_nodes += 1
                 _validate_retirement_block(

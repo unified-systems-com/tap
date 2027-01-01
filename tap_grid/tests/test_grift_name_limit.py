@@ -368,3 +368,25 @@ class TestBootSeedingMeasuresWithoutAnAmbientActor:
             assert len(Entity.objects.get(pk=entity_id).name) == LIMIT
         finally:
             set_caller_context(prior)
+
+
+class TestMalformedRemoveIsRefusedBeforeMeasurement:
+    def test_a_remove_path_naming_no_field_on_an_existing_node_is_refused_not_raised(
+        self, truncating_vendor_node: type[BaseModel]
+    ) -> None:
+        """The name measurement applies the record's removals to the stored row. A path naming no field of
+        the type must be refused by the remove-path check first (remove_path_refused); measuring before that
+        check let the removal step raise, and the exception escaped the import instead of a refusal."""
+        entity_id = _node_entity_id()
+        assert grift_import(_doc_with_node(_vendor_node(truncating_vendor_node, entity_id, "Frodo"))).success
+        partial = {
+            "entity": {"entity_id": entity_id, "entity_type": truncating_vendor_node.ENTITY_TYPE, "dimensions": {}},
+            "node": {"vendor_id": entity_id},
+            "remove": [["no_such_field"]],
+        }
+        before = _snapshot()
+        result = grift_import(_partial_doc([partial]))
+        assert not result.success
+        assert [error.code for error in result.errors] == ["remove_path_refused"], result.errors
+        assert _snapshot() == before, "the refusal wrote something"
+        assert Entity.objects.get(pk=entity_id).name == "Frodo"
