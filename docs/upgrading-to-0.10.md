@@ -159,6 +159,17 @@ A plugin whose collector is not configurable ships that collector's one configur
 so the plugin's seed is where its two values are stated. Every plugin released for 0.10 declares
 them.
 
+### A node name is measured as the model stores it
+
+The preflight name check measures the name the writer stores, the model's `get_name()` on the row the
+write will produce, not the raw field. A vendor node whose model cuts its name to fit the column now
+imports, where rc.2 refused the raw value. A node whose stored name is still over 255 characters is
+refused at the schema phase, before anything is written, with a `schema_validation_failed` issue that
+names the entity, its path and its length. A partial update is measured on the merged row, so a value
+it keeps counts too. A name the model cannot compute is refused, naming the model and the exception,
+rather than measured raw. No operator action is needed. A plugin that sends long names should check its
+import result for this issue.
+
 ## After the upgrade
 
 From 0.10 on, back up with `tap-backup`.
