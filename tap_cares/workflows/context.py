@@ -2,9 +2,10 @@
 
 A workflow's `act(ctx)` starts steps through `ctx.start_run(name=, kind=, key=, configuration=)`. This module
 runs the checks the spec names, in order, before any row is created, and then starts the step as its own run
-with its parent link (`parent_run_id`, `step_name`). This PR does not wait for the step: the wait, the final
-status, and `on_step_failure` are PR 5b-2b. The kinds this PR starts are `collector` and `action`; an
-`emitter` or a nested `workflow` is refused until its own slice lands.
+with its parent link (`parent_run_id`, `step_name`), and waits for it to close (PR 5b-2b, `runner.wait_for_step`). The
+runner (`runner.py`) records each step's final status and hands an unfinished one to `on_step_failure`. The kinds this
+slice starts are `collector` and `action`; an `emitter` or a nested `workflow` is refused until its own slice lands.
+A workflow that starts a workflow already on its chain is refused as a cycle (no depth or fan-out limit).
 
 Manifest keys are full registry keys, `scope:key` (atc2's concurrence, not a George ruling: explicit, no guessing,
 Q85c). A bare key is refused at the start, and at registration.
@@ -14,13 +15,27 @@ from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import dataclass
 from typing import Any, cast
 
 from django.core.exceptions import ImproperlyConfigured
 
+from tap_cares.workflows.runner import active_keys, wait_for_step
+
 logger = logging.getLogger(__name__)
 
-__all__ = ["StartRefused", "WorkflowContext", "STEP_KINDS_5B2A"]
+
+@dataclass(frozen=True)
+class Step:
+    """One step a workflow started: its name, kind and key, its run id, and the final status the wait read (or `refused`)."""
+
+    name: str
+    kind: str
+    key: str
+    run_id: str
+    status: str
+
+__all__ = ["StartRefused", "Step", "WorkflowContext", "STEP_KINDS_5B2A"]
 
 #: The step kinds this slice starts. Emitter and nested workflow are refused here, by name.
 STEP_KINDS_5B2A = ("collector", "action")
@@ -89,12 +104,21 @@ class WorkflowContext:
         self.workflow_cls = workflow_cls
         self.parent_run_id = str(parent_run_id)
         self.caller_context = caller_context
+        #: Every step this context started, in start order; the runner reads each one's final status from here.
+        self.steps: list[Step] = []
 
     def start_run(self, *, name: str, kind: str, key: str, configuration: Any) -> Any:  # noqa: ANN401 - the job row
-        """Start one step as its own run, after the checks; returns the step's run row (not waited on: 5b-2b)."""
+        """Start one step as its own run, wait for it to close, and return its run row (req-tap-cares-workflow-nested-wait).
+
+        The parent does not continue until the step has closed. The returned row carries the step's final status; the
+        step is recorded on `self.steps` for the runner's `on_step_failure` and the parent's close.
+        """
         # 0. The parent is an existing workflow run row (the services check the same, and so does start_run).
         if not _parent_exists(self.parent_run_id):
             raise StartRefused(f"parent run {self.parent_run_id} is not an existing workflow run")
+        # 0a. A cycle: a workflow that starts a workflow already running on this chain is refused (no depth limit, Q498 n/a).
+        if kind == "workflow" and key in active_keys():
+            raise StartRefused(f"workflow {key!r} is already running on this chain; starting it again would be a cycle")
         # 1. The name: required and non-empty. No length cap (no cap without George's ok; the column is unbounded).
         if not isinstance(name, str) or not name:
             raise StartRefused("name is required, and must be a non-empty string")
@@ -132,12 +156,20 @@ class WorkflowContext:
             job = self._start(kind=kind, key=key, target=target, name=name, configuration=configuration)
         # Round 2: log only a run the service opened. A recorded refusal (overlap, or import workers) is a row with
         # refusal_reason set and no run behind it; it gets no start line.
-        if not getattr(job, "refusal_reason", ""):
-            logger.info(
-                "[7a31] workflow step started: parent=%s step=%s kind=%s key=%s run=%s",
-                self.parent_run_id, name, kind, key, getattr(job, "entity_id", ""),
-            )
-        return job
+        if getattr(job, "refusal_reason", ""):
+            self.steps.append(Step(name=name, kind=kind, key=key, run_id=str(job.entity_id), status="refused"))
+            return job
+        logger.info(
+            "[7a31] workflow step started: parent=%s step=%s kind=%s key=%s run=%s",
+            self.parent_run_id, name, kind, key, getattr(job, "entity_id", ""),
+        )
+        # 9. The wait: the parent does not continue until the step has closed (req-tap-cares-workflow-nested-wait).
+        from tap_cares.models import ActionJob, CollectionJob
+
+        model = CollectionJob if kind == "collector" else ActionJob
+        status = wait_for_step(model, job.entity_id)
+        self.steps.append(Step(name=name, kind=kind, key=key, run_id=str(job.entity_id), status=status))
+        return model.all_objects.get(entity_id=job.entity_id)
 
     def _refuse_unless_authorized(self, kind: str) -> None:
         """Q69a: the workflow's actor and the requester both hold the run capability for the kind, or it is refused."""
