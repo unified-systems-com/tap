@@ -8,12 +8,16 @@ written. Edge names are not checked here: that is tap#743, deferred.
 from __future__ import annotations
 
 import json
-from typing import Any
+from collections.abc import Iterator
+from typing import Any, ClassVar
 
 import pytest
+from django.apps import apps
+from django.db import connection, models
 
 from tap_grid.grift import grift_import
-from tap_grid.models import Batch, BatchEvent, Entity
+from tap_grid.models import BaseModel, Batch, BatchEvent, Entity
+from tap_grid.registry import _entity_model_registry
 from tap_grid.tests.test_grift import (
     _batch_container,
     _batch_entity_id,
@@ -120,4 +124,120 @@ class TestNameLimit:
         assert node["entity"]["entity_id"] in error.message
         assert f"{LIMIT + 1} characters" in error.message
         assert result.imported_batches == [] and result.skipped_batches == []
+        assert _snapshot() == before, "the refusal wrote something"
+
+
+# ---------------------------------------------------------------------------
+# The stored name is the model's get_name(), not the vendor field it comes from (Q466 follow-up).
+#
+# A vendor node keeps the vendor's name unbounded in a TextField, and its get_name() cuts that to the
+# column's limit. The writer stores get_name() as Entity.name, so a 328-character vendor name is a valid
+# node. The preflight must measure what is stored, not the raw field.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def truncating_vendor_node() -> Iterator[type[BaseModel]]:
+    """A node type whose name is an unbounded TextField, registered for this test with its own table."""
+    saved = _entity_model_registry.all()
+    try:
+
+        class TruncatingVendorNode(BaseModel):
+            ENTITY_TYPE: ClassVar[str] = "tap_grid__truncating_vendor_node"
+            NATURAL_KEY: ClassVar[tuple[str, ...]] = ("vendor_id",)
+            FIELD_CRUD_SCHEMA: ClassVar[dict[str, Any]] = {
+                "vendor_id": {"type": "string", "minLength": 1},
+                "name": {"type": "string"},
+            }
+            CREATE_REQUIRED: ClassVar[list[str]] = ["vendor_id", "name"]
+            DISPLAY_LIMIT: ClassVar[int] = LIMIT
+            vendor_id = models.CharField(max_length=64)
+            name = models.TextField(blank=True, default="")
+
+            class Meta(BaseModel.Meta):
+                app_label = "tap_grid"
+                db_table = "tap_grid__truncating_vendor_node"
+
+            def get_name(self) -> str:
+                return self.name[: self.DISPLAY_LIMIT]
+
+        with connection.schema_editor() as editor:
+            editor.create_model(TruncatingVendorNode)
+            editor.create_model(TruncatingVendorNode.history.model)
+        yield TruncatingVendorNode
+    finally:
+        apps.all_models["tap_grid"].pop("truncatingvendornode", None)
+        apps.all_models["tap_grid"].pop("historicaltruncatingvendornode", None)
+        apps.clear_cache()
+        _entity_model_registry._reset_for_testing(saved)
+
+
+def _vendor_node(model: type[BaseModel], entity_id: str, name: str) -> dict[str, Any]:
+    """A vendor node whose envelope omits ``entity.name``: the identity check applies only when both are
+    declared, and the stored name is the model's get_name() on the payload."""
+    return {
+        "entity": {"entity_id": entity_id, "entity_type": model.ENTITY_TYPE, "dimensions": {}},
+        "node": {"vendor_id": entity_id, "name": name},
+    }
+
+
+class TestStoredNameIsTheModelsGetName:
+    def test_a_vendor_name_the_model_truncates_imports_and_stores_the_truncated_name(
+        self, truncating_vendor_node: type[BaseModel]
+    ) -> None:
+        """Create path. The vendor name is 328 characters in its own unbounded column; get_name() cuts the
+        stored name to the column's 255. The batch must import, the row keeps the full vendor name, and
+        Entity.name holds the cut value."""
+        vendor = "v" * (LIMIT + 73)
+        node = _vendor_node(truncating_vendor_node, _node_entity_id(), vendor)
+        result = grift_import(_doc_with_node(node))
+        assert result.success, result.errors
+        assert Entity.objects.get(pk=node["entity"]["entity_id"]).name == "v" * LIMIT
+        assert len(truncating_vendor_node.objects.get(entity_id=node["entity"]["entity_id"]).name) == LIMIT + 73
+
+    def test_a_replace_of_a_vendor_node_measures_the_cut_name_too(self, truncating_vendor_node: type[BaseModel]) -> None:
+        """Replace path. A node created short is replaced with a long vendor name. The replace stores
+        get_name() on the entity, so the same measurement applies; the short envelope name is unchanged."""
+        entity_id = _node_entity_id()
+        first = _vendor_node(truncating_vendor_node, entity_id, "Frodo")
+        assert grift_import(_doc_with_node(first)).success
+        vendor = "w" * (LIMIT + 73)
+        replace = _vendor_node(truncating_vendor_node, entity_id, vendor)
+        result = grift_import(_doc_with_node(replace))
+        assert result.success, result.errors
+        assert Entity.objects.get(pk=entity_id).name == "w" * LIMIT
+
+    def test_a_stored_name_over_the_column_limit_is_still_refused_from_an_unbounded_field(
+        self, truncating_vendor_node: type[BaseModel], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """If get_name() itself returns more than the column holds, the stored value is over the limit, and
+        preflight refuses it whatever field it came from."""
+        monkeypatch.setattr(truncating_vendor_node, "DISPLAY_LIMIT", LIMIT + 400)
+        node = _vendor_node(truncating_vendor_node, _node_entity_id(), "x" * (LIMIT + 73))
+        before = _snapshot()
+        result = grift_import(_doc_with_node(node))
+        assert not result.success
+        assert len(result.errors) == 1, result.errors
+        error = result.errors[0]
+        assert (error.code, error.phase) == ("schema_validation_failed", "schema"), error
+        assert node["entity"]["entity_id"] in error.message
+        assert f"{LIMIT + 73} characters" in error.message
+        assert error.path.endswith(".node.name") or error.path.endswith(".name"), error.path
+        assert result.imported_batches == [] and result.skipped_batches == []
+        assert _snapshot() == before, "the refusal wrote something"
+
+    def test_an_envelope_name_over_the_limit_is_refused_on_its_own(self) -> None:
+        """The envelope name is written to Entity.name as given on replace, so it is measured raw. A declared
+        envelope name must equal the payload name (identity sanity), so both carry the long name and the
+        envelope is the one refusal for the node."""
+        over = "e" * (LIMIT + 1)
+        node = _character_node(_node_entity_id(), name=over)
+        node["node"]["name"] = over  # declared and equal, so the identity check passes and only the envelope is measured
+        before = _snapshot()
+        result = grift_import(_doc_with_node(node))
+        assert not result.success
+        assert len(result.errors) == 1, result.errors
+        error = result.errors[0]
+        assert (error.code, error.phase) == ("schema_validation_failed", "schema"), error
+        assert error.path.endswith(".entity.name"), error.path
         assert _snapshot() == before, "the refusal wrote something"
