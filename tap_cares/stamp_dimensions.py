@@ -109,7 +109,7 @@ def scope_stamp(config: Any) -> dict[str, dict[str, str]]:
     """The two stamp arguments of a run's write scope, from the config the run was given.
 
     `stamp` is the pinned revision's stamp and `stamp_dropped` the keys its previous revision
-    stamped and this one does not. Spread into `run_write_scope(...)` by every CARES caller that
+    stamped and this one does not. Spread into the entry to the run's write scope by every CARES caller that
     states the stamp, so each states the same two values.
     """
     stamp = dict(getattr(config, "stamp_dimensions", None) or {})
