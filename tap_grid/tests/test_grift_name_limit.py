@@ -195,7 +195,9 @@ class TestStoredNameIsTheModelsGetName:
         assert Entity.objects.get(pk=node["entity"]["entity_id"]).name == "v" * LIMIT
         assert len(truncating_vendor_node.objects.get(entity_id=node["entity"]["entity_id"]).name) == LIMIT + 73
 
-    def test_a_replace_of_a_vendor_node_measures_the_cut_name_too(self, truncating_vendor_node: type[BaseModel]) -> None:
+    def test_a_replace_of_a_vendor_node_measures_the_cut_name_too(
+        self, truncating_vendor_node: type[BaseModel]
+    ) -> None:
         """Replace path. A node created short is replaced with a long vendor name. The replace stores
         get_name() on the entity, so the same measurement applies; the short envelope name is unchanged."""
         entity_id = _node_entity_id()
@@ -232,7 +234,9 @@ class TestStoredNameIsTheModelsGetName:
         envelope is the one refusal for the node."""
         over = "e" * (LIMIT + 1)
         node = _character_node(_node_entity_id(), name=over)
-        node["node"]["name"] = over  # declared and equal, so the identity check passes and only the envelope is measured
+        node["node"]["name"] = (
+            over  # declared and equal, so the identity check passes and only the envelope is measured
+        )
         before = _snapshot()
         result = grift_import(_doc_with_node(node))
         assert not result.success
@@ -339,3 +343,28 @@ class TestPartialUpdateMeasuresTheMergedRow:
         assert (error.code, error.phase) == ("schema_validation_failed", "schema"), error
         assert "400 characters" in error.message, error.message
         assert _snapshot() == before, "the refusal wrote something"
+
+
+class TestBootSeedingMeasuresWithoutAnAmbientActor:
+    def test_a_node_measured_while_boot_seeds_as_the_bootloader_imports_with_no_ambient_actor(
+        self, truncating_vendor_node: type[BaseModel]
+    ) -> None:
+        """Boot seeding (and the schema-parity upgrade path) imports as the bootloader with no ambient
+        caller context. The name measurement must take the import's own actor, or it is refused with
+        MissingActor; this test fails on the commit that passed no actor into the measurement."""
+        from tap_auth.actors import BOOTLOADER, get_builtin_actor
+        from tap_grid.caller_context import get_caller_context, set_caller_context
+
+        prior = get_caller_context()
+        set_caller_context(None)  # the pytest run carries an ambient actor; boot seeding does not
+        try:
+            assert get_caller_context() is None
+            entity_id = _node_entity_id()
+            result = grift_import(
+                _doc_with_node(_vendor_node(truncating_vendor_node, entity_id, "a" * 300)),
+                actor=get_builtin_actor(BOOTLOADER),
+            )
+            assert result.success, result.errors
+            assert len(Entity.objects.get(pk=entity_id).name) == LIMIT
+        finally:
+            set_caller_context(prior)

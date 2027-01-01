@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/6ca82807592a (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/d390da5c718d (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -2247,16 +2247,17 @@ def _run_preflight(
     reference_time: datetime,
     dangling_edge_mode: Literal["strict", "permissive"],
     force_batches: set[str] | None = None,
+    caller_context: CallerContext | None = None,
 ) -> _PreflightResult:
     """Full-file preflight pass. No mutations — returns a _PreflightResult.
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-iterative-dev@223f7d13fe50/6f6cf7097b6d (enforcement) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-iterative-dev@223f7d13fe50/b65366bcb3e1 (enforcement) —
         the skip-if-already-imported check here is what makes edited-in-place GRIFT
         content inert: a seen batch_entity_id is skipped (absent an explicit force),
         so plugins MUST version-bump or force-reimport, never rely on silent re-import.
 
 
-    TAP-IMPLEMENTS: req-grid-import-grift-preflight@93cd1de545bb/6f6cf7097b6d (derivation) — the
+    TAP-IMPLEMENTS: req-grid-import-grift-preflight@93cd1de545bb/b65366bcb3e1 (derivation) — the
         full-file, mutation-free preflight pass.
 
     When ``force_batches`` contains a batch's entity_id, the default
@@ -2596,6 +2597,7 @@ def _run_preflight(
                     payload=payload_node,
                     partial=node_section is not None,
                     removals=_removal_fields(node_obj.get("remove")) if node_section is not None else None,
+                    caller_context=caller_context,
                 )
                 if failure is not None:
                     issues.append(
@@ -6736,7 +6738,6 @@ def _grift_import_parsed(
     if _carries_updates(document):
         from tap_auth import policy
         from tap_auth.capabilities import READ_CAPABILITY
-        from tap_grid.caller_context import CallerContext
 
         policy.authorize(CallerContext(user=actor), READ_CAPABILITY, operation="grift_import_update_targets")
 
@@ -6745,6 +6746,7 @@ def _grift_import_parsed(
         reference_time=reference_time,
         dangling_edge_mode=dangling_edge_mode,
         force_batches=force_batches_set,
+        caller_context=CallerContext(user=actor),
     )
     # A field a step dropped is never dropped without a report (rule 25): by type and field.
     for dropped_type, dropped_fields in upgrade.dropped.items():
