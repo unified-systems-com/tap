@@ -241,3 +241,48 @@ class TestStoredNameIsTheModelsGetName:
         assert (error.code, error.phase) == ("schema_validation_failed", "schema"), error
         assert error.path.endswith(".entity.name"), error.path
         assert _snapshot() == before, "the refusal wrote something"
+
+
+class TestStoredNameIsRefusedWhenUnmeasurable:
+    def test_a_computed_name_over_the_limit_is_refused_even_when_the_raw_name_is_short(
+        self, truncating_vendor_node: type[BaseModel], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The writer stores get_name(), which can be built from other fields. A short raw name must not
+        let an over-limit computed name through preflight."""
+        monkeypatch.setattr(truncating_vendor_node, "get_name", lambda self: "c" * (LIMIT + 1))
+        node = _vendor_node(truncating_vendor_node, _node_entity_id(), "short")
+        before = _snapshot()
+        result = grift_import(_doc_with_node(node))
+        assert not result.success
+        assert len(result.errors) == 1, result.errors
+        error = result.errors[0]
+        assert (error.code, error.phase) == ("schema_validation_failed", "schema"), error
+        assert f"{LIMIT + 1} characters" in error.message
+        assert error.path.endswith(".node.name"), error.path
+        assert result.imported_batches == [] and result.skipped_batches == []
+        assert _snapshot() == before, "the refusal wrote something"
+
+    def test_a_get_name_that_raises_refuses_the_node_naming_the_model_and_the_exception(
+        self, truncating_vendor_node: type[BaseModel], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """If get_name() cannot be computed from the payload, the name the writer would store cannot be
+        measured, so the node is refused at schema phase, naming the model, the node and the exception
+        type, and nothing is written. It is never let through on the raw name."""
+
+        def broken(self: Any) -> str:
+            raise ValueError("no name for this payload")
+
+        monkeypatch.setattr(truncating_vendor_node, "get_name", broken)
+        node = _vendor_node(truncating_vendor_node, _node_entity_id(), "short")
+        before = _snapshot()
+        result = grift_import(_doc_with_node(node))
+        assert not result.success
+        assert len(result.errors) == 1, result.errors
+        error = result.errors[0]
+        assert (error.code, error.phase) == ("schema_validation_failed", "schema"), error
+        assert truncating_vendor_node.ENTITY_TYPE in error.message, error.message
+        assert node["entity"]["entity_id"] in error.message, error.message
+        assert "ValueError" in error.message, error.message
+        assert error.path.endswith(".node"), error.path
+        assert result.imported_batches == [] and result.skipped_batches == []
+        assert _snapshot() == before, "the refusal wrote something"

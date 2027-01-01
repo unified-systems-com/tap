@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/d36d5ab0c608 (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/79965068419a (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -727,33 +727,33 @@ def _name_limit(model_cls: Any) -> int | None:
         return None
 
 
-def _payload_stored_name(entity_type: object, payload: dict[str, Any]) -> object:
-    """The ``Entity.name`` the writer stores for a node payload: its model's ``get_name()``.
+def _stored_payload_name(entity_type: object, payload: dict[str, Any]) -> tuple[object, str | None]:
+    """The ``Entity.name`` the writer stores for a node payload, or why it cannot be known.
 
     The writer builds the instance from the payload's fields and stores ``get_name()`` (create and
     replace alike), not any one field. A vendor node keeps its name unbounded in a field of its own and
     cuts it in ``get_name()``, so measuring the field would refuse a name nothing stores. This builds the
-    same instance unsaved, with the payload's concrete fields only, and calls ``get_name()``. Where that
-    cannot be done without the database, or the type is unknown here, the raw payload name stands: the
-    conservative reading, refused rather than left to fail late in the write.
-    """
-    from django.core.exceptions import ObjectDoesNotExist
+    same instance unsaved, with the payload's concrete fields only, and calls ``get_name()``.
 
+    Returns ``(name, None)`` when the name is known. Returns ``(None, exception type name)`` when the
+    model cannot build or compute it from the payload: the caller refuses the node, because the length
+    the writer would store is then unmeasured. Returns ``(None, None)`` for a type not registered here,
+    which the type check refuses on its own.
+    """
     from tap_grid.registry import get_model_class
 
-    raw = payload.get("name")
     if not isinstance(entity_type, str):
-        return raw
+        return None, None
     try:
         model_cls: Any = get_model_class(entity_type)
     except KeyError:
-        return raw
+        return None, None
     concrete = {field.name for field in model_cls._meta.concrete_fields}
     fields = {key: value for key, value in payload.items() if key in concrete}
     try:
-        return model_cls(**fields).get_name()
-    except (AttributeError, TypeError, ValueError, ObjectDoesNotExist):
-        return raw
+        return model_cls(**fields).get_name(), None
+    except Exception as error:
+        return None, type(error).__name__
 
 
 def _check_node_name_limit(
@@ -762,7 +762,7 @@ def _check_node_name_limit(
     """Refuse a node name over the entity name column's limit, before any write (Q463, Q466).
 
     Called for the envelope's name and for the name the writer stores from the payload (its
-    ``get_name()``, see ``_payload_stored_name``). Each is measured as written, not after stripping: a
+    ``get_name()``, see ``_stored_payload_name``). Each is measured as written, not after stripping: a
     replace stores the envelope's raw name. Node names only; an over-length edge name is not refused
     here (tap#743).
     """
@@ -2278,13 +2278,13 @@ def _run_preflight(
 ) -> _PreflightResult:
     """Full-file preflight pass. No mutations — returns a _PreflightResult.
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-iterative-dev@223f7d13fe50/0014e1092aab (enforcement) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-iterative-dev@223f7d13fe50/e149d2a7da74 (enforcement) —
         the skip-if-already-imported check here is what makes edited-in-place GRIFT
         content inert: a seen batch_entity_id is skipped (absent an explicit force),
         so plugins MUST version-bump or force-reimport, never rely on silent re-import.
 
 
-    TAP-IMPLEMENTS: req-grid-import-grift-preflight@93cd1de545bb/0014e1092aab (derivation) — the
+    TAP-IMPLEMENTS: req-grid-import-grift-preflight@93cd1de545bb/e149d2a7da74 (derivation) — the
         full-file, mutation-free preflight pass.
 
     When ``force_batches`` contains a batch's entity_id, the default
@@ -2617,13 +2617,29 @@ def _run_preflight(
             )
             payload_node = node_obj["node"]
             if not envelope_over and isinstance(payload_node, dict):
-                _check_node_name_limit(
-                    _payload_stored_name(node_obj["entity"].get("entity_type"), payload_node),
-                    node_entity_id,
-                    f"{node_path}.node",
-                    issues,
-                    batch_entity_id,
-                )
+                entity_type = node_obj["entity"].get("entity_type")
+                stored, failure = _stored_payload_name(entity_type, payload_node)
+                if failure is not None:
+                    issues.append(
+                        _issue(
+                            "schema_validation_failed",
+                            f"Node {node_entity_id} at {node_path}.node: model {entity_type} could not compute "
+                            f"its stored name from the payload ({failure} raised), so the length the writer "
+                            f"would store cannot be measured; the node is refused.",
+                            "schema",
+                            f"{node_path}.node",
+                            entity_id=str(node_entity_id),
+                            batch_entity_id=batch_entity_id,
+                        )
+                    )
+                else:
+                    _check_node_name_limit(
+                        stored,
+                        node_entity_id,
+                        f"{node_path}.node",
+                        issues,
+                        batch_entity_id,
+                    )
 
             if node_entity_id in all_entity_ids:
                 issues.append(
