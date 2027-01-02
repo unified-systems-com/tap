@@ -342,7 +342,7 @@ def merge(document: Any) -> RunStamp | None:
     The document's envelopes are changed in place: the importer owns the document from here, and a
     second import of the same object finds the stamp's values already there and changes nothing.
 
-    TAP-IMPLEMENTS: req-grid-import-grift-run-stamp@28952afca4ea/e75adc855e95 (derivation) — the one place
+    TAP-IMPLEMENTS: req-grid-import-grift-run-stamp@5372392135bf/e75adc855e95 (derivation) — the one place
         a run's stamp reaches a document's envelopes, read from the write scope and from nowhere else.
     """
     from tap_grid.write_identity import run_stamp, run_stamp_dropped

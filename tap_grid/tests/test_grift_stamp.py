@@ -312,7 +312,9 @@ def _caller(*capability_names: str) -> Any:
     from tap_auth import capabilities as caps
     from tap_auth.models import Capability
 
-    user = get_user_model().objects.create_user(username="stamp-" + "-".join(c.split(".")[-1] for c in capability_names))
+    user = get_user_model().objects.create_user(
+        username="stamp-" + "-".join(c.split(".")[-1] for c in capability_names)
+    )
     group = Group.objects.create(name=f"grp-{user.username}")
     content_type = ContentType.objects.get_for_model(Capability)
     for name in capability_names:
