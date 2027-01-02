@@ -94,21 +94,26 @@ def _route_stamp(
     from tap_cares.run_record import STAMP_DIMENSIONS_KEY, STAMP_NONE
     from tap_cares.stamp_dimensions import dropped_since_previous_revision, resolved_stamp
 
-    found = (
+    version = (
         RunConfiguration.objects.filter(entity_id=configuration_id)
-        .values_list("stamp_dimensions", "entity__version")  # type: ignore[misc]  # django-stubs: BaseModel manager
+        .values_list("entity__version", flat=True)  # type: ignore[misc]  # django-stubs: BaseModel manager
         .first()
     )
-    if found is None:
+    if version is None:
         return None, {}, {}
-    raw, version = found
-    stamp = resolved_stamp(raw)
-    history_id = (
+    # The stamp and the revision that holds it come from one row, the configuration's latest
+    # revision, so an edit that commits while this runs cannot pair one revision's stamp with
+    # another's id.
+    revision = (
         RunConfiguration.history.model.objects.filter(entity_id=configuration_id)
         .order_by("-history_id")
-        .values_list("history_id", flat=True)
+        .values_list("history_id", "stamp_dimensions")
         .first()
     )
+    if revision is None:
+        return None, {}, {}
+    history_id, raw = revision
+    stamp = resolved_stamp(raw)
     return (
         {
             "entity_id": str(configuration_id),

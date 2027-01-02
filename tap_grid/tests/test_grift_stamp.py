@@ -97,13 +97,14 @@ def _import(
     stamp: dict[str, str] | None,
     nodes: list[dict[str, Any]],
     dropped: dict[str, str] | None = None,
+    actor: Any = None,
 ) -> tuple[Any, str]:
     batch_id = str(uuid.uuid4())
     if configuration is None:
-        result = grift_import(_doc(batch_id, nodes))
+        result = grift_import(_doc(batch_id, nodes), actor=actor)
     else:
         with _scope(configuration, stamp, dropped):
-            result = grift_import(_doc(batch_id, nodes))
+            result = grift_import(_doc(batch_id, nodes), actor=actor)
     assert result.success, result.errors
     return result, batch_id
 
@@ -300,6 +301,116 @@ class TestNeverAFailure:
         assert Batch.all_objects.get(entity_id=uuid.UUID(batch_id)).status == "closed"
         assert _stored(theirs)[dims[_REGION]]["v"] == "eu"
         assert _stored(mine)[dims[_REGION]]["v"] == "eu"
+
+
+def _caller(*capability_names: str) -> Any:
+    """A human holding exactly the named capabilities."""
+    from django.contrib.auth import get_user_model
+    from django.contrib.auth.models import Group, Permission
+    from django.contrib.contenttypes.models import ContentType
+
+    from tap_auth import capabilities as caps
+    from tap_auth.models import Capability
+
+    user = get_user_model().objects.create_user(username="stamp-" + "-".join(c.split(".")[-1] for c in capability_names))
+    group = Group.objects.create(name=f"grp-{user.username}")
+    content_type = ContentType.objects.get_for_model(Capability)
+    for name in capability_names:
+        group.permissions.add(Permission.objects.get(content_type=content_type, codename=caps.codename_for(name)))
+    user.groups.add(group)
+    return user
+
+
+@pytest.mark.django_db
+class TestACallerThatMayNotRead:
+    """Rule 8: a stored value and its owner are a read of the grid, so they go only to a caller that may read."""
+
+    @pytest.mark.spec("req-grid-import-grift-run-stamp-5")
+    def test_no_stored_value_reaches_a_write_only_caller_and_nothing_is_refused(self, dims: dict[str, str]) -> None:
+        theirs, mine = str(uuid.uuid4()), str(uuid.uuid4())
+        _import("b", None, [_node(theirs, {_REGION: "us", _OWNER: "sec"})])
+        writer = _caller("grid.write", "grid.import_grift")
+        result, _ = _import(
+            "a",
+            {dims[_REGION]: "eu"},
+            [_node(theirs), _node(mine, {_REGION: "ap"})],
+            dropped={dims[_OWNER]: "ops"},
+            actor=writer,
+        )
+        assert _stored(theirs)[dims[_REGION]]["v"] == "eu", "the write is the same write"
+        # What the document alone shows is still reported; what only the grid shows is not.
+        assert [i.code for i in _stamp_issues(result)] == [STAMP_OVERRODE_COMPONENT]
+        assert "us" not in str([i.data for i in _stamp_issues(result)])
+        assert "sec" not in str([(i.message, i.data) for i in _stamp_issues(result)])
+
+    @pytest.mark.spec("req-grid-import-grift-run-stamp-5")
+    def test_the_same_import_by_a_caller_that_may_read_reports_all_three(self, dims: dict[str, str]) -> None:
+        theirs, mine = str(uuid.uuid4()), str(uuid.uuid4())
+        _import("b", None, [_node(theirs, {_REGION: "us", _OWNER: "sec"})])
+        reader = _caller("grid.write", "grid.import_grift", "grid.read")
+        result, _ = _import(
+            "a",
+            {dims[_REGION]: "eu"},
+            [_node(theirs), _node(mine, {_REGION: "ap"})],
+            dropped={dims[_OWNER]: "ops"},
+            actor=reader,
+        )
+        assert {i.code for i in _stamp_issues(result)} == _STAMP_CODES
+
+    @pytest.mark.spec("req-grid-import-grift-run-stamp-6")
+    def test_a_dropped_key_the_record_sends_is_still_reported_to_a_write_only_caller(
+        self, dims: dict[str, str]
+    ) -> None:
+        nid = str(uuid.uuid4())
+        writer = _caller("grid.write", "grid.import_grift")
+        result, _ = _import("a", {}, [_node(nid, {_OWNER: "dev"})], dropped={dims[_OWNER]: "ops"}, actor=writer)
+        [issue] = _stamp_issues(result)
+        assert (issue.code, issue.data["new"], issue.data["other_owner"]) == (STAMP_KEY_KEPT_BY_OWNER, "dev", None)
+
+
+@pytest.mark.django_db
+class TestAYieldingRecord:
+    """Rule 7: a record that yields to another source leaves that source's value stored."""
+
+    @pytest.mark.spec("req-grid-import-grift-run-stamp-5")
+    @pytest.mark.spec("req-grid-import-grift-run-stamp-6")
+    def test_the_findings_describe_what_stays_stored(self, dims: dict[str, str]) -> None:
+        from tap_grid.caller_context import get_caller_context
+        from tap_grid.grift.importer import _SECTION_KEY
+        from tap_grid.grift.run_stamp import RunStamp
+
+        nid = str(uuid.uuid4())
+        _import("b", None, [_node(nid, {_REGION: "us", _OWNER: "sec"})])
+        # No import writes a yielding record yet (`on_other_source: yield` is not built), so the
+        # record is given to the finding step as the importer will hand it one.
+        record = _node(nid, {_REGION: "eu", _OWNER: "dev"})
+        record[_SECTION_KEY] = {"on_missing": "create", "on_other_source": "yield"}
+        active = get_caller_context()
+        assert active is not None
+        state = RunStamp(stamp={dims[_REGION]: "eu"}, dropped={dims[_OWNER]: "ops"})
+        with _scope("a", {dims[_REGION]: "eu"}, {dims[_OWNER]: "ops"}):
+            findings = state.before_write({"nodes": [record], "edges": []}, str(uuid.uuid4()), active.user)
+        [(code, key, was, now, owner)] = list(findings)
+        # The stamped key reports no overwrite: the other source's value stays. The dropped key the
+        # record sends is reported with the value that stays and the source that owns it.
+        assert (code, key, was, now) == (STAMP_KEY_KEPT_BY_OWNER, dims[_OWNER], "ops", "sec")
+        assert str(_config("b")) in owner
+
+
+@pytest.mark.django_db
+class TestPreflightOnly:
+    @pytest.mark.spec("req-grid-import-grift-run-stamp-3")
+    def test_a_preflight_only_run_validates_the_stamped_envelope(self, dims: dict[str, str]) -> None:
+        from tap_grid.grift import grift_preflight
+
+        nid = str(uuid.uuid4())
+        document = _doc(str(uuid.uuid4()), [_node(nid, {_REGION: "us"})])
+        with _scope("a", {dims[_REGION]: "eu"}):
+            report = grift_preflight(document, dangling_edge_mode="strict")
+        assert report.ok, report.errors
+        [node] = document["batches"][0]["nodes"]
+        assert node["entity"]["dimensions"] == {_REGION: "eu"}, "the preflight read the stamped envelope"
+        assert not Entity.objects.filter(pk=uuid.UUID(nid)).exists(), "and wrote nothing"
 
 
 class TestTheScopeHoldsTheStamp:

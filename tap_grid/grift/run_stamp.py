@@ -133,16 +133,32 @@ class RunStamp:
             for record in _records(batch_container):
                 self._merge_record(record, batch_id)
 
-    def before_write(self, batch_container: dict[str, Any], batch_id: str, actor: Any) -> Counter[_Finding]:
+    def before_write(
+        self, batch_container: dict[str, Any], batch_id: str, actor: Any, *, may_read: bool = True
+    ) -> Counter[_Finding]:
         """What the batch's stamped writes replace of another source's, and which dropped keys stay.
 
         Read before the writes, from the rows they are about to change: one query for the spine
         rows and one per entity type for the per-key entries. A finding is only a report, so the
         read takes no lock.
+
+        ``may_read`` is whether the import's caller holds ``grid.read``. A stored value and its
+        owner are a read of the grid, so without it nothing stored is read and no finding that
+        names one is raised: only a dropped key the record itself still sends is reported, from the
+        document alone (rule 8).
         """
         findings: Counter[_Finding] = Counter()
         records = _records(batch_container)
         if not records or not (self.stamp or self.dropped):
+            return findings
+        if not may_read:
+            for record in records:
+                dimensions = record["entity"].get("dimensions")
+                sent = _resolved_keys(dimensions) if isinstance(dimensions, dict) else {}
+                for key, was in self.dropped.items():
+                    if key in sent:
+                        kept = _value(dimensions[sent[key]])  # type: ignore[index]
+                        findings[(STAMP_KEY_KEPT_BY_OWNER, key, was, kept if isinstance(kept, str) else None, "")] += 1
             return findings
         from tap_grid.dimension_map import SRC_DEFAULT
         from tap_grid.flip_keys import SPINE_DIMENSIONS, entry_batch, identities, key_entries
@@ -206,16 +222,18 @@ class RunStamp:
                 if old != value and not same_source(owner, writer):
                     findings[(STAMP_OVERWROTE_OTHER_SOURCE, key, old, value, _owner_text(owner))] += 1
             for key, was in self.dropped.items():
-                if key in sent:
+                entry = (held or {}).get(key)
+                owned = isinstance(entry, dict) and entry.get("src") != SRC_DEFAULT
+                owner = owner_of(pk, key) if owned else None
+                theirs = owner is not None and not same_source(owner, writer)
+                if key in sent and not (yields and theirs):
                     # The component still sends the key itself, so it stays, under this run's source.
                     kept = _value(dimensions[sent[key]])
                     findings[(STAMP_KEY_KEPT_BY_OWNER, key, was, kept if isinstance(kept, str) else None, "")] += 1
                     continue
-                entry = (held or {}).get(key)
-                if not isinstance(entry, dict) or entry.get("src") == SRC_DEFAULT:
-                    continue
-                owner = owner_of(pk, key)
-                if owner is not None and not same_source(owner, writer):
+                # Not sent, or sent by a record that yields to the source that owns it: what stays
+                # is the stored value, and it is the other source's.
+                if theirs and isinstance(entry, dict):
                     findings[(STAMP_KEY_KEPT_BY_OWNER, key, was, entry.get("v"), _owner_text(owner))] += 1
         return findings
 

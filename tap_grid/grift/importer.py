@@ -3716,9 +3716,16 @@ def _execute_grift_batch(
             # What the run's dimension stamp is about to replace of another source's, and which of
             # its dropped keys stay, read before the writes change the rows
             # (req-grid-import-grift-run-stamp rule 8). ``None`` outside a run that stamps.
-            stamp_findings = (
-                run_stamp.before_write(batch_container, batch_entity_id, actor) if run_stamp is not None else None
-            )
+            stamp_findings = None
+            if run_stamp is not None:
+                from tap_auth import policy as _policy
+                from tap_auth.capabilities import READ_CAPABILITY as _READ
+
+                # A stored value and its owner are a read of the grid: a caller that may write and
+                # not read gets no finding that names one, and nothing is refused for it.
+                stamp_findings = run_stamp.before_write(
+                    batch_container, batch_entity_id, actor, may_read=_policy.can(ctx, _READ)
+                )
             stamp_landed: dict[str, str] = {}
 
             # Build operations: determine create vs replace per entity before executing.

@@ -911,6 +911,15 @@ class _BlankableJSONField(forms.JSONField):
     def prepare_value(self, value: Any) -> Any:
         return "" if value is None else super().prepare_value(value)
 
+    def clean(self, value: Any) -> Any:
+        """A blank box, or a JSON object. Any other JSON is refused here, never read as "no stamp"."""
+        cleaned = super().clean(value)
+        if cleaned is not None and not isinstance(cleaned, dict):
+            raise forms.ValidationError(
+                "Enter a JSON object of dimension name to value, or leave the box blank to stamp nothing."
+            )
+        return cleaned
+
 
 def _stamps(registry_key: str) -> bool:
     """Whether a configuration of `registry_key` may stamp dimensions: every kind but one that writes no GRIFT."""

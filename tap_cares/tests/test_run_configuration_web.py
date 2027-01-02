@@ -650,6 +650,22 @@ class TestStampDimensionsInTheEditor:
         cfg.refresh_from_db()
         assert not cfg.stamp_dimensions
 
+    @pytest.mark.spec("req-tap-cares-runconfig-stamp-dimensions-1")
+    @pytest.mark.parametrize("typed", ["[]", "false", "0", '"prod"', '["webstamp.env"]'])
+    def test_json_that_is_not_an_object_is_refused_and_never_read_as_no_stamp(self, components, typed):
+        _stamp_dimension("webstamp.env")
+        cfg = _config(stamp_dimensions={"webstamp.env": "prod"})
+        descriptor = RunConfigurationEditorDescriptor()
+        form_class = descriptor.get_form_class(cfg)
+        assert form_class is not None
+        initial = descriptor.get_editor_initial(cfg)
+        data = {k: v for k, v in initial.items() if v is not None} | {"stamp_dimensions": typed}
+        form = form_class(data=data)
+        assert not form.is_valid()
+        assert "JSON object" in str(form.errors["stamp_dimensions"])
+        cfg.refresh_from_db()
+        assert cfg.stamp_dimensions == {"webstamp.env": "prod"}
+
     @pytest.mark.spec("req-tap-cares-runconfig-stamp-dimensions-13")
     def test_a_save_that_disagrees_with_a_sibling_warns_and_still_saves(self, components):
         from django.contrib import messages
