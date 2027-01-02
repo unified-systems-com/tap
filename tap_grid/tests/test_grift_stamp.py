@@ -326,22 +326,24 @@ class TestACallerThatMayNotRead:
     """Rule 8: a stored value and its owner are a read of the grid, so they go only to a caller that may read."""
 
     @pytest.mark.spec("req-grid-import-grift-run-stamp-5")
-    def test_no_stored_value_reaches_a_write_only_caller_and_nothing_is_refused(self, dims: dict[str, str]) -> None:
-        theirs, mine = str(uuid.uuid4()), str(uuid.uuid4())
+    def test_nothing_stored_is_read_or_reported_without_grid_read(self, dims: dict[str, str]) -> None:
+        # Judged at the finding step: today an import inside a run's write scope by a caller without
+        # grid.read is refused earlier, by the batch's own identity check, so no import reaches here.
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        from tap_grid.grift.run_stamp import RunStamp
+
+        theirs = str(uuid.uuid4())
         _import("b", None, [_node(theirs, {_REGION: "us", _OWNER: "sec"})])
-        writer = _caller("grid.write", "grid.import_grift")
-        result, _ = _import(
-            "a",
-            {dims[_REGION]: "eu"},
-            [_node(theirs), _node(mine, {_REGION: "ap"})],
-            dropped={dims[_OWNER]: "ops"},
-            actor=writer,
-        )
-        assert _stored(theirs)[dims[_REGION]]["v"] == "eu", "the write is the same write"
-        # What the document alone shows is still reported; what only the grid shows is not.
-        assert [i.code for i in _stamp_issues(result)] == [STAMP_OVERRODE_COMPONENT]
-        assert "us" not in str([i.data for i in _stamp_issues(result)])
-        assert "sec" not in str([(i.message, i.data) for i in _stamp_issues(result)])
+        container = {"nodes": [_node(theirs), _node(str(uuid.uuid4()), {_OWNER: "dev"})], "edges": []}
+        state = RunStamp(stamp={dims[_REGION]: "eu"}, dropped={dims[_OWNER]: "ops"})
+        with CaptureQueriesContext(connection) as queries:
+            findings = state.before_write(container, str(uuid.uuid4()), None, may_read=False)
+        stored_reads = [q["sql"] for q in queries if "tap_grid_entity" in q["sql"] or "flip_map" in q["sql"]]
+        assert stored_reads == [], "no stored row is read"
+        # Only the dropped key a record itself sends is reported, from the document alone.
+        assert list(findings) == [(STAMP_KEY_KEPT_BY_OWNER, dims[_OWNER], "ops", "dev", "")]
 
     @pytest.mark.spec("req-grid-import-grift-run-stamp-5")
     def test_the_same_import_by_a_caller_that_may_read_reports_all_three(self, dims: dict[str, str]) -> None:
@@ -356,16 +358,6 @@ class TestACallerThatMayNotRead:
             actor=reader,
         )
         assert {i.code for i in _stamp_issues(result)} == _STAMP_CODES
-
-    @pytest.mark.spec("req-grid-import-grift-run-stamp-6")
-    def test_a_dropped_key_the_record_sends_is_still_reported_to_a_write_only_caller(
-        self, dims: dict[str, str]
-    ) -> None:
-        nid = str(uuid.uuid4())
-        writer = _caller("grid.write", "grid.import_grift")
-        result, _ = _import("a", {}, [_node(nid, {_OWNER: "dev"})], dropped={dims[_OWNER]: "ops"}, actor=writer)
-        [issue] = _stamp_issues(result)
-        assert (issue.code, issue.data["new"], issue.data["other_owner"]) == (STAMP_KEY_KEPT_BY_OWNER, "dev", None)
 
 
 @pytest.mark.django_db
@@ -403,14 +395,34 @@ class TestPreflightOnly:
     def test_a_preflight_only_run_validates_the_stamped_envelope(self, dims: dict[str, str]) -> None:
         from tap_grid.grift import grift_preflight
 
+        created = write_batch(
+            [
+                WriteOperation(
+                    verb="create_node",
+                    type_slug="dimension",
+                    payload={"name": "stamptest.tier", "usable_in_keys": False, "values": ["gold", "silver"]},
+                    dimensions={"tap.graph": "web"},
+                )
+            ]
+        )
+        assert created.success, created.errors
+        tier = str(declared("stamptest.tier").id)
         nid = str(uuid.uuid4())
-        document = _doc(str(uuid.uuid4()), [_node(nid, {_REGION: "us"})])
-        with _scope("a", {dims[_REGION]: "eu"}):
-            report = grift_preflight(document, dangling_edge_mode="strict")
-        assert report.ok, report.errors
-        [node] = document["batches"][0]["nodes"]
-        assert node["entity"]["dimensions"] == {_REGION: "eu"}, "the preflight read the stamped envelope"
-        assert not Entity.objects.filter(pk=uuid.UUID(nid)).exists(), "and wrote nothing"
+
+        def document() -> dict[str, Any]:
+            return _doc(str(uuid.uuid4()), [_node(nid)])
+
+        assert grift_preflight(document(), dangling_edge_mode="strict").ok
+        with _scope("a", {tier: "gold"}):
+            assert grift_preflight(document(), dangling_edge_mode="strict").ok
+        # A value the dimension does not allow is refused by the preflight alone, as the import
+        # refuses it: both read the stamped envelope.
+        with _scope("b", {tier: "bronze"}):
+            report = grift_preflight(document(), dangling_edge_mode="strict")
+            imported = grift_import(document())
+        assert not report.ok and not imported.success
+        assert {i.code for i in report.errors} == {i.code for i in imported.errors}
+        assert not Entity.objects.filter(pk=uuid.UUID(nid)).exists()
 
 
 class TestTheScopeHoldsTheStamp:
