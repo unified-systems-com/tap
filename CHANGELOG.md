@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.10.0](https://github.com/unified-systems-com/tap/compare/v0.10.0-rc.3...v0.10.0) (2027-01-02)
+
+
+### Documentation
+
+* **upgrading:** 0.10.0 is the release; the rc sections are history ([d4f05dc](https://github.com/unified-systems-com/tap/commit/d4f05dca702db17c851dac1fc9d03c818f0bc992))
+
+
+### Miscellaneous Chores
+
+* **release:** 0.10.0 ([cb21da8](https://github.com/unified-systems-com/tap/commit/cb21da81947d65feccd64e8b8a927c731783966c))
+
 ## [0.10.0-rc.3](https://github.com/unified-systems-com/tap/compare/v0.10.0-rc.2...v0.10.0-rc.3) (2027-01-01)
 
 
