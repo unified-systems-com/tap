@@ -131,7 +131,18 @@ class TestEveryCoreTypeHasDeclared:
         # instance_id_acknowledgement: keyed on (secret_kind, instance_name), the instance an operator
         # names in its envelopes (owner rulings IR1, ID6; req-tap-cares-secrets-instance-8). One node per
         # instance, updated by each acknowledgement, so the instance is how it is found.
-        assert keyed == {"page", "panel", "collector", "emitter", "action", "receiver", "instance_id_acknowledgement"}, (
+        # workflow: keyed on workflow_registry, the registry key the class was registered under, as an action
+        # is: a registration TAP authors, not a source object it observes (req-tap-cares-workflow-node-1).
+        assert keyed == {
+            "page",
+            "panel",
+            "collector",
+            "emitter",
+            "action",
+            "workflow",
+            "receiver",
+            "instance_id_acknowledgement",
+        }, (
             f"Expected only page and panel to be keyed in core; got {sorted(keyed)}. "
             "If a new core type is genuinely observed rather than authored, update "
             "this test deliberately and say why in the commit."

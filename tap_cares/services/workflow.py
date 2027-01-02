@@ -38,7 +38,7 @@ from tap_grid.services import _create_node_internal, _patch_node_internal
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["run_workflow", "workflow_for"]
+__all__ = ["run_workflow"]
 
 
 def _job_for_key(run_configuration_id: Any, idempotency_key: str) -> WorkflowJob | None:
@@ -46,14 +46,6 @@ def _job_for_key(run_configuration_id: Any, idempotency_key: str) -> WorkflowJob
         "WorkflowJob | None",
         WorkflowJob.objects.filter(run_configuration_id=run_configuration_id, idempotency_key=idempotency_key).first(),
     )
-
-
-def workflow_for(registry_key: str) -> Workflow:
-    """The Workflow node registered as `registry_key`."""
-    workflow = cast("Workflow | None", Workflow.objects.filter(workflow_registry=registry_key).first())
-    if workflow is None:
-        raise LookupError(f"no Workflow node carries workflow_registry {registry_key!r}")
-    return workflow
 
 
 def _requester_id(caller_context: CallerContext | None) -> int:
