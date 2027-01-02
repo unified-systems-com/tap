@@ -382,7 +382,9 @@ class TestRollout:
         from tap_cares.model_links import LINKS
         from tap_grid.version_links import Step
 
-        step = LINKS["run_configuration"].links[7]
+        # 8 is the version the stamp field belongs to; 7 is the workflow node's.
+        step = LINKS["run_configuration"].links[8]
         assert isinstance(step, Step)
         record = {"name": "n", "settings": {"a": 1}}
-        assert step.upgrade(dict(record)) == record, "a record stated below 7 gains no stamp"
+        assert step.upgrade(dict(record)) == record, "a record stated below 8 gains no stamp"
+        assert RunConfiguration.MODEL_VERSION == 8

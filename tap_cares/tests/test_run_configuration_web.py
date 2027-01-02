@@ -597,6 +597,23 @@ def _stamp_dimension(name: str) -> None:
 class TestStampDimensionsInTheEditor:
     """req-tap-cares-runconfig-stamp-dimensions-1, -13: the field, and the warning a save may show."""
 
+    @pytest.mark.spec("req-tap-cares-runconfig-stamp-dimensions-9")
+    def test_the_field_is_offered_only_to_a_kind_that_writes_grift(self):
+        from unittest import mock
+
+        from tap_cares.config_form import _stamps
+        from tap_cares.registry import emitter_registry
+        from tap_cares.workflows.registry import workflow_registry
+
+        def _holds(registry: Any) -> Any:
+            return mock.patch.object(registry, "get_optional", return_value=object())
+
+        assert _stamps("test:some-collector")
+        with _holds(emitter_registry):
+            assert not _stamps("test:an-emitter")
+        with _holds(workflow_registry):
+            assert not _stamps("test:a-workflow"), "a stamp on a workflow is refused at save, so it is not offered"
+
     def _request(self) -> Any:
         from types import SimpleNamespace
 

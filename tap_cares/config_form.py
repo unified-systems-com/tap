@@ -926,10 +926,15 @@ class _BlankableJSONField(forms.JSONField):
 
 
 def _stamps(registry_key: str) -> bool:
-    """Whether a configuration of `registry_key` may stamp dimensions: every kind but one that writes no GRIFT."""
-    from tap_cares.registry import emitter_registry
+    """Whether a configuration of `registry_key` may stamp dimensions: every kind but one that writes no GRIFT.
 
-    return emitter_registry.get_optional(registry_key) is None
+    An emitter and a workflow write none, and a stamp on either is refused when the configuration is
+    saved (req-tap-cares-runconfig-stamp-dimensions-9), so the editor does not offer the field.
+    """
+    from tap_cares.registry import emitter_registry
+    from tap_cares.workflows.registry import workflow_registry
+
+    return all(registry.get_optional(registry_key) is None for registry in (emitter_registry, workflow_registry))
 
 
 def _warn_of_sibling_stamps(request: HttpRequest | None, saved: Any) -> None:
