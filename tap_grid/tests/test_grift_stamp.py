@@ -392,6 +392,47 @@ class TestAYieldingRecord:
 
 
 @pytest.mark.django_db
+class TestABatchThatDoesNotLand:
+    """Rules 8 and 9: a stamp issue is about a write, so a write that did not happen reports none."""
+
+    @pytest.mark.spec("req-grid-import-grift-run-stamp-4")
+    def test_a_batch_that_fails_at_its_close_returns_no_stamp_issue(self, dims: dict[str, str]) -> None:
+        from unittest import mock
+
+        nid = str(uuid.uuid4())
+        batch_id = str(uuid.uuid4())
+        with (
+            _scope("a", {dims[_REGION]: "eu"}),
+            mock.patch("tap_grid.grift.importer.close_batch", side_effect=RuntimeError("the close failed")),
+        ):
+            try:
+                result = grift_import(_doc(batch_id, [_node(nid, {_REGION: "us"})]))
+            except RuntimeError:
+                result = None
+        assert not Entity.objects.filter(pk=uuid.UUID(nid)).exists(), "the batch rolled back"
+        if result is not None:
+            assert not result.success
+            assert _stamp_issues(result) == []
+
+    @pytest.mark.spec("req-grid-import-grift-run-stamp-5")
+    def test_a_record_the_batch_skips_is_not_reported(self, dims: dict[str, str]) -> None:
+        from tap_grid.caller_context import get_caller_context
+        from tap_grid.grift.run_stamp import RunStamp
+
+        nid = str(uuid.uuid4())
+        _import("b", None, [_node(nid, {_REGION: "us"})])
+        active = get_caller_context()
+        assert active is not None
+        state = RunStamp(stamp={dims[_REGION]: "eu"}, dropped={})
+        container = {"nodes": [_node(nid)], "edges": []}
+        with _scope("a", {dims[_REGION]: "eu"}):
+            reported = state.before_write(container, str(uuid.uuid4()), active.user)
+            skipped = state.before_write(container, str(uuid.uuid4()), active.user, skipped=frozenset({nid}))
+        assert [code for code, *_ in reported] == [STAMP_OVERWROTE_OTHER_SOURCE]
+        assert list(skipped) == []
+
+
+@pytest.mark.django_db
 class TestPreflightOnly:
     @pytest.mark.spec("req-grid-import-grift-run-stamp-3")
     def test_a_preflight_only_run_validates_the_stamped_envelope(self, dims: dict[str, str]) -> None:

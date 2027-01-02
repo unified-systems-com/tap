@@ -3724,9 +3724,14 @@ def _execute_grift_batch(
                 # A stored value and its owner are a read of the grid: a caller that may write and
                 # not read gets no finding that names one, and nothing is refused for it.
                 stamp_findings = run_stamp.before_write(
-                    batch_container, batch_entity_id, actor, may_read=_policy.can(ctx, _READ)
+                    batch_container,
+                    batch_entity_id,
+                    actor,
+                    may_read=_policy.can(ctx, _READ),
+                    skipped=frozenset(dangling_edge_ids),
                 )
             stamp_landed: dict[str, str] = {}
+            stamp_issues: list[GriftIssue] = []
 
             # Build operations: determine create vs replace per entity before executing.
             ops: list[WriteOperation] = []
@@ -4528,11 +4533,12 @@ def _execute_grift_batch(
                 edges_proposed = sum(claim["proposed"] for claim in authority)
 
             if run_stamp is not None and stamp_findings is not None:
-                # The stamp's issues and the per-record events of what it replaced, inside the
-                # batch's transaction: a batch that rolls back reports neither
+                # The per-record events of what the stamp replaced are written inside the batch's
+                # transaction and roll back with it. Its issues are held until the batch has
+                # committed, so a batch that fails at its close reports neither
                 # (req-grid-import-grift-run-stamp rules 6, 8 and 9).
-                issues.extend(
-                    run_stamp.report(batch, str(batch_entity_id), batch_path, stamp_findings, stamp_landed, actor)
+                stamp_issues = run_stamp.report(
+                    batch, str(batch_entity_id), batch_path, stamp_findings, stamp_landed, actor
                 )
 
             close_batch(batch)
@@ -4546,6 +4552,7 @@ def _execute_grift_batch(
         # Set only once the transaction has committed: a failure at commit (a deferred constraint)
         # raises out of the block above and leaves this False, so its records are not reported.
         committed = True
+        issues.extend(stamp_issues)
 
     except _BatchFailed:
         # Atomic block already rolled back; clear upsert tracking since none

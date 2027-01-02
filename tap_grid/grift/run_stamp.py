@@ -134,7 +134,13 @@ class RunStamp:
                 self._merge_record(record, batch_id)
 
     def before_write(
-        self, batch_container: dict[str, Any], batch_id: str, actor: Any, *, may_read: bool = True
+        self,
+        batch_container: dict[str, Any],
+        batch_id: str,
+        actor: Any,
+        *,
+        may_read: bool = True,
+        skipped: frozenset[str] = frozenset(),
     ) -> Counter[_Finding]:
         """What the batch's stamped writes replace of another source's, and which dropped keys stay.
 
@@ -146,9 +152,12 @@ class RunStamp:
         owner are a read of the grid, so without it nothing stored is read and no finding that
         names one is raised: only a dropped key the record itself still sends is reported, from the
         document alone (rule 8).
+
+        ``skipped`` is the envelope ids of the records the batch will not write (an edge the
+        permissive dangling-edge mode skips): a record that is not written is not reported.
         """
         findings: Counter[_Finding] = Counter()
-        records = _records(batch_container)
+        records = [r for r in _records(batch_container) if str(r["entity"].get("entity_id")) not in skipped]
         if not records or not (self.stamp or self.dropped):
             return findings
         if not may_read:

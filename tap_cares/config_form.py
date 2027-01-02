@@ -1049,8 +1049,8 @@ def form_class_for(
             label="Stamp dimensions",
             widget=forms.Textarea(attrs={"rows": 3}),
             help_text=(
-                'Optional. A JSON object of dimension name to a fixed value, for example {"tap.env": "prod"} '
-                "with a dimension of your own. Every node and edge a run of this configuration writes gets "
+                'Optional. A JSON object of dimension name to a fixed value, for example {"team.env": "prod"} '
+                "with a dimension of your own (a tap.* dimension is refused). Every node and edge a run of this configuration writes gets "
                 "each one, and this value replaces one the component sends. Values are used exactly as "
                 "written. Blank stamps nothing."
             ),

@@ -94,22 +94,24 @@ def _route_stamp(
     from tap_cares.run_record import STAMP_DIMENSIONS_KEY, STAMP_NONE
     from tap_cares.stamp_dimensions import dropped_since_previous_revision, resolved_stamp
 
-    version = (
-        RunConfiguration.objects.filter(entity_id=configuration_id)
-        .values_list("entity__version", flat=True)
-        .first()
-    )
-    if version is None:
-        return None, {}, {}
-    # The stamp and the revision that holds it come from one row, the configuration's latest
-    # revision, so an edit that commits while this runs cannot pair one revision's stamp with
-    # another's id.
-    revision = (
-        RunConfiguration.history.model.objects.filter(entity_id=configuration_id)
-        .order_by("-history_id")
-        .values_list("history_id", "stamp_dimensions")
-        .first()
-    )
+    from django.db import transaction
+
+    from tap_grid.models import Entity
+
+    # The version, the revision and its stamp are read under the configuration's row lock, as a
+    # run's snapshot reads them, so an edit that commits while this runs cannot pair one revision's
+    # version with another's id or stamp.
+    with transaction.atomic():
+        locked = Entity.objects.select_for_update(no_key=True).filter(pk=configuration_id).first()
+        if locked is None or not RunConfiguration.objects.filter(entity_id=configuration_id).exists():
+            return None, {}, {}
+        version = locked.version
+        revision = (
+            RunConfiguration.history.model.objects.filter(entity_id=configuration_id)
+            .order_by("-history_id")
+            .values_list("history_id", "stamp_dimensions")
+            .first()
+        )
     if revision is None:
         return None, {}, {}
     history_id, raw = revision
