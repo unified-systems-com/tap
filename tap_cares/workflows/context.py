@@ -59,12 +59,18 @@ _RUN_CAPABILITY = {"collector": "cares.run_collectors", "action": "cares.run_act
 
 
 def _parent_exists(parent_run_id: str) -> bool:
+    """Whether the parent is a workflow run that is still running.
+
+    A parent the mop-up closed while it waited on a step (abandoned at its deadline) starts nothing more when the
+    wait returns: its code may still be executing, and its run is over.
+    """
     from django.core.exceptions import ValidationError
 
     from tap_cares.models import WorkflowJob
+    from tap_cares.runs import RunStatus
 
     try:
-        return WorkflowJob.all_objects.filter(entity_id=parent_run_id).exists()
+        return WorkflowJob.all_objects.filter(entity_id=parent_run_id, status=RunStatus.RUNNING.value).exists()
     except (ValueError, TypeError, ValidationError):
         # A malformed id (not a UUID) is not a parent: refused as StartRefused, not raised out of the start.
         return False
@@ -141,9 +147,9 @@ class WorkflowContext:
         step is recorded on `self.steps` for the parent's close, and one that did not complete is handed to the
         workflow's `on_step_failure` before this returns.
         """
-        # 0. The parent is an existing workflow run row (the services check the same, and so does start_run).
+        # 0. The parent is an existing workflow run row, still running (the services check the same).
         if not _parent_exists(self.parent_run_id):
-            raise StartRefused(f"parent run {self.parent_run_id} is not an existing workflow run")
+            raise StartRefused(f"parent run {self.parent_run_id} is not an existing workflow run that is still running")
         # 1. The name: required and non-empty. No length cap (no cap without George's ok; the column is unbounded).
         if not isinstance(name, str) or not name:
             raise StartRefused("name is required, and must be a non-empty string")

@@ -93,7 +93,7 @@ def run_workflow(
     `overlap_refused`, naming the run that held the slot, and no task is enqueued. A repeated request with the same
     `idempotency_key` returns the run the first opened.
 
-    TAP-IMPLEMENTS: req-tap-cares-workflow-entry@62e6bddd5cff/e90611234c47 (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-workflow-entry@974d9a2a819f/e90611234c47 (derivation) —
         the one start of every workflow run: the capability gate, the requester, the configuration,
         admission, and the job and its task written in one transaction on the workflow queue.
     """

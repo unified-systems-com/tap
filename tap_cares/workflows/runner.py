@@ -144,11 +144,12 @@ def workflow_of(run_configuration_id: Any) -> Any:
 
 
 def _verified(workflow_entity_id: str, job_entity_id: str, batch_entity_id: str) -> bool:
-    """Whether `run_workflow` wrote this job on this lifecycle batch, for a workflow node that exists.
+    """Whether `run_workflow` wrote this job on this lifecycle batch, for the named workflow.
 
-    That the job's configuration still configures the named workflow is not judged here: the configuration may
-    have been retired or repointed since the start, and that run ends `misconfigured` at its snapshot
-    (`take_snapshot`, req-tap-cares-workflow-entry-7), not left queued for the mop-up to abandon.
+    The job's configuration must not configure a different workflow: a payload naming another workflow's node
+    runs nothing and writes nothing. A configuration with no live `CONFIGURES` edge left (retired since the
+    start) is not judged here: that run ends `misconfigured` at its snapshot (`take_snapshot`,
+    req-tap-cares-workflow-entry-7), not left queued for the mop-up to abandon.
     """
     from django.core.exceptions import ValidationError
 
@@ -160,6 +161,9 @@ def _verified(workflow_entity_id: str, job_entity_id: str, batch_entity_id: str)
     if batch is None or job is None or batch.source != LIFECYCLE_BATCH_SOURCE:
         return False
     if lifecycle_batch_id_of(job_entity_id) != str(batch_entity_id):
+        return False
+    configured = workflow_of(job.run_configuration_id)
+    if configured is not None and str(configured.entity_id) != str(workflow_entity_id):
         return False
     try:
         return bool(Workflow.objects.filter(entity_id=workflow_entity_id).exists())

@@ -519,6 +519,26 @@ class TestTheTaskRefusesWhatItWasNotGiven:
         assert "RUN_CONFIGURATION_INVALID" in str(held.report) and ran == []
         assert _batch_of(held).status == BatchStatus.FAILED
 
+    def test_a_payload_naming_a_workflow_the_configuration_does_not_configure_writes_nothing(
+        self, flow: Flow, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The named node exists, and the job's configuration configures another: no claim, no code identity."""
+        import uuid
+        from types import SimpleNamespace
+
+        ran: list[str] = []
+        BODIES["act"] = lambda workflow, ctx: ran.append("ran")
+        held, payload = self._held(flow, monkeypatch, "held")
+        with monkeypatch.context() as patch:
+            patch.setattr(runner, "workflow_of", lambda _: SimpleNamespace(entity_id=uuid.uuid4()))
+            run_workflow_job.func(*payload)
+        held.refresh_from_db()
+        assert (held.status, held.task_started_at, held.workflow_version) == ("running", None, None)
+        assert ran == []
+        run_workflow_job.func(*payload)  # the link as it is: the same payload runs
+        held.refresh_from_db()
+        assert held.status == "complete" and ran == ["ran"]
+
     def test_a_class_not_loaded_in_the_worker_closes_misconfigured(
         self, flow: Flow, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -615,6 +635,40 @@ class TestRunnerEndToEnd:
         assert [(step.name, step.status, step.conclusion) for step in handed] == [("ok", "complete", conclusion)]
         assert (parent.status, parent.conclusion_reason) == ("failed", "step_not_complete")
         assert [(s["key"], s["status"]) for s in parent.report["scopes"]] == [("ok", "failed")]
+
+    @pytest.mark.spec("req-tap-cares-workflow-start")
+    def test_a_parent_abandoned_while_it_waited_starts_no_further_step(
+        self, flow: Flow, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The mop-up closes the parent during the first step's wait; its code goes on, and its next start is refused."""
+        from tap_cares.models import CollectionJob, WorkflowJob
+        from tap_cares.run_lifecycle import abandon
+        from tap_cares.runs import FAILURE_ABANDONED
+        from tap_cares.workflows.context import StartRefused
+
+        seen: dict[str, Any] = {}
+        real_wait = runner.wait_for_step
+
+        def act(workflow: Any, ctx: WorkflowContext) -> None:
+            seen["parent"] = ctx.parent_run_id
+            ctx.start_run(name="first", kind="collector", key=OK, configuration=ctx.settings["ok"])
+            try:
+                ctx.start_run(name="second", kind="collector", key=OK, configuration=ctx.settings["ok"])
+            except StartRefused as exc:
+                seen["refused"] = str(exc)
+
+        def abandoned_meanwhile(model: Any, entity_id: Any) -> tuple[str, str]:
+            closed = real_wait(model, entity_id)
+            assert abandon(WorkflowJob, seen["parent"], FAILURE_ABANDONED, "its deadline passed while it waited")
+            return closed
+
+        BODIES["act"] = act
+        monkeypatch.setattr("tap_cares.workflows.context.wait_for_step", abandoned_meanwhile)
+        parent = flow.run(flow.configure())
+        assert "still running" in seen["refused"]
+        steps: Any = CollectionJob.all_objects.filter(parent_run_id=parent.entity_id)
+        assert [step.step_name for step in steps] == ["first"]
+        assert parent.status == "abandoned"
 
     @pytest.mark.spec("req-tap-cares-workflow-declaration")
     def test_on_step_failure_runs_once_on_the_same_instance_before_the_next_step(self, flow: Flow) -> None:

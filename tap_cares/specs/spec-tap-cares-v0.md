@@ -30,7 +30,7 @@ tap-cares also acts as a future skill-tree anchor. As each subsystem stabilizes,
 | req-tap-cares-v0-receiver | [Receivers](#receivers) | Proposed | Listen on a declared inbound surface, authenticate, then act; specified in `spec-tap-cares-receiver.md` |
 | req-tap-cares-v0-emitter | [Emitters](#emitters) | Proposed | Send data outward: on-grid `Emitter`, mandatory deadline, destination in the emitter's own secret, `EmissionJob` run record with an attempt record per request, dry run, operator arming of the emitter's code; no core transport |
 | req-tap-cares-v0-action | [Actions](#actions) | Proposed | Run a unit of work against the grid; specified in `spec-tap-cares-action.md` |
-| req-tap-cares-v0-scheduler | [Scheduler](#scheduler) | Proposed | Periodically execute collector, emitter and action capability nodes via the scheduler spec |
+| req-tap-cares-v0-scheduler | [Scheduler](#scheduler) | Proposed | Periodically execute collector, emitter, action and workflow capability nodes via the scheduler spec |
 | req-tap-cares-v0-secrets | [Secrets](#secrets) | Implemented | Mounted `*.secret.json` files resolved through tap-cares runtime registry |
 | req-tap-cares-v0-merge | [Grid Merge Contract](#grid-merge-contract) | Proposed | Normalize collected or received data into GRIFT batches for service-layer grid writes |
 | req-tap-cares-v0-run-record | [Run Records And Observability](#run-records-and-observability) | Proposed | On-grid execution records for debugging, audit, and UI/API visibility |
@@ -398,7 +398,7 @@ v0 scheduler scope is intentionally narrow:
 - Schedule overlap is controlled by per-schedule `max_active_runs`.
 - Scheduled collection invokes `run_collection(...)`, scheduled emission invokes `run_emission(...)` and a scheduled action invokes `run_action(...)`; the scheduler does not create jobs or enqueue tasks directly.
 
-Schedules should reference collector, emitter or action capability nodes rather than importing implementation functions directly. Pointing a schedule at an emitter requires `cares.schedule_emitters` (`req-tap-cares-v0-emitter-22`). Schedule state, fire history, missed counts, and links to collection jobs live on the TAP grid rather than in Huey.
+Schedules should reference collector, emitter, action or workflow capability nodes rather than importing implementation functions directly. Pointing a schedule at an emitter requires `cares.schedule_emitters` (`req-tap-cares-v0-emitter-22`). Schedule state, fire history, missed counts, and links to collection jobs live on the TAP grid rather than in Huey.
 
 ### Acceptance Criteria
 

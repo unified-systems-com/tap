@@ -8,7 +8,7 @@ The scheduler decides when a collector should run. It does not own collector exe
 
 Steady Queue's recurring-task scheduler is the v0 clock that wakes once per minute and dispatches a tick task on the dedicated `scheduler` queue. The tick task calls `tap_cares.scheduler.evaluate_tick()`. TAP schedule nodes remain the source of truth — Steady Queue is replaceable infrastructure under the on-grid scheduling model. See `spec-tap-cares-task-backend.md` for the task backend choice; this spec covers the TAP-level scheduler service that runs on top of it.
 
-The v0 scheduler should be deliberately small: UTC cron expressions, collector, emitter and action targets only, no catch-up execution, durable fire records, and one simple overlap guard.
+The v0 scheduler should be deliberately small: UTC cron expressions, collector, emitter, action and workflow targets only, no catch-up execution, durable fire records, and one simple overlap guard.
 
 ## Goals
 
@@ -56,7 +56,7 @@ The scheduler is a trigger system. It must not:
 - create `HAS_COLLECTION_JOB` edges directly
 - mutate collector output or GRIFT batches
 
-**Run configurations.** A schedule targets one `RunConfiguration`, and the collector, emitter or action it `CONFIGURES` is what runs, with that configuration and no overrides of the schedule's own (`req-tap-cares-runconfig-selection` in `spec-tap-cares-run-configuration.md`). Where this section says a schedule's target is a `Collector`, an `Emitter` or an `Action`, read the component its target configuration configures. Scheduling a collector's configuration stays gated by the existing `cares.manage_schedules` and `cares.toggle_schedules`; an emitter's by `cares.schedule_emitters` (`req-tap-cares-runconfig-capabilities-3`); an action's by the same two capabilities as a collector's (`req-tap-cares-action-capabilities`).
+**Run configurations.** A schedule targets one `RunConfiguration`, and the collector, emitter, action or workflow it `CONFIGURES` is what runs, with that configuration and no overrides of the schedule's own (`req-tap-cares-runconfig-selection` in `spec-tap-cares-run-configuration.md`). Where this section says a schedule's target is a `Collector`, an `Emitter` or an `Action`, read the component its target configuration configures. Scheduling a collector's configuration stays gated by the existing `cares.manage_schedules` and `cares.toggle_schedules`; an emitter's by `cares.schedule_emitters` (`req-tap-cares-runconfig-capabilities-3`); an action's by the same two capabilities as a collector's (`req-tap-cares-action-capabilities`).
 
 When a schedule fires successfully, it invokes `tap_cares.services.run_collection(...)` for a target `Collector`, or `tap_cares.services.run_emission(emitter, dry_run=False)` for a target `Emitter` (`spec-tap-cares-v0.md` `req-tap-cares-v0-emitter`). The same prohibitions apply to the emitter path: no direct `run_emitter` enqueue, no direct `EmissionJob` or `HAS_EMISSION_JOB` write. A fire whose target is of any type other than a collector, an emitter, an action or a workflow (both below) fails with a `summary` naming the type. For an emitter target, the overlap guard's active runs are the `EmissionJob`s reached through `ScheduleFire --TRIGGERED_EMISSION-->` whose status is `running` (an `EmissionJob` follows the run convention, `spec-tap-cares-run.md`, where `running` covers queued and executing). Whether an emitter run actually sends is the emitter's own arming rule, not the scheduler's (`req-tap-cares-v0-emitter-12`).
 
@@ -573,7 +573,7 @@ Status: `Backlog`
 
 The following are intentionally deferred:
 
-- schedule targets beyond collectors, emitters and actions
+- schedule targets beyond collectors, emitters, actions and workflows
 - **multiple `SCHEDULED_TARGET` edges per `Schedule`**, ordered via a property on the edge (e.g. an `ordering` integer) for running several collectors at the same slot
 - run-now trigger nodes that mediate manual execution
 - catch-up or backfill execution for missed slots
