@@ -396,7 +396,7 @@ v0 scheduler scope is intentionally narrow:
 - Schedule cadence is a five-field UTC cron expression.
 - Missed scheduled slots are counted on the next observed fire through `ScheduleFire.missed_count`; they are not backfilled.
 - Schedule overlap is controlled by per-schedule `max_active_runs`.
-- Scheduled collection invokes `run_collection(...)`, scheduled emission invokes `run_emission(...)` and a scheduled action invokes `run_action(...)`; the scheduler does not create jobs or enqueue tasks directly.
+- Scheduled collection invokes `run_collection(...)`, scheduled emission invokes `run_emission(...)`, a scheduled action invokes `run_action(...)` and a scheduled workflow invokes `run_workflow(...)`; the scheduler does not create jobs or enqueue tasks directly.
 
 Schedules should reference collector, emitter, action or workflow capability nodes rather than importing implementation functions directly. Pointing a schedule at an emitter requires `cares.schedule_emitters` (`req-tap-cares-v0-emitter-22`). Schedule state, fire history, missed counts, and links to collection jobs live on the TAP grid rather than in Huey.
 

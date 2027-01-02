@@ -725,6 +725,7 @@ def _tick() -> list[Any]:
 
 @pytest.mark.spec("req-tap-cares-workflow-schedule")
 class TestScheduledStart:
+    @pytest.mark.spec("req-tap-cares-workflow-schedule-1")
     def test_a_due_schedule_starts_one_workflow_job_requested_by_the_scheduler(self, flow: Flow) -> None:
         from tap_auth.actors import SCHEDULER, get_builtin_actor
         from tap_cares.models import CollectionJob, ScheduleFire, WorkflowJob
@@ -755,6 +756,7 @@ class TestScheduledStart:
         assert not Edge.objects.filter(edge_type__in=("TRIGGERED_JOB", "TRIGGERED_ACTION")).exists()
         assert active_runs_of(schedule) == 0  # a closed run holds no slot
 
+    @pytest.mark.spec("req-tap-cares-workflow-schedule-2")
     def test_a_fire_at_the_overlap_limit_is_skipped_naming_the_blocking_run(
         self, flow: Flow, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -776,6 +776,10 @@ def evaluate_tick(
 
     Caller (Huey periodic task) invokes this once per minute. Multiple workers
     may race: the atomic claim in Stage 1 guarantees one fire per slot.
+
+    TAP-IMPLEMENTS: req-tap-cares-workflow-schedule@46a3b4a50cf9/e9d2e700e026 (derivation) —
+        the one dispatch of a due schedule: a target configuration that configures a Workflow starts
+        through run_workflow as the scheduler, and a start refused at the limit is recorded as skipped.
     """
     ctx = _scheduler_ctx(caller_context)
     wallclock = now if now is not None else datetime.now(UTC)
