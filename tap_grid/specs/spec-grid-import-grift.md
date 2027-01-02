@@ -1105,7 +1105,7 @@ Status: `In Development`
 
 A CARES run may carry a dimension stamp: a map of dimension to value that its run configuration sets (`req-tap-cares-runconfig-stamp-dimensions` in `tap_cares/specs/spec-tap-cares-run-configuration.md`, which owns what the stamp is, who may set it and why). The importer applies it. This section says how.
 
-### Rules
+**Rules.**
 
 1. **Core sets it, on the write scope.** The stamp is given to the run's write scope (`run_write_scope`, `tap_grid/write_identity.py`) when the CARES runner enters it, beside the run's write identity (`req-grift-yield` rule 1 in `spec-grift-v0.md`). The importer reads it from the scope. It is not part of the write identity, which is recorded and compared unchanged. Entering the scope again for the same run with a different stamp is refused, as another run's identity is.
 2. **No document member.** A GRIFT document has no member that sets, changes or turns off the stamp. A sender that wants a label on what it writes puts the dimension on its entities.
