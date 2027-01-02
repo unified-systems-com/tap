@@ -47,6 +47,7 @@ _REGISTRY_FIELD = {
     "collector": "collector_registry",
     "emitter": "emitter_registry",
     "action": "action_registry",
+    "workflow": "workflow_registry",
     # A receiver is a switched tap_api route, named by its app label (ruling l1, tap#1766).
     "receiver": "api_label",
 }
@@ -180,6 +181,7 @@ def seed_problems(
     from tap_cares.receivers.nodes import declaration_of, switched_mounts
     from tap_cares.registry import action_registry, collector_registry, emitter_registry
     from tap_cares.run_configuration import check_declaration
+    from tap_cares.workflows.registry import workflow_registry
 
     plugins = list(plugins)
     routes = {m.label: m.app_config for m in switched_mounts()}
@@ -191,6 +193,7 @@ def seed_problems(
         else set(collector_registry.keys())
         | set(emitter_registry.keys())
         | set(action_registry.keys())
+        | set(workflow_registry.keys())
         | set(routes)
     )
     # An endpoint is checked against the registry of the kind it names: a key registered only as a
@@ -203,6 +206,7 @@ def seed_problems(
             "collector": set(collector_registry.keys()),
             "emitter": set(emitter_registry.keys()),
             "action": set(action_registry.keys()),
+            "workflow": set(workflow_registry.keys()),
             "receiver": set(routes),
         }
     )
@@ -266,6 +270,7 @@ def seed_problems(
             ("collector", collector_registry),
             ("emitter", emitter_registry),
             ("action", action_registry),
+            ("workflow", workflow_registry),
             ("receiver", routes),
         ):
             if key not in registry.keys():

@@ -130,7 +130,17 @@ def _capability_of(run: Any) -> tuple[str, str, type[Any] | None]:
     `("", "", None)` only when no owner job resolves. An owner job of any other type is refused:
     nothing here guesses a kind.
     """
-    from tap_cares.models import Action, ActionJob, CollectionJob, Collector, EmissionJob, Emitter, ReceptionJob
+    from tap_cares.models import (
+        Action,
+        ActionJob,
+        CollectionJob,
+        Collector,
+        EmissionJob,
+        Emitter,
+        ReceptionJob,
+        Workflow,
+        WorkflowJob,
+    )
     from tap_cares.registry import action_registry, collector_registry, emitter_registry
     from tap_grid.models import Edge
 
@@ -153,10 +163,24 @@ def _capability_of(run: Any) -> tuple[str, str, type[Any] | None]:
         row = cast("Any", Action.all_objects.filter(entity_id=source.from_entity_id).first() if source else None)
         key = row.action_registry if row else ""
         return "action", key, action_registry.get_optional(key) if key else None
+    if isinstance(owner, WorkflowJob):
+        # A workflow run has no edge to its workflow yet (HAS_WORKFLOW_JOB is deferred, Q127): its
+        # configuration's CONFIGURES edge names the Workflow node.
+        from tap_cares.workflows.registry import workflow_registry
+
+        source = cast(
+            "Any",
+            Edge.objects.filter(from_entity_id=owner.run_configuration_id, edge_type="CONFIGURES").first()
+            if owner.run_configuration_id
+            else None,
+        )
+        row = cast("Any", Workflow.all_objects.filter(entity_id=source.to_entity_id).first() if source else None)
+        key = row.workflow_registry if row else ""
+        return "workflow", key, workflow_registry.get_optional(key) if key else None
     if owner is not None:
         raise TypeError(
             f"owner job {owner.entity_id} is a {type(owner).__name__}, which is not a collection, an emission, "
-            "an action or a reception job; its capability cannot be resolved"
+            "an action, a workflow or a reception job; its capability cannot be resolved"
         )
     return "", "", None
 
@@ -170,13 +194,20 @@ def _overrides_on_abort(cls: type[Any] | None) -> bool:
     # (req-tap-cares-receiver-record; tap#1662 review).
     if cls is None:
         return False
+    from tap_cares.workflows.base import WorkflowBase
+
+    if issubclass(cls, WorkflowBase):
+        # A workflow has no on_abort hook and writes nothing of its own to clean up: each step is its own run,
+        # abandoned and cleaned up as that kind is (spec-tap-cares-workflow, "Parent Ending").
+        return False
     for base in (EmitterBase, CollectorBase):
         if issubclass(cls, base):
             return getattr(cls, "on_abort", None) is not getattr(base, "on_abort", None)
     if issubclass(cls, ActionBase):
         return getattr(cls, "on_abort", None) is not ActionBase.on_abort
     raise TypeError(
-        f"{cls.__name__} is not a collector, an emitter or an action class; whether it supplies on_abort cannot be read"
+        f"{cls.__name__} is not a collector, an emitter, an action or a workflow class; whether it supplies "
+        "on_abort cannot be read"
     )
 
 
@@ -202,7 +233,7 @@ def _actor_for(kind: str) -> Any:
     if kind == "":
         return get_builtin_actor(COLLECTOR)
     raise ValueError(
-        f"{kind!r} is not a capability kind (collector, emitter, action or receiver); it has no program actor"
+        f"{kind!r} is not a capability kind (collector, emitter, action, receiver or workflow); it has no program actor"
     )
 
 
@@ -484,7 +515,7 @@ def _mop_up(only: type[Any] | None = None) -> list[str]:
     from tap_auth.actors import acting_as
     from tap_auth.capabilities import READ_CAPABILITY
     from tap_auth.enforcement import authorized
-    from tap_cares.models import ActionJob, CollectionJob, EmissionJob, ReceptionJob
+    from tap_cares.models import ActionJob, CollectionJob, EmissionJob, ReceptionJob, WorkflowJob
     from tap_grid.caller_context import CallerContext
 
     closed: list[str] = []
@@ -498,9 +529,12 @@ def _mop_up(only: type[Any] | None = None) -> list[str]:
             actor = _actor_for("action")
         elif model is ReceptionJob:
             actor = _actor_for("receiver")
+        elif model is WorkflowJob:
+            actor = _actor_for("workflow")
         elif model.SELF_OWNING:
             logger.error(
-                "[52c7] mop-up: %s is an owner job type that is not a collection, an emission or an action job; "
+                "[52c7] mop-up: %s is an owner job type that is not a collection, an emission, an action, a "
+                "reception or a workflow job; "
                 "no program actor sweeps it and its rows are left as they are",
                 _label(model),
             )
@@ -533,9 +567,18 @@ def _mop_up(only: type[Any] | None = None) -> list[str]:
                 logger.error(
                     "[3585] mop-up: sealing abandoned receptions' lifecycle batches failed: %s", type(exc).__name__
                 )
+        if model is WorkflowJob:
+            # A workflow run abandoned while queued, or closed by a worker that died before its seal, has no
+            # execution left to seal its lifecycle batch: the sweep seals it, as it does an action's.
+            try:
+                from tap_cares.workflows.runner import seal_closed_workflow_batches
+
+                seal_closed_workflow_batches()
+            except Exception:
+                logger.exception("[7e1b] mop-up: sealing closed workflow jobs' lifecycle batches failed")
         if model is ActionJob:
             swept_action_jobs = True
-        elif model is CollectionJob or model is EmissionJob or model is ReceptionJob:
+        elif model is CollectionJob or model is EmissionJob or model is ReceptionJob or model is WorkflowJob:
             swept_action_jobs = False
         else:
             # A plugin's run type: a run this sweep read as running may be owned by an ActionJob

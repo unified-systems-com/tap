@@ -114,6 +114,7 @@ def test_bootloader_bundle_is_exactly_the_least_privilege_set():
         "cares.reconcile_collectors",
         "cares.reconcile_emitters",
         "cares.reconcile_actions",
+        "cares.reconcile_workflows",
         # A profile's own configurations section is applied through the configuration service
         # (req-tap-cares-runconfig-boot, owner ruling 2026-11-28 cares-config Q20a).
         "cares.configure",
@@ -142,6 +143,7 @@ def test_cares_bundles_are_least_privilege():
         "cares.run_collectors",
         "cares.run_emitters",
         "cares.run_actions",
+        "cares.run_workflows",
         "cares.run_scheduler",
     }
     # The emitter actor writes its runs' bookkeeping and reads what it sends; it cannot arm,

@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/63e428988dc5 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/32d056624e26 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/63e428988dc5 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/32d056624e26 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -818,6 +818,11 @@ def _reconcile_collectors(say: Echo) -> None:
     # Action nodes too (req-tap-cares-action-node): the third component kind, same moment.
     say("Reconciling action grid nodes ...")
     reconcile_action_nodes()
+    # Workflow nodes too (req-tap-cares-workflow-node): what a workflow's run configuration CONFIGURES.
+    from tap_cares.workflows.registry import reconcile_workflow_nodes
+
+    say("Reconciling workflow grid nodes ...")
+    reconcile_workflow_nodes()
     # Receiver nodes too (req-tap-cares-receiver-node): one per switched API route, written as the
     # shared receiver actor, which binds itself. A route installs off (req-tap-api-route-switch).
     from tap_cares.receivers.nodes import reconcile_receiver_nodes

@@ -98,6 +98,23 @@ class TapCaresConfig(AppConfig):
             },
         },
         {
+            # The workflow twin of TRIGGERED_ACTION (req-tap-cares-workflow-schedule): internal-only and
+            # keyless, written by the scheduler in the fire's own batch.
+            "slug": "TRIGGERED_WORKFLOW",
+            "at_most_one_live_per_source": False,
+            "internal_only": True,
+            "sources": [{"type": "schedule_fire"}],
+            "targets": [{"type": "workflow_job"}],
+            "identity": {
+                "keyless": {
+                    "reason": (
+                        "One edge per fire that starts a workflow run, written when the job is created; it "
+                        "records an act of this grid, not an observed relationship."
+                    )
+                }
+            },
+        },
+        {
             # An opt-in reception job's lifecycle edge (req-tap-cares-receiver-record): internal-only and
             # keyless, written as the shared receiver actor on the reception's own lifecycle batch.
             "slug": "HAS_RECEPTION_JOB",
@@ -137,11 +154,18 @@ class TapCaresConfig(AppConfig):
             # it in GRIFT through the component's natural key. A collector or an emitter
             # (req-tap-cares-v0-emitter). Version 2: or an action (req-tap-cares-runconfig-action).
             # Version 3: or a receiver (req-tap-cares-receiver-amendments, -activation).
+            # Version 4: or a workflow (req-tap-cares-workflow-node, Q500).
             "slug": "CONFIGURES",
             "at_most_one_live_per_source": False,
-            "version": 3,
+            "version": 4,
             "sources": [{"type": "run_configuration"}],
-            "targets": [{"type": "collector"}, {"type": "emitter"}, {"type": "action"}, {"type": "receiver"}],
+            "targets": [
+                {"type": "collector"},
+                {"type": "emitter"},
+                {"type": "action"},
+                {"type": "receiver"},
+                {"type": "workflow"},
+            ],
             "identity": {"discriminators": []},
         },
         {

@@ -370,7 +370,7 @@ class TestRollout:
 
         from django.db import migrations
 
-        added = importlib.import_module("tap_cares.migrations.0035_stamp_dimensions_on_the_run_configuration")
+        added = importlib.import_module("tap_cares.migrations.0037_stamp_dimensions_on_the_run_configuration")
         operations = list(added.Migration.operations)
         assert operations and all(isinstance(op, migrations.AddField) for op in operations)
         for op in operations:

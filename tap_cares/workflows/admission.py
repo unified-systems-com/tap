@@ -95,10 +95,12 @@ def require_admission(
     from django.core.exceptions import ValidationError
 
     from tap_cares.models import WorkflowJob
+    from tap_cares.runs import RunStatus
 
     try:
-        if not WorkflowJob.all_objects.filter(entity_id=parent_run_id).exists():
-            raise NotAdmitted(f"parent run {parent_run_id} is not an existing workflow run")
+        # Still running: a parent closed while it waited on a step starts nothing more (as `start_run` checks).
+        if not WorkflowJob.all_objects.filter(entity_id=parent_run_id, status=RunStatus.RUNNING.value).exists():
+            raise NotAdmitted(f"parent run {parent_run_id} is not an existing workflow run that is still running")
     except (ValueError, TypeError, ValidationError) as exc:
         # A malformed id is not a parent: refused as NotAdmitted, not raised as a lookup error.
         raise NotAdmitted(f"parent run {parent_run_id} is not an existing workflow run") from exc

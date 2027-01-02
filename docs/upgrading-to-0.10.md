@@ -1,6 +1,8 @@
 # Upgrading to TAP 0.10
 
-TAP 0.10 first ships as release candidates, `v0.10.0-rc.N`. Each is published as a prerelease and is never marked latest, so an install that follows the latest release stays on 0.9.x until 0.10.0 itself. A plugin tests against a candidate by declaring `requires_tap = ">=0.10.0-rc.N"`.
+TAP 0.10.0 is the release. Upgrading from 0.9.x is a move to a fresh grid, as described below: 0.10 starts only on a fresh grid and does not carry grid data over. A plugin declares `requires_tap = ">=0.10.0"`.
+
+The sections on the release candidates, `v0.10.0-rc.N`, are kept as history of what each candidate added. Each candidate was a prerelease and was never marked latest.
 
 ## What 0.10.0-rc.2 adds over rc.1
 
