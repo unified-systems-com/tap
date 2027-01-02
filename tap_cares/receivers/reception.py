@@ -90,12 +90,11 @@ def _route_stamp(
     """
     if configuration_id is None:
         return None, {}, {}
+    from django.db import transaction
+
     from tap_cares.models import RunConfiguration
     from tap_cares.run_record import STAMP_DIMENSIONS_KEY, STAMP_NONE
     from tap_cares.stamp_dimensions import dropped_since_previous_revision, resolved_stamp
-
-    from django.db import transaction
-
     from tap_grid.models import Entity
 
     # The version, the revision and its stamp are read under the configuration's row lock, as a
