@@ -2691,10 +2691,13 @@ def measure_stored_name(
     stored = _stored_instance(model_cls, entity_id)
     if stored is None:
         concrete = {field.name for field in model_cls._meta.concrete_fields}
-        instance = model_cls()
-        for key, value in payload.items():
-            if key in concrete:
-                setattr(instance, key, value)
+        try:
+            instance = model_cls()
+            for key, value in payload.items():
+                if key in concrete:
+                    setattr(instance, key, value)
+        except Exception as error:
+            return None, type(error).__name__
         return _measured_name(instance)
 
     from tap_grid.exceptions import ServiceValidationError
@@ -2721,7 +2724,9 @@ def _measured_name(instance: Any) -> tuple[object, str | None]:
 
     A validation error is not measured as a refusal here: the writer reports it, and it already refuses the record.
     The name is still read, so an over-length name keeps its schema-phase refusal and a converted value still
-    reaches ``get_name()``. Any other failure returns its type name, so the caller refuses the node.
+    reaches ``get_name()``. If the name cannot be read after a validation error, the result is ``(None, None)``, so
+    the writer's own validation error, which names the invalid field, is the refusal. Any other failure returns its
+    type name, so the caller refuses the node.
     """
     from functools import partial
 
@@ -2733,14 +2738,17 @@ def _measured_name(instance: Any) -> tuple[object, str | None]:
         instance._prepare_for_write_checked()
     except Exception as error:
         return None, type(error).__name__
+    invalid = False
     for check in (instance.full_validate, partial(instance.full_clean, exclude=sorted(SYSTEM_MANAGED_FIELDS))):
         try:
             check()
         except DjangoValidationError:
-            continue
+            invalid = True
         except Exception as error:
             return None, type(error).__name__
     try:
         return instance.get_name(), None
     except Exception as error:
+        if invalid:
+            return None, None
         return None, type(error).__name__
