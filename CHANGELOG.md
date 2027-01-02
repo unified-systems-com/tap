@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.10.1](https://github.com/unified-systems-com/tap/compare/v0.10.0...v0.10.1) (2027-01-02)
+
+
+### Features
+
+* **cares:** a run configuration stamps dimensions on everything its runs write [via dimension-stamp.code] ([c1c2411](https://github.com/unified-systems-com/tap/commit/c1c24114051e71f9fe5246593584b0b8f9a0fd3d))
+* **cares:** a workflow run starts, runs its steps and closes; schedules can start one [via workflows-mvp] ([f3b9aed](https://github.com/unified-systems-com/tap/commit/f3b9aedee00aa859d7853c83be7f20ec10cd0266))
+
+
+### Bug Fixes
+
+* **cares:** a step whose wait failed is counted; no operator stop for a workflow in the MVP; review round 4 ([431f1ca](https://github.com/unified-systems-com/tap/commit/431f1ca2804d47292be20440079da5771538f120))
+* **grid:** the stored name measures a date the way the writer stores it ([c90ed8b](https://github.com/unified-systems-com/tap/commit/c90ed8b2ed47ee8143f8e7f89486d4f2827ae6c9))
+* **grid:** the stored name measures a date the way the writer stores it [via hard-things-workflows] ([90ab071](https://github.com/unified-systems-com/tap/commit/90ab0714ffbb18c9c86e28a9c5b375b633b65a61))
+
+
+### Documentation
+
+* **spec:** an operator cannot stop a workflow run; the schedule requirement is accounted; review round 3 ([808d98a](https://github.com/unified-systems-com/tap/commit/808d98acab470f12a5d260bde8f28b84c8f97c45))
+* **spec:** the importer applies a run's dimension stamp and warns on overwrites (+1 more) [via dimension-stamp] ([1ef6fa4](https://github.com/unified-systems-com/tap/commit/1ef6fa4d3ff334ef2b2749a56c5c000344e2203f))
+
 ## [0.10.0](https://github.com/unified-systems-com/tap/compare/v0.10.0-rc.3...v0.10.0) (2027-01-02)
 
 
