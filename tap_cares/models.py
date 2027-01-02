@@ -1491,7 +1491,7 @@ class RunConfigurationConfigurability(models.TextChoices):
 class RunConfiguration(BaseModel):
     """What a collector, an emitter or an action is to do on a run: one generic, history-tracked node.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@40a3626605bd/264278e8170c (derivation) — the one generic configuration
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@40a3626605bd/4f533264d687 (derivation) — the one generic configuration
         node every collector and emitter runs through.
 
     User-creatable on the `Schedule` precedent: every write path (the CRUD API, the editor, boot,
