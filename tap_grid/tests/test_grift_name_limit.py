@@ -470,3 +470,43 @@ class TestTheStoredNameOfADateTimeNode:
         result = grift_import(_partial_doc([partial]))
         assert result.success, result.errors
         assert Entity.objects.get(pk=entity_id).name == f"{entity_id} 2027-01-02"
+
+
+class TestAMeasurementThatCannotFinishIsARefusalNamingTheRightThing:
+    def test_a_model_whose_constructor_raises_is_refused_at_preflight_not_raised(
+        self, dated_vendor_node: type[BaseModel], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Create path. The measurement builds the instance before it sets any field. A constructor that raises
+        must come back as a structured preflight refusal naming the model and the exception, not escape the import."""
+
+        def refuse(self: Any, *args: Any, **kwargs: Any) -> None:
+            raise ValueError("no instance for this model")
+
+        monkeypatch.setattr(dated_vendor_node, "__init__", refuse)
+        entity_id = _node_entity_id()
+        before = _snapshot()
+        result = grift_import(_doc_with_node(_dated_node(dated_vendor_node, entity_id, "2027-01-01T12:00:00+00:00")))
+        assert not result.success
+        assert len(result.errors) == 1, result.errors
+        error = result.errors[0]
+        assert (error.code, error.phase) == ("schema_validation_failed", "schema"), error
+        assert "ValueError" in error.message and entity_id in error.message, error.message
+        assert result.imported_batches == [] and result.skipped_batches == []
+        assert _snapshot() == before, "the refusal wrote something"
+
+    def test_an_invalid_date_is_refused_by_the_writers_validation_error(self, dated_vendor_node: type[BaseModel]) -> None:
+        """Create path. The date does not convert, so the name cannot be read. The refusal must be the writer's own
+        validation error (it names the value and the format), and not a masked "could not compute its stored name"."""
+        entity_id = _node_entity_id()
+        before = _snapshot()
+        result = grift_import(_doc_with_node(_dated_node(dated_vendor_node, entity_id, "not-a-date")))
+        assert not result.success
+        messages = " ".join(error.message for error in result.errors)
+        assert "invalid format" in messages, result.errors
+        assert "could not compute" not in messages, result.errors
+        # The writer's refusal, not preflight's: the batch fails at the node, as in test_grift_boundary's
+        # execution_failed cases, with nothing written.
+        assert [(e.code, e.phase) for e in result.errors] == [("execution_failed", "execution")], result.errors
+        assert result.counts.batches_imported == 0
+        assert result.imported_batches[0].nodes_imported == 0 and result.imported_batches[0].errors_count == 1
+        assert _snapshot() == before, "the refusal wrote something"
