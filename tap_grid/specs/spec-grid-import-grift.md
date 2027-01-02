@@ -38,6 +38,7 @@ This separation is deliberate. The file format should stay stable and portable, 
 | req-grid-import-grift-edge-endpoints | [Edge Endpoints By Natural Key](#edge-endpoints-by-natural-key) | Implemented | An edge endpoint may name a node by type and natural key, resolved against the batch then the live grid; an unresolved endpoint is skipped and recorded as a `skip` event |
 | req-grid-import-grift-edge-removal | [Edge Removal By Identity](#edge-removal-by-identity) | Implemented | A `deletes` target may name an edge by identity and ends whichever live relationship matches at execution time; purges stay id-addressed |
 | req-grid-import-grift-setresolve | [Set-Based Resolution](#set-based-resolution) | Implemented | A batch's ref nodes, ref edges, key endpoints and existing targets are resolved with one query per entity type, under one authorization per capability, with the same ids, failures and records as the per-object lookups |
+| req-grid-import-grift-run-stamp | [The Run's Dimension Stamp](#the-runs-dimension-stamp) | Proposed | Inside a run's write scope the importer merges the run's dimension stamp into every envelope a document writes, and reports a replaced value or a dropped key that stayed as a warning; no document member sets it |
 | req-grid-import-grift-results | [Import Results](#import-results) | Implemented | Structured reporting expectations |
 | req-grid-import-grift-ordering | [Deterministic Ordering And Last-Write-Wins](#deterministic-ordering-and-last-write-wins) | Implemented | Three-level ordering contract; last-write-wins per entity; lint surface |
 | req-grid-import-grift-required-capabilities | [Capabilities A Document Requires](#capabilities-a-document-requires) | Implemented | One read-only function names the capabilities importing a given document will ask for, and agrees with what the importer authorizes |
@@ -1096,6 +1097,41 @@ Recommended preserved source timestamp keys:
 - `source_created_at`
 - `source_updated_at`
 
+## The Run's Dimension Stamp
+----
+RID: `req-grid-import-grift-run-stamp`
+
+Status: `Proposed`
+
+A CARES run may carry a dimension stamp: a map of dimension to value that its run configuration sets (`req-tap-cares-runconfig-stamp-dimensions` in `tap_cares/specs/spec-tap-cares-run-configuration.md`, which owns what the stamp is, who may set it and why). The importer applies it. This section says how.
+
+### Rules
+
+1. **Core sets it, on the write scope.** The stamp is given to the run's write scope (`run_write_scope`, `tap_grid/write_identity.py`) when the CARES runner enters it, beside the run's write identity (`req-grift-yield` rule 1 in `spec-grift-v0.md`). The importer reads it from the scope. It is not part of the write identity, which is recorded and compared unchanged. Entering the scope again for the same run with a different stamp is refused, as another run's identity is.
+2. **No document member.** A GRIFT document has no member that sets, changes or turns off the stamp. A sender that wants a label on what it writes puts the dimension on its entities.
+3. **Outside a run, nothing.** An import with no run write scope stamps nothing and reports none of the issues below. An import inside a scope whose stamp is empty writes no stamp member and raises neither overwrite issue, and it still reports a dropped key that stayed (rule 8): a stamp cleared to empty is how its last key is dropped.
+4. **When it is merged.** After the upgrade and before the preflight, so validation, the live-dimension declaration, identity keys, locks and the write all read the stamped envelope. A preflight-only import takes the same step.
+5. **What is stamped.** Each stamp member is set in `entity.dimensions` of every node and edge record that carries an entity envelope: the batch's `nodes` and `edges`, and the `nodes` and `edges` of `inserts`, `updates` and `replaces`. Not stamped: a reference that only resolves an entity, a `remove` list, `deletes` and `purges` targets, a `retirement` block, and the batch node.
+6. **The stamp wins the merge.** An envelope that already carries a stamped key with a different value takes the stamp's value. That settles what the record sends; what is stored afterwards is rule 7's. The record's batch event records the replaced value with its key, one entry per record.
+7. **A stamped key is an ordinary key after the merge.** It is owned, yielded, kept and removed by the rules every dimension key follows (nested FLIP rule 12; `req-grift-partial-update`), under the run's write identity. So a record that yields to another source (`on_other_source: yield`) leaves that source's value of a stamped key stored, as it leaves any other key, and the yield is reported as a yield is. A stamped dimension that is part of a type's identity key takes part in the key.
+8. **Three issues, none of them an error.** Each goes in `warnings`, fails no batch and changes no count of what was written.
+   - `stamp_overrode_component`, level `warn`: the envelope carried a stamped key with a different value (rule 6).
+   - `stamp_overwrote_other_source`, level `warn`: the stored entity held a stamped key with a different value whose FLIP entry names a batch of another source, and the write replaced it. It is raised only when the stored value is replaced: a record that left the other source's value in place under rule 7 raises none. An equal value raises nothing and the entry stays the other source's.
+   - `stamp_key_kept_by_owner`, level `info`: a key dropped from the stamp is still stored on an entity the import wrote, because the record sent it or its entry belongs to another source. A dropped key is one in the `stamp_dimensions` that the `run_configuration` metadata of the configuration's most recent batch under an earlier revision records, and not in the stamp now. The CARES runner, which owns that metadata key, works the dropped keys out when it enters the scope and gives them to the scope beside the stamp; the importer reads them from the scope, reads no batch metadata for it, and no other record of an earlier stamp is kept.
+9. **Aggregated per batch.** One issue per batch per code, key, replaced value, new value and other owner. Its `data` holds `key`, `old`, `new`, `other_owner` (a write identity, or `null`) and `count`, the number of records it covers. No sample of records is kept and nothing caps the count. `entity_id` is `null` and `path` is the batch's.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-grid-import-grift-run-stamp-1 | Stamped From The Scope | Proposed | An import inside a run write scope that holds a stamp writes every stamp member on every node and edge record in `nodes`, `edges` and the `nodes` and `edges` of `inserts`, `updates` and `replaces`. The same document imported outside a run write scope is written without them and reports no stamp issue. Inside a scope with an empty stamp it is written without them and reports neither overwrite issue; a dropped key that stayed is still reported (ACID 6). | Rules 1, 3, 5 |
+| req-grid-import-grift-run-stamp-2 | Not Stamped | Proposed | After such an import, a reference that only resolved an entity, a removal target and the batch node carry no stamp member. | Rule 5 |
+| req-grid-import-grift-run-stamp-3 | Merged Before Validation | Proposed | Validation and identity read the stamped envelope: a stamp member the envelope rules refuse is refused as the same member sent by the component would be, and a type whose identity key includes a stamped dimension is matched on the stamped value. | Rules 4, 7 |
+| req-grid-import-grift-run-stamp-4 | Overrides Are Reported | Proposed | An envelope carrying a stamped key with another value lands with the stamp's value, its batch event records the replaced value, and the result's `warnings` hold one `stamp_overrode_component` issue at level `warn` for the batch with the count of such records. | Rules 6, 8, 9 |
+| req-grid-import-grift-run-stamp-5 | Another Source's Value | Proposed | A stamp that replaces a different stored value another source owns reports `stamp_overwrote_other_source` at level `warn`, naming that source in `data.other_owner`. An equal stored value another source owns reports nothing and keeps its entry. A record that yields to another source leaves that source's value stored and reports no `stamp_overwrote_other_source`. | Rules 7, 8 |
+| req-grid-import-grift-run-stamp-6 | A Dropped Key That Stays | Proposed | Inside a scope that was given a dropped key, an import that leaves that key stored on an entity it wrote reports `stamp_key_kept_by_owner` at level `info`, whether the scope's stamp is empty or not. A scope given no dropped key reports none. | Rules 3, 8 |
+| req-grid-import-grift-run-stamp-7 | Never A Failure | Proposed | An import that reports any of the three issues has `success` true, writes every record, and rolls back no batch for them. | Rule 8 |
+
 ## Import Results
 ----
 RID: `req-grid-import-grift-results`
@@ -1146,12 +1182,18 @@ Optional edge context when relevant:
 - `to_entity_id`
 - `edge_entity_id`
 
+Optional on any issue:
+
+- `level` (Proposed, not built): `warn` or `info`. It says how much a reader should make of an issue that is in `warnings`. An issue without one is read as `warn`. It does not decide whether an issue is an error: the code does.
+- `data` (Proposed, not built): an object of the issue's own values, for a code whose reader needs them without parsing the message (`req-grid-import-grift-run-stamp` rule 9). `null` or absent on every other code.
+
 Rules:
 
 - every non-file-level issue should include an `entity_id` when the affected object can be identified
 - every issue must include a `path`
 - file-level issues use `path == "$"` and `entity_id == null`
 - one issue is emitted per violated field, not one giant grouped object per entity
+- the run-stamp issues are the exception: each is one issue per batch with a count (`req-grid-import-grift-run-stamp` rule 9). Proposed, not built
 - the `str | bytes` arm never raises: every decoder failure is a `parse`-phase issue in `errors` (`req-grid-import-grift-preflight-3`)
 
 ### Batch Summary Object
@@ -1204,6 +1246,7 @@ v0 should define stable codes for common importer outcomes, including:
 - `timestamp_in_future`
 - `timestamp_order_invalid`
 - `collection_time_not_recorded`, `collection_time_older_read`, `collection_time_out_of_order` — warnings, never errors, about a collection window a document states (`req-grift-collection-window` rules 9 and 10 in `spec-grift-v0.md`; `req-grid-entity-collection-time` rules 5 to 7 in `spec-grid-entity.md`): a window not recorded and the row's pair left empty, an older read arriving late that moved the pair, and a window out of order with the event time or the time of the write. None refuses the document. Proposed: the write operation raises all three today, and the import result does not yet carry them
+- `stamp_overrode_component`, `stamp_overwrote_other_source`, `stamp_key_kept_by_owner` — warnings, never errors, about a run's dimension stamp (`req-grid-import-grift-run-stamp`). Proposed, not built
 - `batch_identity_mismatch` — a refusal: a write that joins an existing batch, or a force re-import that re-executes one, resolves to a write identity other than the one core recorded when it opened the batch; nothing is written (`req-grift-yield` rule 1 in `spec-grift-v0.md`). Proposed, not built
 - `tracked_field_whole_remove_under_yield` — a refusal: an `updates` record under `on_other_source: yield` lists a field tracked per key as a whole in `remove`; the remedy named is per-key paths (`req-grift-partial-update` rule 10 in `spec-grift-v0.md`). Proposed, not built
 - `tracked_field_whole_null_refused` — a refusal: a record in `nodes`, `updates` or `replaces` sends a field tracked per key as a whole `null`, under either `on_other_source`, nullable or not; the remedy named is a `null` per key, or `remove` of the field in `updates` under `overwrite` (`req-grift-partial-update` rule 10 in `spec-grift-v0.md`). Proposed, not built
@@ -1368,6 +1411,18 @@ v0 should define stable codes for common importer outcomes, including:
         "edge_entity_id": {
           "type": "string",
           "format": "uuid"
+        },
+        "level": {
+          "description": "Proposed, not built (req-grid-import-grift-run-stamp).",
+          "type": "string",
+          "enum": ["warn", "info"]
+        },
+        "data": {
+          "description": "Proposed, not built (req-grid-import-grift-run-stamp).",
+          "oneOf": [
+            {"type": "null"},
+            {"type": "object"}
+          ]
         }
       }
     },
