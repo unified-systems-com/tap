@@ -157,7 +157,7 @@ class RunStamp:
                 sent = _resolved_keys(dimensions) if isinstance(dimensions, dict) else {}
                 for key, was in self.dropped.items():
                     if key in sent:
-                        kept = _value(dimensions[sent[key]])  # type: ignore[index]
+                        kept = _value(dimensions[sent[key]])
                         findings[(STAMP_KEY_KEPT_BY_OWNER, key, was, kept if isinstance(kept, str) else None, "")] += 1
             return findings
         from tap_grid.dimension_map import SRC_DEFAULT

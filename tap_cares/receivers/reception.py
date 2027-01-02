@@ -96,7 +96,7 @@ def _route_stamp(
 
     version = (
         RunConfiguration.objects.filter(entity_id=configuration_id)
-        .values_list("entity__version", flat=True)  # type: ignore[misc]  # django-stubs: BaseModel manager
+        .values_list("entity__version", flat=True)
         .first()
     )
     if version is None:
