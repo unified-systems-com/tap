@@ -2691,11 +2691,11 @@ def measure_stored_name(
     stored = _stored_instance(model_cls, entity_id)
     if stored is None:
         concrete = {field.name for field in model_cls._meta.concrete_fields}
-        fields = {key: value for key, value in payload.items() if key in concrete}
-        try:
-            return model_cls(**fields).get_name(), None
-        except Exception as error:
-            return None, type(error).__name__
+        instance = model_cls()
+        for key, value in payload.items():
+            if key in concrete:
+                setattr(instance, key, value)
+        return _measured_name(instance)
 
     from tap_grid.exceptions import ServiceValidationError
     from tap_grid.services._impl import _apply_replace_keep, _prepare_null_payload, _verb_to_schema_key
@@ -2707,7 +2707,40 @@ def measure_stored_name(
         _apply_replace_keep(stored, prepared, reset, partial=partial, remove=removals)
     except ServiceValidationError:
         return None, None
+    return _measured_name(stored)
+
+
+def _measured_name(instance: Any) -> tuple[object, str | None]:
+    """The name an instance holding the raw payload values would store, measured as the writer measures it.
+
+    The writer does not call ``get_name()`` on the raw values. It prepares the instance, validates it, and runs
+    ``full_clean`` (services/_impl.py, the node write), and Django's ``full_clean`` converts each field to its
+    Python type (an ISO string becomes a datetime) before the name is read. This runs the same steps with the same
+    exclusions, so the name is read from the converted values. ``full_clean`` also runs ``validate_unique``, whose
+    reads happen under the same ambient caller context the writer's own reads do.
+
+    A validation error is not measured as a refusal here: the writer reports it, and it already refuses the record.
+    The name is still read, so an over-length name keeps its schema-phase refusal and a converted value still
+    reaches ``get_name()``. Any other failure returns its type name, so the caller refuses the node.
+    """
+    from functools import partial
+
+    from django.core.exceptions import ValidationError as DjangoValidationError
+
+    from tap_grid.write_classification import SYSTEM_MANAGED_FIELDS
+
     try:
-        return stored.get_name(), None
+        instance._prepare_for_write_checked()
+    except Exception as error:
+        return None, type(error).__name__
+    for check in (instance.full_validate, partial(instance.full_clean, exclude=sorted(SYSTEM_MANAGED_FIELDS))):
+        try:
+            check()
+        except DjangoValidationError:
+            continue
+        except Exception as error:
+            return None, type(error).__name__
+    try:
+        return instance.get_name(), None
     except Exception as error:
         return None, type(error).__name__

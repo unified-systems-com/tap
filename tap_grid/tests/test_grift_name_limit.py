@@ -390,3 +390,83 @@ class TestMalformedRemoveIsRefusedBeforeMeasurement:
         assert [error.code for error in result.errors] == ["remove_path_refused"], result.errors
         assert _snapshot() == before, "the refusal wrote something"
         assert Entity.objects.get(pk=entity_id).name == "Frodo"
+
+
+# ---------------------------------------------------------------------------
+# A node whose get_name() formats a date-time (0.10.0 defect, fixed in 0.10.1). The writer converts each
+# payload value to its field's type (Django's full_clean turns an ISO string into a datetime) before it reads
+# get_name(). Preflight must measure the same converted values: on the raw string, strftime raises and the
+# node is refused, which failed github-core, zizmor and fedramp-20x-vdr on their main write path.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def dated_vendor_node() -> Iterator[type[BaseModel]]:
+    saved = _entity_model_registry.all()
+    try:
+
+        class DatedVendorNode(BaseModel):
+            ENTITY_TYPE: ClassVar[str] = "tap_grid__dated_vendor_node"
+            NATURAL_KEY: ClassVar[tuple[str, ...]] = ("vendor_id",)
+            FIELD_CRUD_SCHEMA: ClassVar[dict[str, Any]] = {
+                "vendor_id": {"type": "string", "minLength": 1},
+                "seen_at": {"type": "string"},
+            }
+            CREATE_REQUIRED: ClassVar[list[str]] = ["vendor_id", "seen_at"]
+            vendor_id = models.CharField(max_length=64)
+            seen_at = models.DateTimeField(null=True, blank=True)
+
+            class Meta(BaseModel.Meta):
+                app_label = "tap_grid"
+                db_table = "tap_grid__dated_vendor_node"
+
+            def get_name(self) -> str:
+                if self.seen_at is None:
+                    return self.vendor_id
+                return f"{self.vendor_id} {self.seen_at:%Y-%m-%d}"
+
+        with connection.schema_editor() as editor:
+            editor.create_model(DatedVendorNode)
+            editor.create_model(DatedVendorNode.history.model)
+        yield DatedVendorNode
+    finally:
+        apps.all_models["tap_grid"].pop("datedvendornode", None)
+        apps.all_models["tap_grid"].pop("historicaldatedvendornode", None)
+        apps.clear_cache()
+        _entity_model_registry._reset_for_testing(saved)
+
+
+def _dated_node(model: type[BaseModel], entity_id: str, seen_at: str) -> dict[str, Any]:
+    return {
+        "entity": {"entity_id": entity_id, "entity_type": model.ENTITY_TYPE, "dimensions": {}},
+        "node": {"vendor_id": entity_id, "seen_at": seen_at},
+    }
+
+
+class TestTheStoredNameOfADateTimeNode:
+    def test_a_new_node_with_an_iso_date_time_imports_and_stores_the_formatted_name(
+        self, dated_vendor_node: type[BaseModel]
+    ) -> None:
+        """Create path. The payload's seen_at is an ISO string; the writer stores get_name() of the converted
+        datetime. Preflight must measure that name, not refuse the node."""
+        entity_id = _node_entity_id()
+        result = grift_import(_doc_with_node(_dated_node(dated_vendor_node, entity_id, "2027-01-01T12:00:00+00:00")))
+        assert result.success, result.errors
+        assert Entity.objects.get(pk=entity_id).name == f"{entity_id} 2027-01-01"
+
+    def test_a_partial_update_with_an_iso_date_time_measures_the_converted_value(
+        self, dated_vendor_node: type[BaseModel]
+    ) -> None:
+        """Partial path. The stored row is loaded, the record's seen_at is laid over it as a raw string, and the
+        merged row's get_name() must see a datetime. The measurement converts it the same way the writer does."""
+        entity_id = _node_entity_id()
+        assert grift_import(
+            _doc_with_node(_dated_node(dated_vendor_node, entity_id, "2027-01-01T12:00:00+00:00"))
+        ).success
+        partial = {
+            "entity": {"entity_id": entity_id, "entity_type": dated_vendor_node.ENTITY_TYPE, "dimensions": {}},
+            "node": {"seen_at": "2027-01-02T08:30:00+00:00"},
+        }
+        result = grift_import(_partial_doc([partial]))
+        assert result.success, result.errors
+        assert Entity.objects.get(pk=entity_id).name == f"{entity_id} 2027-01-02"
