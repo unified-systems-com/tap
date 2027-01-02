@@ -1933,6 +1933,15 @@ class WorkflowJob(BaseModel, RunMixin, ParentLinkMixin):
 
     class Meta(BaseModel.Meta):
         db_table = "tap_cares_workflow_job"
+        constraints = [
+            # One run per request: a key is unique within its configuration, as for the other run kinds
+            # (req-tap-cares-workflow-entry-5). Two starts at once with one key cannot both commit.
+            models.UniqueConstraint(
+                fields=["run_configuration_id", "idempotency_key"],
+                condition=~models.Q(idempotency_key=""),
+                name="workflow_job_idempotency_per_configuration",
+            )
+        ]
 
     def get_name(self) -> str:
         return f"Workflow job {self.entity_id}"

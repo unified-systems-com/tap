@@ -3,7 +3,7 @@
 A workflow's `act(ctx)` starts steps through `ctx.start_run(name=, kind=, key=, configuration=)`. This module
 runs the checks the spec names, in order, before any row is created, and then starts the step as its own run
 with its parent link (`parent_run_id`, `step_name`), and waits for it to close (PR 5b-2b, `runner.wait_for_step`). A
-step that closed other than `complete` is handed to the workflow's own `on_step_failure`, once, as soon as it has closed
+step that did not complete (`runner.step_completed`: anything but closed `complete` and concluded `complete`) is handed to the workflow's own `on_step_failure`, once, as soon as it has closed
 and before `start_run` returns, on the instance whose `act` is running (req-tap-cares-workflow-declaration, Q70). The
 kinds this slice starts are `collector` and `action`; an `emitter` or a nested `workflow` is refused until its own
 slice lands. A cycle is not refused (spec, Known Gaps): a nested `workflow` step is not started at all yet.
@@ -23,20 +23,27 @@ from typing import Any, cast
 
 from django.core.exceptions import ImproperlyConfigured
 
-from tap_cares.workflows.runner import wait_for_step
+from tap_cares.workflows.runner import step_completed, wait_for_step
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class Step:
-    """One step a workflow started: its name, kind and key, its run id, and the final status the wait read (or `refused`)."""
+    """One step a workflow started: its name, kind and key, its run id, and the final status and conclusion the
+    wait read (status `refused`, with no conclusion, for a start the service recorded as refused)."""
 
     name: str
     kind: str
     key: str
     run_id: str
     status: str
+    conclusion: str = ""
+
+    @property
+    def completed(self) -> bool:
+        """Whether the step did what it was asked (`runner.step_completed`, the one statement of the rule)."""
+        return step_completed(self.status, self.conclusion)
 
 
 __all__ = ["StartRefused", "Step", "WorkflowContext", "STEP_KINDS_5B2A"]
@@ -185,8 +192,10 @@ class WorkflowContext:
         from tap_cares.models import ActionJob, CollectionJob
 
         model = CollectionJob if kind == "collector" else ActionJob
-        status = wait_for_step(model, job.entity_id)
-        self._closed(Step(name=name, kind=kind, key=key, run_id=str(job.entity_id), status=status))
+        status, conclusion = wait_for_step(model, job.entity_id)
+        self._closed(
+            Step(name=name, kind=kind, key=key, run_id=str(job.entity_id), status=status, conclusion=conclusion)
+        )
         return model.all_objects.get(entity_id=job.entity_id)
 
     def _closed(self, step: Step) -> None:
@@ -196,7 +205,7 @@ class WorkflowContext:
         is the workflow's own error: it leaves `start_run` into `act`, like any other error of the workflow's code.
         """
         self.steps.append(step)
-        if step.status != "complete":
+        if not step.completed:
             self.workflow.on_step_failure(step)
 
     def _refuse_unless_authorized(self, kind: str) -> None:

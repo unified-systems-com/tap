@@ -254,4 +254,12 @@ class Migration(migrations.Migration):
             },
             bases=(simple_history.models.HistoricalChanges, models.Model),
         ),
+        migrations.AddConstraint(
+            model_name="workflowjob",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("idempotency_key", ""), _negated=True),
+                fields=("run_configuration_id", "idempotency_key"),
+                name="workflow_job_idempotency_per_configuration",
+            ),
+        ),
     ]

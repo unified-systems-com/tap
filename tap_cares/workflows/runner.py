@@ -37,6 +37,7 @@ __all__ = [
     "run_workflow_job",
     "seal_closed_workflow_batches",
     "seal_workflow_batch",
+    "step_completed",
     "wait_for_step",
 ]
 
@@ -52,24 +53,37 @@ STEP_NOT_COMPLETE = "step_not_complete"
 _TERMINAL = frozenset(str(status.value) for status in TERMINAL_RUN_STATUSES)
 
 
+def step_completed(status: str, conclusion: str) -> bool:
+    """Whether a closed step did what it was asked: the one place this rule is stated.
+
+    Only a step that closed `complete` and concluded `complete` counts (atc2's reading of Q497d, 2027-01-01, the
+    definition run-configuration status uses: req-tap-cares-run-conclusion-9, `status = complete` never means "did
+    what it was asked"). A step that concluded `partial` or `failed`, closed `failed` or `abandoned`, or was refused,
+    did not complete: it is handed to `on_step_failure` and the parent closes `step_not_complete`.
+    """
+    from tap_cares.runs import RunConclusion, RunStatus
+
+    return status == RunStatus.COMPLETE.value and conclusion == RunConclusion.COMPLETE.value
+
+
 def wait_for_step(
     model: Any,
     entity_id: Any,
     *,
     sleep: Callable[[float], None] = time.sleep,
     poll: float = POLL_SECONDS,
-) -> str:
-    """Block until the step's run row reaches a terminal status, then return that status.
+) -> tuple[str, str]:
+    """Block until the step's run row reaches a terminal status, then return that status and its conclusion.
 
     The parent does not continue until the step has closed (spec-tap-cares-workflow, "Starting A Step Run"). A
     missing row is an error, not a wait: a step the service admitted always has one.
     """
     while True:
-        row = model.all_objects.filter(entity_id=entity_id).values("status").first()
+        row = model.all_objects.filter(entity_id=entity_id).values("status", "conclusion").first()
         if row is None:
             raise LookupError(f"step run {entity_id} has no {model.__name__} row to wait on")
         if row["status"] in _TERMINAL:
-            return str(row["status"])
+            return str(row["status"]), str(row.get("conclusion") or "")
         sleep(poll)
 
 
@@ -130,7 +144,15 @@ def workflow_of(run_configuration_id: Any) -> Any:
 
 
 def _verified(workflow_entity_id: str, job_entity_id: str, batch_entity_id: str) -> bool:
-    """Whether `run_workflow` wrote this job for this workflow on this lifecycle batch."""
+    """Whether `run_workflow` wrote this job on this lifecycle batch, for a workflow node that exists.
+
+    That the job's configuration still configures the named workflow is not judged here: the configuration may
+    have been retired or repointed since the start, and that run ends `misconfigured` at its snapshot
+    (`take_snapshot`, req-tap-cares-workflow-entry-7), not left queued for the mop-up to abandon.
+    """
+    from django.core.exceptions import ValidationError
+
+    from tap_cares.models import Workflow
     from tap_grid.models import Batch
 
     batch = cast("Any", Batch.objects.filter(entity_id=batch_entity_id).first()) if batch_entity_id else None
@@ -139,8 +161,10 @@ def _verified(workflow_entity_id: str, job_entity_id: str, batch_entity_id: str)
         return False
     if lifecycle_batch_id_of(job_entity_id) != str(batch_entity_id):
         return False
-    workflow = workflow_of(job.run_configuration_id)
-    return workflow is not None and str(workflow.entity_id) == str(workflow_entity_id)
+    try:
+        return bool(Workflow.objects.filter(entity_id=workflow_entity_id).exists())
+    except (ValueError, TypeError, ValidationError):
+        return False
 
 
 def seal_workflow_batch(batch_entity_id: str, job_entity_id: str) -> None:
@@ -349,7 +373,7 @@ def _step_scopes(steps: list[Any]) -> list[dict[str, Any]]:
     scopes: list[dict[str, Any]] = []
     for step in steps:
         scope: dict[str, Any] = {"kind": "step", "key": step.name, "status": "complete"}
-        if step.status != "complete":
+        if not step.completed:
             scope.update({"status": "failed", "reason": REASON_SCOPE_FAILED})
         scopes.append(scope)
     return scopes
@@ -490,7 +514,7 @@ def _run_workflow_job(run: Any, batch_id: str, claimed: _Claimed) -> None:
             failure = safe_exception_text(exc)
 
     # 4. The close, back on the lifecycle batch this function was entered with.
-    unfinished = [step for step in ctx.steps if step.status != "complete"]
+    unfinished = [step for step in ctx.steps if not step.completed]
     if unfinished:
         names = ", ".join(repr(step.name) for step in unfinished)
         detail = failure or f"{len(unfinished)} step(s) did not complete: {names}"

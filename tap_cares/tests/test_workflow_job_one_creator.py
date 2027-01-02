@@ -57,12 +57,17 @@ def _non_test_sources() -> Iterator[Path]:
 
 
 def creations_in(text: str) -> list[str]:
-    """The lines of `text` that create a WorkflowJob; the model's own class statement is not one."""
-    return [
-        line.strip()
-        for line in text.splitlines()
-        if CREATION.search(line) and not line.startswith("class WorkflowJob(")
-    ]
+    """Each place `text` creates a WorkflowJob, as the source from the start of its first line to the end of its
+    last, on one line; the model's own class statement is not one. Matched over the whole text, so a call whose
+    arguments start on the next line is found too."""
+    found: list[str] = []
+    for match in CREATION.finditer(text):
+        start = text.rfind("\n", 0, match.start()) + 1
+        end = text.find("\n", match.end())
+        source = text[start : len(text) if end == -1 else end]
+        if not source.startswith("class WorkflowJob("):
+            found.append(" ".join(source.split()))
+    return found
 
 
 def test_only_the_start_call_creates_a_workflow_job() -> None:
@@ -82,6 +87,8 @@ def test_only_the_start_call_creates_a_workflow_job() -> None:
     "line",
     [
         "job_id = open_run(WorkflowJob, owner_job_id=SELF).run_id",
+        "job_id = open_run(\n    WorkflowJob,\n    owner_job_id=SELF,\n).run_id",
+        'created = _create_node_internal(\n    "workflow_job",\n    payload,\n)',
         'created = _create_node_internal("workflow_job", payload)',
         'WriteOperation(verb="create_node", type_slug="workflow_job", payload={})',
         "row = WorkflowJob(status='running')",
@@ -97,6 +104,7 @@ def test_each_creation_shape_is_caught(line: str) -> None:
     "line",
     [
         "job = WorkflowJob.objects.get(entity_id=job_id)",
+        "with attach_run(\n    WorkflowJob, job_id\n) as run:",
         "with attach_run(WorkflowJob, job_id) as run:",
         "class WorkflowJob(BaseModel, RunMixin, ParentLinkMixin):",
         "def _workflow_jobs(text): ...",

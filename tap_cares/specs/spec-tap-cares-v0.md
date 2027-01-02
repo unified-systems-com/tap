@@ -392,7 +392,7 @@ The scheduler is specified in `spec-tap-cares-scheduler.md`.
 v0 scheduler scope is intentionally narrow:
 
 - Huey evaluates schedules once per minute.
-- Schedules target `Collector`, `Emitter` or `Action` nodes (emitters per `req-tap-cares-v0-emitter`, actions per `spec-tap-cares-action.md`).
+- Schedules target `Collector`, `Emitter`, `Action` or `Workflow` nodes (emitters per `req-tap-cares-v0-emitter`, actions per `spec-tap-cares-action.md`, workflows per `spec-tap-cares-workflow.md`).
 - Schedule cadence is a five-field UTC cron expression.
 - Missed scheduled slots are counted on the next observed fire through `ScheduleFire.missed_count`; they are not backfilled.
 - Schedule overlap is controlled by per-schedule `max_active_runs`.
@@ -404,7 +404,7 @@ Schedules should reference collector, emitter or action capability nodes rather 
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-v0-scheduler-1 | Collector, Emitter Or Action Target | Proposed | v0 schedules execute `Collector`, `Emitter` or `Action` nodes by stable grid identity. | See `spec-tap-cares-scheduler.md`. |
+| req-tap-cares-v0-scheduler-1 | Collector, Emitter, Action Or Workflow Target | Proposed | v0 schedules execute `Collector`, `Emitter`, `Action` or `Workflow` nodes by stable grid identity. | See `spec-tap-cares-scheduler.md`. |
 | req-tap-cares-v0-scheduler-2 | Durable Schedule | Proposed | Enabled state, UTC cron expression, processed-slot cursor, and max active run limit are stored durably. | |
 | req-tap-cares-v0-scheduler-3 | Durable Fire History | Proposed | Each evaluated due slot creates a `ScheduleFire` recording triggered, skipped, or failed scheduler decision state. | |
 | req-tap-cares-v0-scheduler-4 | No Catch-Up Execution | Proposed | Missed slots are counted but not backfilled. | |

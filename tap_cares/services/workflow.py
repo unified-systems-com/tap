@@ -55,9 +55,19 @@ def _requester_id(caller_context: CallerContext | None) -> int:
     empty and never guessed. The runner checks each step start against this user (Q69a).
     """
     from tap_auth.enforcement import _resolve_caller_context
-    from tap_auth.errors import MissingActor
+    from tap_auth.errors import CapabilityDenied, MissingActor
 
     ctx = _resolve_caller_context({"caller_context": caller_context})
+    if ctx is not None and ctx.scope_ceiling is not None:
+        # The runner checks each step against the requester in a worker, where the request's token scopes are no
+        # longer known: it would check the user's full grants. Until the ceiling is recorded on the run, a
+        # token-scoped request is refused here (spec, Known Gaps; atc2's ruling b2, 2027-01-01).
+        raise CapabilityDenied(
+            "run_workflow refuses a request made with a scoped access token: the run's steps would be checked "
+            "against the user's full grants, not the token's scopes. Start the workflow as the signed-in user "
+            "or from a schedule; refused before any write",
+            capability="cares.run_workflows",
+        )
     user = ctx.user if ctx is not None else None
     user_id = getattr(user, "pk", None)
     if user is None or isinstance(user_id, bool) or not isinstance(user_id, int):
@@ -83,7 +93,7 @@ def run_workflow(
     `overlap_refused`, naming the run that held the slot, and no task is enqueued. A repeated request with the same
     `idempotency_key` returns the run the first opened.
 
-    TAP-IMPLEMENTS: req-tap-cares-workflow-entry@ccb891f36396/e90611234c47 (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-workflow-entry@62e6bddd5cff/e90611234c47 (derivation) —
         the one start of every workflow run: the capability gate, the requester, the configuration,
         admission, and the job and its task written in one transaction on the workflow queue.
     """

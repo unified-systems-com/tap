@@ -45,21 +45,43 @@ class _Model:
 
     def first(self) -> dict[str, str] | None:
         status = self._statuses.pop(0) if len(self._statuses) > 1 else self._statuses[0]
-        return None if status is None else {"status": status}
+        if status is None:
+            return None
+        return {"status": status, "conclusion": {"running": "", "complete": "partial"}.get(status, "failed")}
 
 
 class TestWait:
     def test_a_running_step_is_polled_until_it_closes(self) -> None:
         sleeps: list[float] = []
         model = _Model(["running", "running", "complete"])
-        status = wait_for_step(model, "step-1", sleep=sleeps.append, poll=0.5)
-        assert status == "complete"
+        closed = wait_for_step(model, "step-1", sleep=sleeps.append, poll=0.5)
+        assert closed == ("complete", "partial")  # the status and the conclusion: the first alone is not the outcome
         assert sleeps == [0.5, 0.5]
 
     def test_a_step_closed_at_once_is_not_polled(self) -> None:
         sleeps: list[float] = []
-        assert wait_for_step(_Model(["failed"]), "step-1", sleep=sleeps.append) == "failed"
+        assert wait_for_step(_Model(["failed"]), "step-1", sleep=sleeps.append) == ("failed", "failed")
         assert sleeps == []
+
+    @pytest.mark.parametrize(
+        ("status", "conclusion", "completed"),
+        [
+            ("complete", "complete", True),
+            ("complete", "partial", False),
+            ("complete", "failed", False),
+            ("failed", "failed", False),
+            ("abandoned", "", False),
+            ("refused", "", False),
+        ],
+    )
+    def test_only_a_step_that_closed_and_concluded_complete_completed(
+        self, status: str, conclusion: str, completed: bool
+    ) -> None:
+        from tap_cares.workflows.context import Step
+
+        assert runner.step_completed(status, conclusion) is completed
+        step = Step(name="s", kind="collector", key=OK, run_id="r", status=status, conclusion=conclusion)
+        assert step.completed is completed
 
     def test_a_missing_step_row_is_an_error_not_a_wait(self) -> None:
         with pytest.raises(LookupError, match="has no FakeJob row"):
@@ -259,6 +281,24 @@ class TestEntry:
             flow.run(config, user=_operator("cares.run_collectors"))
         assert not WorkflowJob.all_objects.exists() and Batch.objects.count() == batches
 
+    def test_a_token_scoped_caller_is_refused_before_any_write(self, flow: Flow) -> None:
+        """The worker cannot know a token's scopes, so it would check steps against the user's full grants."""
+        from tap_cares.models import WorkflowJob
+        from tap_cares.services import run_workflow
+        from tap_grid.caller_context import CallerContext
+        from tap_grid.models import Batch
+
+        config = flow.configure()
+        batches = Batch.objects.count()
+        holder = _operator("cares.run_workflows", "cares.run_collectors", "ai.delegate")
+        scoped = CallerContext(user=holder, scope_ceiling=frozenset({"cares.run_workflows"}))
+        with pytest.raises(CapabilityDenied, match="scoped access token"):
+            run_workflow(flow.workflow, run_configuration=config, caller_context=scoped)
+        assert not WorkflowJob.all_objects.exists() and Batch.objects.count() == batches
+        # The same user, unscoped, starts it.
+        BODIES["act"] = lambda workflow, ctx: None
+        assert flow.run(config, user=holder).status == "complete"
+
     def test_a_start_with_no_named_requester_is_refused_before_any_write(self, flow: Flow) -> None:
         from tap_auth.actors import WORKFLOW, get_builtin_actor
         from tap_cares.models import WorkflowJob
@@ -337,6 +377,29 @@ class TestEntry:
         again = flow.run(config, idempotency_key="fire-1")
         assert again.entity_id == first.entity_id and WorkflowJob.objects.count() == 1
         assert flow.run(config, idempotency_key="fire-2").entity_id != first.entity_id
+
+    def test_two_starts_at_once_with_one_key_make_one_run(self, flow: Flow, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The lookup runs before the transaction, so two callers can both miss. The key's uniqueness refuses the
+        second one's job, its transaction rolls back, and it is handed the run the first opened."""
+        from tap_cares.models import WorkflowJob
+        from tap_cares.services import workflow as service
+        from tap_grid.models import Batch
+
+        BODIES["act"] = lambda workflow, ctx: None
+        config = flow.configure()
+        first = flow.run(config, idempotency_key="fire-1")
+        batches = Batch.objects.count()
+        real, lookups = service._job_for_key, []
+
+        def misses_once(*args: Any) -> Any:
+            lookups.append(args)
+            return None if len(lookups) == 1 else real(*args)
+
+        monkeypatch.setattr(service, "_job_for_key", misses_once)
+        again = flow.run(config, idempotency_key="fire-1")
+        assert again.entity_id == first.entity_id and len(lookups) == 2
+        assert [job.entity_id for job in WorkflowJob.all_objects.all()] == [first.entity_id]
+        assert Batch.objects.count() == batches  # the second start's lifecycle batch rolled back with its job
 
     def test_a_start_at_the_overlap_limit_is_one_closed_refusal_and_no_task(self, flow: Flow) -> None:
         from tap_cares.models import WorkflowJob
@@ -439,6 +502,23 @@ class TestTheTaskRefusesWhatItWasNotGiven:
         assert held.status == "complete" and ran == ["ran"]
 
 
+    def test_a_configuration_retired_while_the_run_is_queued_closes_misconfigured(
+        self, flow: Flow, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Not left queued for the mop-up to abandon: the delivery closes it, and no workflow code runs."""
+        from tap_cares.services import delete_run_configuration
+        from tap_grid.models import BatchStatus
+
+        ran: list[str] = []
+        BODIES["act"] = lambda workflow, ctx: ran.append("ran")
+        held, payload = self._held(flow, monkeypatch, "held")
+        delete_run_configuration(held.run_configuration_id)
+        run_workflow_job.func(*payload)
+        held.refresh_from_db()
+        assert (held.status, held.conclusion_reason) == ("failed", "misconfigured")
+        assert "RUN_CONFIGURATION_INVALID" in str(held.report) and ran == []
+        assert _batch_of(held).status == BatchStatus.FAILED
+
     def test_a_class_not_loaded_in_the_worker_closes_misconfigured(
         self, flow: Flow, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -506,10 +586,35 @@ class TestRunnerEndToEnd:
         BODIES["on_step_failure"] = lambda workflow, step: handed.append(step)
         parent = flow.run(flow.configure())
         assert [step.name for step in handed] == ["bad"]
-        assert handed[0].status != "complete"
+        assert not handed[0].completed and handed[0].status != "complete"
         assert parent.status == "failed"
         assert parent.conclusion_reason == parent.failure_kind == "step_not_complete"
         assert [(s["key"], s["status"]) for s in parent.report["scopes"]] == [("bad", "failed")]
+
+    @pytest.mark.spec("req-tap-cares-workflow-status")
+    @pytest.mark.parametrize("conclusion", ["partial", "failed"])
+    def test_a_step_that_closed_complete_without_concluding_complete_fails_the_parent(
+        self, flow: Flow, monkeypatch: pytest.MonkeyPatch, conclusion: str
+    ) -> None:
+        """`status = complete` never means the step did what it was asked (req-tap-cares-run-conclusion-9)."""
+        handed: list[Any] = []
+
+        def act(workflow: Any, ctx: WorkflowContext) -> None:
+            ctx.start_run(name="ok", kind="collector", key=OK, configuration=ctx.settings["ok"])
+
+        BODIES["act"] = act
+        BODIES["on_step_failure"] = lambda workflow, step: handed.append(step)
+        real_wait = runner.wait_for_step
+
+        def concluded(model: Any, entity_id: Any) -> tuple[str, str]:
+            status, _ = real_wait(model, entity_id)
+            return status, conclusion
+
+        monkeypatch.setattr("tap_cares.workflows.context.wait_for_step", concluded)
+        parent = flow.run(flow.configure())
+        assert [(step.name, step.status, step.conclusion) for step in handed] == [("ok", "complete", conclusion)]
+        assert (parent.status, parent.conclusion_reason) == ("failed", "step_not_complete")
+        assert [(s["key"], s["status"]) for s in parent.report["scopes"]] == [("ok", "failed")]
 
     @pytest.mark.spec("req-tap-cares-workflow-declaration")
     def test_on_step_failure_runs_once_on_the_same_instance_before_the_next_step(self, flow: Flow) -> None:

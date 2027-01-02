@@ -16891,7 +16891,29 @@
       },
       {
         "definition": {
-          "constraints": [],
+          "constraints": [
+            {
+              "args": [],
+              "class": "django.db.models.UniqueConstraint",
+              "kwargs": {
+                "condition": {
+                  "children": [
+                    [
+                      "idempotency_key",
+                      ""
+                    ]
+                  ],
+                  "negated": true,
+                  "q": "AND"
+                },
+                "fields": [
+                  "run_configuration_id",
+                  "idempotency_key"
+                ],
+                "name": "workflow_job_idempotency_per_configuration"
+              }
+            }
+          ],
           "edge_rules": {
             "inbound": [
               {
@@ -17374,7 +17396,7 @@
             }
           }
         },
-        "fingerprint": "db943c04b529e86b2dae0f7d68c0757f4c0eed216533ef48572a3c49eae0a2e1",
+        "fingerprint": "2f74fa31b651fb2efc1090ec30f0580b2fa8df963f7b5d30d40fdb8717fb658d",
         "version": 4
       }
     ]
