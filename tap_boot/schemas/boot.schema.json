@@ -704,6 +704,14 @@
             "type": "integer",
             "minimum": 0
           },
+          "stamp_dimensions": {
+            "description": "Optional, on a collector, action or receiver entry: dimensions core sets on every node and edge a run of this configuration writes, as dimension name or id to a fixed value. The configuration's value replaces one the component sends. Leaving it out, or {}, stamps nothing. An emitter entry that states a non-empty one is refused, and so is a tap.* name (req-tap-cares-runconfig-stamp-dimensions).",
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
           "enabled": {
             "description": "false skips the entry without removing it.",
             "type": "boolean"

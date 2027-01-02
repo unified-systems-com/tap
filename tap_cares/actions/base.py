@@ -61,6 +61,9 @@ class ActionConfig:
     settings: dict[str, Any]  # {} when the configuration is not_configurable
     secret_ref: str  # "" when the configuration names none
     secret_data: dict[str, Any] = field(repr=False)  # never printed (req-tap-cares-secrets-masker-3)
+    # The configuration's dimension stamp at the pinned revision, dimension id to value. Core applies
+    # it in the importer (req-tap-cares-runconfig-stamp-dimensions); the action cannot change it.
+    stamp_dimensions: dict[str, str] = field(default_factory=dict)
 
 
 class ActionBase(ABC):

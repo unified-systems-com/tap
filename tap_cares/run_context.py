@@ -189,6 +189,7 @@ class CollectionContext(RunContext):
         self._reconcile_budget = int(reconcile.get("budget") or 0) if reconcile is not None else 0
         self._collector_class = collector_class
         self._registry_key = registry_key
+        self._stamp_arguments: dict[str, dict[str, str]] | None = None
         # One (batch_entity_id, disposition) pair per batch this run produced (req-tap-cares-collector-grift-import-5).
         self.produced_batches: list[tuple[str, str]] = []
         # The completeness surfaces this run stated, and whether it said anything about surfaces
@@ -382,6 +383,14 @@ class CollectionContext(RunContext):
         with outside_run_scope():
             run.count_landing(batch_entity_id, rows)
 
+    def _scope_stamp(self) -> dict[str, dict[str, str]]:
+        """The run's stamp arguments for its write scope, read once per context."""
+        if self._stamp_arguments is None:
+            from tap_cares.stamp_dimensions import scope_stamp
+
+            self._stamp_arguments = scope_stamp(self.config)
+        return self._stamp_arguments
+
     def import_grift(self, document: Any, *, dangling_edge_mode: str) -> Any:
         """Import one document as this run's result and account its batches; never raises on rejection.
 
@@ -411,7 +420,15 @@ class CollectionContext(RunContext):
         # used outside the runner. The context offers no method for it. A context built with no
         # registry key (a test's bare context) names no collector, and its import is the acting user's.
         identity_scope = (
-            run_write_scope(RUN_COLLECTOR, self._registry_key, self.config.run_configuration_entity_id)
+            run_write_scope(
+                RUN_COLLECTOR,
+                self._registry_key,
+                self.config.run_configuration_entity_id,
+                # The runner's scope already holds the pinned stamp, and a different one is refused
+                # there. Stating it here covers a context used outside the runner, a parallel
+                # import's worker included, which rebuilds the config from its dict.
+                **self._scope_stamp(),
+            )
             if self._registry_key
             else contextlib.nullcontext()
         )
@@ -458,6 +475,12 @@ class CollectionContext(RunContext):
                     ],
                 },
             )
+
+        # What the configuration's dimension stamp replaced, and which dropped keys stayed
+        # (req-tap-cares-runconfig-stamp-dimensions-11, -12).
+        from tap_cares.stamp_dimensions import report_stamp_issues
+
+        report_stamp_issues(self.report, result)
 
         # Authority claims are a dry run: the report counts what they would remove
         # (req-grid-reconcile-edge-authority-7).

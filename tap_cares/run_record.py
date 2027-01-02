@@ -23,7 +23,7 @@ import importlib
 import importlib.metadata
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -113,6 +113,9 @@ class RunSnapshot:
     #: The configuration's declared import workers, or None when it declares none
     #: (req-tap-cares-collector-parallel rule 11).
     import_workers: int | None = None
+    #: The configuration's dimension stamp at this revision, dimension id to value; empty when it
+    #: stamps nothing (req-tap-cares-runconfig-stamp-dimensions).
+    stamp_dimensions: dict[str, str] = field(default_factory=dict)
 
 
 def take_snapshot(config_entity_id: uuid.UUID | str, collector: Any) -> RunSnapshot:
@@ -182,8 +185,17 @@ def take_snapshot(config_entity_id: uuid.UUID | str, collector: Any) -> RunSnaps
         row = history.values_list("history_id", flat=True).first()
         if row is None:
             raise RunConfigurationRefusedAtStart(f"run configuration {config_id} has no history row to pin")
+        from tap_cares.stamp_dimensions import resolved_stamp
+
+        try:
+            # Resolved once, here, with the rest of the revision: the run carries these ids and
+            # values to its end. A stamp that no longer resolves (a dimension retired since the
+            # save) refuses the run before it writes anything.
+            stamp = resolved_stamp(config.stamp_dimensions)
+        except ValueError as exc:
+            raise RunConfigurationRefusedAtStart(f"misconfigured: run configuration {config_id}: {exc}") from exc
         return RunSnapshot(
-            config_id, int(row), int(locked.version), settings, config.secret_ref or "", config.import_workers
+            config_id, int(row), int(locked.version), settings, config.secret_ref or "", config.import_workers, stamp
         )
 
 
@@ -636,6 +648,9 @@ def _judge_import_workers(wanted: int, *, besides: uuid.UUID | None = None) -> A
 # ---------------------------------------------------------------------------
 
 RUN_CONFIGURATION_KEY = "run_configuration"
+# Inside `run_configuration`: the dimension stamp the run applied, or STAMP_NONE.
+STAMP_DIMENSIONS_KEY = "stamp_dimensions"
+STAMP_NONE = "none"
 COLLECTOR_KEY = "collector"
 ACTION_KEY = "action"
 # Reserved ahead of their writers: each is specified as core's own statement on a batch and no code
@@ -693,10 +708,14 @@ def batch_stamp(config: Any, cls: type, registry_key: str) -> dict[str, Any]:
     the config the run was given, never guessed: a config of neither kind is refused. An emitter
     imports no batch through a context, so it has no stamp.
     """
-    run_configuration = {
+    run_configuration: dict[str, Any] = {
         "entity_id": str(config.run_configuration_entity_id),
         "history_id": config.run_configuration_history_id,
         "version": config.run_configuration_version,
+        # The stamp core applied to this batch's records, by dimension id; "none" when nothing was
+        # stamped, so a run that stamped nothing is told apart from a batch written before stamps
+        # were recorded (req-tap-cares-runconfig-stamp-dimensions-6).
+        STAMP_DIMENSIONS_KEY: dict(getattr(config, "stamp_dimensions", None) or {}) or STAMP_NONE,
     }
     if hasattr(config, "collector_entity_id"):
         identity = code_identity(cls, registry_key) if registry_key else {}

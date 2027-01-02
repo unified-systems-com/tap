@@ -212,6 +212,7 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
             )
 
     failures.extend(_reconcile_field_failures(written & live_ids, edges_by_config))
+    failures.extend(_stamp_failures(written & live_ids, edges_by_config))
 
     # One configuration per not-configurable component (req-tap-cares-runconfig-not-configurable-3),
     # and a configuration's configurability agrees with its component (-model-6), counted over the
@@ -334,6 +335,59 @@ def _reconcile_field_failures(
                         field=name,
                     )
                 )
+    return failures
+
+
+def _stamp_failures(
+    written_live: set[uuid.UUID], edges_by_config: dict[uuid.UUID, list[tuple[uuid.UUID, bool]]]
+) -> list[ConsistencyFailure]:
+    """`stamp_dimensions`: each member a stamp may hold, and none on a kind that writes no GRIFT.
+
+    Judged here for the reason the reconcile fields are: every write path passes (the CRUD API, the
+    editor, the service, boot and a plugin's seed), dimensions resolve against the post-batch
+    vocabulary, and the component kind is known. An absent, null or empty field stamps nothing and
+    is never refused (req-tap-cares-runconfig-stamp-dimensions-1). A non-empty one on a
+    configuration of a kind whose runs write no GRIFT document is refused, not ignored (-9): the
+    rule is by what the kind writes, so a kind added later is covered without being named here.
+    """
+    from tap_cares.models import RunConfiguration
+    from tap_cares.stamp_dimensions import FIELD, STAMPING_KINDS, is_empty, stamp_problems
+
+    failures: list[ConsistencyFailure] = []
+    stated = dict(
+        RunConfiguration.objects.filter(entity_id__in=written_live).values_list("entity_id", FIELD)
+    )
+    for config_id in sorted(written_live):
+        raw = stated.get(config_id)
+        if is_empty(raw):
+            continue
+        for problem in stamp_problems(raw):
+            failures.append(
+                ConsistencyFailure(
+                    config_id,
+                    CODE,
+                    f"{FIELD} of run configuration {config_id}: {problem} (req-tap-cares-runconfig-stamp-dimensions-1)",
+                    field=FIELD,
+                )
+            )
+        live_targets = [to for to, live in edges_by_config.get(config_id, []) if live]
+        if len(live_targets) != 1:
+            continue  # already refused above, and not judged twice
+        component = _component_for_entity(live_targets[0])
+        if component is None:
+            continue  # not a component at all: reported by the checks around this one
+        kind = component.entity_type
+        if kind not in STAMPING_KINDS:
+            failures.append(
+                ConsistencyFailure(
+                    config_id,
+                    CODE,
+                    f"{FIELD} is not valid on {_a(kind)} {kind} configuration: run configuration {config_id} "
+                    f"configures {component.registry_key}, and {_a(kind)} {kind}'s runs write no GRIFT document, so "
+                    "the stamp would never be applied (req-tap-cares-runconfig-stamp-dimensions-9)",
+                    field=FIELD,
+                )
+            )
     return failures
 
 

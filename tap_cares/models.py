@@ -1491,7 +1491,7 @@ class RunConfigurationConfigurability(models.TextChoices):
 class RunConfiguration(BaseModel):
     """What a collector, an emitter or an action is to do on a run: one generic, history-tracked node.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@40a3626605bd/264278e8170c (derivation) — the one generic configuration
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@40a3626605bd/4f533264d687 (derivation) — the one generic configuration
         node every collector and emitter runs through.
 
     User-creatable on the `Schedule` precedent: every write path (the CRUD API, the editor, boot,
@@ -1522,7 +1522,10 @@ class RunConfiguration(BaseModel):
     # a collector's configuration and refused on any other kind's. No stored value changes; the step
     # is the identity (model_links), and no migration sets either field.
     # 7: CONFIGURES may also target a workflow (req-tap-cares-workflow-node, Q500). No stored value changes.
-    MODEL_VERSION: ClassVar[int] = 7
+    # 8: `stamp_dimensions` (req-tap-cares-runconfig-stamp-dimensions): optional on every kind that
+    # writes GRIFT, refused when non-empty on any other. No stored value changes; the step is the
+    # identity (model_links), and no migration sets the field.
+    MODEL_VERSION: ClassVar[int] = 8
     NATURAL_KEY: ClassVar[Keyless] = KEYLESS
     NATURAL_KEY_REASON: ClassVar[str] = (
         "authored, not observed: a configuration is declared, and the declaration carries its id"
@@ -1561,6 +1564,11 @@ class RunConfiguration(BaseModel):
         # any other kind's, where the kind is known (req-tap-cares-runconfig-reconcile-2, -8).
         "reconcile_authority": {"type": ["boolean", "null"]},
         "reconcile_budget": {"type": ["integer", "null"], "minimum": 0},
+        # The dimension stamp: dimension name or id to a fixed value. Null or {} stamps nothing.
+        # Its members are judged at batch close, where dimensions resolve and the component kind
+        # is known (req-tap-cares-runconfig-stamp-dimensions-1, -9).
+        # The shape only: the member check names the member and the field, which a schema refusal does not.
+        "stamp_dimensions": {"type": ["object", "null"]},
         # The arming fields: in the schema so arm_emitter's patch is well-formed; validate() refuses
         # any change to them outside arming_write() (req-tap-cares-runconfig-emitter-arming-3).
         "send_authority": {"type": "boolean"},
@@ -1587,6 +1595,10 @@ class RunConfiguration(BaseModel):
         "import_workers": {"validation": "jsonschema", "schema": {"type": ["integer", "null"], "minimum": 1}},
         "reconcile_authority": {"validation": "jsonschema", "schema": {"type": ["boolean", "null"]}},
         "reconcile_budget": {"validation": "jsonschema", "schema": {"type": ["integer", "null"], "minimum": 0}},
+        "stamp_dimensions": {
+            "validation": "jsonschema",
+            "schema": {"type": ["object", "null"]},
+        },
     }
 
     name = models.CharField(max_length=255)
@@ -1611,6 +1623,10 @@ class RunConfiguration(BaseModel):
     # the component kind is known). Nothing fills either in.
     reconcile_authority = models.BooleanField(null=True, blank=True)
     reconcile_budget = models.PositiveIntegerField(null=True, blank=True)
+    # The dimension stamp (req-tap-cares-runconfig-stamp-dimensions): dimension name or id to a fixed
+    # value, set by core on every node and edge the configuration's runs write. Nullable with no
+    # default: null, like {}, stamps nothing, and nothing fills it in.
+    stamp_dimensions = models.JSONField(null=True, blank=True)
 
     # Emitter arming (req-tap-cares-runconfig-emitter-arming): written only by arm_emitter.
     send_authority = models.BooleanField(default=False)

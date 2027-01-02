@@ -148,7 +148,7 @@ def _initial_form(settings: dict[str, Any]) -> Any:
     form_class = _form_class(stored_settings=settings)
 
     class Obj:
-        name, description, secret_ref, max_concurrent_runs = "cfg", "", "", None
+        name, description, secret_ref, max_concurrent_runs, stamp_dimensions = "cfg", "", "", None, None
 
     return form_class(initial=initial_for(form_class, cast("Any", Obj()), settings))
 
@@ -281,7 +281,7 @@ class TestRowsAreDrawn:
             form_class = form_class_for(f"{SCOPE}:notes", check_declaration(Notes), stored_settings=settings)
 
             class Obj:
-                name, description, secret_ref, max_concurrent_runs = "cfg", "", "", None
+                name, description, secret_ref, max_concurrent_runs, stamp_dimensions = "cfg", "", "", None, None
 
             return form_class, initial_for(form_class, cast("Any", Obj()), settings) if form_class.settings_plan else {}
 
@@ -543,9 +543,13 @@ def test_shapes_drawn_before_render_and_save_byte_identically():
     form_class = form_class_for(f"{SCOPE}:shaped", check_declaration(Shaped))
 
     class Obj:
-        name, description, secret_ref, max_concurrent_runs = "cfg", "", "", None
+        name, description, secret_ref, max_concurrent_runs, stamp_dimensions = "cfg", "", "", None, None
 
     def digest(form: Any) -> str:
+        # `stamp_dimensions` was added to the form after these digests were taken (Issue# 907 - tap). It
+        # is no settings shape, so it is left out of what is compared and every shape drawn before it
+        # is still held byte for byte.
+        form.fields.pop("stamp_dimensions")
         return hashlib.sha256(str(form).encode()).hexdigest()
 
     initial = initial_for(form_class, cast("Any", Obj()), SHAPED_VALID)

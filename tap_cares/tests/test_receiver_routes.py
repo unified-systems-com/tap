@@ -487,3 +487,52 @@ def test_a_routes_configuration_that_states_a_reconcile_field_is_refused(
         )
     assert any(f"{field} is not valid on a receiver configuration" in message for _, message in refused.value.errors)
     assert RunConfiguration.all_objects.count() == before
+
+
+# --- the route configuration's dimension stamp (req-tap-cares-runconfig-stamp-dimensions) -------------
+
+
+def _stamp_dimension(name: str) -> str:
+    from tap_grid.dimension_names import declared
+    from tap_grid.service_types import WriteOperation
+    from tap_grid.services import write_batch
+
+    result = write_batch(
+        [
+            WriteOperation(
+                verb="create_node",
+                type_slug="dimension",
+                payload={"name": name, "usable_in_keys": False},
+                dimensions={"tap.graph": "web"},
+            )
+        ]
+    )
+    assert result.success, result.errors
+    return str(declared(name).id)
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-cares-runconfig-stamp-dimensions-2")
+@pytest.mark.spec("req-tap-cares-runconfig-stamp-dimensions-6")
+def test_a_reception_reads_its_routes_stamp_and_records_it(routes: list[Any]) -> None:
+    """What a reception gives the write scope and records on its batches, read at the import."""
+    from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor
+    from tap_cares.receivers.reception import _route_stamp
+    from tap_cares.services.run_configuration import update_run_configuration
+
+    _reconcile()
+    assert _route_stamp(None) == (None, {}, {}), "a route with no configuration stamps and records nothing"
+    region = _stamp_dimension("routestamp.region")
+    config = _configure(WITH_SETTINGS, {"allowed_origins": ["https://a.example"]})
+    recorded, stamp, dropped = _route_stamp(config.entity_id)
+    assert recorded is not None and recorded["stamp_dimensions"] == "none"
+    assert (stamp, dropped) == ({}, {})
+
+    with acting_as(get_builtin_actor(BOOTLOADER)):
+        update_run_configuration(config.entity_id, stamp_dimensions={"routestamp.region": "eu"})
+    recorded, stamp, dropped = _route_stamp(config.entity_id)
+    assert recorded is not None
+    assert recorded["entity_id"] == str(config.entity_id)
+    assert recorded["stamp_dimensions"] == {region: "eu"} == stamp
+    assert recorded["history_id"] is not None and recorded["version"] >= 2
+    assert dropped == {}

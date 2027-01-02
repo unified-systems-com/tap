@@ -32,7 +32,7 @@ from django.db import transaction
 
 from tap_cares.receivers.nodes import RECORD_RECEPTIONS
 from tap_cares.run_lifecycle import RunHandle, count_rows_written
-from tap_cares.run_record import RECEPTION_KEY
+from tap_cares.run_record import RECEPTION_KEY, RUN_CONFIGURATION_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -74,10 +74,63 @@ class _ReceptionHandle(RunHandle):
             count_rows_written(self.run_type, self.run_id, rows)
 
 
+def _route_stamp(
+    configuration_id: uuid.UUID | None,
+) -> tuple[dict[str, Any] | None, dict[str, str], dict[str, str]]:
+    """A route configuration's batch record and its dimension stamp, read together at the import.
+
+    Returns ``(None, {}, {})`` for a route with no configuration. Otherwise the ``run_configuration``
+    batch metadata (the configuration, the revision read here, and the applied stamp or ``"none"``),
+    the stamp by dimension id, and the keys the previous revision stamped and this one does not. A reception pins no revision at a run start as a collector does,
+    so the revision is the one current when this submission is imported.
+
+    Raises:
+        ValueError: The stored stamp no longer resolves; the submission is refused before anything
+            is written, naming every member at fault.
+    """
+    if configuration_id is None:
+        return None, {}, {}
+    from django.db import transaction
+
+    from tap_cares.models import RunConfiguration
+    from tap_cares.run_record import STAMP_DIMENSIONS_KEY, STAMP_NONE
+    from tap_cares.stamp_dimensions import dropped_since_previous_revision, resolved_stamp
+    from tap_grid.models import Entity
+
+    # The version, the revision and its stamp are read under the configuration's row lock, as a
+    # run's snapshot reads them, so an edit that commits while this runs cannot pair one revision's
+    # version with another's id or stamp.
+    with transaction.atomic():
+        locked = Entity.objects.select_for_update(no_key=True).filter(pk=configuration_id).first()
+        if locked is None or not RunConfiguration.objects.filter(entity_id=configuration_id).exists():
+            return None, {}, {}
+        version = locked.version
+        revision = (
+            RunConfiguration.history.model.objects.filter(entity_id=configuration_id)
+            .order_by("-history_id")
+            .values_list("history_id", "stamp_dimensions")
+            .first()
+        )
+    if revision is None:
+        return None, {}, {}
+    history_id, raw = revision
+    stamp = resolved_stamp(raw)
+    return (
+        {
+            "entity_id": str(configuration_id),
+            "history_id": history_id,
+            "version": version,
+            STAMP_DIMENSIONS_KEY: dict(stamp) or STAMP_NONE,
+        },
+        stamp,
+        dropped_since_previous_revision(configuration_id, history_id, stamp),
+    )
+
+
 class Reception:
     """One request's reception: the route's only grid-write path while it is open.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-record@e02c82ebdb0f/f2991af33891 (enforcement) — a reception that writes gets one
+    TAP-IMPLEMENTS: req-tap-cares-receiver-record@e02c82ebdb0f/47849b308452 (enforcement) — a reception that writes gets one
         ReceptionJob, opened by its first submission and locked through each batch's commit.
     """
 
@@ -96,6 +149,9 @@ class Reception:
         self._closed = False
         # A submission that raised, kept so a route that catches it still closes its job failed (#1807 review).
         self._submit_error: BaseException | None = None
+        # What the route configuration's dimension stamp replaced, for the job's report at close
+        # (req-tap-cares-runconfig-stamp-dimensions-11, -12).
+        self._stamp_diagnostics: list[tuple[str, str, str, str, dict[str, Any]]] = []
 
     @property
     def job_id(self) -> uuid.UUID | None:
@@ -150,21 +206,35 @@ class Reception:
         try:
             with authorized(caller, IMPORT_GRIFT_CAPABILITY, operation="tap_cares.reception.import"):
                 handle = self._open_job()
-                stamped = stamp_document(
-                    document, {RECEPTION_KEY: {"job_id": str(handle.run_id), "api_label": self.api_label}}
-                )
+                configuration_id = route_configuration_id(self.api_label)
+                # The route's configuration may stamp dimensions on what the reception writes. Its
+                # revision and the applied stamp are recorded on each batch, as a collector's and an
+                # action's are (req-tap-cares-runconfig-stamp-dimensions-6); a route with no
+                # configuration records neither and stamps nothing.
+                run_configuration, dimension_stamp, dropped = _route_stamp(configuration_id)
+                batch_keys: dict[str, Any] = {
+                    RECEPTION_KEY: {"job_id": str(handle.run_id), "api_label": self.api_label}
+                }
+                if run_configuration is not None:
+                    batch_keys[RUN_CONFIGURATION_KEY] = run_configuration
+                stamped = stamp_document(document, batch_keys)
                 # The batches this import opens are the reception's: its route, the route's configuration
                 # and its caller (req-grift-yield rule 1, owner ruling Q372, "caller plus config").
                 with run_write_scope(
                     RUN_RECEIVER,
                     f"{self.api_label}:{self.api_label}",
-                    route_configuration_id(self.api_label),
+                    configuration_id,
                     caller=getattr(self.request.user, "pk", None),
+                    stamp=dimension_stamp,
+                    stamp_dropped=dropped,
                 ):
                     result = handle.submit_grift(stamped, dangling_edge_mode=dangling_edge_mode, on_rejection="return")
         except BaseException as exc:
             self._submit_error = exc
             raise
+        from tap_cares.stamp_dimensions import stamp_diagnostics
+
+        self._stamp_diagnostics.extend(stamp_diagnostics(result))
         landed = [str(b.batch_entity_id) for b in result.imported_batches if b.landed]
         skipped = {str(b.batch_entity_id) for b in result.skipped_batches}
         self.batches_committed.extend(landed)
@@ -319,6 +389,7 @@ class Reception:
                 f"{len(rejected)} rejected, {self.unidentified_batches} rejected batch(es) with no valid batch id."
             ),
             scopes=[scope],
+            diagnostics=list(self._stamp_diagnostics),
             pointers={"batches_committed": committed, "batches_rejected": rejected},
         )
         actor = handle.actor

@@ -1001,3 +1001,66 @@ class TestSeries:
         assert later[0].secret_ref != first.secret_ref
         # earlier: None. The second run, under the new envelope: None. The run in flight: `earlier`.
         assert previous == [None, None, earlier.entity_id]
+
+
+# ---------------------------------------------------------------------------
+# The configuration's dimension stamp (req-tap-cares-runconfig-stamp-dimensions)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db(transaction=True)
+class TestStampDimensions:
+    @pytest.mark.spec("req-tap-cares-runconfig-stamp-dimensions-2")
+    @pytest.mark.spec("req-tap-cares-runconfig-stamp-dimensions-6")
+    @pytest.mark.spec("req-tap-cares-runconfig-stamp-dimensions-11")
+    def test_what_an_action_submits_is_stamped_recorded_and_reported(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any]
+    ):
+        from tap_cares.services import update_run_configuration
+        from tap_cares.tests.fakes import diagnostics
+        from tap_grid.dimension_names import declared
+        from tap_grid.models import Entity
+        from tap_grid.service_types import WriteOperation
+        from tap_grid.services import write_batch
+
+        created = write_batch(
+            [
+                WriteOperation(
+                    verb="create_node",
+                    type_slug="dimension",
+                    payload={"name": "actionstamp.env", "usable_in_keys": False},
+                    dimensions={"tap.graph": "web"},
+                )
+            ]
+        )
+        assert created.success, created.errors
+        env = str(declared("actionstamp.env").id)
+        sent = kit.result_node("sends its own")
+        sent["entity"]["dimensions"] = {"actionstamp.env": "dev"}
+        plain = kit.result_node("sends none")
+        submitted: list[str] = []
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            # A note is named by a batch-local ref: it is written, so it is stamped like the rest.
+            result = ctx.submit_grift(kit.doc(sent, plain, kit.note_node("by ref")))
+            submitted.extend(str(b.batch_entity_id) for b in result.imported_batches)
+
+        kit.BODIES["conf"] = body
+        config = update_run_configuration(world.configure("conf").entity_id, stamp_dimensions={"actionstamp.env": "prod"})
+        job = world.run(config)
+        assert (job.status, job.conclusion) == ("complete", "complete"), job.failure
+        for node in (sent, plain):
+            stored = Entity.objects.get(pk=uuid.UUID(node["entity"]["entity_id"])).dimensions
+            assert stored[env]["v"] == "prod"
+        [note] = list(Entity.objects.filter(entity_type=kit.NOTE_TYPE, name="by ref"))
+        assert note.dimensions[env]["v"] == "prod"
+        [batch_id] = submitted
+        recorded = Batch.objects.get(entity_id=batch_id).metadata["run_configuration"]
+        assert recorded["stamp_dimensions"] == {env: "prod"}
+        [entry] = [e for e in diagnostics(job, "warn") if e["message_code"] == "STAMP_OVERRODE_COMPONENT"]
+        assert (entry["message_data"]["old"], entry["message_data"]["new"], entry["message_data"]["count"]) == (
+            "dev",
+            "prod",
+            1,
+        )
