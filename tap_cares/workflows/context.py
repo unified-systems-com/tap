@@ -31,7 +31,8 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class Step:
     """One step a workflow started: its name, kind and key, its run id, and the final status and conclusion the
-    wait read (status `refused`, with no conclusion, for a start the service recorded as refused)."""
+    wait read (status `refused`, with no conclusion, for a start the service recorded as refused; status `unknown`
+    for a step whose wait raised before its outcome was read)."""
 
     name: str
     kind: str
@@ -47,6 +48,9 @@ class Step:
 
 
 __all__ = ["StartRefused", "Step", "WorkflowContext", "STEP_KINDS_5B2A"]
+
+#: The status of a step whose wait raised: admitted, outcome not read. Held on the in-memory `Step` only, never on a row.
+STEP_OUTCOME_UNKNOWN = "unknown"
 
 #: The step kinds this slice starts. Emitter and nested workflow are refused here, by name.
 STEP_KINDS_5B2A = ("collector", "action")
@@ -198,7 +202,15 @@ class WorkflowContext:
         from tap_cares.models import ActionJob, CollectionJob
 
         model = CollectionJob if kind == "collector" else ActionJob
-        status, conclusion = wait_for_step(model, job.entity_id)
+        run_id = str(job.entity_id)
+        try:
+            status, conclusion = wait_for_step(model, job.entity_id)
+        except Exception:
+            # The step was admitted and its outcome could not be read. It is counted before the error leaves this
+            # call, as a step that did not complete, so a workflow that catches the error and goes on still cannot
+            # close `complete` over it (req-tap-cares-workflow-status).
+            self._closed(Step(name=name, kind=kind, key=key, run_id=run_id, status=STEP_OUTCOME_UNKNOWN))
+            raise
         self._closed(
             Step(name=name, kind=kind, key=key, run_id=str(job.entity_id), status=status, conclusion=conclusion)
         )

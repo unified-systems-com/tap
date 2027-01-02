@@ -72,6 +72,7 @@ class TestWait:
             ("failed", "failed", False),
             ("abandoned", "", False),
             ("refused", "", False),
+            ("unknown", "", False),
         ],
     )
     def test_only_a_step_that_closed_and_concluded_complete_completed(
@@ -143,6 +144,12 @@ def _collector(short: str, *, fails: bool) -> None:
 
     if collector_registry.get_optional(short, scope=SCOPE) is None:
         register_collector(key=short, cls=Step, scope=SCOPE, name=short, description="runner fixture")
+
+
+def uuid_of(text: str) -> Any:
+    import uuid
+
+    return uuid.UUID(text)
 
 
 def _cfg(key: str) -> str:
@@ -633,6 +640,36 @@ class TestRunnerEndToEnd:
         monkeypatch.setattr("tap_cares.workflows.context.wait_for_step", concluded)
         parent = flow.run(flow.configure())
         assert [(step.name, step.status, step.conclusion) for step in handed] == [("ok", "complete", conclusion)]
+        assert (parent.status, parent.conclusion_reason) == ("failed", "step_not_complete")
+        assert [(s["key"], s["status"]) for s in parent.report["scopes"]] == [("ok", "failed")]
+
+    @pytest.mark.spec("req-tap-cares-workflow-status")
+    def test_a_step_whose_wait_raised_is_counted_even_when_the_workflow_catches_the_error(
+        self, flow: Flow, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The step was admitted and its outcome could not be read: the parent cannot close complete over it."""
+        from tap_cares.models import CollectionJob
+
+        handed: list[Any] = []
+        caught: list[str] = []
+
+        def act(workflow: Any, ctx: WorkflowContext) -> None:
+            try:
+                ctx.start_run(name="ok", kind="collector", key=OK, configuration=ctx.settings["ok"])
+            except ConnectionError as exc:
+                caught.append(str(exc))  # the workflow swallows it and returns as if all were well
+
+        def unreadable(model: Any, entity_id: Any) -> tuple[str, str]:
+            raise ConnectionError("the step's row could not be read")
+
+        BODIES["act"] = act
+        BODIES["on_step_failure"] = lambda workflow, step: handed.append(step)
+        monkeypatch.setattr("tap_cares.workflows.context.wait_for_step", unreadable)
+        parent = flow.run(flow.configure())
+        assert caught == ["the step's row could not be read"]
+        assert [(step.name, step.status, step.completed) for step in handed] == [("ok", "unknown", False)]
+        steps: Any = CollectionJob.all_objects.filter(parent_run_id=parent.entity_id)
+        assert [step.entity_id for step in steps] == [uuid_of(handed[0].run_id)]  # the step it counted is the one admitted
         assert (parent.status, parent.conclusion_reason) == ("failed", "step_not_complete")
         assert [(s["key"], s["status"]) for s in parent.report["scopes"]] == [("ok", "failed")]
 

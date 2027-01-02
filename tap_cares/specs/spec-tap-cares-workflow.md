@@ -6,7 +6,7 @@ Tracked by tap#1894. The decisions below are George's rulings (Q68, Q69, 2026-12
 
 ## Philosophy
 
-A workflow is a CARES component that starts other CARES components and waits for them. It is the first version of "an action that can call other CARES components": it reuses most of the action machinery (run record, run configuration, schedule, deadline, overlap, self-test, secrets, the same stop processes) and diverges from it in the places listed under A Separate Kind. Those divergences are the design, not an accident of copying.
+A workflow is a CARES component that starts other CARES components and waits for them. It is the first version of "an action that can call other CARES components": it reuses most of the action machinery (run record, run configuration, schedule, deadline, overlap, self-test, secrets) and diverges from it in the places listed under A Separate Kind. Those divergences are the design, not an accident of copying.
 
 Version 1 is lean by design. The aim is a workflow that works end to end. Anything the first few workflows do not need is in **Future** or **Known Gaps**, and the design is revisited once those workflows exist.
 
@@ -14,7 +14,7 @@ Version 1 is lean by design. The aim is a workflow that works end to end. Anythi
 
 | | | |
 | :---: | --- | --- |
-| 1. | Reuse, then diverge deliberately | The run record, configuration, schedule, deadline, overlap, self-test, secrets and stop processes are the existing ones; a workflow's own kind, job model, start call, manifest, parent link and queue are where it differs |
+| 1. | Reuse, then diverge deliberately | The run record, configuration, schedule, deadline, overlap, self-test and secrets are the existing ones; there is no operator stop for a workflow run in the MVP (Known Gaps); a workflow's own kind, job model, start call, manifest, parent link and queue are where it differs |
 | 2. | A plain call | A workflow calls a step run with an explicit configuration and waits for it |
 | 3. | Declared reach | A workflow starts only the components its manifest names |
 | 4. | A readable run tree | Each step run names its parent, so the run tree is one search |
@@ -60,7 +60,7 @@ Where a workflow diverges from an action (this list is the whole of it):
 - **Parent link:** each step run stores its parent and its step name.
 - **Queue:** workflow runs use their own worker queue, a required setting (Q69b; pool size Q128a).
 
-Sites that branch on kind (`kinds_holding` in `tap_cares/registry.py`, the run-kind branch in `run_record.py`) each gain a branch with its own test. No shared kind registry is added. The run record shape, the lifecycle, the deadline, overlap, self-test, secrets and the stop processes are not divergences.
+Sites that branch on kind (`kinds_holding` in `tap_cares/registry.py`, the run-kind branch in `run_record.py`) each gain a branch with its own test. No shared kind registry is added. The run record shape, the lifecycle, the deadline, overlap, self-test and secrets are not divergences. The stop processes do not reach a workflow run in the MVP: it ends when its code returns or at its deadline through the mop-up, and its steps can be stopped one by one (Known Gaps; George, Q502 a, 2027-01-01).
 
 ## Declared Choices
 
@@ -238,7 +238,7 @@ RID: `req-tap-cares-workflow-status`
 
 Status: `Proposed`
 
-The workflow's own code decides its conclusion, and each step is recorded on the parent's report as a declared scope, `complete` for a step that completed and `failed` for one that did not. The scope does not carry the step's own conclusion: a step that concluded `partial` shows as `failed` on the parent, and its own run record holds the detail. A parent closes `complete` only when its own code says so and every step completed. Otherwise it closes `failed` with reason `step_not_complete`. A parent never reads `complete` over an unfinished or failed step.
+The workflow's own code decides its conclusion, and each step is recorded on the parent's report as a declared scope, `complete` for a step that completed and `failed` for one that did not. The scope does not carry the step's own conclusion: a step that concluded `partial` shows as `failed` on the parent, and its own run record holds the detail. A parent closes `complete` only when its own code says so and every step completed. Otherwise it closes `failed` with reason `step_not_complete`. A parent never reads `complete` over an unfinished or failed step. A step is counted from the moment it is admitted: one whose outcome could not be read, because the wait itself failed, counts as a step that did not complete, even when the workflow's code catches that failure and goes on.
 
 A step completed only when its run closed `complete` and concluded `complete`. A step that concluded `partial` or `failed`, closed `failed` or `abandoned`, or whose start was recorded as refused, did not complete: it is handed to `on_step_failure` and the parent closes `step_not_complete`. This is the definition run-configuration status uses (`req-tap-cares-run-conclusion-9`: `status = complete` never means "did what it was asked"), stated once in code (`runner.step_completed`). That a `partial` step fails its parent is atc2's reading of George's Q497d ("d fail the parent"), 2027-01-01, not George's words.
 
@@ -379,7 +379,7 @@ These were open in the draft and are now ruled by George (Q68, Q69, 2026-12-12) 
 Stated so that the next design starts from them. Each is accepted for v1.
 
 - **Cycles are not refused.** A workflow may start itself or a chain that returns to itself. Avoiding cycles is the author's job in v1. The analysis that was drafted (refusing re-entry on `(kind, key)`, which makes ancestry chains finite without a limit, and the cost that a workflow may not fan out to itself) is recorded in **Future**.
-- **An operator cannot stop a workflow run.** The stop service (`cares.stop_runs`, `tap_cares/services/stop.py`, `req-tap-cares-cancel-stop`) resolves collection, emission and action runs, and was not extended to a `WorkflowJob`. A workflow run ends when its code returns, or at its deadline, when the mop-up abandons it; a parent closed that way starts no further step (Starting A Step Run). A collector or action step is its own job on the default queue: the operator can stop it with the stop service, and otherwise it runs until it closes or its own deadline ends it. Whether the stop service should reach a workflow run is an open question for the owner (Q502, raised 2027-01-01). Cooperative cancel fan-out is not in v1.
+- **An operator cannot stop a workflow run.** The stop service (`cares.stop_runs`, `tap_cares/services/stop.py`, `req-tap-cares-cancel-stop`) resolves collection, emission and action runs, and was not extended to a `WorkflowJob`. A workflow run ends when its code returns, or at its deadline, when the mop-up abandons it; a parent closed that way starts no further step (Starting A Step Run). A collector or action step is its own job on the default queue: the operator can stop it with the stop service, and otherwise it runs until it closes or its own deadline ends it. George ruled this for the MVP on 2027-01-01 (Q502: "q502 a", option a being no operator stop in the MVP); extending the stop service to a workflow run is the first item of the next slice. Cooperative cancel fan-out is not in v1.
 - **No cooperative cancel for a workflow.** Cooperative cancel (`spec-tap-cares-run-cancel.md`) is not built for any run kind.
 - **Waiting holds a thread.** A waiting parent holds a worker thread on its own queue (Q69b; pool size Q128a). Nested workflows run inline, so a chain costs one thread (`req-tap-cares-workflow-nested-wait`).
 - **No parallel steps.** Steps run one after another.

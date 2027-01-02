@@ -58,8 +58,8 @@ def step_completed(status: str, conclusion: str) -> bool:
 
     Only a step that closed `complete` and concluded `complete` counts (atc2's reading of Q497d, 2027-01-01, the
     definition run-configuration status uses: req-tap-cares-run-conclusion-9, `status = complete` never means "did
-    what it was asked"). A step that concluded `partial` or `failed`, closed `failed` or `abandoned`, or was refused,
-    did not complete: it is handed to `on_step_failure` and the parent closes `step_not_complete`.
+    what it was asked"). A step that concluded `partial` or `failed`, closed `failed` or `abandoned`, was refused, or
+    whose outcome could not be read (`unknown`), did not complete: it is handed to `on_step_failure` and the parent closes `step_not_complete`.
     """
     from tap_cares.runs import RunConclusion, RunStatus
 
