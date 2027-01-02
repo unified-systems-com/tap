@@ -138,6 +138,16 @@
       "risk": "high"
     },
     {
+      "name": "cares.reconcile_workflows",
+      "description": "Materialize on-grid Workflow nodes from the in-memory workflow registry (req-tap-cares-workflow-node-1). Held by the boot orchestrator's tap_bootloader; distinct from running workflows.",
+      "risk": "medium"
+    },
+    {
+      "name": "cares.run_workflows",
+      "description": "Start a run of any workflow with a chosen run configuration (req-tap-cares-workflow-entry). Grid-wide: there is no per-workflow gate. A workflow starts the collectors and actions its manifest names, and each step is started only when the requester also holds that kind's run capability (Q69a), so this capability alone starts no step.",
+      "risk": "high"
+    },
+    {
       "name": "cares.stop_runs",
       "description": "Force-stop a collection, emission or action run by killing the queue worker process that holds it (req-tap-cares-cancel-stop, manage.py stop_run). Ends every other run that process holds too; those are named first and need an explicit force. Each run is closed abandoned with the operator and the reason recorded. Human-assignable; no program actor holds it.",
       "risk": "high"

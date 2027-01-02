@@ -74,7 +74,7 @@ def _workflow(manifest: list[tuple[str, str, tuple[int, int]]]) -> type[Any]:
 
 def _ctx(manifest: list[tuple[str, str, tuple[int, int]]] | None = None) -> WorkflowContext:
     manifest = manifest if manifest is not None else [("collector", "fixture_plugin:fetch", (1, 5))]
-    return WorkflowContext(workflow_cls=_workflow(manifest), parent_run_id="11111111-1111-7111-8111-111111111111")
+    return WorkflowContext(workflow=_workflow(manifest)(), parent_run_id="11111111-1111-7111-8111-111111111111", settings={})
 
 
 def _registered(scope_key: str, value: object) -> Any:
@@ -205,9 +205,10 @@ class TestAuthorityRefusesBeforeAnyRow:
             ACTION_VERSION = 2
 
         ctx = WorkflowContext(
-            workflow_cls=_workflow([("action", "fixture_plugin:reconcile", (1, 5))]),
+            workflow=_workflow([("action", "fixture_plugin:reconcile", (1, 5))])(),
             parent_run_id="11111111-1111-7111-8111-111111111111",
             caller_context=None,
+            settings={},
         )
         before = ActionJob.all_objects.count()
         with _registered("fixture_plugin:reconcile", _Action), pytest.raises(StartRefused, match="requester does not hold cares.run_actions"):
@@ -239,9 +240,10 @@ class TestSuccessPath:
         seed_test_configurations()
         parent = _workflow_job_parent()
         ctx = WorkflowContext(
-            workflow_cls=_workflow([("collector", "fixture_plugin:fetch", (1, 5))]),
+            workflow=_workflow([("collector", "fixture_plugin:fetch", (1, 5))])(),
             parent_run_id=parent,
             caller_context=_run_as_admin_context(),
+            settings={},
         )
         cfg = _configuration_id()
         with caplog.at_level(logging.INFO, logger="tap_cares.workflows.context"):
@@ -409,9 +411,10 @@ class TestRound2Gates:
         parent = _workflow_job_parent()
         refused_row = SimpleNamespace(entity_id="22222222-2222-7222-8222-222222222222", refusal_reason="overlap_refused")
         ctx = WorkflowContext(
-            workflow_cls=_workflow([("collector", "fixture_plugin:fetch", (1, 5))]),
+            workflow=_workflow([("collector", "fixture_plugin:fetch", (1, 5))])(),
             parent_run_id=parent,
             caller_context=_run_as_admin_context(),
+            settings={},
         )
         with caplog.at_level(logging.INFO, logger="tap_cares.workflows.context"), mock.patch(
             "tap_cares.workflows.context.WorkflowContext._start", return_value=refused_row
@@ -430,9 +433,10 @@ class TestMalformedParentWithTheRealLookup:
 
         monkeypatch.setattr(ctx_module, "_parent_exists", _REAL_PARENT_EXISTS)
         ctx = WorkflowContext(
-            workflow_cls=_workflow([("collector", "fixture_plugin:fetch", (1, 5))]),
+            workflow=_workflow([("collector", "fixture_plugin:fetch", (1, 5))])(),
             parent_run_id="not-a-uuid",
             caller_context=_run_as_admin_context(),
+            settings={},
         )
         with pytest.raises(StartRefused, match="not an existing workflow run"):
             ctx.start_run(name="fetch", kind="collector", key="fixture_plugin:fetch", configuration=CFG)

@@ -13,6 +13,8 @@ from typing import Any
 import pytest
 from django.core.exceptions import ImproperlyConfigured
 
+from tap_cares import NO_SECRETS, NOT_CONFIGURABLE
+from tap_cares.emitters import NO_SELF_TEST
 from tap_cares.workflows.base import WorkflowBase
 from tap_cares.workflows.declaration import workflow_class_problems
 from tap_cares.workflows.registry import register_workflow, workflow_registry
@@ -27,14 +29,42 @@ def _valid(**overrides: Any) -> type[WorkflowBase]:
         "MANIFEST": frozenset({("action", "reconcile", (1, 2))}),
         "on_step_failure": lambda self, step: None,
         "act": lambda self, ctx: None,
+        # The choices a workflow shares with the other kinds: each declared, none inferred.
+        "RUN_CONFIGURATION": NOT_CONFIGURABLE,
+        "OVERLAP_WITHIN_CONFIGURATION": False,
+        "OVERLAP_ACROSS_CONFIGURATIONS": False,
+        "SECRETS": NO_SECRETS,
+        "SELF_TEST": NO_SELF_TEST,
     }
     body.update(overrides)
-    return type("Fixture", (WorkflowBase,), body)
+    return type("Fixture", (WorkflowBase,), {k: v for k, v in body.items() if v is not _ABSENT})
+
+
+_ABSENT: Any = object()
 
 
 class TestDeclarationChecks:
     def test_a_complete_declaration_has_no_problems(self):
         assert workflow_class_problems(_valid()) == []
+
+    @pytest.mark.parametrize(
+        ("missing", "named"),
+        [
+            ("RUN_CONFIGURATION", "declares neither"),
+            ("OVERLAP_WITHIN_CONFIGURATION", "OVERLAP_WITHIN_CONFIGURATION is not declared"),
+            ("OVERLAP_ACROSS_CONFIGURATIONS", "OVERLAP_ACROSS_CONFIGURATIONS is not declared"),
+            ("SECRETS", "declares neither SECRET_KINDS nor SECRETS = NO_SECRETS"),
+            ("SELF_TEST", "neither implements self_test(cls, config) nor declares SELF_TEST = NO_SELF_TEST"),
+        ],
+    )
+    def test_each_shared_choice_is_required_and_named(self, missing, named):
+        # spec, "Declared Choices": configuration, overlap, secrets and self-test are declared, never inferred.
+        problems = workflow_class_problems(_valid(**{missing: _ABSENT}))
+        assert any(named in p for p in problems), problems
+
+    def test_a_self_test_declared_both_ways_is_refused(self):
+        cls = _valid(self_test=classmethod(lambda cls, config: None))
+        assert any("choose one" in p for p in workflow_class_problems(cls))
 
     def test_a_missing_workflow_version_is_named(self):
         cls = _valid()
@@ -85,14 +115,16 @@ class TestRegistration:
         before = {k: dict(v) for k, v in workflow_registry.all().items()}
         scope = "workflow_decl_fixture"
         try:
-            register_workflow("nightly", _valid(), scope=scope)
+            register_workflow("nightly", _valid(), scope=scope, name="Fixture workflow")
             assert workflow_registry.get_optional("nightly", scope=scope) is not None
+            with pytest.raises(ImproperlyConfigured, match="name is required"):
+                register_workflow("unnamed", _valid(), scope=scope, name="")
         finally:
             workflow_registry._reset_for_testing(before)
 
     def test_registration_refuses_naming_every_problem(self):
         with pytest.raises(ImproperlyConfigured, match="WORKFLOW_VERSION"):
-            register_workflow("bad", _valid(WORKFLOW_VERSION=0), scope="workflow_decl_fixture")
+            register_workflow("bad", _valid(WORKFLOW_VERSION=0), scope="workflow_decl_fixture", name="Fixture workflow")
 
     def test_a_key_held_by_an_action_is_refused(self):
         from tap_cares.registry import action_registry
@@ -111,7 +143,7 @@ class TestRegistration:
 
             action_registry.register("shared", _Act, scope=scope)
             with pytest.raises(ImproperlyConfigured, match="already registered as action"):
-                register_workflow("shared", _valid(), scope=scope)
+                register_workflow("shared", _valid(), scope=scope, name="Fixture workflow")
         finally:
             action_registry._reset_for_testing(before)
 
@@ -129,13 +161,13 @@ class TestInertOnMain:
         before = {k: dict(v) for k, v in workflow_registry.all().items()}
         try:
             assert "workflow" not in kinds_holding(f"{scope}:nightly", besides="action")
-            register_workflow("nightly", _valid(), scope=scope)
+            register_workflow("nightly", _valid(), scope=scope, name="Fixture workflow")
             assert kinds_holding(f"{scope}:nightly", besides="action") == ["workflow"]
         finally:
             workflow_registry._reset_for_testing(before)
 
-    def test_the_workflow_job_model_exists_but_nothing_creates_one(self):
-        # PR 4 adds the inert model; test_workflow_job_inert.py guards that nothing creates a row.
+    def test_the_workflow_job_model_exists_and_only_the_start_call_creates_one(self):
+        # test_workflow_job_one_creator.py guards that only run_workflow creates a row.
         import tap_cares.models as models
 
         assert hasattr(models, "WorkflowJob")

@@ -821,7 +821,7 @@ class TestUnknownKind:
     ):
         held = world.hold(world.configure("conf"))
         monkeypatch.setattr(run_lifecycle, "_owner", lambda run: _OtherOwnerJob())
-        with pytest.raises(TypeError, match="not a collection, an emission, an action or a reception job"):
+        with pytest.raises(TypeError, match="not a collection, an emission, an action, a workflow or a reception job"):
             run_lifecycle._capability_of(held)
 
     def test_a_run_whose_owner_job_is_of_another_type_is_not_judged(
@@ -846,7 +846,7 @@ class TestUnknownKind:
         assert run_lifecycle._overrides_on_abort(AbortingAction) is True
         assert run_lifecycle._overrides_on_abort(kit.ConfAction) is False
         assert issubclass(kit.ConfAction, ActionBase)
-        with pytest.raises(TypeError, match="not a collector, an emitter or an action class"):
+        with pytest.raises(TypeError, match="not a collector, an emitter, an action or a workflow class"):
             run_lifecycle._overrides_on_abort(_NotAComponent)
 
     def test_nothing_is_constructed_for_an_unknown_kind(self, world: kit.ActionWorld):

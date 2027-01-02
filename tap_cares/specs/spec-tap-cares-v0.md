@@ -30,7 +30,7 @@ tap-cares also acts as a future skill-tree anchor. As each subsystem stabilizes,
 | req-tap-cares-v0-receiver | [Receivers](#receivers) | Proposed | Listen on a declared inbound surface, authenticate, then act; specified in `spec-tap-cares-receiver.md` |
 | req-tap-cares-v0-emitter | [Emitters](#emitters) | Proposed | Send data outward: on-grid `Emitter`, mandatory deadline, destination in the emitter's own secret, `EmissionJob` run record with an attempt record per request, dry run, operator arming of the emitter's code; no core transport |
 | req-tap-cares-v0-action | [Actions](#actions) | Proposed | Run a unit of work against the grid; specified in `spec-tap-cares-action.md` |
-| req-tap-cares-v0-scheduler | [Scheduler](#scheduler) | Proposed | Periodically execute collector, emitter and action capability nodes via the scheduler spec |
+| req-tap-cares-v0-scheduler | [Scheduler](#scheduler) | Proposed | Periodically execute collector, emitter, action and workflow capability nodes via the scheduler spec |
 | req-tap-cares-v0-secrets | [Secrets](#secrets) | Implemented | Mounted `*.secret.json` files resolved through tap-cares runtime registry |
 | req-tap-cares-v0-merge | [Grid Merge Contract](#grid-merge-contract) | Proposed | Normalize collected or received data into GRIFT batches for service-layer grid writes |
 | req-tap-cares-v0-run-record | [Run Records And Observability](#run-records-and-observability) | Proposed | On-grid execution records for debugging, audit, and UI/API visibility |
@@ -392,19 +392,19 @@ The scheduler is specified in `spec-tap-cares-scheduler.md`.
 v0 scheduler scope is intentionally narrow:
 
 - Huey evaluates schedules once per minute.
-- Schedules target `Collector`, `Emitter` or `Action` nodes (emitters per `req-tap-cares-v0-emitter`, actions per `spec-tap-cares-action.md`).
+- Schedules target `Collector`, `Emitter`, `Action` or `Workflow` nodes (emitters per `req-tap-cares-v0-emitter`, actions per `spec-tap-cares-action.md`, workflows per `spec-tap-cares-workflow.md`).
 - Schedule cadence is a five-field UTC cron expression.
 - Missed scheduled slots are counted on the next observed fire through `ScheduleFire.missed_count`; they are not backfilled.
 - Schedule overlap is controlled by per-schedule `max_active_runs`.
-- Scheduled collection invokes `run_collection(...)`, scheduled emission invokes `run_emission(...)` and a scheduled action invokes `run_action(...)`; the scheduler does not create jobs or enqueue tasks directly.
+- Scheduled collection invokes `run_collection(...)`, scheduled emission invokes `run_emission(...)`, a scheduled action invokes `run_action(...)` and a scheduled workflow invokes `run_workflow(...)`; the scheduler does not create jobs or enqueue tasks directly.
 
-Schedules should reference collector, emitter or action capability nodes rather than importing implementation functions directly. Pointing a schedule at an emitter requires `cares.schedule_emitters` (`req-tap-cares-v0-emitter-22`). Schedule state, fire history, missed counts, and links to collection jobs live on the TAP grid rather than in Huey.
+Schedules should reference collector, emitter, action or workflow capability nodes rather than importing implementation functions directly. Pointing a schedule at an emitter requires `cares.schedule_emitters` (`req-tap-cares-v0-emitter-22`). Schedule state, fire history, missed counts, and links to collection jobs live on the TAP grid rather than in Huey.
 
 ### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-v0-scheduler-1 | Collector, Emitter Or Action Target | Proposed | v0 schedules execute `Collector`, `Emitter` or `Action` nodes by stable grid identity. | See `spec-tap-cares-scheduler.md`. |
+| req-tap-cares-v0-scheduler-1 | Collector, Emitter, Action Or Workflow Target | Proposed | v0 schedules execute `Collector`, `Emitter`, `Action` or `Workflow` nodes by stable grid identity. | See `spec-tap-cares-scheduler.md`. |
 | req-tap-cares-v0-scheduler-2 | Durable Schedule | Proposed | Enabled state, UTC cron expression, processed-slot cursor, and max active run limit are stored durably. | |
 | req-tap-cares-v0-scheduler-3 | Durable Fire History | Proposed | Each evaluated due slot creates a `ScheduleFire` recording triggered, skipped, or failed scheduler decision state. | |
 | req-tap-cares-v0-scheduler-4 | No Catch-Up Execution | Proposed | Missed slots are counted but not backfilled. | |

@@ -40,6 +40,40 @@ def _version_range_problems(entry: tuple[object, ...]) -> list[str]:
     return problems
 
 
+def workflow_has_self_test(cls: type) -> bool:
+    """True when `cls` implements `self_test` (WorkflowBase defines none)."""
+    return callable(getattr(cls, "self_test", None))
+
+
+def _choice_problems(cls: type) -> list[str]:
+    """The declared choices a workflow shares with the other kinds: configuration, overlap, secrets and self-test.
+
+    Each is required and none is inferred (spec, "Declared Choices"). The run-configuration, overlap and secret
+    declarations are read by the shared reader, `check_declaration`, which a workflow's run configuration is then
+    validated against; the self-test choice is this kind's own copy of the check. The self-test is declared here
+    and not yet run: a workflow run has no self-test phase in this version (spec, Known Gaps).
+    """
+    from tap_cares.emitters.base import NO_SELF_TEST
+    from tap_cares.run_configuration import ConfigurationDeclarationError, check_declaration
+
+    problems: list[str] = []
+    declared_none = hasattr(cls, "SELF_TEST")
+    declared = getattr(cls, "SELF_TEST", None)
+    if declared_none and declared is not NO_SELF_TEST:
+        problems.append(f"SELF_TEST is {declared!r}; its only value is tap_cares.NO_SELF_TEST")
+    elif workflow_has_self_test(cls) and declared_none:
+        problems.append("it implements self_test and also declares SELF_TEST = NO_SELF_TEST; choose one")
+    elif not workflow_has_self_test(cls) and not declared_none:
+        problems.append("it neither implements self_test(cls, config) nor declares SELF_TEST = NO_SELF_TEST")
+    if not (hasattr(cls, "SECRETS") or hasattr(cls, "SECRET_KINDS")):
+        problems.append("it declares neither SECRET_KINDS nor SECRETS = NO_SECRETS; choose one")
+    try:
+        check_declaration(cls)
+    except ConfigurationDeclarationError as exc:
+        problems.append(str(exc))
+    return problems
+
+
 def workflow_class_problems(cls: type) -> list[str]:
     """Every reason registration refuses ``cls`` as a workflow, each named (no inference from silence)."""
     if not (isinstance(cls, type) and issubclass(cls, WorkflowBase)):
@@ -68,4 +102,5 @@ def workflow_class_problems(cls: type) -> list[str]:
     else:
         for entry in manifest:
             problems.extend(_version_range_problems(entry if isinstance(entry, tuple) else (entry,)))
+    problems.extend(_choice_problems(cls))
     return problems

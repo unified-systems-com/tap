@@ -198,6 +198,7 @@ class TestIndexIsGeneratedFromTheDeclaration:
             "collector",
             "emitter",
             "action",
+            "workflow",  # keys on workflow_registry the same way (req-tap-cares-workflow-node-1)
             "receiver",
             "instance_id_acknowledgement",
         }
