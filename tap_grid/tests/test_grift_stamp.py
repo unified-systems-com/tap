@@ -405,14 +405,10 @@ class TestABatchThatDoesNotLand:
             _scope("a", {dims[_REGION]: "eu"}),
             mock.patch("tap_grid.grift.importer.close_batch", side_effect=RuntimeError("the close failed")),
         ):
-            try:
-                result = grift_import(_doc(batch_id, [_node(nid, {_REGION: "us"})]))
-            except RuntimeError:
-                result = None
+            result = grift_import(_doc(batch_id, [_node(nid, {_REGION: "us"})]))
+        assert not result.success
         assert not Entity.objects.filter(pk=uuid.UUID(nid)).exists(), "the batch rolled back"
-        if result is not None:
-            assert not result.success
-            assert _stamp_issues(result) == []
+        assert _stamp_issues(result) == [], "and says nothing of a stamp it did not write"
 
     @pytest.mark.spec("req-grid-import-grift-run-stamp-5")
     def test_a_record_the_batch_skips_is_not_reported(self, dims: dict[str, str]) -> None:
